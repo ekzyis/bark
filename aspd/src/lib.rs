@@ -292,7 +292,7 @@ impl App {
 		}))
 	}
 
-	pub fn start(self: &mut Arc<Self>) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
+	pub async fn start(self: &mut Arc<Self>) -> anyhow::Result<()> {
 		let mut_self = Arc::get_mut(self).context("can only start if we are unique Arc")?;
 
 		let (round_event_tx, _rx) = tokio::sync::broadcast::channel(8);
@@ -306,33 +306,36 @@ impl App {
 		});
 
 		let app = self.clone();
-		let jh = tokio::spawn(async move {
-			//TODO(stevenroose) make this block less redundant
-			if app.config.admin_rpc_address.is_some() {
-				tokio::select! {
-					ret = rpcserver::run_public_rpc_server(app.clone()) => {
-						ret.context("error from public gRPC server")
-					},
-					ret = rpcserver::run_admin_rpc_server(app.clone()) => {
-						ret.context("error from admin gRPC server")
-					},
-					ret = round::run_round_coordinator(app.clone(), round_input_rx, round_trigger_rx) => {
-						ret.context("error from round scheduler")
-					},
-				}
-			} else {
-				tokio::select! {
-					ret = rpcserver::run_public_rpc_server(app.clone()) => {
-						ret.context("error from public gRPC server")
-					},
-					ret = round::run_round_coordinator(app.clone(), round_input_rx, round_trigger_rx) => {
-						ret.context("error from round scheduler")
-					},
-				}
-			}
+		let jh1 = tokio::spawn(async move {
+			rpcserver::run_public_rpc_server(app.clone())
+				.await.context("error running public gRPC server")
 		});
 
-		Ok(jh)
+		let app = self.clone();
+		let jh2 = tokio::spawn(async move {
+			round::run_round_coordinator(app.clone(), round_input_rx, round_trigger_rx)
+				.await.context("error from round scheduler")
+		});
+
+		// The tasks that always run
+		let mut jhs = vec![jh1, jh2];
+
+		// These tasks do only run if the config is provided
+		if self.config.admin_rpc_address.is_some() {
+			let app = self.clone();
+			let jh = tokio::spawn(async move {
+				rpcserver::run_admin_rpc_server(app.clone())
+					.await.context("error running admin gRPC server")
+			});
+			jhs.push(jh)
+		}
+
+		// Wait until the first task finishes
+		let result = async {
+			let (r, _, _ ) = futures::future::select_all(jhs).await;
+			r.context("Failed to join futures")?
+		}.await;
+		result
 	}
 
 	pub fn try_rounds(&self) -> anyhow::Result<&RoundHandle> {
