@@ -362,3 +362,21 @@ pub struct InsufficientFunds {
 	pub missing: Amount,
 	pub fee: Amount,
 }
+
+#[derive(Debug, Clone)]
+pub enum PaymentStatus {
+	Pending,
+	Complete,
+	Failed
+}
+
+impl std::fmt::Display for PaymentStatus {
+
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			PaymentStatus::Pending => write!(f, "Pending"),
+			PaymentStatus::Complete => write!(f, "Complete"),
+			PaymentStatus::Failed => write!(f, "Failed")
+		}
+	}
+}
