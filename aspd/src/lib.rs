@@ -299,43 +299,37 @@ impl App {
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
 
-		mut_self.rounds = Some(RoundHandle {
-			round_event_tx: round_event_tx,
-			round_input_tx: round_input_tx,
-			round_trigger_tx: round_trigger_tx,
-		});
+		mut_self.rounds = Some(RoundHandle { round_event_tx, round_input_tx, round_trigger_tx });
 
 		let app = self.clone();
-		let jh1 = tokio::spawn(async move {
+		let jh_rpc_public = tokio::spawn(async move {
 			rpcserver::run_public_rpc_server(app.clone())
 				.await.context("error running public gRPC server")
 		});
 
 		let app = self.clone();
-		let jh2 = tokio::spawn(async move {
+		let jh_round_coord = tokio::spawn(async move {
 			round::run_round_coordinator(app.clone(), round_input_rx, round_trigger_rx)
 				.await.context("error from round scheduler")
 		});
 
 		// The tasks that always run
-		let mut jhs = vec![jh1, jh2];
+		let mut jhs = vec![jh_rpc_public, jh_round_coord];
 
 		// These tasks do only run if the config is provided
 		if self.config.admin_rpc_address.is_some() {
 			let app = self.clone();
-			let jh = tokio::spawn(async move {
+			let jh_rpc_admin = tokio::spawn(async move {
 				rpcserver::run_admin_rpc_server(app.clone())
 					.await.context("error running admin gRPC server")
 			});
-			jhs.push(jh)
+			jhs.push(jh_rpc_admin)
 		}
 
 		// Wait until the first task finishes
-		let result = async {
-			let (r, _, _ ) = futures::future::select_all(jhs).await;
-			r.context("Failed to join futures")?
-		}.await;
-		result
+		futures::future::try_join_all(jhs).await
+			.context("one of our background processes errored")?;
+		Ok(())
 	}
 
 	pub fn try_rounds(&self) -> anyhow::Result<&RoundHandle> {
