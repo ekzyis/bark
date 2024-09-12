@@ -17,6 +17,7 @@ use crate::App;
 use crate::rpc;
 use crate::round::RoundInput;
 use crate::lightning::pay_bolt11;
+use crate::stream_util::bolt11_progress::Bolt11ProgressStream;
 
 macro_rules! badarg {
 	($($arg:tt)*) => {{
@@ -245,11 +246,32 @@ impl rpc::ArkService for Arc<App> {
 		tonic::Response<Self::FinishBolt11Payment2Stream>,
 		tonic::Status
 		> {
-			todo!("Implement")
+			let req = req.into_inner();
+			let signed = SignedBolt11Payment::decode(&req.signed_payment)
+				.map_err(|e| badarg!("invalid payment encoding: {}", e))?;
+			if let Err(e) = signed.validate_signatures(&crate::SECP) {
+				return Err(badarg!("bad signatures on payment: {}", e));
+			}
+
+			let invoice = signed.payment.invoice.clone();
+
+			// Connecting to the grpc-client
+			let cln_config = self.config.cln_config.as_ref().ok_or(not_found!("This asp does not support lightning"))?;
+			let cln_client = cln_config.grpc_client().await.map_err(|_| internal!("Failed to connect to lightning"))?;
+			let sendpay_rx = self.sendpay_updates.as_ref().unwrap().sendpay_rx.resubscribe();
+
+			// Spawn a task that performs the payment
+			let rx2 = sendpay_rx.resubscribe();
+			let jh = tokio::task::spawn(pay_bolt11(cln_client, signed, rx2));
+
+			let stream = Bolt11ProgressStream::new(sendpay_rx.resubscribe(), jh, invoice);
+
+			Ok(tonic::Response::new(stream))
+
 		}
 
 
-	type FinishBolt11Payment2Stream = Box<dyn Stream<Item =Result<rpc::Bolt11PaymentUpdate, tonic::Status>> + Unpin + Send + 'static>;
+	type FinishBolt11Payment2Stream = Bolt11ProgressStream;
 
 	// round
 
