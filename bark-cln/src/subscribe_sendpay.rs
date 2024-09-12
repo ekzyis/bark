@@ -1,7 +1,6 @@
-use std::fmt::Display;
+use std::fmt;
 
 use anyhow::Context;
-
 use tonic::transport::Channel;
 use tokio::sync::broadcast;
 
@@ -22,11 +21,12 @@ impl SubscribeSendpay {
 	pub async fn run(self, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
 		let (u_idx, u_grpc, u_rx) = (self.update_index, self.client.clone(), tx.clone());
 		let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
-		let jh1 =  tokio::spawn(async move { updated_loop(u_idx, u_grpc, u_rx).await});
-		let jh2 = tokio::spawn(async move { created_loop(c_idx, c_grpc, c_rx).await});
+		let jh1 =  tokio::spawn(async move { updated_loop(u_idx, u_grpc, u_rx).await });
+		let jh2 = tokio::spawn(async move { created_loop(c_idx, c_grpc, c_rx).await });
 
-		let (result, _, _) = futures::future::select_all([jh1, jh2]).await;
-		result.context("The task that processes sendpay-updates stopped unexpectedly")?
+		let _ = futures::future::try_join(jh1, jh2).await
+			.context("The task that processes sendpay-updates stopped unexpectedly")?;
+		Ok(())
 	}
 }
 
@@ -40,11 +40,12 @@ pub struct  SendpaySubscriptionItem {
 	pub payment_preimage: Option<Vec<u8>>,
 }
 
-impl Display for SendpaySubscriptionItem {
-
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SendpaySubscriptionItem {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		let payment_hash = hex::encode(&self.payment_hash);
-		write!(f, "{:?} sendpay with status {:?}. Attempt {} part {} of payment {}", self.kind, self.status, self.group_id, self.part_id, payment_hash)
+		write!(f, "{:?} sendpay with status {:?}. Attempt {} part {} of payment {}",
+			self.kind, self.status, self.group_id, self.part_id, payment_hash,
+		)
 	}
 }
 
@@ -55,13 +56,9 @@ pub enum SendpaySubscriptionIndex {
 	Deleted
 }
 
-impl Display for SendpaySubscriptionIndex {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		match self {
-			SendpaySubscriptionIndex::Created => write!(f, "Created"),
-			SendpaySubscriptionIndex::Updated => write!(f, "Updated"),
-			SendpaySubscriptionIndex::Deleted => write!(f, "Deleted"),
-		}
+impl fmt::Display for SendpaySubscriptionIndex {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		fmt::Debug::fmt(self, f)
 	}
 }
 
@@ -70,7 +67,6 @@ async fn updated_loop(
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
-
 	loop {
 		// Wait for new updates
 		let request = grpc::WaitRequest {
@@ -97,7 +93,6 @@ async fn created_loop(
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
-
 	loop {
 		// Wait for new updates
 		let request = grpc::WaitRequest {
@@ -133,10 +128,9 @@ async fn process_updated(
 		limit: None
 	};
 
-	let updates = client.list_send_pays(listsendpaysrequest).await?.into_inner();
-
 	let mut max_index = start_index;
 
+	let updates = client.list_send_pays(listsendpaysrequest).await?.into_inner();
 	for update in updates.payments {
 		let updated_index = update.updated_index();
 
@@ -174,10 +168,9 @@ async fn process_created(
 		limit: None
 	};
 
-	let updates = client.list_send_pays(listsendpaysrequest).await?.into_inner();
-
 	let mut max_index = start_index;
 
+	let updates = client.list_send_pays(listsendpaysrequest).await?.into_inner();
 	for update in updates.payments {
 		let updated_index = update.updated_index();
 
