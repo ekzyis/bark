@@ -11,8 +11,6 @@ use bark_cln::grpc;
 use bark_cln::grpc::node_client::NodeClient;
 use bark_cln::subscribe_sendpay::{SubscribeSendpay, SendpaySubscriptionItem};
 
-use crate::App;
-
 use crate::ClnConfig;
 
 impl ClnConfig {
@@ -44,7 +42,10 @@ impl ClnConfig {
 	}
 }
 
-pub async fn run_process_sendpay_updates(cln_config : &ClnConfig, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
+pub async fn run_process_sendpay_updates(
+	cln_config: &ClnConfig,
+	tx: broadcast::Sender<SendpaySubscriptionItem>,
+) -> anyhow::Result<()> {
 	// Get the grpc-client
 	let mut client = cln_config.grpc_client().await.context("Failed to connect to lightningd over grpc")?;
 
@@ -61,13 +62,10 @@ pub async fn run_process_sendpay_updates(cln_config : &ClnConfig, tx: broadcast:
 		indexname: grpc::wait_request::WaitIndexname::Created as i32,
 		nextvalue: 0
 	}).await?.into_inner().created() + 1;
-	let deleted_index = client.wait(grpc::WaitRequest {
-		subsystem: grpc::wait_request::WaitSubsystem::Sendpays as i32,
-		indexname: grpc::wait_request::WaitIndexname::Deleted as i32,
-		nextvalue: 0
-	}).await?.into_inner().created() + 1;
 
-	info!("Start listening for sendpays for created_index={}, updated_index={}, deleted_index={}", created_index, updated_index, deleted_index);
+	info!("Start listening for sendpays for created_index={}, updated_index={}",
+		created_index, updated_index,
+	);
 
 	let subscribe_send_pay = SubscribeSendpay {
 		client: client.clone(),
@@ -75,6 +73,6 @@ pub async fn run_process_sendpay_updates(cln_config : &ClnConfig, tx: broadcast:
 		update_index: updated_index,
 	};
 
-	subscribe_send_pay.run(tx).await?;
+	subscribe_send_pay.run(tx).await.context("sendpay processor shut ")?;
 	Ok(())
 }

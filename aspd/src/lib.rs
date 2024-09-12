@@ -308,8 +308,7 @@ impl App {
 		let (sendpay_tx, sendpay_rx) = broadcast::channel(1024);
 
 		mut_self.rounds = Some(RoundHandle { round_event_tx, round_input_tx, round_trigger_tx });
-
-		mut_self.sendpay_updates = Some(SendpayHandle{ sendpay_rx: sendpay_rx});
+		mut_self.sendpay_updates = Some(SendpayHandle{ sendpay_rx });
 
 		let app = self.clone();
 		let jh_rpc_public = tokio::spawn(async move {
@@ -338,11 +337,11 @@ impl App {
 
 		if self.config.cln_config.is_some() {
 			let cln_config = self.config.cln_config.clone().unwrap();
-			let jh = tokio::spawn(async move {
+			let jh_sendpay = tokio::spawn(async move {
 				lightning::run_process_sendpay_updates(&cln_config, sendpay_tx)
-        	.await.context("error processing sendpays")
+					.await.context("error processing sendpays")
 			});
-			jhs.push(jh)
+			jhs.push(jh_sendpay)
 		}
 
 		// Wait until the first task finishes
