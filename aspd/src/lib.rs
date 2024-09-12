@@ -18,15 +18,12 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::str::FromStr;
-use std::time::{UNIX_EPOCH, Duration};
+use std::time::Duration;
 
 use anyhow::Context;
-use ark::lightning::{Bolt11Payment, SignedBolt11Payment, PaymentStatus};
-use bark_cln::grpc;
-use bark_cln::grpc::pay_response::PayStatus;
+use ark::lightning::Bolt11Payment;
 use bark_cln::subscribe_sendpay::SendpaySubscriptionItem;
 use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
-use bitcoin::hex::DisplayHex;
 use bitcoin::{
 	bip32, psbt, sighash, taproot, Address, Amount, FeeRate, Network, OutPoint, Transaction,
 	Weight, Witness,
@@ -40,7 +37,6 @@ use ark::{musig, Vtxo};
 
 use crate::psbtext::{PsbtInputExt, RoundMeta};
 use crate::round::{RoundEvent, RoundInput};
-use crate::lightning::call_pay_bolt11;
 
 lazy_static::lazy_static! {
 	/// Global secp context.

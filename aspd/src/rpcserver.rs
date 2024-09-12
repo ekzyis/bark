@@ -1,9 +1,7 @@
 
-use std::fs;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::Context;
 use ark::lightning::SignedBolt11Payment;
 use bitcoin::hex::DisplayHex;
 use bitcoin::{Amount, ScriptBuf, Txid};
@@ -224,13 +222,14 @@ impl rpc::ArkService for Arc<App> {
 		}
 
 		// Connecting to the grpc-client
-		let cln_config = self.config.cln_config.as_ref().ok_or(not_found!("This asp does not support lightning"))?;
-		let mut cln_client = cln_config.grpc_client().await.map_err(|_| internal!("Failed to connect to lightning"))?;
+		let cln_config = self.config.cln_config.as_ref()
+			.ok_or(not_found!("This asp does not support lightning"))?;
+		let cln_client = cln_config.grpc_client().await
+			.map_err(|_| internal!("Failed to connect to lightning"))?;
 		let sendpay_rx = self.sendpay_updates.as_ref().unwrap().sendpay_rx.resubscribe();
 
-
 		trace!("Trying to deliver bolt11 invoice...");
-		let preimage = pay_bolt11(&mut cln_client, signed, &sendpay_rx).await
+		let preimage = pay_bolt11(cln_client, signed, sendpay_rx).await
 			.map_err(|e| internal!("failed to make bolt11 payment: {}", e))?;
 		trace!("Done! preimage: {}", preimage.as_hex());
 
