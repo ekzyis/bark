@@ -712,11 +712,11 @@ impl Wallet {
 		};
 
 		let mut payment_preimage = None;
-		let mut last_msg : String = String::from("");
+		let mut last_msg = String::from("");
 		let mut stream = self.asp.finish_bolt11_payment2(req).await?.into_inner();
 		while let Some(msg) = stream.next().await {
 			let msg = msg.context("Error reported during pay")?;
-			info!("{}", msg.progress_message);
+			info!("Progress update: {}", msg.progress_message);
 			last_msg = msg.progress_message.clone();
 			if msg.payment_preimage().len() > 0 {
 				payment_preimage = msg.payment_preimage;
@@ -727,7 +727,6 @@ impl Wallet {
 		if payment_preimage.is_none() {
 			bail!("Payment failed: {}", last_msg)
 		}
-
 		let payment_preimage = payment_preimage.unwrap();
 
 		let change_vtxo = signed.change_vtxo();
