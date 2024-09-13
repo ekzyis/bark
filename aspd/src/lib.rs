@@ -9,7 +9,6 @@ mod database;
 mod lightning;
 mod psbtext;
 mod serde_util;
-mod stream_util;
 mod rpc;
 mod rpcserver;
 mod round;
