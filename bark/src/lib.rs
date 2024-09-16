@@ -127,6 +127,36 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Connect to the ASP endpoint.
+	pub async fn connect_to_asp(
+		addr: &str,
+	) -> anyhow::Result<rpc::ArkServiceClient<tonic::transport::Channel>> {
+		let asp_uri = tonic::transport::Uri::from_str(addr)
+			.context("invalid asp addr")?;
+		let scheme = asp_uri.scheme_str().expect("no scheme?");
+		if scheme != "http" && scheme != "https" {
+			bail!("ASP scheme must be either http or https");
+		}
+
+		let mut endpoint = tonic::transport::Channel::builder(asp_uri.clone())
+			.keep_alive_timeout(Duration::from_secs(600))
+			.timeout(Duration::from_secs(600));
+
+		if scheme == "https" {
+			info!("Connecting to ASP using SSL...");
+			let uri_auth = asp_uri.clone().into_parts().authority.expect("need authority");
+			let domain = uri_auth.host();
+
+			let tls_config = tonic::transport::ClientTlsConfig::new()
+				.domain_name(domain);
+			endpoint = endpoint.tls_config(tls_config)?
+		} else {
+			info!("Connecting to ASP without TLS...");
+		};
+
+		Ok(rpc::ArkServiceClient::connect(endpoint).await.context("failed to connect to asp")?)
+	}
+
 	/// Create new wallet.
 	pub async fn create(
 		datadir: &Path,
@@ -207,32 +237,8 @@ impl Wallet {
 			master.derive_priv(&SECP, &[350.into()]).unwrap()
 		};
 
-		let asp_uri = tonic::transport::Uri::from_str(&config.asp_address)
-			.context("invalid asp addr")?;
-		let scheme = asp_uri.scheme_str().expect("no scheme?");
-		if scheme != "http" && scheme != "https" {
-			bail!("ASP scheme must be either http or https");
-		}
-
-		let mut endpoint = tonic::transport::Channel::builder(asp_uri.clone())
-			.keep_alive_timeout(Duration::from_secs(600))
-			.timeout(Duration::from_secs(600));
-
-		if scheme == "https" {
-			info!("Connecting to ASP using SSL...");
-			let uri_auth = asp_uri.clone().into_parts().authority.expect("need authority");
-			let domain = uri_auth.host();
-
-			let tls_config = tonic::transport::ClientTlsConfig::new()
-				.domain_name(domain);
-			endpoint = endpoint.tls_config(tls_config)?
-		} else {
-			info!("Connecting to ASP without TLS...");
-		};
-
-		let mut asp = rpc::ArkServiceClient::connect(endpoint)
-			.await.context("failed to connect to asp")?;
-
+		let mut asp = Self::connect_to_asp(&config.asp_address).await
+			.context("asp connection failed")?;
 		let ark_info = {
 			let res = asp.get_ark_info(rpc::Empty{})
 				.await.context("ark info request failed")?.into_inner();
