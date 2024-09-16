@@ -4,68 +4,29 @@ when:
   - event: push
     branch: master
 
-clone:
-  - name: clone
-    image: woodpeckerci/plugin-git
-    settings:
-      partial: false
-      depth: 100
-      lfs: false
+depends_on:
+  - build
+skip_clone: true
+
+matrix:
+  BITCOIN_VERSION:
+    - 27.1
+    - 28.0-rc1
+  LIGHTNING_VERSION:
+    - 24.05
 
 steps:
-  - name: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
-    commands:
-      - git fetch --no-tags --depth=200 origin master
-      - git log --oneline | head
-      - git log --oneline origin/master | head
-      - git branch prtip
-      - git checkout origin/master
-      - git config --global user.email "ci@codeberg.org"
-      - git config --global user.name "ci"
-      - git merge prtip || { git merge --abort; git checkout prtip; }
-      - git log --oneline | head
-
-  - name: build
-    depends_on: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
-    commands:
-      - git log --oneline | head -n 1
-      - cargo version
-      - cargo build --workspace
-      - ls -al ./target/debug
-
-  - name: test-unit
-    depends_on: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
-    commands:
-      - git log --oneline | head -n 1
-      - cargo test --workspace --exclude ark-testing --target-dir ./target-unit
-
   - name: test-integration
-    depends_on: build
     image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
-    environment:
-      BITCOIND_EXEC: /bitcoin/27.1/bin/bitcoind
-      LIGHTNINGD_EXEC: /lightning/24.05/bin/lightningd
     commands:
       - git log --oneline | head -n 1
+      - export BITCOIND_EXEC=/bitcoin/$BITCOIN_VERSION/bin/bitcoind
+      - export LIGHTNINGD_EXEC=/lightning/$LIGHTNING_VERSION/bin/lightningd
+      - ls -al $BITCOIND_EXEC
+      - ls -al $LIGHTNINGD_EXEC
       - export ASPD_EXEC=$CI_WORKSPACE/target/debug/aspd
       - export BARK_EXEC=$CI_WORKSPACE/target/debug/bark
       - ls -al $${BITCOIND_EXEC}
       - ls -al $${LIGHTNINGD_EXEC}
       - cargo test --package ark-testing
 
-  - name: push-github-mirror
-    when:
-      - event: push
-        branch: master
-    failure: ignore
-    image: appleboy/drone-git-push
-    settings:
-      remote: git@github.com:ark-bitcoin/bark.git
-      branch: master
-      local_branch: master
-      force: true
-      ssh_key:
-        from_secret: github-mirror-push-key
