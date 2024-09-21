@@ -9,7 +9,7 @@ use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 use bitcoin::taproot::{ControlBlock, LeafVersion, TapNodeHash, TaprootBuilder};
 
-use crate::{fee, util, VtxoSpec, VtxoRequest};
+use crate::{fee, util, BaseVtxo, Vtxo, VtxoSpec, VtxoRequest};
 use crate::tree::Tree;
 
 
@@ -343,6 +343,14 @@ impl SignedVtxoTree {
 		Some(branch)
 	}
 
+	/// Gives an ordered list of the leaf utxos.
+	pub fn leaves(&self) -> Vec<OutPoint> {
+		self.spec.build_unsigned_tree(self.utxo).iter()
+			.filter(|n| n.is_leaf())
+			.map(|n| OutPoint::new(n.element.compute_txid(), 0))
+			.collect()
+	}
+
 	/// Get all signed txs in this tree, starting with the leaves, towards the root.
 	pub fn all_signed_txs(&self) -> Vec<Transaction> {
 		let mut ret = self.spec.build_unsigned_tree(self.utxo).into_vec();
@@ -350,6 +358,49 @@ impl SignedVtxoTree {
 			SignedVtxoTree::finalize_tx(tx, sig);
 		}
 		ret
+	}
+
+	/// Extract from this round the VTXO with the given point.
+	pub fn extract_vtxo(&self, vtxo_point: OutPoint) -> Option<Vtxo> {
+		let leaves = self.leaves();
+		let leaf_idx = leaves.iter().position(|o| *o == vtxo_point)?;
+		let req = self.spec.vtxos.get(leaf_idx).expect("is leaf");
+
+		Some(Vtxo::Round {
+			base: BaseVtxo {
+				spec: VtxoSpec {
+					user_pubkey: req.pubkey,
+					asp_pubkey: self.spec.asp_key,
+					expiry_height: self.spec.expiry_height,
+					exit_delta: self.spec.exit_delta,
+					amount: req.amount,
+				},
+				utxo: vtxo_point,
+			},
+			leaf_idx: leaf_idx,
+			exit_branch: self.exit_branch(leaf_idx).expect("is leaf"),
+		})
+	}
+
+	/// Extract all VTXOs from the given round.
+	pub fn extract_vtxos(&self) -> Vec<Vtxo> {
+		self.leaves().iter().enumerate().map(|(leaf_idx, point)| {
+			let req = self.spec.vtxos.get(leaf_idx).expect("is leaf");
+			Vtxo::Round {
+				base: BaseVtxo {
+					spec: VtxoSpec {
+						user_pubkey: req.pubkey,
+						asp_pubkey: self.spec.asp_key,
+						expiry_height: self.spec.expiry_height,
+						exit_delta: self.spec.exit_delta,
+						amount: req.amount,
+					},
+					utxo: *point,
+				},
+				leaf_idx: leaf_idx,
+				exit_branch: self.exit_branch(leaf_idx).expect("is leaf"),
+			}
+		}).collect()
 	}
 }
 

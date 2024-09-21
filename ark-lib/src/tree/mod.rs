@@ -131,6 +131,8 @@ impl<'a, T> NodeIterMut<'a, T> {
 /// A radix-4 "congestion control"-like tree.
 #[derive(Debug)]
 pub struct Tree<T> {
+	/// Nodes are stored starting with the leaves and then adding the intermediate
+	/// nodes all the way up to the root.
 	nodes: Vec<Node<T>>,
 	nb_leaves: usize,
 }
@@ -269,10 +271,6 @@ impl<T> Tree<T> {
 			tree: self,
 			idx: 0,
 		}
-	}
-
-	pub fn get_branch(&self, _leaf_idx: usize) -> Vec<T> {
-		unimplemented!();
 	}
 }
 

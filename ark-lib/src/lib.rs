@@ -293,6 +293,7 @@ pub enum Vtxo {
 	Round {
 		base: BaseVtxo,
 		leaf_idx: usize,
+		/// The branch of the vtxo tree starting at the root ending in the leaf.
 		//TODO(stevenroose) reduce this to just storing the signatures
 		// and calculate branch on exit
 		exit_branch: Vec<Transaction>,
