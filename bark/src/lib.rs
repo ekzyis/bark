@@ -316,16 +316,6 @@ impl Wallet {
 		Ok(())
 	}
 
-	//TODO(stevenroose) remove
-	pub async fn drop_vtxos(&self) -> anyhow::Result<()> {
-		warn!("Dropping all vtxos from the database...");
-		for vtxo in self.db.get_all_vtxos()? {
-			self.db.remove_vtxo(vtxo.id())?;
-		}
-		self.db.store_exit(&exit::Exit::default())?;
-		Ok(())
-	}
-
 	pub fn vtxo_pubkey(&self) -> PublicKey {
 		self.vtxo_seed.to_keypair(&SECP).public_key()
 	}
@@ -1178,6 +1168,24 @@ impl Wallet {
 			break;
 		}
 
+		Ok(())
+	}
+
+	// DEV API
+
+	//TODO(stevenroose) remove
+	pub async fn drop_vtxos(&self) -> anyhow::Result<()> {
+		warn!("Dropping all vtxos from the database...");
+		for vtxo in self.db.get_all_vtxos()? {
+			self.db.remove_vtxo(vtxo.id())?;
+		}
+		self.db.store_exit(&exit::Exit::default())?;
+		Ok(())
+	}
+
+	/// Insert vtxo into the database without doing any due diligence.
+	pub async fn insert_vtxo_unchecked(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
+		self.db.store_vtxo(vtxo)?;
 		Ok(())
 	}
 }

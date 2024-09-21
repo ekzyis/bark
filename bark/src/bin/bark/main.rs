@@ -10,7 +10,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::hex::DisplayHex;
+use ark::Vtxo;
+use bitcoin::hex::{DisplayHex, FromHex};
 use bitcoin::{address, Address, Amount};
 use bitcoin::secp256k1::PublicKey;
 use clap::Parser;
@@ -182,9 +183,18 @@ enum Command {
 		//yet
 	},
 
+	// DEV COMMANDS
+
 	/// Dev command to drop the vtxo database.
 	#[command(hide = true)]
 	DropVtxos,
+
+	/// Dev command to drop the vtxo database.
+	#[command(hide = true)]
+	InsertVtxo {
+		/// hex-encoded vtxo
+		vtxo: String,
+	},
 }
 
 #[derive(clap::Subcommand)]
@@ -480,6 +490,13 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		Command::DropVtxos => {
 			w.drop_vtxos().await?;
 			info!("Dropped all vtxos");
+		},
+
+		Command::InsertVtxo { vtxo } => {
+			let bytes = Vec::<u8>::from_hex(&vtxo).context("not hex")?;
+			let vtxo = Vtxo::decode(&bytes).context("invalid vtxo")?;
+			w.insert_vtxo_unchecked(&vtxo).await.context("error adding vtxo")?;
+			info!("VTXO {} added", vtxo.id());
 		},
 	}
 	Ok(())
