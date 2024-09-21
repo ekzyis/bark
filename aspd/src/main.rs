@@ -8,7 +8,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::{Address, Amount, FeeRate, Network};
+use bitcoin::hex::DisplayHex;
+use bitcoin::{Address, Amount, FeeRate, Network, Txid};
 use clap::Parser;
 use tonic::transport::Uri;
 
@@ -36,6 +37,7 @@ enum Command {
 	SetConfig(ConfigOpts),
 	#[command()]
 	Start,
+
 	#[command()]
 	Drain {
 		/// the address to send all the wallet funds to
@@ -45,6 +47,14 @@ enum Command {
 	GetMnemonic,
 	#[command()]
 	DropOorConflicts,
+
+	#[command()]
+	DumpRound {
+		round_txid: Txid,
+		#[arg(long)]
+		verbose: bool,
+	},
+
 	#[command()]
 	Rpc {
 		#[arg(long, default_value = DEFAULT_ADMIN_RPC_ADDR)]
@@ -156,6 +166,21 @@ async fn inner_main() -> anyhow::Result<()> {
 		Command::DropOorConflicts => {
 			let app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
 			app.drop_all_oor_conflicts()?;
+		},
+		Command::DumpRound { round_txid, verbose } => {
+			let app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
+			let tree = app.fetch_round(round_txid)?;
+
+			if verbose {
+				info!("Signed tree: {:?}", tree);
+			}
+			for vtxo in tree.extract_vtxos() {
+				if verbose {
+					info!("VTXO {}: {}: {:#?}", vtxo.id(), vtxo.encode().as_hex(), vtxo);
+				} else {
+					info!("VTXO {}: {}", vtxo.id(), vtxo.encode().as_hex());
+				}
+			}
 		},
 	}
 

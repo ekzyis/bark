@@ -22,11 +22,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use ark::lightning::Bolt11Payment;
+use ark::tree::signed::SignedVtxoTree;
 use bark_cln::subscribe_sendpay::SendpaySubscriptionItem;
 use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
 use bitcoin::{
-	bip32, psbt, sighash, taproot, Address, Amount, FeeRate, Network, OutPoint, Transaction,
-	Weight, Witness,
+	bip32, psbt, sighash, taproot, Address, Amount, FeeRate, Network, OutPoint, Transaction, Txid,
+	Weight, Witness
 };
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
@@ -648,6 +649,10 @@ impl App {
 
 	pub fn drop_all_oor_conflicts(&self) -> anyhow::Result<()> {
 		self.db.clear_oor_cosigned()
+	}
+
+	pub fn fetch_round(&self, round_txid: Txid) -> anyhow::Result<SignedVtxoTree> {
+		Ok(self.db.get_round(round_txid).context("db error")?.context("round not found")?.signed_tree)
 	}
 }
 
