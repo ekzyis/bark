@@ -14,7 +14,7 @@ clone:
 
 steps:
   - name: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
+    image: stevenroose/bark-ci-tests@sha256:ee88338d6d011c85c72c41e03844b9500646a57437954e68c43b98b89db22ccf
     commands:
       - git fetch --no-tags --depth=200 origin master
       - git log --oneline | head
@@ -28,7 +28,7 @@ steps:
 
   - name: build
     depends_on: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
+    image: stevenroose/bark-ci-tests@sha256:ee88338d6d011c85c72c41e03844b9500646a57437954e68c43b98b89db22ccf
     commands:
       - git log --oneline | head -n 1
       - cargo version
@@ -37,14 +37,14 @@ steps:
 
   - name: test-unit
     depends_on: merge-master
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
+    image: stevenroose/bark-ci-tests@sha256:ee88338d6d011c85c72c41e03844b9500646a57437954e68c43b98b89db22ccf
     commands:
       - git log --oneline | head -n 1
       - cargo test --workspace --exclude ark-testing --target-dir ./target-unit
 
   - name: test-integration
     depends_on: build
-    image: stevenroose/bark-ci-tests@sha256:18ba577ae92da321346e3985cae13c274c466f5d1477b280051d3316eda53cf5
+    image: stevenroose/bark-ci-tests@sha256:ee88338d6d011c85c72c41e03844b9500646a57437954e68c43b98b89db22ccf
     environment:
       BITCOIND_EXEC: /bitcoin/27.1/bin/bitcoind
       LIGHTNINGD_EXEC: /lightning/24.05/bin/lightningd

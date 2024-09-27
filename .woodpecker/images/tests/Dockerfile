@@ -1,4 +1,4 @@
-FROM ubuntu:24.04 as builder
+FROM rust:1.77.1-bookworm as builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	ca-certificates \
@@ -10,9 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 	cmake \
 	clang
 
-ENV RUST_BACKTRACE=1 \
-	RUSTUP_TOOLCHAIN=1.77.2 \
-	PATH=/root/.cargo/bin:${PATH}
+ENV RUST_BACKTRACE=1
 
 # Installs the following components
 # * rustup Rust toolchains:
@@ -25,10 +23,7 @@ ENV RUST_BACKTRACE=1 \
 # * Blockstream's electrs
 #   - commit 16321d4a7523b98c199d02ce793d13dee79dedfa
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
-	echo "Installing Rust toolchains..." && \
-	rustup toolchain install ${RUSTUP_TOOLCHAIN} && \
-	echo "Installing bitcoin..." && \
+RUN echo "Installing bitcoin..." && \
 	mkdir /bitcoin && cd /bitcoin && \
 	echo "Installing bitcoin core v28.0-rc2..." && \
 	wget https://bitcoincore.org/bin/bitcoin-core-28.0/test.rc2/bitcoin-28.0rc2-x86_64-linux-gnu.tar.gz && \
@@ -48,7 +43,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --de
 	echo "Done"
 
 
-FROM debian:trixie-slim
+FROM rust:1.77.1-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	ca-certificates \
@@ -67,12 +62,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 	protobuf-compiler
 
 ENV RUST_BACKTRACE=1 \
-	ROCKSDB_LIB_DIR=/usr/lib/x86_64-linux-gnu \
-	RUSTUP_TOOLCHAIN=1.77.2 \
-	PATH=/root/.cargo/bin:${PATH}
+	ROCKSDB_LIB_DIR=/usr/lib/x86_64-linux-gnu
 
-COPY --from=builder /bitcoin/28.0-rc2/bin/bitcoin-cli /usr/bin/bitcoin-cli
+COPY --from=builder /bitcoin/28.0-rc2/bin/bitcoin-cli /usr/local/bin/bitcoin-cli
 COPY --from=builder /bitcoin/28.0-rc2/bin/bitcoind    /bitcoin/28.0-rc2/bin/bitcoind
 COPY --from=builder /bitcoin/27.1/bin/bitcoind        /bitcoin/27.1/bin/bitcoind
 COPY --from=builder /lightning                        /lightning
-COPY --from=builder /root/.cargo/bin                  /root/.cargo/bin
+COPY --from=builder /usr/local/cargo/bin/electrs      /usr/local/bin/electrs
