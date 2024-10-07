@@ -65,7 +65,7 @@ async fn try_create_wallet(datadir: &Path, opts: CreateOpts) -> anyhow::Result<(
 		asp_address: opts.config.asp.clone().context("ASP address missing, use --asp")?,
 		..Default::default()
 	};
-	opts.config.merge_info(&mut cfg).context("invalid configuration")?;
+	opts.config.merge_into(&mut cfg).context("invalid configuration")?;
 
 	Wallet::create(&datadir, cfg).await.context("error creating wallet")?;
 
