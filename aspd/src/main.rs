@@ -11,12 +11,14 @@ use anyhow::Context;
 use bitcoin::{Address, Amount, FeeRate, Network};
 use clap::Parser;
 use tonic::transport::Uri;
+use hex;
 
 use aspd::{App, Config, ClnConfig};
 use aspd_rpc_client as rpc;
 
 /// Defaults to our default port on localhost.
 const DEFAULT_ADMIN_RPC_ADDR: &str = "127.0.0.1:3536";
+const DEFAULT_RPC_ADDR: &str = "127.0.0.1:3535";
 
 #[derive(Parser)]
 #[command(author = "Steven Roose <steven@roose.io>", version, about)]
@@ -59,6 +61,8 @@ enum Command {
 	#[command()]
 	Rpc {
 		#[arg(long, default_value = DEFAULT_ADMIN_RPC_ADDR)]
+		admin_addr: String,
+		#[arg(long, default_value = DEFAULT_RPC_ADDR)]
 		addr: String,
 		#[command(subcommand)]
 		cmd: RpcCommand,
@@ -67,6 +71,9 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum RpcCommand {
+	/// Get Ark Info
+	#[command()]
+	ArkInfo,
 	/// Get asp balance
 	#[command()]
 	Balance,
@@ -112,8 +119,8 @@ fn init_logging() {
 async fn inner_main() -> anyhow::Result<()> {
 	let cli = Cli::parse();
 
-	if let Command::Rpc { cmd, addr } = cli.command {
-		return run_rpc(&addr, cmd).await;
+	if let Command::Rpc { cmd, admin_addr, addr } = cli.command {
+		return run_rpc(&admin_addr, &addr, cmd).await;
 	}
 
 	init_logging();
@@ -194,19 +201,38 @@ fn init_logging_rpc() {
 		.apply().expect("error setting up logging");
 }
 
-async fn run_rpc(addr: &str, cmd: RpcCommand) -> anyhow::Result<()> {
+async fn run_rpc(admin_service_addr: &str, service_addr: &str, cmd: RpcCommand) -> anyhow::Result<()> {
 	init_logging_rpc();
 
-	let addr = if addr.starts_with("http") {
-		addr.to_owned()
+	let admin_service_addr = if admin_service_addr.starts_with("http") {
+		admin_service_addr.to_owned()
 	} else {
-		format!("http://{}", addr)
+		format!("http://{}", admin_service_addr)
 	};
-	let asp_endpoint = Uri::from_str(&addr).context("invalid asp addr")?;
-	let mut asp = rpc::AdminServiceClient::connect(asp_endpoint)
+	let admin_service_endpoint = Uri::from_str(&admin_service_addr).context("invalid admin asp addr")?;
+	let mut asp = rpc::AdminServiceClient::connect(admin_service_endpoint)
+		.await.context("failed to connect to admin asp")?;
+
+	let service_addr = if service_addr.starts_with("http") {
+		service_addr.to_owned()
+	} else {
+		format!("http://{}", service_addr)
+	};
+	let service_endpoint = Uri::from_str(&service_addr).context("invalid asp addr")?;
+	let mut ark_service = rpc::ArkServiceClient::connect(service_endpoint)
 		.await.context("failed to connect to asp")?;
 
 	match cmd {
+		RpcCommand::ArkInfo => {
+            println!("getting ark info");
+			let res = ark_service.get_ark_info(rpc::Empty {}).await?.into_inner();
+			println!("network: {}", res.network);
+			println!("pubkey: {}", hex::encode(res.pubkey));
+			println!("xonly_pubkey: {}", hex::encode(res.xonly_pubkey));
+			println!("nb_round_nonces: {}", res.nb_round_nonces);
+			println!("vtxo_exit_delta: {}", res.vtxo_exit_delta);
+			println!("vtxo_expiry_delta: {}", res.vtxo_expiry_delta);
+		},
 		RpcCommand::Balance => {
 			let res = asp.wallet_status(rpc::Empty {}).await?.into_inner();
 			println!("{}", Amount::from_sat(res.balance));

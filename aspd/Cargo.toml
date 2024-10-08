@@ -44,3 +44,4 @@ tokio.workspace = true
 tokio-stream.workspace = true
 
 rocksdb = "0.22.0"
+hex = "0.4"

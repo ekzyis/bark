@@ -294,6 +294,7 @@ dependencies = [
  "clap",
  "fern",
  "futures",
+ "hex",
  "lazy_static",
  "lightning-invoice",
  "log",
