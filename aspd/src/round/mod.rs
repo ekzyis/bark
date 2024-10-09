@@ -432,6 +432,12 @@ pub async fn run_round_coordinator(
 				continue 'round;
 			}
 			info!("Received {} inputs and {} outputs for round", state.all_inputs.len(), state.all_outputs.len());
+			let tip = app.bitcoind.get_block_count()? as u32;
+			let spendable_utxos = app.spendable_expired_vtxos(tip)?;
+			if spendable_utxos.is_empty() {
+				error!("No spendable UTXO's sitting out round...");
+				continue 'round;
+			}
 
 			// Since it's possible in testing that we only have to do onboards,
 			// and since it's pretty annoying to deal with the case of no vtxos,
@@ -458,7 +464,6 @@ pub async fn run_round_coordinator(
 			// *   meaning from the root tx down to the leaves.
 			// ****************************************************************
 
-			let tip = app.bitcoind.get_block_count()? as u32;
 			let expiry = tip + cfg.vtxo_expiry_delta as u32;
 			debug!("Current tip is {}, so round vtxos will expire at {}", tip, expiry);
 
@@ -479,7 +484,6 @@ pub async fn run_round_coordinator(
 			);
 
 			// Build round tx.
-			let spendable_utxos = app.spendable_expired_vtxos(tip)?;
 			if !spendable_utxos.is_empty() {
 				debug!("Will be spending {} round-related UTXOs with total value of {}",
 					spendable_utxos.len(), spendable_utxos.iter().map(|v| v.amount()).sum::<Amount>(),
