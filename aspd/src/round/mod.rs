@@ -798,6 +798,7 @@ mod tests {
     use bitcoin::secp256k1::{PublicKey, Secp256k1};
     use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
     use std::collections::HashSet;
+    use std::str::FromStr;
 
     fn generate_pubkey() -> PublicKey {
         let secp = Secp256k1::new();
@@ -805,10 +806,16 @@ mod tests {
         public_key
     }
 
+	fn get_asp_pubkey() -> PublicKey {
+		PublicKey::from_str(
+            "02e6642fd69bd211f93f7f1f36ca51a26a5290eb2dd1b0d8279a87bb0d480c8443",
+        ).unwrap()
+	}
+
     fn create_vtxo_spec(amount: u64) -> VtxoSpec {
         VtxoSpec {
             user_pubkey: generate_pubkey(),
-            asp_pubkey: generate_pubkey(),
+            asp_pubkey: get_asp_pubkey(),
             expiry_height: 100_000,
             exit_delta: 2016,
             amount: Amount::from_sat(amount),
