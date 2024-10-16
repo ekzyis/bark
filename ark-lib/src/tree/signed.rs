@@ -234,6 +234,22 @@ impl VtxoTreeSpec {
 		}
 	}
 
+	/// Builds an intermediate data structure used to create the transaction
+	/// tree.
+	///
+	/// Node, that each node keeps a a reference to the TreeSpec. Here is where
+	/// all public keys used by the client are stored. We don't want to replicate
+	/// this data on every level of the tree
+	fn build_spec_node_tree<'t>(&'t self, utxo: OutPoint) -> Tree<LeafOrNodeSpec<'t>> {
+		let leaves = self.vtxos
+			.iter().enumerate()
+			.map(|(idx, _outpoint)| LeafOrNodeSpec::leaf(&self, idx));
+
+		Tree::new(leaves, |children| {
+			LeafOrNodeSpec::node(self, children)
+		})
+	}
+
 	pub fn build_unsigned_tree(&self, utxo: OutPoint) -> Tree<Transaction> {
 		let leaves = self.vtxos.iter().map(|dest| self.leaf_tx(dest));
 		let mut tree = Tree::new(leaves, |children| self.node_tx(children));
@@ -352,6 +368,96 @@ impl SignedVtxoTree {
 		ret
 	}
 }
+
+
+/// LeafOrNodeSpec<'a> is an intermediate data-structure.
+enum LeafOrNodeSpec<'a> {
+	Node(NodeSpec<'a>),
+	Leaf(LeafSpec<'a>),
+}
+
+impl<'a> LeafOrNodeSpec<'a> {
+
+	/// Creates the specification for aleaf
+	fn leaf(tree_spec: &'a VtxoTreeSpec, idx: usize) -> Self {
+		Self::Leaf(LeafSpec::new(tree_spec, idx))
+	}
+
+	/// Creates the specification for a non-leaf in the tree
+	fn node(tree_spec: &'a VtxoTreeSpec, children: &[&LeafOrNodeSpec]) -> Self {
+		Self::Node(NodeSpec {
+			start_leaf: children.iter().map(|c| c.start_leaf()).min().unwrap(),
+			end_leaf: children.iter().map(|c| c.end_leaf()).max().unwrap(),
+			total_output_amount: children.iter().map(|c| c.input_amount()).sum::<Amount>() + fee::DUST,
+			tree_spec,
+		})
+	}
+
+	/// All descedants of this node will have a consecutive set of indices.
+	/// This set starts at index `start_leaf` inclusive
+	fn start_leaf(&self) -> usize {
+		match self {
+			Self::Leaf(leaf_spec) => leaf_spec.leaf_idx,
+			Self::Node(node_spec) => node_spec.start_leaf,
+		}
+	}
+
+
+
+	/// All descedants of this node will have a consecutive set of indices.
+	/// This set ends at index `end_leaf` exclusive
+	fn end_leaf(&self) -> usize {
+		match self {
+			Self::Leaf(leaf_spec) => leaf_spec.leaf_idx + 1,
+			Self::Node(node_spec) => node_spec.end_leaf
+		}
+	}
+
+	fn input_amount(&self) -> Amount {
+		match self {
+			Self::Leaf(leaf_spec) => leaf_spec.input_amount(),
+			Self::Node(node_spec) => node_spec.input_amount(),
+		}
+	}
+}
+
+struct NodeSpec<'t> {
+	start_leaf: usize,
+	end_leaf: usize,
+	total_output_amount: Amount,
+	tree_spec: &'t VtxoTreeSpec
+}
+
+impl <'t> NodeSpec<'t> {
+
+	fn input_amount(&self) -> Amount {
+		self.total_output_amount
+	}
+}
+
+struct LeafSpec<'t> {
+	leaf_idx: usize,
+	tree_spec: &'t VtxoTreeSpec
+}
+
+impl<'t> LeafSpec<'t> {
+
+	fn new(tree_spec: &'t VtxoTreeSpec, idx: usize) -> Self {
+		Self {
+			tree_spec,
+			leaf_idx: idx,
+		}
+	}
+
+	fn output_amount(&self) -> Amount {
+		self.tree_spec.vtxos[self.leaf_idx].amount
+	}
+
+	fn input_amount(&self) -> Amount {
+		self.output_amount() + fee::DUST
+	}
+}
+
 
 #[cfg(test)]
 mod test {
