@@ -376,6 +376,7 @@ mod test {
 		let key3 = Keypair::new(&secp, &mut rand);
 		let dest = VtxoRequest {
 			pubkey: Keypair::new(&secp, &mut rand).public_key(),
+			cov_pubkey:  Keypair::new(&secp, &mut rand).public_key(),
 			amount: Amount::from_sat(100_000),
 		};
 		let point = "0000000000000000000000000000000000000000000000000000000000000001:1".parse().unwrap();
@@ -457,6 +458,7 @@ mod test {
 		let sig = secp.sign_schnorr(&msg, &key1);
 		let dest = VtxoRequest {
 			pubkey: Keypair::new(&secp, &mut rand::thread_rng()).public_key(),
+			cov_pubkey:  Keypair::new(&secp, &mut rand::thread_rng()).public_key(),
 			amount: Amount::from_sat(100_000),
 		};
 		let point = "0000000000000000000000000000000000000000000000000000000000000001:1".parse().unwrap();

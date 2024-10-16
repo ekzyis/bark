@@ -54,6 +54,9 @@ pub const TAPROOT_KEYSPEND_WEIGHT: usize = 66;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct VtxoRequest {
 	pub pubkey: PublicKey,
+	/// The public key used by the client to cosign the transaction tree
+	/// The client SHOULD forget this key after signing it
+	pub cov_pubkey: PublicKey,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount,
 }
