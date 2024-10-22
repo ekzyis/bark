@@ -182,13 +182,18 @@ impl rpc::ArkService for Arc<App> {
 			.map_err(|e| badarg!("invalid invoice: {}", e))?;
 		invoice.check_signature().map_err(|_| badarg!("invalid invoice signature"))?;
 
-		let inv_amount = invoice.amount_milli_satoshis()
-			.map(|v| Amount::from_sat(v.div_ceil(1000)));
-		if let (Some(_), Some(inv)) = (req.amount_sats, inv_amount) {
-			return Err(badarg!("Invoice has amount of {} encoded. Please omit amount field", inv));
-		}
-		let amount = req.amount_sats.map(|v| Amount::from_sat(v)).or(inv_amount)
-			.ok_or(badarg!("amount field required for invoice without amount"))?;
+		let amount = if let Some(msat) = invoice.amount_milli_satoshis() {
+			if req.amount_sats != 0 {
+				return Err(badarg!("Invoice has amount of {} encoded. Please omit amount field",
+					msat,
+				));
+			}
+			Amount::from_sat(msat.div_ceil(1000))
+		} else if req.amount_sats != 0 {
+			Amount::from_sat(req.amount_sats)
+		} else {
+			return Err(badarg!("amount field required for invoice without amount"));
+		};
 
 		let input_vtxos = req.input_vtxos.into_iter().map(|v| Vtxo::decode(&v))
 			.collect::<Result<Vec<_>, _>>()
@@ -250,7 +255,7 @@ impl rpc::ArkService for Arc<App> {
 								progress_message: "Payment completed".to_string(),
 								status: rpc::PaymentStatus::Complete.into(),
 								payment_hash: payment_hash.as_byte_array().to_vec(),
-								payment_preimage: Some(preimage)
+								payment_preimage: preimage,
 							}
 						},
 						Ok(Err(err)) => {
@@ -258,7 +263,7 @@ impl rpc::ArkService for Arc<App> {
 								progress_message: format!("Payment failed: {}", err),
 								status: rpc::PaymentStatus::Failed as i32,
 								payment_hash: payment_hash.as_byte_array().to_vec(),
-								payment_preimage: None
+								payment_preimage: Vec::new(),
 							}
 						},
 						Err(err) => {
@@ -266,7 +271,7 @@ impl rpc::ArkService for Arc<App> {
 								progress_message: format!("Error during payment. Payment state unknown {:?}", err),
 								status: rpc::PaymentStatus::Failed as i32,
 								payment_hash: payment_hash.as_byte_array().to_vec(),
-								payment_preimage: None
+								payment_preimage: Vec::new(),
 							}
 						}
 					}

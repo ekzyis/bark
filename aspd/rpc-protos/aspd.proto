@@ -94,7 +94,9 @@ message OorVtxosResponse {
 
 message Bolt11PaymentRequest {
 	string invoice = 1;
-	optional uint64 amount_sats = 2;
+	/// Optional: can be left 0
+	//TODO(stevenroose) make optional once stable on debian
+	uint64 amount_sats = 2;
 	repeated bytes input_vtxos = 3;
 	bytes user_pubkey = 4;
 	repeated bytes user_nonces = 5;
@@ -118,7 +120,9 @@ message Bolt11PaymentUpdate {
 	string progress_message = 1;
 	PaymentStatus status = 2;
 	bytes payment_hash = 3;
-	optional bytes payment_preimage = 4;
+	/// Optional: can be left empty
+	//TODO(stevenroose) make optional once stable on debian
+	bytes payment_preimage = 4;
 }
 
 // round

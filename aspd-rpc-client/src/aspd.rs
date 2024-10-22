@@ -82,8 +82,10 @@ pub struct OorVtxosResponse {
 pub struct Bolt11PaymentRequest {
     #[prost(string, tag = "1")]
     pub invoice: ::prost::alloc::string::String,
-    #[prost(uint64, optional, tag = "2")]
-    pub amount_sats: ::core::option::Option<u64>,
+    /// / Optional: can be left 0
+    /// TODO(stevenroose) make optional once stable on debian
+    #[prost(uint64, tag = "2")]
+    pub amount_sats: u64,
     #[prost(bytes = "vec", repeated, tag = "3")]
     pub input_vtxos: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
     #[prost(bytes = "vec", tag = "4")]
@@ -118,8 +120,10 @@ pub struct Bolt11PaymentUpdate {
     pub status: i32,
     #[prost(bytes = "vec", tag = "3")]
     pub payment_hash: ::prost::alloc::vec::Vec<u8>,
-    #[prost(bytes = "vec", optional, tag = "4")]
-    pub payment_preimage: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    /// / Optional: can be left empty
+    /// TODO(stevenroose) make optional once stable on debian
+    #[prost(bytes = "vec", tag = "4")]
+    pub payment_preimage: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct RoundStart {

@@ -791,7 +791,7 @@ impl Wallet {
 
 		let req = rpc::Bolt11PaymentRequest {
 			invoice: invoice.to_string(),
-			amount_sats: user_amount.map(|a| a.to_sat()),
+			amount_sats: user_amount.map(|a| a.to_sat()).unwrap_or_default(),
 			input_vtxos: inputs.iter().map(|v| v.encode()).collect(),
 			user_pubkey: vtxo_key.public_key().serialize().to_vec(),
 			user_nonces: pub_nonces.iter().map(|n| n.serialize().to_vec()).collect(),
@@ -837,8 +837,8 @@ impl Wallet {
 			let msg = msg.context("Error reported during pay")?;
 			debug!("Progress update: {}", msg.progress_message);
 			last_msg = msg.progress_message.clone();
-			if msg.payment_preimage().len() > 0 {
-				payment_preimage = msg.payment_preimage;
+			if msg.payment_preimage.len() > 0 {
+				payment_preimage = Some(msg.payment_preimage);
 				break;
 			}
 		}

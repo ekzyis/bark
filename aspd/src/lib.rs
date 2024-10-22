@@ -519,7 +519,7 @@ impl App {
 					progress_message: String::from("Your payment is being routed through the lightning network..."),
 					payment_hash: payment_hash.as_byte_array().to_vec(),
 					status: rpc::PaymentStatus::Pending as i32,
-					payment_preimage: None
+					payment_preimage: Vec::new(),
 				}
 		});
 
@@ -535,7 +535,9 @@ impl App {
 						v.kind, v.payment_hash, v.group_id, v.part_id, v.status,
 					),
 					payment_hash: payment_hash.as_byte_array().to_vec(),
-					payment_preimage: v.payment_preimage.map(|h| h.as_byte_array().to_vec())
+					payment_preimage: v.payment_preimage
+						.map(|h| h.as_byte_array().to_vec())
+						.unwrap_or_default(),
 				})
 			},
 			Err(_) => None,
