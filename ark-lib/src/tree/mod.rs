@@ -15,6 +15,15 @@ impl<T> Node<T> {
 			children: [None; 4],
 		}
 	}
+
+	fn map<O>(&self, f : impl Fn(&T) -> O) ->Node<O> {
+		Node {
+			elem: f(&self.elem),
+			parent: self.parent,
+			children: self.children
+		}
+		
+	}
 }
 
 /// Type used when iterator over the nodes of a tree.
@@ -268,6 +277,26 @@ impl<T> Tree<T> {
 	pub fn get_branch(&self, _leaf_idx: usize) -> Vec<T> {
 		unimplemented!();
 	}
+
+	pub fn map<O>(&self, f: impl Fn(&T) -> O) -> Tree<O> {
+		Tree {
+			nodes: self.nodes.iter().map(|node| {
+				Node {
+					elem: f(&node.elem),
+					parent: node.parent,
+					children: node.children
+				}
+			}).collect(),
+			nb_leaves: self.nb_leaves
+		}
+	}
+
+	pub fn map_nodes<O>(&self, f: impl Fn(&Node<T>) -> Node<O>) -> Tree<O> {
+		Tree {
+			nodes: self.nodes.iter().map(|c| f(c)).collect(),
+			nb_leaves: self.nb_leaves
+		}
+	}
 }
 
 #[cfg(test)]
@@ -288,5 +317,32 @@ mod test {
 				tree.nodes[n.parent.unwrap()].children.iter().find(|c| **c == Some(i)).is_some()
 			}));
 		}
+	}
+
+	struct NodeSpec<'a> {
+		data : &'a [u64]
+	}
+
+	impl<'a> NodeSpec<'a> {
+		fn new(data : &'a [u64]) -> Self {
+			Self { data }
+		}
+	}
+
+	#[test]
+	fn test_tree_with_lifetimes() {
+		// This test creates an array containing big data
+		// Each node in the tree should be able to hold a pointer
+		// to that chunk of big-data
+		let big_data = vec![1,2,3,4,5,6,7,8];
+
+		let leaves : Vec<NodeSpec<'_>>= iter::repeat(&big_data)
+			.take(5)
+			.map(|x| NodeSpec::new(x))
+			.collect();
+
+		let _tree = Tree::new(leaves, |x| {
+			NodeSpec::new(x[0].data)
+		});
 	}
 }

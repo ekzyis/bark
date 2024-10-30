@@ -1,5 +1,3 @@
-
-
 use std::{cmp, io};
 
 use bitcoin::{
@@ -9,8 +7,9 @@ use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 use bitcoin::taproot::{ControlBlock, LeafVersion, TapNodeHash, TaprootBuilder};
 
+use crate::musig;
 use crate::{fee, util, VtxoSpec, VtxoRequest};
-use crate::tree::Tree;
+use crate::tree::{Node, Tree};
 
 
 /// Size in vbytes for the leaf txs.
@@ -37,9 +36,8 @@ pub const NODE_SPEND_WEIGHT: Weight = Weight::from_wu(140);
 
 
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct VtxoTreeSpec {
+pub struct TreeSpec {
 	pub vtxos: Vec<VtxoRequest>,
-	pub cosign_agg_pk: XOnlyPublicKey,
 	pub asp_key: PublicKey,
 	pub expiry_height: u32,
 	pub exit_delta: u16,
@@ -48,16 +46,15 @@ pub struct VtxoTreeSpec {
 	pub node_anchors: bool,
 }
 
-impl VtxoTreeSpec {
+impl TreeSpec {
 	pub fn new(
 		vtxos: Vec<VtxoRequest>,
-		cosign_agg_pk: XOnlyPublicKey,
 		asp_key: PublicKey,
 		expiry_height: u32,
 		exit_delta: u16,
 		node_anchors: bool,
-	) -> VtxoTreeSpec {
-		VtxoTreeSpec { vtxos, cosign_agg_pk, asp_key, expiry_height, exit_delta, node_anchors }
+	) -> TreeSpec {
+		TreeSpec { vtxos, asp_key, expiry_height, exit_delta, node_anchors }
 	}
 
 	pub fn encode(&self) -> Vec<u8> {
@@ -130,76 +127,12 @@ impl VtxoTreeSpec {
 		})
 	}
 
-	/// The expiry clause hidden in the node taproot as only script.
-	fn expiry_clause(&self) -> ScriptBuf {
-		let pk = self.asp_key.x_only_public_key().0;
-		util::timelock_sign(self.expiry_height, pk)
-	}
-
-	/// The taproot scriptspend info for the expiry clause.
-	pub fn expiry_scriptspend(&self) -> (ControlBlock, ScriptBuf, LeafVersion, TapNodeHash) {
-		let taproot = self.cosign_taproot();
-		let script = self.expiry_clause();
-		let cb = taproot.control_block(&(script.clone(), LeafVersion::TapScript))
-			.expect("expiry script should be in cosign taproot");
-		(cb, script, LeafVersion::TapScript, taproot.merkle_root().unwrap())
-	}
-
-	pub fn cosign_taproot(&self) -> taproot::TaprootSpendInfo {
-		TaprootBuilder::new()
-			.add_leaf(0, self.expiry_clause()).unwrap()
-			.finalize(&util::SECP, self.cosign_agg_pk).unwrap()
-	}
-
-	pub fn cosign_taptweak(&self) -> taproot::TapTweakHash {
-		self.cosign_taproot().tap_tweak()
-	}
-
-	pub fn cosign_spk(&self) -> ScriptBuf {
-		ScriptBuf::new_p2tr_tweaked(self.cosign_taproot().output_key())
-	}
-
-	fn node_tx(&self, children: &[&Transaction]) -> Transaction {
-		Transaction {
-			version: bitcoin::transaction::Version::TWO,
-			lock_time: bitcoin::absolute::LockTime::ZERO,
-			input: vec![TxIn {
-				previous_output: OutPoint::null(),
-				sequence: Sequence::MAX,
-				script_sig: ScriptBuf::new(),
-				witness: Witness::new(),
-			}],
-			output: children.iter().map(|child| {
-				let is_leaf = child.output.len() == 2 && child.output[1] == fee::dust_anchor();
-				let weight = if is_leaf {
-					LEAF_TX_WEIGHT
-				} else {
-					if self.node_anchors {
-						match child.output.len() {
-							3 => NODE2_TX_WEIGHT_ANCHOR,
-							4 => NODE3_TX_WEIGHT_ANCHOR,
-							5 => NODE4_TX_WEIGHT_ANCHOR,
-							n => unreachable!("node tx with {} children", n),
-						}
-					} else {
-						match child.output.len() {
-							2 => NODE2_TX_WEIGHT,
-							3 => NODE3_TX_WEIGHT,
-							4 => NODE4_TX_WEIGHT,
-							n => unreachable!("node tx with {} children", n),
-						}
-					}
-				};
-				let fee_budget = fee::RELAY_FEERATE * weight;
-				TxOut {
-					script_pubkey: self.cosign_spk(),
-					value: child.output.iter().map(|o| o.value).sum::<Amount>() + fee_budget,
-				}
-			}).chain(if self.node_anchors {
-				Some(fee::dust_anchor())
-			} else {
-				None
-			}).collect(),
+	fn fee_anchor(&self) -> Option<TxOut> {
+		if self.node_anchors {
+			Some(fee::dust_anchor())
+		}
+		else {
+			None
 		}
 	}
 
@@ -213,46 +146,25 @@ impl VtxoTreeSpec {
 		}
 	}
 
-	fn leaf_tx(&self, vtxo: &VtxoRequest) -> Transaction {
-		let vtxo_spec = self.vtxo_spec(vtxo);
-		Transaction {
-			version: bitcoin::transaction::Version::TWO,
-			lock_time: bitcoin::absolute::LockTime::ZERO,
-			input: vec![TxIn {
-				previous_output: OutPoint::null(),
-				sequence: Sequence::MAX,
-				script_sig: ScriptBuf::new(),
-				witness: Witness::new(),
-			}],
-			output: vec![
-				TxOut {
-					script_pubkey: vtxo_spec.exit_spk(),
-					value: vtxo.amount,
-				},
-				fee::dust_anchor(),
-			],
-		}
-	}
-
 	/// Builds an intermediate data structure used to create the transaction
 	/// tree.
 	///
 	/// Node, that each node keeps a a reference to the TreeSpec. Here is where
 	/// all public keys used by the client are stored. We don't want to replicate
 	/// this data on every level of the tree
-	fn build_spec_node_tree<'t>(&'t self, utxo: OutPoint) -> Tree<LeafOrNodeSpec<'t>> {
+	fn build_spec_node_tree<'t>(&'t self) -> Tree<TxSpec<'t>> {
 		let leaves = self.vtxos
 			.iter().enumerate()
-			.map(|(idx, _outpoint)| LeafOrNodeSpec::leaf(&self, idx));
+			.map(|(idx, _outpoint)| TxSpec::leaf(&self, idx));
 
 		Tree::new(leaves, |children| {
-			LeafOrNodeSpec::node(self, children)
+			TxSpec::node(self, children)
 		})
 	}
 
 	pub fn build_unsigned_tree(&self, utxo: OutPoint) -> Tree<Transaction> {
-		let leaves = self.vtxos.iter().map(|dest| self.leaf_tx(dest));
-		let mut tree = Tree::new(leaves, |children| self.node_tx(children));
+		let spec_tree = self.build_spec_node_tree();
+		let mut tree = spec_tree.map(|node| node.tx());
 
 		// Iterate over all nodes in reverse order and set the prevouts.
 		let mut cursor = tree.nb_nodes() - 1;
@@ -271,31 +183,14 @@ impl VtxoTreeSpec {
 		tree
 	}
 
-	/// Return all sighashes ordered from the root down to the leaves.
-	pub fn sighashes(&self, utxo: OutPoint) -> Vec<TapSighash> {
-		let tree = self.build_unsigned_tree(utxo);
-
-		(0..tree.nb_nodes()).rev().map(|idx| {
-			let prev = if let Some((parent, child_idx)) = tree.parent_of_with_idx(idx) {
-				parent.output[child_idx].clone()
-			} else {
-				// this is the root
-				TxOut {
-					script_pubkey: self.cosign_spk(),
-					value: self.total_required_value(),
-				}
-			};
-			let el = tree.element_at(idx).unwrap();
-			SighashCache::new(el).taproot_key_spend_signature_hash(
-				0, &sighash::Prevouts::All(&[prev]), TapSighashType::Default,
-			).expect("sighash error")
-		}).collect()
-	}
+	
 }
+
+impl<'a> TreeSpec {}
 
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
 pub struct SignedVtxoTree {
-	pub spec: VtxoTreeSpec,
+	pub spec: TreeSpec,
 	pub utxo: OutPoint,
 	/// The signatures for the txs as they are layed out in the tree,
 	/// from the leaves up to the root.
@@ -304,7 +199,7 @@ pub struct SignedVtxoTree {
 
 impl SignedVtxoTree {
 	/// We expect the signatures from top to bottom, the root tx's first and the leaves last.
-	pub fn new(spec: VtxoTreeSpec, utxo: OutPoint, mut signatures: Vec<schnorr::Signature>) -> SignedVtxoTree {
+	pub fn new(spec: TreeSpec, utxo: OutPoint, mut signatures: Vec<schnorr::Signature>) -> SignedVtxoTree {
 		signatures.reverse();
 		SignedVtxoTree { spec, utxo, signatures }
 	}
@@ -326,13 +221,15 @@ impl SignedVtxoTree {
 
 	/// Validate the signatures.
 	pub fn validate_signatures(&self) -> Result<(), String> {
-		let pk = self.spec.cosign_taproot().output_key().to_inner();
-		let sighashes = self.spec.sighashes(self.utxo);
-		for (i, (sighash, sig)) in sighashes.into_iter().rev().zip(self.signatures.iter()).enumerate() {
-			util::SECP.verify_schnorr(sig, &sighash.into(), &pk)
-				.map_err(|e| format!("failed signature {}: sh {}; sig {}: {}", i, sighash, sig, e))?;
-		}
-		Ok(())
+		todo!("Implement")
+		// TODO: Check if the signature has been signed using the right key
+		// let pk = self.spec.cosign_taproot().output_key().to_inner();
+		// let sighashes = self.spec.sighashes(self.utxo);
+		// for (i, (sighash, sig)) in sighashes.into_iter().rev().zip(self.signatures.iter()).enumerate() {
+		//	util::SECP.verify_schnorr(sig, &sighash.into(), &pk)
+		//		.map_err(|e| format!("failed signature {}: sh {}; sig {}: {}", i, sighash, sig, e))?;
+		//}
+		//Ok(())
 	}
 
 	/// Construct the exit branch starting from the root ending in the leaf.
@@ -371,24 +268,36 @@ impl SignedVtxoTree {
 
 
 /// LeafOrNodeSpec<'a> is an intermediate data-structure.
-enum LeafOrNodeSpec<'a> {
-	Node(NodeSpec<'a>),
-	Leaf(LeafSpec<'a>),
+enum TxSpec<'a> {
+	Node(TxNodeSpec<'a>),
+	Leaf(TxLeafSpec<'a>),
 }
 
-impl<'a> LeafOrNodeSpec<'a> {
+impl<'a> TxSpec<'a> {
+
+	fn tree_spec(&self) -> &'a TreeSpec {
+		match self {
+			Self::Node(node_spec) => node_spec.tree_spec,
+			Self::Leaf(leaf_spec) => leaf_spec.tree_spec,
+		}
+	}
 
 	/// Creates the specification for aleaf
-	fn leaf(tree_spec: &'a VtxoTreeSpec, idx: usize) -> Self {
-		Self::Leaf(LeafSpec::new(tree_spec, idx))
+	fn leaf(tree_spec: &'a TreeSpec, idx: usize) -> Self {
+		Self::Leaf(TxLeafSpec::new(tree_spec, idx))
 	}
 
 	/// Creates the specification for a non-leaf in the tree
-	fn node(tree_spec: &'a VtxoTreeSpec, children: &[&LeafOrNodeSpec]) -> Self {
-		Self::Node(NodeSpec {
-			start_leaf: children.iter().map(|c| c.start_leaf()).min().unwrap(),
-			end_leaf: children.iter().map(|c| c.end_leaf()).max().unwrap(),
-			total_output_amount: children.iter().map(|c| c.input_amount()).sum::<Amount>() + fee::DUST,
+	fn node(tree_spec: &'a TreeSpec, children: &[&TxSpec<'a>]) -> Self {
+		// This unwraps are safe if children is not empty
+		let start_leaf = children.iter().map(|c| c.start_leaf()).min().unwrap();
+		let end_leaf = children.iter().map(|c| c.end_leaf()).max().unwrap();
+		let output_spec = children.iter().map(|c| NodeTxOutSpec::from_leaf_or_node(c)).collect();
+
+		Self::Node(TxNodeSpec::<'a> {
+			start_leaf,
+			end_leaf,
+			outputs: output_spec,
 			tree_spec,
 		})
 	}
@@ -401,8 +310,6 @@ impl<'a> LeafOrNodeSpec<'a> {
 			Self::Node(node_spec) => node_spec.start_leaf,
 		}
 	}
-
-
 
 	/// All descedants of this node will have a consecutive set of indices.
 	/// This set ends at index `end_leaf` exclusive
@@ -419,30 +326,72 @@ impl<'a> LeafOrNodeSpec<'a> {
 			Self::Node(node_spec) => node_spec.input_amount(),
 		}
 	}
-}
 
-struct NodeSpec<'t> {
-	start_leaf: usize,
-	end_leaf: usize,
-	total_output_amount: Amount,
-	tree_spec: &'t VtxoTreeSpec
-}
+	fn weight(&self) -> Weight {
+		match self {
+			Self::Leaf(leaf_spec) => leaf_spec.weight(),
+			Self::Node(node_spec) => node_spec.weight(),
+		}
+	}
 
-impl <'t> NodeSpec<'t> {
-
-	fn input_amount(&self) -> Amount {
-		self.total_output_amount
+	fn tx(&self) -> Transaction {
+		match self {
+			Self::Leaf(leaf_spec) => leaf_spec.tx(),
+			Self::Node(node_spec) => node_spec.tx(),
+		}
 	}
 }
 
-struct LeafSpec<'t> {
-	leaf_idx: usize,
-	tree_spec: &'t VtxoTreeSpec
+struct TxNodeSpec<'t> {
+	start_leaf: usize,
+	end_leaf: usize,
+	outputs: Vec<NodeTxOutSpec<'t>>,
+	tree_spec: &'t TreeSpec,
 }
 
-impl<'t> LeafSpec<'t> {
+impl <'t> TxNodeSpec<'t> {
+	fn input_amount(&self) -> Amount {
+		self.outputs.iter().map(|c| c.amount).sum::<Amount>() + fee::DUST
+	}
 
-	fn new(tree_spec: &'t VtxoTreeSpec, idx: usize) -> Self {
+	fn tx(&self) -> Transaction {
+		Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![TxIn {
+				previous_output: OutPoint::null(),
+				sequence: Sequence::MAX,
+				script_sig: ScriptBuf::new(),
+				witness: Witness::new(),
+			}],
+			output: self.outputs
+				.iter().map(|o| o.txout())
+				.chain(self.tree_spec.fee_anchor())
+				.collect(),
+		}
+	}
+
+		fn weight(&self) -> Weight {
+		match (self.tree_spec.node_anchors, self.outputs.len()) {
+			(true, 2) => NODE2_TX_WEIGHT_ANCHOR,
+			(true, 3) => NODE3_TX_WEIGHT_ANCHOR,
+			(true, 4) => NODE4_TX_WEIGHT_ANCHOR,
+			(false, 2 ) => NODE2_TX_WEIGHT,
+			(false, 3) => NODE3_TX_WEIGHT,
+			(false, 4) => NODE4_TX_WEIGHT,
+			(_, _) => unreachable!("A node should have either 2,3 or 4 children")
+		}
+	}
+}
+
+struct TxLeafSpec<'t> {
+	leaf_idx: usize,
+	tree_spec: &'t TreeSpec
+}
+
+impl<'t> TxLeafSpec<'t> {
+
+	fn new(tree_spec: &'t TreeSpec, idx: usize) -> Self {
 		Self {
 			tree_spec,
 			leaf_idx: idx,
@@ -456,8 +405,131 @@ impl<'t> LeafSpec<'t> {
 	fn input_amount(&self) -> Amount {
 		self.output_amount() + fee::DUST
 	}
+
+	fn tx(&self) -> Transaction {
+		let vtxo_request = &self.tree_spec.vtxos[self.leaf_idx];
+		let vtxo_spec = self.tree_spec.vtxo_spec(vtxo_request);
+		
+		Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![TxIn {
+				previous_output: OutPoint::null(),
+				sequence: Sequence::MAX,
+				script_sig: ScriptBuf::new(),
+				witness: Witness::new(),
+			}],
+			output: vec![
+				TxOut {
+					script_pubkey: vtxo_spec.exit_spk(),
+					value: vtxo_spec.amount,
+				},
+				fee::dust_anchor()
+			],
+		}
+	}
+
+	fn weight(&self) -> Weight {
+		return LEAF_TX_WEIGHT
+	}
 }
 
+struct NodeTxOutSpec<'a> {
+	tree_spec: &'a TreeSpec,
+	start_leaf: usize,
+	end_leaf: usize,
+	amount: Amount,
+}
+
+impl<'a> NodeTxOutSpec<'a> {
+	fn from_leaf_or_node(node: &TxSpec<'a>) -> Self {
+		let relay_fee = node.weight()*fee::RELAY_FEERATE;
+
+		
+		Self {
+			tree_spec: node.tree_spec(),
+			start_leaf: node.start_leaf(),
+			end_leaf: node.end_leaf(),
+			amount: node.input_amount() + relay_fee
+		}
+	}
+
+	/// The expiry clause hidden in the node taproot as only script.
+	fn expiry_clause(&self) -> ScriptBuf {
+		let pk = self.tree_spec.asp_key.x_only_public_key().0;
+		util::timelock_sign(self.tree_spec.expiry_height, pk)
+	}
+
+	/// The taproot scriptspend info for the expiry clause.
+	pub fn expiry_scriptspend(&self) -> (ControlBlock, ScriptBuf, LeafVersion, TapNodeHash) {
+		let taproot = self.cosign_taproot();
+		let script = self.expiry_clause();
+		let cb = taproot.control_block(&(script.clone(), LeafVersion::TapScript))
+			.expect("expiry script should be in cosign taproot");
+		(cb, script, LeafVersion::TapScript, taproot.merkle_root().unwrap())
+	}
+
+ fn cosign_taproot(&self) -> taproot::TaprootSpendInfo {
+		TaprootBuilder::new()
+			.add_leaf(0, self.expiry_clause()).unwrap()
+			.finalize(&util::SECP, self.cosign_agg_pk()).unwrap()
+	}
+
+	pub fn cosign_taptweak(&self) -> taproot::TapTweakHash {
+		self.cosign_taproot().tap_tweak()
+	}
+
+	pub fn cosign_spk(&self) -> ScriptBuf {
+		ScriptBuf::new_p2tr_tweaked(self.cosign_taproot().output_key())
+	}
+
+	fn cosign_agg_pk(&self) -> XOnlyPublicKey {
+		let keys : Vec<PublicKey> = self.tree_spec.vtxos[self.start_leaf..self.end_leaf].iter()
+			.map(|x| x.cov_pubkey)
+			.chain(Some(self.tree_spec.asp_key))
+			.collect();
+
+		musig::combine_keys(keys)
+	}
+
+	fn txout(&self) -> TxOut {
+		TxOut {
+			value: self.amount,
+			script_pubkey: self.cosign_spk()
+		}
+	}
+}
+
+
+pub type TxSpecTree<'a> = Tree<TxSpec<'a>>;
+
+impl TxSpecTree {
+
+	
+	/// Return all sighashes ordered from the root down to the leaves.
+	pub fn sighashes(&self, utxo: OutPoint) -> Vec<TapSighash> {
+
+		for node in self.nodes {
+			
+		}
+
+		(0..tree.nb_nodes()).rev().map(|idx| {
+			let prev = if let Some((parent, child_idx)) = tree.parent_of_with_idx(idx) {
+				parent.output[child_idx].clone()
+			} else {
+				// this is the root
+				TxOut {
+					script_pubkey: self.cosign_spk(),
+					value: self.total_required_value(),
+				}
+			};
+			let el = tree.element_at(idx).unwrap();
+			SighashCache::new(el).taproot_key_spend_signature_hash(
+				0, &sighash::Prevouts::All(&[prev]), TapSighashType::Default,
+			).expect("sighash error")
+		}).collect()
+	}	
+}
 
 #[cfg(test)]
 mod test {
@@ -488,9 +560,8 @@ mod test {
 		let point = "0000000000000000000000000000000000000000000000000000000000000001:1".parse().unwrap();
 
 		{
-			let spec = VtxoTreeSpec::new(
+			let spec = TreeSpec::new(
 				vec![dest.clone(); 27],
-				musig::combine_keys([key1.public_key(), key2.public_key(), key3.public_key()]),
 				key1.public_key(),
 				100_000,
 				2016,
@@ -502,12 +573,11 @@ mod test {
 				spec.sighashes(point).iter().for_each(|h| eng.input(&h[..]));
 				siphash24::Hash::from_engine(eng)
 			};
-			assert_eq!(sighashes_hash.to_string(), "6d145deb972c3096");
+			assert_eq!(sighashes_hash.to_string(), "441a28d61ae21279");
 		}
 		{
-			let spec = VtxoTreeSpec::new(
+			let spec = TreeSpec::new(
 				vec![dest.clone(); 28],
-				musig::combine_keys([key1.public_key(), key3.public_key(), key2.public_key()]),
 				key1.public_key(),
 				101_000,
 				2016,
@@ -519,7 +589,7 @@ mod test {
 				spec.sighashes(point).iter().for_each(|h| eng.input(&h[..]));
 				siphash24::Hash::from_engine(eng)
 			};
-			assert_eq!(sighashes_hash.to_string(), "443aa356dd918d36");
+			assert_eq!(sighashes_hash.to_string(), "5fc878254066aaf7");
 		}
 	}
 
@@ -543,7 +613,7 @@ mod test {
 			assert!(input >= output);
 			let weight = tx.weight();
 			let fee = weight * fee_rate;
-			assert_eq!(input, output + fee);
+		assert_eq!(input, output + fee);
 		}
 
 		// check the root
@@ -574,9 +644,9 @@ mod test {
 		// For 2..5 we should pass all types of radixes.
 		let (mut had2, mut had3, mut had4) = (false, false, false);
 		for n in 2..5 {
-			let spec = VtxoTreeSpec::new(
+			println!("Testing for tree with {} leafs", n);
+			let spec = TreeSpec::new(
 				vec![dest.clone(); n],
-				musig::combine_keys([key1.public_key(), key2.public_key()]),
 				key1.public_key(),
 				100_000,
 				2016,
@@ -633,9 +703,8 @@ mod test {
 		// For 2..5 we should pass all types of radixes.
 		let (mut had2, mut had3, mut had4) = (false, false, false);
 		for n in 2..5 {
-			let spec = VtxoTreeSpec::new(
+			let spec = TreeSpec::new(
 				vec![dest.clone(); n],
-				musig::combine_keys([key1.public_key(), key2.public_key()]),
 				key1.public_key(),
 				100_000,
 				2016,
