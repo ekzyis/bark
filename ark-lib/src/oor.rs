@@ -12,9 +12,19 @@ use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 
 use crate::{fee, musig, util, PaymentRequest, Vtxo, VtxoSpec};
 
-
 /// The minimum fee we consider for an oor transaction.
 pub const OOR_MIN_FEE: Amount = crate::P2TR_DUST;
+
+pub fn oor_sighashes<T: AsRef<Vtxo>>(input_vtxos: &Vec<T>, oor_tx: &Transaction) -> Vec<TapSighash> {
+	let prevs = input_vtxos.iter().map(|i| i.as_ref().txout()).collect::<Vec<_>>();
+	let mut shc = SighashCache::new(oor_tx);
+
+	(0..input_vtxos.len()).map(|idx| {
+		shc.taproot_key_spend_signature_hash(
+			idx, &sighash::Prevouts::All(&prevs), TapSighashType::Default,
+		).expect("sighash error")
+	}).collect()
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct OorPayment {
@@ -61,15 +71,7 @@ impl OorPayment {
 	}
 
 	pub fn sighashes(&self) -> Vec<TapSighash> {
-		let tx = self.unsigned_transaction();
-		let prevs = self.inputs.iter().map(|i| i.txout()).collect::<Vec<_>>();
-		let mut shc = SighashCache::new(&tx);
-
-		(0..self.inputs.len()).map(|idx| {
-			shc.taproot_key_spend_signature_hash(
-				idx, &sighash::Prevouts::All(&prevs), TapSighashType::Default,
-			).expect("sighash error")
-		}).collect()
+		oor_sighashes(&self.inputs, &self.unsigned_transaction())
 	}
 
 	pub fn total_weight(&self) -> Weight {

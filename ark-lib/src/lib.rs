@@ -22,7 +22,10 @@ use std::str::FromStr;
 
 use bitcoin::{taproot, Amount, FeeRate, OutPoint, Script, ScriptBuf, Transaction, Txid, TxOut, Weight};
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
+use bitcoin::secp256k1::{Error, schnorr::{self, Signature}, PublicKey, XOnlyPublicKey};
+
+use oor::oor_sighashes;
+
 
 pub const P2TR_DUST_VB: u64 = 110;
 /// 330 satoshis
@@ -484,6 +487,27 @@ impl Vtxo {
 			Vtxo::Bolt11Change { .. } => "bolt11change",
 		}
 	}
+
+	pub fn validate_signature(&self) -> Result<(), Error> {
+		match self {
+			Vtxo::Onboard { .. } => unimplemented!(),
+			Vtxo::Round { .. } => unimplemented!(),
+			Vtxo::Oor { inputs, oor_tx, .. } => {
+				let sighashes = oor_sighashes(inputs, oor_tx);
+
+				for (idx, input) in inputs.iter().enumerate() {
+					util::SECP.verify_schnorr(
+						&Signature::from_slice(&oor_tx.input[idx].witness.to_vec()[0][..]).unwrap(),
+						&sighashes[idx].into(),
+						&input.spec().exit_taproot().output_key().to_inner(),
+					)?;
+				}
+
+				Ok(())
+			},
+			Vtxo::Bolt11Change { .. } => unimplemented!(),
+		}
+	}
 }
 
 impl PartialEq for Vtxo {
@@ -504,6 +528,12 @@ impl Ord for Vtxo {
 	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
 		Ord::cmp(&self.id(), &other.id())
 	}
+}
+
+impl AsRef<Vtxo> for Vtxo {
+    fn as_ref(&self) -> &Vtxo {
+        self
+    }
 }
 
 impl std::hash::Hash for Vtxo {

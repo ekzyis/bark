@@ -32,7 +32,7 @@ use lightning_invoice::Bolt11Invoice;
 use serde::Serialize;
 use tokio_stream::StreamExt;
 
-use ark::{musig, BaseVtxo, OffboardRequest, PaymentRequest, VtxoRequest, Vtxo, VtxoId, VtxoSpec};
+use ark::{musig, BaseVtxo, OffboardRequest, PaymentRequest, Vtxo, VtxoId, VtxoRequest, VtxoSpec};
 use ark::connectors::ConnectorChain;
 use ark::tree::signed::{SignedVtxoTree, VtxoTreeSpec};
 use aspd_rpc_client as rpc;
@@ -523,7 +523,10 @@ impl Wallet {
 			.collect::<Result<Vec<_>, _>>()?;
 		debug!("ASP has {} OOR vtxos for us", oors.len());
 		for vtxo in oors {
-			//TODO(stevenroose) verify oor signatures
+			if let Err(e) = vtxo.validate_signature() {
+				warn!("Could not validate OOR signature, dropping vtxo. {}", e);
+				continue;
+			}
 
 			// Not sure if this can happen, but well.
 			if self.db.has_spent_vtxo(vtxo.id())? {
