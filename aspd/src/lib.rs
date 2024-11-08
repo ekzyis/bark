@@ -65,10 +65,9 @@ const DEEPLY_CONFIRMED: BlockHeight = 12;
 const ASP_KEY_PATH: &str = "m/2'/0'";
 pub const ASPD_CONFIG_FILE: &str = "config.toml";
 
-
 pub struct RoundHandle {
 	round_event_tx: tokio::sync::broadcast::Sender<RoundEvent>,
-	round_input_tx: tokio::sync::mpsc::UnboundedSender<RoundInput>,
+	round_input_tx: tokio::sync::mpsc::UnboundedSender<(RoundInput, tokio::sync::oneshot::Sender<anyhow::Error>)>,
 	round_trigger_tx: tokio::sync::mpsc::Sender<()>,
 }
 
