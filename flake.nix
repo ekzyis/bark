@@ -188,6 +188,12 @@
 
 					POSTGRES_BINS = "${pkgs.postgresql}/bin";
 				};
+
+				# Docker image output
+				packages.dockerImage = pkgs.dockerTools.buildNixShellImage {
+					name = "bark-nix-shell";
+					drv = self.devShells.${system}.default;
+				};
 			}
 		);
 }
