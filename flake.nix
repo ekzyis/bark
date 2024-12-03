@@ -21,6 +21,7 @@
 				protobufVersion = "3.12.4";
 
 				lib = nixpkgs.lib;
+				isDarwin = builtins.match ".*darwin.*" system != null;
 				overlays = [ rust-overlay.overlays.default ];
 				pkgs = import nixpkgs {
 					inherit system overlays;
@@ -94,8 +95,9 @@
 						pkgs.jq
 						pkgs.python3 # for clightning
 						bitcoin
+					] ++ (if isDarwin then [] else [
 						clightning
-					];
+					]);
 
 					LIBCLANG_PATH = "${pkgs.llvmPackages.clang-unwrapped.lib}/lib/";
 
@@ -105,8 +107,8 @@
 					#"ROCKSDB_${target}_STATIC" = "true"; # NB do this for prod
 
 					BITCOIND_EXEC = "${bitcoin}/bin/bitcoind";
-					LIGHTNINGD_EXEC = "${clightning}/bin/lightningd";
-					LIGHTNINGD_PLUGINS = "${cln-grpc}/bin/";
+					LIGHTNINGD_EXEC = if isDarwin then "" else "${clightning}/bin/lightningd";
+					LIGHTNINGD_PLUGINS = if isDarwin then "" else "${cln-grpc}/bin/";
 				};
 			}
 		);
