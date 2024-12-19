@@ -10,11 +10,23 @@ use tokio::process::Command;
 
 use aspd_log::{LogMsg, ParsedRecord};
 
+use crate::proxies::rpc_proxy::WrappedRpcProxy;
+use crate::proxies::{AspdRpcProxySpec, rpc_proxy::InterceptRpcRequests};
 use crate::{Daemon, DaemonHelper, Lightningd};
 use crate::constants::env::ASPD_EXEC;
 use crate::util::resolve_path;
 
 pub type Aspd = Daemon<AspdHelper>;
+
+pub trait AspUrl {
+	fn url(&self) -> String;
+}
+
+impl AspUrl for &Aspd {
+	fn url(&self) -> String {
+		self.asp_url()
+	}
+}
 
 pub type AdminClient = rpc::AdminServiceClient<tonic::transport::Channel>;
 pub type ArkClient = rpc::ArkServiceClient<tonic::transport::Channel>;
@@ -69,6 +81,15 @@ impl Aspd {
 
 	pub fn asp_url(&self) -> String {
 		self.inner.asp_url()
+	}
+
+	pub async fn create_rpc_proxy<Proxy: InterceptRpcRequests>(&self) -> WrappedRpcProxy<Proxy> {
+		let public = self.get_public_client().await;
+		let admin = self.get_admin_client().await;
+
+		let spec = AspdRpcProxySpec::new(public, Some(admin));
+		let proxy = Proxy::new();
+		WrappedRpcProxy::new(spec, proxy)
 	}
 
 	pub async fn get_admin_client(&self) -> AdminClient {

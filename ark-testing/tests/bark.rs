@@ -6,7 +6,9 @@ use std::time::Duration;
 use bitcoincore_rpc::{bitcoin::amount::Amount, RpcApi};
 
 use ark_testing::{
-	setup::{setup_asp_funded, setup_full, setup_simple}, AspdConfig, TestContext
+	setup::{setup_asp_funded, setup_full, setup_simple}, 
+	AspdConfig, 
+	TestContext
 };
 
 const OFFBOARD_FEES: Amount = Amount::from_sat(900);

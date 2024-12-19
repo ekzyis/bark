@@ -13,6 +13,7 @@ pub mod daemon;
 pub mod util;
 pub mod bark;
 pub mod setup;
+pub mod proxies;
 
 pub use context::TestContext;
 pub use daemon::{Daemon, DaemonHelper};

@@ -4,6 +4,7 @@ use std::time::Duration;
 use bitcoin::{Amount, FeeRate, Network};
 use tokio::fs;
 
+use crate::daemon::aspd::AspUrl;
 use crate::util::test_data_directory;
 use crate::{
 	Aspd, AspdConfig, Bitcoind, BitcoindConfig, Bark, BarkConfig, Lightningd, LightningdConfig,
@@ -104,10 +105,10 @@ impl TestContext {
 		&self,
 		name: impl AsRef<str>,
 		bitcoind: &Bitcoind,
-		aspd: &Aspd,
+		aspd: impl AspUrl,
 	) -> anyhow::Result<Bark> {
 		let datadir = self.datadir.join(name.as_ref());
-		let asp_url = aspd.asp_url();
+		let asp_url = aspd.url();
 
 		let cfg = BarkConfig {
 			datadir,
@@ -119,8 +120,8 @@ impl TestContext {
 		Bark::try_new(name, cfg).await
 	}
 
-	pub async fn bark(&self, name: impl AsRef<str>, bitcoind: &Bitcoind, aspd: &Aspd) -> Bark {
-		self.try_bark(name, &bitcoind, &aspd).await.unwrap()
+	pub async fn bark(&self, name: impl AsRef<str>, bitcoind: &Bitcoind, aspd: impl AspUrl) -> Bark {
+		self.try_bark(name, &bitcoind, aspd).await.unwrap()
 	}
 
 	pub async fn lightningd(&self, name: impl AsRef<str>, bitcoind: &Bitcoind) -> Lightningd {

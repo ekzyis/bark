@@ -50,13 +50,13 @@ pub fn unsigned_oor_transaction<V: Borrow<Vtxo>>(inputs: &[V], outputs: &[VtxoSp
 	}
 }
 
-/// Build oor tx and signs it 
-/// 
+/// Build oor tx and signs it
+///
 /// ## Panic
-/// 
-/// Will panic if inputs and signatures don't have the same length, 
+///
+/// Will panic if inputs and signatures don't have the same length,
 /// or if some input witnesses are not empty
-pub fn signed_oor_tx<V: Borrow<Vtxo>>(		
+pub fn signed_oor_tx<V: Borrow<Vtxo>>(
 	inputs: &[V],
 	signatures: &[schnorr::Signature],
 	outputs: &[VtxoSpec]
@@ -70,7 +70,7 @@ pub fn signed_oor_tx<V: Borrow<Vtxo>>(
 }
 
 /// Build the oor tx with signatures and verify it
-/// 
+///
 /// If a pubkey is provided, it'll check that vtxo's output user pubkey match it (later want to check it's derived from it)
 pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), Error> {
 	match vtxo {
@@ -79,7 +79,7 @@ pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), Error> {
 
 			let tx = signed_oor_tx(&inputs, &signatures, &output_specs);
 
-			let sighashes = oor_sighashes(&inputs, &tx); 
+			let sighashes = oor_sighashes(&inputs, &tx);
 			for (idx, input) in inputs.iter().enumerate() {
 				util::SECP.verify_schnorr(
 					&schnorr::Signature::from_slice(&tx.input[idx].witness.to_vec()[0][..]).unwrap(),
@@ -140,7 +140,7 @@ impl OorPayment {
 		oor_sighashes(
 			&self.inputs,
 			&unsigned_oor_transaction(&self.inputs, &self.output_specs())
-		) 
+		)
 	}
 
 	pub fn total_weight(&self) -> Weight {
