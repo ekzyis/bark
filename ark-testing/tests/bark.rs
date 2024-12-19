@@ -6,8 +6,12 @@ use std::time::Duration;
 use bitcoincore_rpc::{bitcoin::amount::Amount, RpcApi};
 
 use ark_testing::{
-	setup::{setup_asp_funded, setup_full, setup_simple}, 
-	AspdConfig, 
+	setup::{setup_asp_funded, setup_full, setup_simple},
+	proxies::{
+		invalid_sig_proxy::InvalidSigProxy,
+		run_proxy
+	},
+	AspdConfig,
 	TestContext
 };
 
@@ -374,4 +378,23 @@ async fn drop_vtxos() {
 	let balance = bark1.offchain_balance_no_sync().await;
 
 	assert_eq!(balance, Amount::ZERO);
+}
+
+#[tokio::test]
+async fn reject_oor_with_bad_signature() {
+	// Initialize the test
+	let (ctx, bitcoind, aspd, _bark1, bark2) = setup_full("bark/reject_oor_with_bad_signature").await;
+
+	let proxy = aspd.create_rpc_proxy::<InvalidSigProxy>().await;
+	run_proxy(proxy.clone());
+
+	// create a third wallet to receive the invalid arkoor
+	let bark3 = ctx.bark("bark3".to_string(), &bitcoind, proxy.spec()).await;
+
+	bark2.send_oor(bark3.vtxo_pubkey().await, Amount::from_sat(10_000)).await;
+
+	// we should drop invalid arkoors
+	assert_eq!(bark3.vtxos().await.len(), 0);
+
+	// TODO: read from daemon stdout
 }

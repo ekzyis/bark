@@ -4,6 +4,7 @@ use std::sync::Arc;
 use rpc_proxy::{InterceptRpcRequests, WrappedRpcProxy};
 use tokio::task::JoinHandle;
 
+pub mod invalid_sig_proxy;
 pub mod rpc_proxy;
 
 use crate::daemon::aspd::{AdminClient, ArkClient, AspUrl};
