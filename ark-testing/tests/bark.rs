@@ -1,12 +1,14 @@
 #[macro_use]
 extern crate log;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use bitcoincore_rpc::{bitcoin::amount::Amount, RpcApi};
 
 use ark_testing::{
 	setup::{setup_asp_funded, setup_full, setup_simple},
+	bark::COMMAND_LOG_FILE,
+	logs::LogProcessor,
 	proxies::{
 		invalid_sig_proxy::InvalidSigProxy,
 		run_proxy
@@ -14,8 +16,32 @@ use ark_testing::{
 	AspdConfig,
 	TestContext
 };
+use tokio::{sync, time};
 
 const OFFBOARD_FEES: Amount = Amount::from_sat(900);
+
+/// Bark doesn't have structured logs (yet)
+///
+/// But for testing purpose, we need to enable log searching
+///
+/// Note: will timeout after 5s
+pub async fn wait_for_log(log_processor: &Arc<LogProcessor>, search: String) -> String {
+	let timeout = time::sleep(Duration::from_secs(5));
+	let (tx, mut rx) = sync::mpsc::channel(1);
+
+	log_processor.add_handler(move |l: &str| {
+		if l.contains(&search) {
+			let _ = tx.try_send(String::from(l));
+			return true;
+		};
+		false
+	}).await;
+
+	tokio::select! {
+		result = rx.recv() => result.expect("log wait channel closed"),
+		_ = timeout => panic!("Timed out while waiting for log")
+	}
+}
 
 #[tokio::test]
 async fn bark_version() {
@@ -382,19 +408,28 @@ async fn drop_vtxos() {
 
 #[tokio::test]
 async fn reject_oor_with_bad_signature() {
+	let log_processor = Arc::new(LogProcessor::new());
+
 	// Initialize the test
 	let (ctx, bitcoind, aspd, _bark1, bark2) = setup_full("bark/reject_oor_with_bad_signature").await;
 
+	// create a proxy to return an arkoor with invalid signatures
 	let proxy = aspd.create_rpc_proxy::<InvalidSigProxy>().await;
 	run_proxy(proxy.clone());
 
 	// create a third wallet to receive the invalid arkoor
 	let bark3 = ctx.bark("bark3".to_string(), &bitcoind, proxy.spec()).await;
 
+	// init and start log processor to watch bark3 logs
+	let logs_path = ctx.datadir.join(format!("bark3/{}", COMMAND_LOG_FILE));
+	let (path, processor) = (logs_path.clone(), log_processor.clone());
+	let _jh = tokio::spawn(async move {
+		processor.process_log_file(&path).await;
+	});
+
 	bark2.send_oor(bark3.vtxo_pubkey().await, Amount::from_sat(10_000)).await;
 
 	// we should drop invalid arkoors
 	assert_eq!(bark3.vtxos().await.len(), 0);
-
-	// TODO: read from daemon stdout
+	wait_for_log(&log_processor, "Could not validate OOR signature, dropping vtxo. signature failed verification".into()).await;
 }

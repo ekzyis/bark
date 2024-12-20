@@ -21,7 +21,7 @@ use bark_json::cli as json;
 use crate::constants::env::BARK_EXEC;
 use crate::util::resolve_path;
 
-const COMMAND_LOG_FILE: &str = "commands.log";
+pub const COMMAND_LOG_FILE: &str = "commands.log";
 
 #[derive(Debug)]
 pub struct BarkConfig {
