@@ -4,16 +4,15 @@ pub mod lightningd;
 
 use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Command, Child};
-use tokio::sync::Mutex;
 
+use crate::logs::{LogHandler, LogProcessor};
 use crate::util::is_running;
 
 /// The file inside the datadir where stderr output is logged.
@@ -31,20 +30,6 @@ pub enum DaemonState {
 	Error
 }
 
-pub trait LogHandler {
-	/// Process a log line. Return true when you're done.
-	fn process_log(&mut self, line: &str) -> bool;
-}
-
-impl<F> LogHandler for F
-where
-	F: FnMut(&str) -> bool,
-{
-	fn process_log(&mut self, line: &str) -> bool {
-		self(line)
-	}
-}
-
 pub trait DaemonHelper {
 	fn name(&self) -> &str;
 	fn datadir(&self) -> PathBuf;
@@ -60,7 +45,7 @@ pub struct Daemon<T>
 	inner : T,
 	daemon_state: DaemonState,
 	child: Option<Child>,
-	stdout_handler: Arc<Mutex<Vec<Box<dyn LogHandler + Send + Sync + 'static>>>>,
+	stdout_processor: Arc<LogProcessor>
 }
 
 impl<T> Daemon<T>
@@ -71,7 +56,7 @@ impl<T> Daemon<T>
 			inner,
 			daemon_state: DaemonState::Init,
 			child: None,
-			stdout_handler: Arc::new(Mutex::new(vec![])),
+			stdout_processor: Arc::new(LogProcessor::new())
 		}
 	}
 }
@@ -127,9 +112,9 @@ impl<T> Daemon<T>
 
 		// Read the log-file for stdout
 		info!("Process the file");
-		let (path,handler) = (stdout_path.clone(), self.stdout_handler.clone());
+		let (path, processor) = (stdout_path.clone(), self.stdout_processor.clone());
 		let _jh = tokio::spawn(async move {
-			process_log_file(path, handler).await
+			processor.process_log_file(&path).await;
 		});
 		info!("Spawn completed the file");
 
@@ -191,8 +176,7 @@ impl<T> Daemon<T>
 	}
 
 	pub async fn add_stdout_handler<L: LogHandler + Send + Sync + 'static>(&mut self, log_handler: L) {
-		let mut handlers = self.stdout_handler.lock().await;
-		handlers.push(Box::new(log_handler));
+		self.stdout_processor.add_handler(log_handler).await
 	}
 }
 
@@ -203,29 +187,6 @@ impl<T> Drop for Daemon<T>
 		match self.child.take() {
 			Some(mut c) => { let _ = c.kill(); },
 			None => {}
-		}
-	}
-}
-
-
-async fn process_log_file<P: AsRef<Path>>(
-	filename: P,
-	handlers: Arc<Mutex<Vec<Box<dyn LogHandler + Send + Sync + 'static>>>>
-) -> ! {
-	let file = tokio::fs::File::open(filename).await.expect("failed to open log file");
-	let buf_reader = BufReader::new(file);
-	let mut lines = buf_reader.lines();
-
-	loop {
-		match lines.next_line().await.expect("I/O error on log file handle") {
-			Some(line) => {
-				for handler in handlers.lock().await.iter_mut() {
-					handler.process_log(&line);
-				}
-			},
-			None => {
-				tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-			},
 		}
 	}
 }
