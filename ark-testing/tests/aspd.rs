@@ -15,7 +15,7 @@ use bitcoin::secp256k1::PublicKey;
 
 #[tokio::test]
 async fn check_aspd_version() {
-	let output = Aspd::base_cmd()
+  let output = Aspd::base_cmd()
 		.arg("--version")
 		.output()
 		.await
