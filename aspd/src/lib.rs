@@ -68,7 +68,7 @@ pub struct Config {
 	pub admin_rpc_address: Option<SocketAddr>,
 	pub bitcoind_url: String,
 	pub bitcoind_cookie: String,
-	pub otel_collector_endpoint: String,
+	pub otel_collector_endpoint: Option<String>,
 
 	// vtxo spec
 	pub vtxo_expiry_delta: u16,
@@ -112,7 +112,7 @@ impl Default for Config {
 			admin_rpc_address: Some("127.0.0.1:3536".parse().unwrap()),
 			bitcoind_url: "http://127.0.0.1:38332".into(),
 			bitcoind_cookie: "~/.bitcoin/signet/.cookie".into(),
-			otel_collector_endpoint: "http://localhost:4317".into(),
+			otel_collector_endpoint: Some("http://localhost:4317".parse().unwrap()),
 			vtxo_expiry_delta: 1 * 24 * 6, // 1 day
 			vtxo_exit_delta: 2 * 6, // 2 hrs
 			htlc_delta: 1 * 6, // 1 hr
@@ -294,9 +294,7 @@ impl App {
 		info!("Starting aspd at {}", datadir.display());
 
 		let mut config = Config::read_from_datadir(datadir)?;
-		if otel_collector_endpoint.is_some() {
-			config.otel_collector_endpoint = otel_collector_endpoint.unwrap();
-		}
+		config.otel_collector_endpoint = otel_collector_endpoint;
 
 		trace!("Config: {:?}", config);
 
@@ -395,10 +393,12 @@ impl App {
 				KeyValue::new("aspd.round_interval", self.config.round_interval.as_secs().to_string()),
 				KeyValue::new("aspd.maximum_onboard_value", self.config.max_onboard_value.unwrap_or_else(|| Amount::ZERO).to_string())
 			]);
+		
+		let otel_collector_endpoint = self.config.otel_collector_endpoint.clone().unwrap_or_else(|| "http://localhost:4317".to_string());
 
 		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
 			.with_tonic()
-			.with_endpoint(self.config.otel_collector_endpoint.to_string())
+			.with_endpoint(otel_collector_endpoint.clone())
 			.with_timeout(Duration::from_secs(3))
 			.build()?;
 
@@ -416,7 +416,7 @@ impl App {
 			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
 			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)
 			.with_tonic()
-			.with_endpoint(self.config.otel_collector_endpoint.to_string())
+			.with_endpoint(otel_collector_endpoint.clone())
 			.with_timeout(Duration::from_secs(3))
 			.build()?;
 
