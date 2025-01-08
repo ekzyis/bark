@@ -68,6 +68,7 @@ pub struct Config {
 	pub admin_rpc_address: Option<SocketAddr>,
 	pub bitcoind_url: String,
 	pub bitcoind_cookie: String,
+	pub otel_collector_endpoint: String,
 
 	// vtxo spec
 	pub vtxo_expiry_delta: u16,
@@ -111,6 +112,7 @@ impl Default for Config {
 			admin_rpc_address: Some("127.0.0.1:3536".parse().unwrap()),
 			bitcoind_url: "http://127.0.0.1:38332".into(),
 			bitcoind_cookie: "~/.bitcoin/signet/.cookie".into(),
+			otel_collector_endpoint: "http://localhost:4317".into(),
 			vtxo_expiry_delta: 1 * 24 * 6, // 1 day
 			vtxo_exit_delta: 2 * 6, // 2 hrs
 			htlc_delta: 1 * 6, // 1 hr
@@ -288,10 +290,14 @@ impl App {
 		Ok(())
 	}
 
-	pub async fn open(datadir: &Path) -> anyhow::Result<Arc<Self>> {
+	pub async fn open(datadir: &Path, otel_collector_endpoint: Option<String>) -> anyhow::Result<Arc<Self>> {
 		info!("Starting aspd at {}", datadir.display());
 
-		let config = Config::read_from_datadir(datadir)?;
+		let mut config = Config::read_from_datadir(datadir)?;
+		if otel_collector_endpoint.is_some() {
+			config.otel_collector_endpoint = otel_collector_endpoint.unwrap();
+		}
+
 		trace!("Config: {:?}", config);
 
 		let db_path = datadir.join("aspd_db");
@@ -380,17 +386,20 @@ impl App {
 		info!("Starting startup tasks...");
 		self.startup().await.context("startup error")?;
 		info!("Startup tasks done");
+		
+		let resource = Resource::new(
+			vec![
+				KeyValue::new("service.name", "aspd"),
+				KeyValue::new("aspd.pubic_key", self.asp_key.public_key().to_string()),
+				KeyValue::new("aspd.network", self.config.network.to_string()),
+				KeyValue::new("aspd.round_interval", self.config.round_interval.as_secs().to_string()),
+				KeyValue::new("aspd.maximum_onboard_value", self.config.max_onboard_value.unwrap_or_else(|| Amount::ZERO).to_string())
+			]);
 
-		let mut map = MetadataMap::with_capacity(3);
-
-		map.insert("network", serde_json::to_string(&self.config.network).unwrap().parse()?);
-		map.insert("round_interval", self.config.round_interval.as_secs().to_string().parse()?);
-		map.insert("maximum_onboard_value", self.config.max_onboard_value.unwrap_or_else(|| Amount::ZERO).to_string().parse()?);
 		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
 			.with_tonic()
-			.with_endpoint("http://localhost:4317")
+			.with_endpoint(self.config.otel_collector_endpoint.to_string())
 			.with_timeout(Duration::from_secs(3))
-			.with_metadata(map.clone())
 			.build()?;
 
 		let tracer_provider = opentelemetry_sdk::trace::TracerProvider::builder()
@@ -399,7 +408,7 @@ impl App {
 			.with_id_generator(RandomIdGenerator::default())
 			.with_max_events_per_span(64)
 			.with_max_attributes_per_span(16)
-			.with_resource(Resource::new(vec![KeyValue::new("service.name", "aspd")]))
+			.with_resource(resource.clone())
 			.build();
 		global::set_tracer_provider(tracer_provider);
 
@@ -407,15 +416,14 @@ impl App {
 			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
 			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)
 			.with_tonic()
-			.with_endpoint("http://localhost:4317")
+			.with_endpoint(self.config.otel_collector_endpoint.to_string())
 			.with_timeout(Duration::from_secs(3))
-			.with_metadata(map)
 			.build()?;
-	
+
 		let metrics_reader = PeriodicReader::builder(metrics_exporter, opentelemetry_sdk::runtime::Tokio).build();
 		let provider = SdkMeterProvider::builder()
 			.with_reader(metrics_reader)
-			.with_resource(Resource::new(vec![KeyValue::new("service.name", "aspd")]))
+			.with_resource(resource)
 			.build();
 		global::set_meter_provider(provider);
 
@@ -429,7 +437,7 @@ impl App {
 			info!("RPC server exited with {:?}", ret);
 			ret
 		});
-		
+
 		spawn_counter.add(
 			1,
 			&[KeyValue::new("spawn", "rpcserver::run_public_rpc_server")],
@@ -478,7 +486,7 @@ impl App {
 				1,
 				&[KeyValue::new("spawn", "rpcserver::run_admin_rpc_server")],
 			);
-			
+
 			jhs.push(jh_rpc_admin)
 		}
 

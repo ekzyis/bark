@@ -41,7 +41,7 @@ enum Command {
 
 	/// Start asp server
 	#[command()]
-	Start,
+	Start(StartOpts),
 
 	/// Drain funds of asp
 	#[command()]
@@ -188,23 +188,23 @@ async fn inner_main() -> anyhow::Result<()> {
 			println!("You should restart `arkd` to ensure the new configuration takes effect");
 			println!("Current config: {:#?}", cfg);
 		},
-		Command::Start => {
-			let mut app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
+		Command::Start(opts) => {
+			let mut app = App::open(&cli.datadir.context("need datadir")?, opts.otel_collector_endpoint).await.context("server init")?;
 			if let Err(e) = app.start().await {
 				error!("Shutdown error from aspd {:?}", e);
 				process::exit(1);
 			};
 		},
 		Command::Drain { address } => {
-			let app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
+			let app = App::open(&cli.datadir.context("need datadir")?, None).await.context("server init")?;
 			println!("{}", app.drain(address).await?.compute_txid());
 		},
 		Command::GetMnemonic => {
-			let app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
+			let app = App::open(&cli.datadir.context("need datadir")?, None).await.context("server init")?;
 			println!("{}", app.get_master_mnemonic()?);
 		},
 		Command::DropOorConflicts => {
-			let app = App::open(&cli.datadir.context("need datadir")?).await.context("server init")?;
+			let app = App::open(&cli.datadir.context("need datadir")?, None).await.context("server init")?;
 			app.drop_all_oor_conflicts()?;
 		},
 	}
@@ -473,6 +473,13 @@ impl ConfigOpts {
 		Ok(())
 	}
 
+}
+
+#[derive(clap::Args)]
+struct StartOpts {
+	/// the endpoint of the open-telemetry collector
+	#[arg(long, default_value = "http://localhost:4317")]
+	otel_collector_endpoint: Option<String>,
 }
 
 #[cfg(test)]
