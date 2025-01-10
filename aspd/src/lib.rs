@@ -41,10 +41,15 @@ use ark::{musig, telemetry, BlockHeight, Vtxo};
 use ark::lightning::Bolt11Payment;
 
 use opentelemetry::{global, KeyValue};
+use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
-use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+use opentelemetry_otlp::{WithExportConfig};
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
-use tonic::metadata::{MetadataMap, MetadataValue};
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use tonic::metadata::{MetadataValue};
+use tracing_opentelemetry::OpenTelemetryLayer;
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::{fmt, EnvFilter, Registry};
 
 use crate::round::{RoundEvent, RoundInput};
 use crate::txindex::TxIndex;
@@ -395,7 +400,9 @@ impl App {
 			]);
 		
 		let otel_collector_endpoint = self.config.otel_collector_endpoint.clone().unwrap_or_else(|| "http://localhost:4317".to_string());
-
+		
+		global::set_text_map_propagator(TraceContextPropagator::new());
+		
 		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
 			.with_tonic()
 			.with_endpoint(otel_collector_endpoint.clone())
@@ -410,8 +417,17 @@ impl App {
 			.with_max_attributes_per_span(16)
 			.with_resource(resource.clone())
 			.build();
+		
+		let tonic_tracer = tracer_provider.tracer(telemetry::TRACER_TONIC);
+		
 		global::set_tracer_provider(tracer_provider);
 
+		// Set up the tracing subscriber
+		let tonic_telemetry = OpenTelemetryLayer::new(tonic_tracer);
+		let subscriber = Registry::default().with(tonic_telemetry);
+		tracing::subscriber::set_global_default(subscriber)
+			.map_err(|err| anyhow::anyhow!("Failed to set tracing subscriber: {:?}", err))?;
+		
 		let metrics_exporter = opentelemetry_otlp::MetricExporter::builder()
 			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
 			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)

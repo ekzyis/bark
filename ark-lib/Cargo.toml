@@ -20,6 +20,8 @@ lazy_static.workspace = true
 ciborium.workspace = true
 rand.workspace = true
 lightning-invoice.workspace = true
+opentelemetry.workspace = true
+tonic.workspace = true
 
 # using PR branch for musig2 code
 [dependencies.secp256k1-musig]

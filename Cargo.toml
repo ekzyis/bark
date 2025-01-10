@@ -61,11 +61,11 @@ bdk_bitcoind_rpc = "0.17.1"
 opentelemetry = "0.27.1"
 opentelemetry_sdk = { version = "0.27.0", features = ["tracing", "rt-tokio"] }
 opentelemetry-otlp = "0.27.0"
-opentelemetry-semantic-conventions = "0.27.0"
-tracing = "0.1.41"
+opentelemetry-semantic-conventions = { version = "0.27.0", features = ["semconv_experimental"] }
+tracing = { version = "0.1.41", features = ["std", "attributes"] }
 tracing-opentelemetry = "0.28.0"
-tracing-subscriber = "0.3.19"
-
+tracing-subscriber = { version = "0.3.19", features = ["std", "registry", "ansi", "fmt", "env-filter"] }
+hyper = "1.5.2"
 
 [profile.release]
 debug = true

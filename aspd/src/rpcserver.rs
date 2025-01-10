@@ -1,19 +1,23 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
-
+use anyhow::Context;
 use ark::lightning::SignedBolt11Payment;
 use aspd_rpc as rpc;
 use bitcoin::{Amount, ScriptBuf, Txid};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
+use opentelemetry::{global, KeyValue};
+use opentelemetry::trace::{Span, SpanKind, TraceContextExt, Tracer, TracerProvider};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
-
 use stream_until::{StreamUntilItem, StreamExt as StreamExtUntil};
+use opentelemetry_semantic_conventions as semconv;
+use opentelemetry_semantic_conventions::trace::RPC_GRPC_STATUS_CODE;
+use hyper::StatusCode;
 
-use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId};
+use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId, telemetry};
 
 use crate::App;
 use crate::round::RoundInput;
@@ -37,6 +41,9 @@ macro_rules! not_found {
 	}};
 }
 
+const RPC_SYSTEM: &'static str = "grpc";
+const RPC_SERVICE: &'static str = "ArkService";
+
 /// Just a trait to easily convert some kind of errors to tonic things.
 trait ToStatus<T> {
 	fn to_status(self) -> Result<T, tonic::Status>;
@@ -54,6 +61,20 @@ impl rpc::server::ArkService for App {
 		&self,
 		_req: tonic::Request<rpc::Empty>,
 	) -> Result<tonic::Response<rpc::ArkInfo>, tonic::Status> {
+		let parent_cx =
+			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(_req.metadata())));
+		
+		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+
+		let mut span = tracer
+			.span_builder(format!("{}/{}", RPC_SERVICE, "get_ark_info"))
+			.with_kind(SpanKind::Server)
+			.start_with_context(&tracer, &parent_cx);
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_ark_info"));
+		span.add_event("Processing get ark info request".to_string(), vec![]);
+
 		let ret = rpc::ArkInfo {
 			network: self.config.network.to_string(),
 			pubkey: self.asp_key.public_key().serialize().to_vec(),
@@ -61,6 +82,9 @@ impl rpc::server::ArkService for App {
 			vtxo_exit_delta: self.config.vtxo_exit_delta as u32,
 			vtxo_expiry_delta: self.config.vtxo_expiry_delta as u32,
 		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+		
 		Ok(tonic::Response::new(ret))
 	}
 
@@ -68,26 +92,85 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: tonic::Request<rpc::FreshRoundsRequest>,
 	) -> Result<tonic::Response<rpc::FreshRounds>, tonic::Status> {
+		let parent_cx =
+			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
+
+		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+
+		let mut span = tracer
+			.span_builder(format!("{}/{}", RPC_SERVICE, "get_fresh_rounds"))
+			.with_kind(SpanKind::Server)
+			.start_with_context(&tracer, &parent_cx);
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_fresh_rounds"));
+		span.add_event("Processing get fresh rounds request".to_string(), vec![]);
+		
 		let ids = self.db.get_fresh_round_ids(req.into_inner().start_height)
-			.map_err(|e| internal!("db error: {}", e))?;
-		Ok(tonic::Response::new(rpc::FreshRounds {
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.into()));
+				
+				internal!("db error: {}", e)
+		})?;
+		
+		let response = rpc::FreshRounds {
 			txids: ids.into_iter().map(|t| t.to_byte_array().to_vec()).collect(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+
+		Ok(tonic::Response::new(response))
 	}
 
 	async fn get_round(
 		&self,
 		req: tonic::Request<rpc::RoundId>,
 	) -> Result<tonic::Response<rpc::RoundInfo>, tonic::Status> {
-		let txid = Txid::from_slice(&req.into_inner().txid)
-			.map_err(|e| badarg!("invalid txid: {}", e))?;
+		let inner_req = req.into_inner();
+		
+		let parent_cx =
+			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
+
+		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+
+		let mut span = tracer
+			.span_builder(format!("{}/{}", RPC_SERVICE, "get_round"))
+			.with_kind(SpanKind::Server)
+			.start_with_context(&tracer, &parent_cx);
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_round"));
+		span.add_event("Processing get round request".to_string(), 
+					   vec![KeyValue::new("txid", format!("{:?}", &inner_req.txid))]);
+		
+		let txid = Txid::from_slice(&inner_req.txid)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::BAD_REQUEST.into()));
+				
+				badarg!("invalid txid: {}", e)
+			})?;
+
+
 		let ret = self.db.get_round(txid)
-			.map_err(|e| internal!("db error: {}", e))?
-			.ok_or_else(|| not_found!("round with txid {} not found", txid))?;
-		Ok(tonic::Response::new(rpc::RoundInfo {
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.into()));
+				
+				internal!("db error: {}", e)
+			})?
+			.ok_or_else(|| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::NOT_FOUND.into()));
+				
+				not_found!("round with txid {} not found", txid)
+			})?;
+
+		let response = rpc::RoundInfo {
 			round_tx: bitcoin::consensus::serialize(&ret.tx),
 			signed_vtxos: ret.signed_tree.encode(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+
+		Ok(tonic::Response::new(response))	
 	}
 
 	// onboard
@@ -438,6 +521,7 @@ impl rpc::server::AdminService for App {
 /// Run the public gRPC endpoint.
 pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	let addr = app.config.public_rpc_address;
+
 	info!("Starting public gRPC service on address {}", addr);
 	let ark_server = rpc::server::ArkServiceServer::from_arc(app.clone());
 	tonic::transport::Server::builder()
