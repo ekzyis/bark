@@ -29,7 +29,6 @@ use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
 use bitcoin::{bip32, Address, Amount, FeeRate, Network, Transaction};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
-use clap::builder::TypedValueParser;
 use lightning_invoice::Bolt11Invoice;
 
 use tokio::time::MissedTickBehavior;
@@ -46,10 +45,9 @@ use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
 use opentelemetry_otlp::{WithExportConfig};
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use tonic::metadata::{MetadataValue};
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::prelude::*;
-use tracing_subscriber::{fmt, EnvFilter, Registry};
+use tracing_subscriber::Registry;
 
 use crate::round::{RoundEvent, RoundInput};
 use crate::txindex::TxIndex;

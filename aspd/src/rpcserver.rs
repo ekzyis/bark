@@ -1,7 +1,6 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
-use anyhow::Context;
 use ark::lightning::SignedBolt11Payment;
 use aspd_rpc as rpc;
 use bitcoin::{Amount, ScriptBuf, Txid};
@@ -9,7 +8,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
 use opentelemetry::{global, KeyValue};
-use opentelemetry::trace::{Span, SpanKind, TraceContextExt, Tracer, TracerProvider};
+use opentelemetry::trace::{Span, SpanKind, Tracer, TracerProvider};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
 use stream_until::{StreamUntilItem, StreamExt as StreamExtUntil};
@@ -83,7 +82,7 @@ impl rpc::server::ArkService for App {
 			vtxo_expiry_delta: self.config.vtxo_expiry_delta as u32,
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
 		
 		Ok(tonic::Response::new(ret))
 	}
@@ -108,7 +107,7 @@ impl rpc::server::ArkService for App {
 		
 		let ids = self.db.get_fresh_round_ids(req.into_inner().start_height)
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.into()));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i64));
 				
 				internal!("db error: {}", e)
 		})?;
@@ -117,7 +116,7 @@ impl rpc::server::ArkService for App {
 			txids: ids.into_iter().map(|t| t.to_byte_array().to_vec()).collect(),
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
 
 		Ok(tonic::Response::new(response))
 	}
@@ -126,12 +125,12 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: tonic::Request<rpc::RoundId>,
 	) -> Result<tonic::Response<rpc::RoundInfo>, tonic::Status> {
-		let inner_req = req.into_inner();
-		
 		let parent_cx =
 			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
 
 		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+		
+		let inner_req = req.into_inner();
 
 		let mut span = tracer
 			.span_builder(format!("{}/{}", RPC_SERVICE, "get_round"))
@@ -145,7 +144,7 @@ impl rpc::server::ArkService for App {
 		
 		let txid = Txid::from_slice(&inner_req.txid)
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::BAD_REQUEST.into()));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::BAD_REQUEST.as_u16() as i64));
 				
 				badarg!("invalid txid: {}", e)
 			})?;
@@ -153,12 +152,12 @@ impl rpc::server::ArkService for App {
 
 		let ret = self.db.get_round(txid)
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.into()));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i64));
 				
 				internal!("db error: {}", e)
 			})?
 			.ok_or_else(|| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::NOT_FOUND.into()));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::NOT_FOUND.as_u16() as i64));
 				
 				not_found!("round with txid {} not found", txid)
 			})?;
@@ -168,7 +167,7 @@ impl rpc::server::ArkService for App {
 			signed_vtxos: ret.signed_tree.encode(),
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.into()));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
 
 		Ok(tonic::Response::new(response))	
 	}
