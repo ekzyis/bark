@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH, SystemTime};
 
 use anyhow::Context;
@@ -9,7 +10,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Certificate, Identity};
 use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{IntervalStream, BroadcastStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 use ark::lightning::{SignedBolt11Payment, PaymentStatus};
 use bark_cln::ClnGrpcClient;
@@ -49,6 +50,7 @@ impl ClnConfig {
 }
 
 pub async fn run_process_sendpay_updates(
+	shutdown_notify: Arc<Notify>,
 	cln_config: &ClnConfig,
 	tx: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
@@ -63,6 +65,7 @@ pub async fn run_process_sendpay_updates(
 		indexname: grpc::wait_request::WaitIndexname::Updated as i32,
 		nextvalue: 0
 	}).await?.into_inner().updated() + 1;
+	
 	let created_index = client.wait(grpc::WaitRequest {
 		subsystem: grpc::wait_request::WaitSubsystem::Sendpays as i32,
 		indexname: grpc::wait_request::WaitIndexname::Created as i32,
@@ -74,12 +77,14 @@ pub async fn run_process_sendpay_updates(
 	);
 
 	let subscribe_send_pay = SubscribeSendpay {
+		shutdown_notify: shutdown_notify.clone(),
 		client: client.clone(),
 		created_index: created_index,
 		update_index: updated_index,
 	};
 
 	subscribe_send_pay.run(tx).await.context("sendpay processor shut ")?;
+	
 	Ok(())
 }
 

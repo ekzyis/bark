@@ -32,7 +32,7 @@ use bitcoin::secp256k1::{self, Keypair, PublicKey};
 use lightning_invoice::Bolt11Invoice;
 
 use tokio::time::MissedTickBehavior;
-use tokio::sync::{broadcast, oneshot, Mutex};
+use tokio::sync::{broadcast, oneshot, Mutex, Notify};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
@@ -196,6 +196,7 @@ pub struct SendpayHandle {
 pub struct App {
 	config: Config,
 	db: database::Db,
+	shutdown_notify: Arc<Notify>,
 	asp_key: Keypair,
 	wallet: Mutex<bdk_wallet::Wallet>,
 	bitcoind: bdk_bitcoind_rpc::bitcoincore_rpc::Client,
@@ -328,7 +329,9 @@ impl App {
 			rounds: None,
 			trigger_round_sweep_tx: None,
 			sendpay_updates: None,
-			config, db, asp_key, bitcoind,
+			config, db,
+			shutdown_notify: Arc::new(Default::default()),
+			asp_key, bitcoind,
 		}))
 	}
 
@@ -504,10 +507,12 @@ impl App {
 			jhs.push(jh_rpc_admin)
 		}
 
+		let app = self.clone();
 		if self.config.cln_config.is_some() {
 			let cln_config = self.config.cln_config.clone().unwrap();
+			let shutdown_notify = app.shutdown_notify.clone();
 			let jh_sendpay = tokio::spawn(async move {
-				let ret = lightning::run_process_sendpay_updates(&cln_config, sendpay_tx)
+				let ret = lightning::run_process_sendpay_updates(shutdown_notify, &cln_config, sendpay_tx)
 					.await.context("error processing sendpays");
 				info!("Sendpay updater process exited with {:?}", ret);
 				ret
@@ -524,6 +529,7 @@ impl App {
 		// Wait until the first task finishes
 		futures::future::try_join_all(jhs).await
 			.context("one of our background processes errored")?;
+		
 		Ok(())
 	}
 

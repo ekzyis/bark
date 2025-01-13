@@ -325,6 +325,7 @@ pub async fn run_round_coordinator(
 	mut round_trigger_rx: tokio::sync::mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
 	let cfg = &app.config;
+	let shutdown_notify = app.shutdown_notify.clone();
 
 	let round_tx_feerate = app.config.round_tx_feerate;
 	let offboard_feerate = round_tx_feerate;
@@ -348,6 +349,14 @@ pub async fn run_round_coordinator(
 					break 'sleep;
 				},
 				_ = round_input_rx.recv() => {},
+			 	_ = tokio::signal::ctrl_c() => {
+					info!("Shutdown signal received. Exiting round coordinator loop...");
+					return Ok(())
+				}
+				_ = shutdown_notify.notified() => {
+                    info!("Shutdown signal received. Exiting round coordinator loop...");
+                    return Ok(());
+                }
 			}
 		}
 

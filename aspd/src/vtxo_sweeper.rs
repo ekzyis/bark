@@ -576,20 +576,37 @@ pub async fn run_vtxo_sweeper(
 	app: Arc<App>,
 	mut sweep_trigger_rx: tokio::sync::mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
+	let shutdown_notify = app.shutdown_notify.clone();
 
 	let mut state = VtxoSweeper::load(app).await.context("failed to load VtxoSweeper state")?;
 
 	info!("Starting expired vtxo sweep loop");
 	loop {
 		tokio::select! {
+			// Periodic interval for sweeping
 			() = tokio::time::sleep(state.app.config.round_sweep_interval) => {},
+			// Trigger received via channel
 			Some(()) = sweep_trigger_rx.recv() => {
 				slog!(ReceivedSweepTrigger);
 			},
+			_ = tokio::signal::ctrl_c() => {
+				info!("Shutdown signal received. Exiting sweep loop...");
+				break;
+			},
+            _ = shutdown_notify.notified() => {
+                info!("Shutdown signal received. Exiting sweep loop...");
+                break;
+            }
 		}
 
 		//TODO(stevenroose) do this better
 		// state.prune_confirmed().await;
-		state.process_rounds().await?;
+		if let Err(e) = state.process_rounds().await {
+			error!("Error during round processing: {}", e);
+		}
 	}
+	
+	info!("Expired vtxo sweep loop terminated gracefully.");
+	
+	Ok(())
 }

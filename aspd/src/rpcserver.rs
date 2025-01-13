@@ -2,7 +2,6 @@
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
-use bdk_wallet::miniscript::policy::Concrete::Key;
 use ark::lightning::SignedBolt11Payment;
 use aspd_rpc as rpc;
 use bitcoin::{Amount, ScriptBuf, Txid};
@@ -47,11 +46,11 @@ const RPC_SERVICE: &'static str = "ArkService";
 
 /// Just a trait to easily convert some kind of errors to tonic things.
 trait ToStatus<T> {
-	fn to_status(self) -> Result<T, tonic::Status>;
+	fn to_status(self) -> Result<T, Status>;
 }
 
 impl<T> ToStatus<T> for anyhow::Result<T> {
-	fn to_status(self) -> Result<T, tonic::Status> {
+	fn to_status(self) -> Result<T, Status> {
 		self.map_err(|e| tonic::Status::internal(format!("internal error: {}", e)))
 	}
 }
@@ -522,9 +521,12 @@ impl rpc::server::AdminService for App {
 
 	async fn stop(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
+		_req: Request<rpc::Empty>,
+	) -> Result<Response<rpc::Empty>, Status> {
 		info!("Shutting down because of RPC stop command...");
+		
+		self.shutdown_notify.notify_one();
+
 		//TODO(stevenroose) implement graceful shutdown
 		std::process::exit(0);
 	}
@@ -626,12 +628,19 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	
 	let ark_server = rpc::server::ArkServiceServer::from_arc(app.clone());
 
-	let shutdown_signal = async {
-		tokio::signal::ctrl_c()
-			.await
-			.expect("Failed to listen for shutdown signal");
-		
-		info!("Shutdown signal received. Stopping gRPC server...");
+	// Combine the Ctrl+C signal and the Notify mechanism into one shutdown future
+	let shutdown_signal = {
+		let app = app.clone();
+		async move {
+			tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    info!("Ctrl+C signal received. Stopping gRPC server...");
+                }
+                _ = app.shutdown_notify.notified() => {
+                    info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
+                }
+            }
+		}
 	};
 	
 	tonic::transport::Server::builder()
@@ -653,12 +662,39 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 /// Run the public gRPC endpoint.
 pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	let addr = app.config.admin_rpc_address.expect("shouldn't call this method otherwise");
+	
 	info!("Starting admin gRPC service on address {}", addr);
+	
 	let admin_server = rpc::server::AdminServiceServer::from_arc(app.clone());
+
+	// Combine the Ctrl+C signal and the Notify mechanism into one shutdown future
+	let shutdown_signal = {
+		let app = app.clone();
+		async move {
+			tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    info!("Ctrl+C signal received. Stopping admin gRPC server...");
+                }
+                _ = app.shutdown_notify.notified() => {
+                    info!("Shutdown triggered via gRPC method. Stopping admin gRPC server...");
+                }
+            }
+		}
+	};
+
+
 	tonic::transport::Server::builder()
+		.layer(tonic::service::interceptor(TelemetryInterceptor))
 		.add_service(admin_server)
-		.serve(addr)
-		.await?;
+		.serve_with_shutdown(addr, shutdown_signal)
+		.await
+		.map_err(|e| {
+			error!("Failed to start admin gRPC server on {}: {}", addr, e);
+
+			e
+		})?;
+	
 	info!("Started admin gRPC service on address {}", addr);
+	
 	Ok(())
 }
