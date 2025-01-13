@@ -1,6 +1,8 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
+use bdk_wallet::miniscript::policy::Concrete::Key;
 use ark::lightning::SignedBolt11Payment;
 use aspd_rpc as rpc;
 use bitcoin::{Amount, ScriptBuf, Txid};
@@ -14,8 +16,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use stream_until::{StreamUntilItem, StreamExt as StreamExtUntil};
 use opentelemetry_semantic_conventions as semconv;
 use opentelemetry_semantic_conventions::trace::RPC_GRPC_STATUS_CODE;
-use hyper::StatusCode;
-
+use tonic::{Code, Request, Response, Status};
+use tonic::service::Interceptor;
 use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId, telemetry};
 
 use crate::App;
@@ -58,12 +60,13 @@ impl<T> ToStatus<T> for anyhow::Result<T> {
 impl rpc::server::ArkService for App {
 	async fn get_ark_info(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<rpc::ArkInfo>, tonic::Status> {
+		_req: Request<rpc::Empty>,
+	) -> Result<Response<rpc::ArkInfo>, Status> {
 		let parent_cx =
 			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(_req.metadata())));
 		
 		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+		
 
 		let mut span = tracer
 			.span_builder(format!("{}/{}", RPC_SERVICE, "get_ark_info"))
@@ -82,15 +85,19 @@ impl rpc::server::ArkService for App {
 			vtxo_expiry_delta: self.config.vtxo_expiry_delta as u32,
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
 		
-		Ok(tonic::Response::new(ret))
+		let response = Ok(Response::new(ret));
+		
+		process_telemetry(&_req, &response);
+		
+		response
 	}
 
 	async fn get_fresh_rounds(
 		&self,
-		req: tonic::Request<rpc::FreshRoundsRequest>,
-	) -> Result<tonic::Response<rpc::FreshRounds>, tonic::Status> {
+		req: Request<rpc::FreshRoundsRequest>,
+	) -> Result<Response<rpc::FreshRounds>, Status> {
 		let parent_cx =
 			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
 
@@ -105,9 +112,9 @@ impl rpc::server::ArkService for App {
 		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_fresh_rounds"));
 		span.add_event("Processing get fresh rounds request".to_string(), vec![]);
 		
-		let ids = self.db.get_fresh_round_ids(req.into_inner().start_height)
+		let ids = self.db.get_fresh_round_ids(req.get_ref().start_height)
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i64));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
 				
 				internal!("db error: {}", e)
 		})?;
@@ -116,22 +123,24 @@ impl rpc::server::ArkService for App {
 			txids: ids.into_iter().map(|t| t.to_byte_array().to_vec()).collect(),
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
 
-		Ok(tonic::Response::new(response))
+		let response = Ok(Response::new(response));
+		
+		process_telemetry(&req, &response);
+		
+		response
 	}
 
 	async fn get_round(
 		&self,
-		req: tonic::Request<rpc::RoundId>,
-	) -> Result<tonic::Response<rpc::RoundInfo>, tonic::Status> {
+		req: Request<rpc::RoundId>,
+	) -> Result<Response<rpc::RoundInfo>, Status> {
 		let parent_cx =
 			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
 
 		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
 		
-		let inner_req = req.into_inner();
-
 		let mut span = tracer
 			.span_builder(format!("{}/{}", RPC_SERVICE, "get_round"))
 			.with_kind(SpanKind::Server)
@@ -140,11 +149,11 @@ impl rpc::server::ArkService for App {
 		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
 		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_round"));
 		span.add_event("Processing get round request".to_string(), 
-					   vec![KeyValue::new("txid", format!("{:?}", &inner_req.txid))]);
+					   vec![KeyValue::new("txid", format!("{:?}", req.get_ref().txid))]);
 		
-		let txid = Txid::from_slice(&inner_req.txid)
+		let txid = Txid::from_slice(req.get_ref().txid.as_slice())
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::BAD_REQUEST.as_u16() as i64));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
 				
 				badarg!("invalid txid: {}", e)
 			})?;
@@ -152,12 +161,12 @@ impl rpc::server::ArkService for App {
 
 		let ret = self.db.get_round(txid)
 			.map_err(|e| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::INTERNAL_SERVER_ERROR.as_u16() as i64));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
 				
 				internal!("db error: {}", e)
 			})?
 			.ok_or_else(|| {
-				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::NOT_FOUND.as_u16() as i64));
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::NotFound as i64));
 				
 				not_found!("round with txid {} not found", txid)
 			})?;
@@ -167,9 +176,13 @@ impl rpc::server::ArkService for App {
 			signed_vtxos: ret.signed_tree.encode(),
 		};
 
-		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, StatusCode::OK.as_u16() as i64));
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
 
-		Ok(tonic::Response::new(response))	
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	// onboard
@@ -517,17 +530,123 @@ impl rpc::server::AdminService for App {
 	}
 }
 
+#[derive(Clone)]
+struct TelemetryInterceptor;
+
+impl Interceptor for TelemetryInterceptor {
+	fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
+		// Get gRPC method name from the extensions
+		let method = req.metadata().get("grpc-method")
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or("unknown method")
+			.to_string();
+		
+		let start_time = Instant::now();
+
+		// Store timing data in the request's extensions.
+		req.extensions_mut().insert(start_time);
+		req.extensions_mut().insert(method.clone());
+
+		info!("Starting gRPC call: {}", method);
+
+		let meter = global::meter_provider().meter(telemetry::METER_TONIC);
+		
+		let in_progress_counter = meter.i64_up_down_counter("grpc_requests_in_progress").build();
+
+		in_progress_counter.add(1, &[
+			KeyValue::new("method", method.clone()),
+		]);
+
+		Ok(req)
+	}
+}
+
+fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
+	if let Some(start_time) = req.extensions().get::<Instant>() {
+		let duration = start_time.elapsed();
+		
+		let meter = global::meter_provider().meter(telemetry::METER_TONIC);
+
+		let latency_histogram = meter.u64_histogram(telemetry::METER_HISTOGRAM_GRPC_LATENCY).build();
+		
+		let request_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_REQUEST).build();
+
+		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
+		
+		if let Some(method) = req.extensions().get::<String>() {
+			let method_value = method.clone();
+			
+			latency_histogram.record(duration.as_millis() as u64, &[
+				KeyValue::new("method", method_value.clone()),
+			]);
+			
+			request_counter.add(1, &[
+				KeyValue::new("method", method_value.clone()),
+			]);
+
+			in_progress_counter.add(-1, &[
+				KeyValue::new("method", method_value.clone()),
+			]);
+			
+			match res {
+				Ok(_) => info!(
+                    "Completed gRPC call: {} in {:?}, status: OK",
+                    method, duration
+                ),
+				Err(status) => {
+					let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
+					
+					error_counter.add(1, &[
+						KeyValue::new("method", method_value.clone()),
+						KeyValue::new("status_code", status.code().to_string()),
+					]);
+					
+					info!(
+                    	"Completed gRPC call: {} in {:?}, status: {}",
+						method, duration, status.code()
+					)
+				},
+			}
+		} else {
+			info!(
+                "Completed gRPC call in {:?}, but method data was missing.",
+                duration
+            );
+		}
+	} else {
+		info!("gRPC call completed, but timing data was missing.");
+	}
+}
+
 /// Run the public gRPC endpoint.
 pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	let addr = app.config.public_rpc_address;
 
 	info!("Starting public gRPC service on address {}", addr);
+	
 	let ark_server = rpc::server::ArkServiceServer::from_arc(app.clone());
+
+	let shutdown_signal = async {
+		tokio::signal::ctrl_c()
+			.await
+			.expect("Failed to listen for shutdown signal");
+		
+		info!("Shutdown signal received. Stopping gRPC server...");
+	};
+	
 	tonic::transport::Server::builder()
+		.layer(tonic::service::interceptor(TelemetryInterceptor))
 		.add_service(ark_server)
-		.serve(addr)
-		.await?;
+		.serve_with_shutdown(addr, shutdown_signal)
+		.await
+		.map_err(|e| {
+			error!("Failed to start gRPC server on {}: {}", addr, e);
+			
+			e
+		})?;
+	
 	info!("Started public gRPC service on address {}", addr);
+	
 	Ok(())
 }
 

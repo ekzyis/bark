@@ -326,7 +326,6 @@ dependencies = [
  "clap",
  "fern",
  "futures",
- "hyper 1.5.2",
  "lazy_static",
  "lightning-invoice",
  "log",

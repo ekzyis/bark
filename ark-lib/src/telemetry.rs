@@ -16,7 +16,13 @@ pub const TRACE_ATTRIBUTE_BLOCKHEIGHT: &str = "blockheight";
 
 
 pub const METER_MAIN: &str = "main";
+pub const METER_TONIC: &str = "tonic";
+
 pub const METER_COUNTER_MAIN_SPAWN: &str = "main_spawn_counter";
+pub const METER_COUNTER_GRPC_REQUEST: &str = "grpc_requests_total";
+pub const METER_COUNTER_GRPC_ERROR: &str = "grpc_errors_total";
+pub const METER_COUNTER_UD_GRPC_IN_PROCESS: &str = "grpc_requests_in_progress";
+pub const METER_HISTOGRAM_GRPC_LATENCY: &str = "grpc_request_duration_ms";
 
 
 pub struct MetadataMap<'a>(pub &'a tonic::metadata::MetadataMap);
