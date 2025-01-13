@@ -525,9 +525,13 @@ impl rpc::server::AdminService for App {
 	) -> Result<Response<rpc::Empty>, Status> {
 		info!("Shutting down because of RPC stop command...");
 		
-		self.shutdown_notify.notify_one();
+		self.shutdown_notify.notify_waiters();
 
-		//TODO(stevenroose) implement graceful shutdown
+		for i in (1..=60).rev() {
+			info!("Forced exit in {} seconds...", i);
+			tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+		}
+		
 		std::process::exit(0);
 	}
 }
