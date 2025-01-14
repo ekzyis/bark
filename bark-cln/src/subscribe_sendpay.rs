@@ -22,20 +22,20 @@ pub struct SubscribeSendpay {
 impl SubscribeSendpay {
 	pub async fn run(self, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
 		let (u_idx, u_grpc, u_rx) = (self.update_index, self.client.clone(), tx.clone());
-        let shutdown_notify = self.shutdown_notify.clone();
+		let shutdown_notify = self.shutdown_notify.clone();
 		let jh1 =  tokio::spawn(async move {
-            updated_loop(shutdown_notify, u_idx, u_grpc, u_rx).await
-        });
+			updated_loop(shutdown_notify, u_idx, u_grpc, u_rx).await
+		});
 
-        let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
-        let shutdown_notify = self.shutdown_notify.clone();
+		let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
+		let shutdown_notify = self.shutdown_notify.clone();
 		let jh2 = tokio::spawn(async move {
-            created_loop(shutdown_notify, c_idx, c_grpc, c_rx).await
-        });
+			created_loop(shutdown_notify, c_idx, c_grpc, c_rx).await
+		});
 
 		let _ = futures::future::try_join(jh1, jh2).await
 			.context("The task that processes sendpay-updates stopped unexpectedly")?;
-        
+		
 		Ok(())
 	}
 }
@@ -108,7 +108,7 @@ async fn updated_loop(
 			
 			_ = shutdown_notify.notified() => {
 				info!("Shutdown signal received. Exiting updated_loop...");
-                break;
+				break;
 			}
 		}
 	}
@@ -154,9 +154,9 @@ async fn created_loop(
 			
 			_ = shutdown_notify.notified() => {
 				info!("Shutdown signal received. Exiting updated_loop...");
-                break;
+				break;
 			}
-        }
+		}
 	}
 
 	info!("updated_loop terminated gracefully.");

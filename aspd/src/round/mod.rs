@@ -354,9 +354,9 @@ pub async fn run_round_coordinator(
 					return Ok(())
 				}
 				_ = shutdown_notify.notified() => {
-                    info!("Shutdown signal received. Exiting round coordinator loop...");
-                    return Ok(());
-                }
+					info!("Shutdown signal received. Exiting round coordinator loop...");
+					return Ok(());
+				}
 			}
 		}
 

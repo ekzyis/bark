@@ -596,9 +596,9 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 			
 			match res {
 				Ok(_) => info!(
-                    "Completed gRPC call: {} in {:?}, status: OK",
-                    method, duration
-                ),
+					"Completed gRPC call: {} in {:?}, status: OK",
+					method, duration
+				),
 				Err(status) => {
 					let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
 					
@@ -608,16 +608,16 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 					]);
 					
 					info!(
-                    	"Completed gRPC call: {} in {:?}, status: {}",
+	                	"Completed gRPC call: {} in {:?}, status: {}",
 						method, duration, status.code()
 					)
 				},
 			}
 		} else {
 			info!(
-                "Completed gRPC call in {:?}, but method data was missing.",
-                duration
-            );
+	            "Completed gRPC call in {:?}, but method data was missing.",
+	            duration
+	        );
 		}
 	} else {
 		info!("gRPC call completed, but timing data was missing.");
@@ -637,13 +637,13 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 		let app = app.clone();
 		async move {
 			tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Ctrl+C signal received. Stopping gRPC server...");
-                }
-                _ = app.shutdown_notify.notified() => {
-                    info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
-                }
-            }
+	            _ = tokio::signal::ctrl_c() => {
+	                info!("Ctrl+C signal received. Stopping gRPC server...");
+	            }
+	            _ = app.shutdown_notify.notified() => {
+	                info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
+	            }
+	        }
 		}
 	};
 	
@@ -676,13 +676,13 @@ pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 		let app = app.clone();
 		async move {
 			tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Ctrl+C signal received. Stopping admin gRPC server...");
-                }
-                _ = app.shutdown_notify.notified() => {
-                    info!("Shutdown triggered via gRPC method. Stopping admin gRPC server...");
-                }
-            }
+	            _ = tokio::signal::ctrl_c() => {
+	                info!("Ctrl+C signal received. Stopping admin gRPC server...");
+	            }
+	            _ = app.shutdown_notify.notified() => {
+	                info!("Shutdown triggered via gRPC method. Stopping admin gRPC server...");
+	            }
+	        }
 		}
 	};
 

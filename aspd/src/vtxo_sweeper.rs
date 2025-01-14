@@ -593,10 +593,10 @@ pub async fn run_vtxo_sweeper(
 				info!("Shutdown signal received. Exiting sweep loop...");
 				break;
 			},
-            _ = shutdown_notify.notified() => {
-                info!("Shutdown signal received. Exiting sweep loop...");
-                break;
-            }
+			_ = shutdown_notify.notified() => {
+				info!("Shutdown signal received. Exiting sweep loop...");
+			    break;
+	        }
 		}
 
 		//TODO(stevenroose) do this better
