@@ -45,6 +45,7 @@ macro_rules! not_found {
 
 const RPC_SYSTEM_GRPC: &'static str = "grpc";
 const RPC_SERVICE_ARK: &'static str = "ArkService";
+const RPC_SERVICE_ADMIN: &'static str = "AdminService";
 
 /// Just a trait to easily convert some kind of errors to tonic things.
 trait ToStatus<T> {
@@ -140,7 +141,7 @@ impl rpc::server::ArkService for App {
 		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
 
 		let response = Ok(Response::new(response));
-		
+
 		process_telemetry(&req, &response);
 		
 		response
@@ -781,7 +782,7 @@ impl rpc::server::AdminService for App {
 
 		let mut span =
 			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
 								   vec![]);
 		
 		let response = rpc::WalletStatusResponse {
@@ -807,7 +808,7 @@ impl rpc::server::AdminService for App {
 
 		let mut span =
 			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
 								   vec![]);
 
 		match self.try_rounds().to_status()?.round_trigger_tx.try_send(()) {
@@ -844,7 +845,7 @@ impl rpc::server::AdminService for App {
 
 		let mut span =
 			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
 								   vec![]);
 		
 		match self.trigger_round_sweep_tx.as_ref().unwrap().try_send(()) {
@@ -895,7 +896,7 @@ struct TelemetryInterceptor;
 impl Interceptor for TelemetryInterceptor {
 	fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
 		// Get gRPC method name from the extensions
-		let method = req.metadata().get("grpc-method")
+		let method = req.metadata().get(":path")
 			.and_then(|v| v.to_str().ok())
 			.unwrap_or("unknown method")
 			.to_string();
@@ -920,7 +921,9 @@ impl Interceptor for TelemetryInterceptor {
 	}
 }
 
-fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
+fn process_telemetry<T,V>(
+	req: &Request<V>,
+	res: &Result<Response<T>, Status>) {
 	if let Some(start_time) = req.extensions().get::<Instant>() {
 		let duration = start_time.elapsed();
 		
@@ -931,14 +934,14 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 		let request_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_REQUEST).build();
 
 		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
-		
+
 		if let Some(method) = req.extensions().get::<String>() {
 			let method_value = method.clone();
-			
+
 			latency_histogram.record(duration.as_millis() as u64, &[
 				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
-			
+
 			request_counter.add(1, &[
 				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
@@ -946,31 +949,22 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 			in_progress_counter.add(-1, &[
 				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
-			
+
 			match res {
-				Ok(_) => trace!(
-					"Completed gRPC call: {} in {:?}, status: OK",
-					method, duration
-				),
 				Err(status) => {
 					let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
-					
+
 					error_counter.add(1, &[
 						KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 						KeyValue::new(telemetry::ATTRIBUTE_STATUS_CODE, status.code().to_string()),
 					]);
-					
-					trace!(
-	                	"Completed gRPC call: {} in {:?}, status: {}",
-						method, duration, status.code()
-					)
+
+					trace!("Completed gRPC call: {} in {:?}, status: {}", method, duration, status.code())
 				},
+				Ok(_) => trace!("Completed gRPC call: {} in {:?}, status: OK", method, duration),
 			}
 		} else {
-			trace!(
-	            "Completed gRPC call in {:?}, but method data was missing.",
-	            duration
-	        );
+			trace!("Completed gRPC call in {:?}, but method data was missing.", duration);
 		}
 	} else {
 		trace!("gRPC call completed, but timing data was missing.");
