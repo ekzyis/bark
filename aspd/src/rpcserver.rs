@@ -143,7 +143,7 @@ impl rpc::server::ArkService for App {
 		let response = Ok(Response::new(response));
 
 		process_telemetry(&req, &response);
-		
+
 		response
 	}
 
@@ -152,7 +152,7 @@ impl rpc::server::ArkService for App {
 		req: Request<rpc::RoundId>,
 	) -> Result<Response<rpc::RoundInfo>, Status> {
 		let rpc_method = "get_round";
-		
+
 		let mut span =
 			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
@@ -208,20 +208,20 @@ impl rpc::server::ArkService for App {
 		let user_part = ciborium::from_reader::<ark::onboard::UserPart, _>(&req.get_ref().user_part[..])
 			.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("invalid user part: {}", e)
 				})?;
 
 		if user_part.spec.asp_pubkey != self.asp_key.public_key() {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-			
+
 			return Err(badarg!("ASP public key is incorrect!"));
 		}
 
 		if let Some(max) = self.config.max_onboard_value {
 			if user_part.spec.amount > max {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				return Err(badarg!("onboard amount exceeds limit of {}", max));
 			}
 		}
@@ -231,7 +231,7 @@ impl rpc::server::ArkService for App {
 			asp_part: {
 				let mut buf = Vec::new();
 				ciborium::into_writer(&asp_part, &mut buf).unwrap();
-				
+
 				buf
 			},
 		};
@@ -251,34 +251,34 @@ impl rpc::server::ArkService for App {
 		req: Request<rpc::OorCosignRequest>,
 	) -> Result<Response<rpc::OorCosignResponse>, Status> {
 		let rpc_method = "request_oor_cosign";
-		
-		let mut span = 
-			Self::init_rpc_tracing(&req, 
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
 								   vec![
 									   KeyValue::new("payment", format!("{:?}", req.get_ref().payment)),
 									   KeyValue::new("pub_nonces", format!("{:?}", req.get_ref().pub_nonces)),
 								   ]);
-		
+
 		let payment = ark::oor::OorPayment::decode(&req.get_ref().payment)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid oor payment request: {}", e)
 			})?;
-		
+
 		let user_nonces = req.get_ref().pub_nonces.iter().map(|b| {
 			musig::MusigPubNonce::from_slice(b)
 				.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("invalid public nonce: {}", e)
 				})
 		}).collect::<Result<Vec<_>, Status>>()?;
 
 		if payment.inputs.len() != user_nonces.len() {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-			
+
 			return Err(badarg!("wrong number of user nonces"));
 		}
 
@@ -302,31 +302,31 @@ impl rpc::server::ArkService for App {
 		req: Request<rpc::OorVtxo>,
 	) -> Result<Response<rpc::Empty>, Status> {
 		let rpc_method = "post_oor_mailbox";
-		
+
 		let mut span =
 			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
 								   vec![
-									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)), 
-									   KeyValue::new("vtxo", format!("{:?}", req.get_ref().vtxo)), 
+									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)),
+									   KeyValue::new("vtxo", format!("{:?}", req.get_ref().vtxo)),
 								   ]);
-		
+
 		let pubkey = PublicKey::from_slice(&req.get_ref().pubkey)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid pubkey: {}", e)
 			})?;
-		
+
 		let vtxo = Vtxo::decode(&req.get_ref().vtxo)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid vtxo: {}", e)
 			})?;
-		
+
 		self.db.store_oor(pubkey, vtxo).to_status()?;
-		
+
 		let response = rpc::Empty {};
 
 		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
@@ -343,7 +343,7 @@ impl rpc::server::ArkService for App {
 		req: Request<rpc::OorVtxosRequest>,
 	) -> Result<Response<rpc::OorVtxosResponse>, Status> {
 		let rpc_method = "empty_oor_mailbox";
-		
+
 		let mut span =
 			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
@@ -352,12 +352,12 @@ impl rpc::server::ArkService for App {
 		let pubkey = PublicKey::from_slice(&req.get_ref().pubkey)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid pubkey: {}", e)
 			})?;
-		
+
 		let vtxos = self.db.pull_oors(pubkey).to_status()?;
-		
+
 		let response = rpc::OorVtxosResponse {
 			vtxos: vtxos.into_iter().map(|v| v.encode()).collect(),
 		};
@@ -390,28 +390,28 @@ impl rpc::server::ArkService for App {
 		let invoice = Bolt11Invoice::from_str(&req.get_ref().invoice)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid invoice: {}", e)
 			})?;
 		invoice.check_signature().map_err(|_| {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-			
+
 			badarg!("invalid invoice signature")
 		})?;
 
 		let inv_amount = invoice.amount_milli_satoshis()
 			.map(|v| Amount::from_sat(v.div_ceil(1000)));
-		
+
 		if let (Some(_), Some(inv)) = (req.get_ref().amount_sats, inv_amount) {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-			
+
 			return Err(badarg!("Invoice has amount of {} encoded. Please omit amount field", inv));
 		}
-		
+
 		let amount = req.get_ref().amount_sats.map(|v| Amount::from_sat(v)).or(inv_amount)
 			.ok_or({
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("amount field required for invoice without amount")
 			})?;
 
@@ -419,20 +419,20 @@ impl rpc::server::ArkService for App {
 			.collect::<Result<Vec<_>, _>>()
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid vtxo: {}", e)
 			})?;
 		let user_pubkey = PublicKey::from_slice(&req.get_ref().user_pubkey)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid user pubkey: {}", e)
 			})?;
 		let user_nonces = req.get_ref().user_nonces.iter().map(|b| {
 			musig::MusigPubNonce::from_slice(&b)
 				.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("invalid public nonce: {}", e)
 				})
 		}).collect::<Result<Vec<_>, Status>>()?;
@@ -441,7 +441,7 @@ impl rpc::server::ArkService for App {
 			invoice, amount, input_vtxos, user_pubkey, &user_nonces,
 		).map_err(|e| {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-			
+
 			internal!("error making payment: {}", e)
 		})?;
 
@@ -476,16 +476,16 @@ impl rpc::server::ArkService for App {
 								   vec![
 									   KeyValue::new("signed_payment", format!("{:?}", req.get_ref().signed_payment)),
 								   ]);
-		
+
 		let signed = SignedBolt11Payment::decode(&req.get_ref().signed_payment)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid payment encoding: {}", e)
 			})?;
 		if let Err(e) = signed.validate_signatures(&crate::SECP) {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-			
+
 			return Err(badarg!("bad signatures on payment: {}", e));
 		}
 
@@ -494,12 +494,12 @@ impl rpc::server::ArkService for App {
 		// Connecting to the grpc-client
 		let cln_config = self.config.cln_config.as_ref().ok_or({
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::NotFound as i64));
-			
+
 			not_found!("This asp does not support lightning")
 		})?;
 		let cln_client = cln_config.grpc_client().await.map_err(|_| {
 			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-			
+
 			internal!("Failed to connect to lightning")
 		})?;
 		let sendpay_rx = self.sendpay_updates.as_ref().unwrap().sendpay_rx.resubscribe();
@@ -552,7 +552,7 @@ impl rpc::server::ArkService for App {
 		let response = Ok(Response::new(rpc::Empty{}));
 
 		process_telemetry(&req, &response);
-		
+
 		Ok(Response::new(Box::new(result)))
 	}
 
@@ -587,7 +587,7 @@ impl rpc::server::ArkService for App {
 			let e = e.map_err(|e| {
 				internal!("broken stream: {}", e)
 			})?;
-			
+
 			Ok(e.into())
 		}))))
 	}
@@ -606,11 +606,11 @@ impl rpc::server::ArkService for App {
 									   KeyValue::new("vtxo_requests_count", format!("{:?}", req.get_ref().vtxo_requests.len())),
 									   KeyValue::new("offboard_requests_count", format!("{:?}", req.get_ref().offboard_requests.len())),
 								   ]);
-		
+
 		let inputs =  req.get_ref().input_vtxos.iter().map(|vtxo| {
 			Ok(Vtxo::decode(vtxo).map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid vtxo: {}", e)
 			})?)
 		}).collect::<Result<_, Status>>()?;
@@ -622,13 +622,13 @@ impl rpc::server::ArkService for App {
 			let pubkey= PublicKey::from_slice(&r.vtxo_public_key)
 				.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("malformed pubkey: {}", e)
 				})?;
 			let cosign_pk = PublicKey::from_slice(&r.cosign_pubkey)
 				.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("malformed cosign pubkey: {}", e)
 				})?;
 			vtxo_requests.push(VtxoRequest { amount, pubkey, cosign_pk });
@@ -636,7 +636,7 @@ impl rpc::server::ArkService for App {
 			// Make sure users provided right number of nonces.
 			if r.public_nonces.len() != self.config.nb_round_nonces {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				return Err(badarg!(
 					"need exactly {} public nonces", self.config.nb_round_nonces,
 				));
@@ -647,7 +647,7 @@ impl rpc::server::ArkService for App {
 					musig::MusigPubNonce::from_slice(&n)
 						.map_err(|e| {
 							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-							
+
 							badarg!("invalid public nonce: {}", e)
 						})
 				}).collect::<Result<_, tonic::Status>>()?;
@@ -660,7 +660,7 @@ impl rpc::server::ArkService for App {
 			let ret = OffboardRequest { script_pubkey, amount };
 			ret.validate().map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-				
+
 				badarg!("invalid offboard request: {}", e)
 			})?;
 			Ok(ret)
@@ -676,7 +676,7 @@ impl rpc::server::ArkService for App {
 		let response = Ok(Response::new(rpc::Empty{}));
 
 		process_telemetry(&req, &response);
-		
+
 		response
 	}
 
@@ -698,14 +698,14 @@ impl rpc::server::ArkService for App {
 			pubkey: PublicKey::from_slice(&req.get_ref().pubkey)
 				.map_err(|e| {
 					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-					
+
 					badarg!("invalid pubkey: {}", e)
 				})?,
 			signatures: req.get_ref().signatures.iter().map(|s| {
 				musig::MusigPartialSignature::from_slice(s)
 					.map_err(|e| {
 						span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-						
+
 						badarg!("invalid signature: {}", e)
 					})
 			}).collect::<Result<_, Status>>()?,
@@ -733,20 +733,20 @@ impl rpc::server::ArkService for App {
 								   vec![
 									   KeyValue::new("signatures_count", format!("{:?}", req.get_ref().signatures.len())),
 								   ]);
-		
+
 		let inp = RoundInput::ForfeitSignatures {
 			signatures: req.get_ref().signatures.iter().map(|ff| {
 				let id = VtxoId::from_slice(&ff.input_vtxo_id)
 					.map_err(|e| {
 						span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-						
+
 						badarg!("invalid vtxo id: {}", e)
 					})?;
 				let nonces = ff.pub_nonces.iter().map(|n| {
 					musig::MusigPubNonce::from_slice(n)
 						.map_err(|e| {
 							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-							
+
 							badarg!("invalid forfeit nonce: {}", e)
 						})
 				}).collect::<Result<_, tonic::Status>>()?;
@@ -754,7 +754,7 @@ impl rpc::server::ArkService for App {
 					musig::MusigPartialSignature::from_slice(s)
 						.map_err(|e| {
 							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
-							
+
 							badarg!("invalid forfeit sig: {}", e)
 						})
 				}).collect::<Result<_, Status>>()?;
@@ -784,7 +784,7 @@ impl rpc::server::AdminService for App {
 			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
 								   vec![]);
-		
+
 		let response = rpc::WalletStatusResponse {
 			// NB the order matters here, we want to sync first
 			balance: self.sync_onchain_wallet().await.to_status()?.to_sat(),
@@ -814,17 +814,17 @@ impl rpc::server::AdminService for App {
 		match self.try_rounds().to_status()?.round_trigger_tx.try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-				
+
 				panic!("round scheduler closed");
 			},
 			Err(e) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-				
+
 				warn!("Failed to send round trigger: {:?}", e);
 			}
 			Ok(_) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
-				
+
 				trace!("round scheduler not closed");
 			}
 		}
@@ -847,21 +847,21 @@ impl rpc::server::AdminService for App {
 			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
 								   vec![]);
-		
+
 		match self.trigger_round_sweep_tx.as_ref().unwrap().try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-				
+
 				panic!("sweep trigger channel closed");
 			},
 			Err(e) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
-				
+
 				warn!("Failed to send sweep trigger: {:?}", e);
 			},
 			Ok(_) => {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
-				
+
 				trace!("round sweep not closed");
 			}
 		}
@@ -879,7 +879,7 @@ impl rpc::server::AdminService for App {
 	) -> Result<Response<rpc::Empty>, Status> {
 		info!("Shutting down because of RPC stop command...");
 		
-		self.shutdown_notify.notify_waiters();
+		let _ = self.shutdown_channel.send(());
 
 		for i in (1..=60).rev() {
 			info!("Forced exit in {} seconds...", i);
@@ -982,12 +982,13 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	// Combine the Ctrl+C signal and the Notify mechanism into one shutdown future
 	let shutdown_signal = {
 		let app = app.clone();
+		let mut shutdown_rcv = app.shutdown_channel.subscribe();
 		async move {
 			tokio::select! {
 	            _ = tokio::signal::ctrl_c() => {
 	                info!("Ctrl+C signal received. Stopping gRPC server...");
 	            }
-	            _ = app.shutdown_notify.notified() => {
+	            _ = shutdown_rcv.recv() => {
 	                info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
 	            }
 	        }
@@ -1021,12 +1022,13 @@ pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	// Combine the Ctrl+C signal and the Notify mechanism into one shutdown future
 	let shutdown_signal = {
 		let app = app.clone();
+		let mut shutdown_rcv = app.shutdown_channel.subscribe();
 		async move {
 			tokio::select! {
 	            _ = tokio::signal::ctrl_c() => {
 	                info!("Ctrl+C signal received. Stopping admin gRPC server...");
 	            }
-	            _ = app.shutdown_notify.notified() => {
+	            _ = shutdown_rcv.recv() => {
 	                info!("Shutdown triggered via gRPC method. Stopping admin gRPC server...");
 	            }
 	        }

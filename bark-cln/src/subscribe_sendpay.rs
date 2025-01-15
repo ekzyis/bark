@@ -1,8 +1,7 @@
 use std::fmt;
-use std::sync::Arc;
 use anyhow::Context;
 use tonic::transport::Channel;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast};
 
 use ark::lightning::PaymentStatus;
 use bitcoin::hashes::{ripemd160, sha256, Hash};
@@ -13,7 +12,7 @@ use crate::grpc::node_client::NodeClient;
 type GrpcClient = NodeClient<Channel>;
 
 pub struct SubscribeSendpay {
-	pub shutdown_notify: Arc<Notify>,
+	pub shutdown_channel: broadcast::Sender<()>,
 	pub client: NodeClient<Channel>,
 	pub update_index: u64,
 	pub created_index: u64,
@@ -22,15 +21,15 @@ pub struct SubscribeSendpay {
 impl SubscribeSendpay {
 	pub async fn run(self, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
 		let (u_idx, u_grpc, u_rx) = (self.update_index, self.client.clone(), tx.clone());
-		let shutdown_notify = self.shutdown_notify.clone();
+		let shutdown_rcv = self.shutdown_channel.subscribe();
 		let jh1 =  tokio::spawn(async move {
-			updated_loop(shutdown_notify, u_idx, u_grpc, u_rx).await
+			updated_loop(shutdown_rcv, u_idx, u_grpc, u_rx).await
 		});
 
 		let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
-		let shutdown_notify = self.shutdown_notify.clone();
+		let shutdown_rcv = self.shutdown_channel.subscribe();
 		let jh2 = tokio::spawn(async move {
-			created_loop(shutdown_notify, c_idx, c_grpc, c_rx).await
+			created_loop(shutdown_rcv, c_idx, c_grpc, c_rx).await
 		});
 
 		let _ = futures::future::try_join(jh1, jh2).await
@@ -73,7 +72,7 @@ impl fmt::Display for SendpaySubscriptionIndex {
 }
 
 async fn updated_loop(
-	shutdown_notify: Arc<Notify>,
+	mut shutdown_rcv: broadcast::Receiver<()>,
 	mut updated_index: u64,
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
@@ -106,7 +105,7 @@ async fn updated_loop(
 				}
 			},
 			
-			_ = shutdown_notify.notified() => {
+			_ = shutdown_rcv.recv() => {
 				info!("Shutdown signal received. Exiting updated_loop...");
 				break;
 			}
@@ -119,7 +118,7 @@ async fn updated_loop(
 }
 
 async fn created_loop(
-	shutdown_notify: Arc<Notify>,
+	mut shutdown_rcv: broadcast::Receiver<()>,
 	mut created_index: u64,
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
@@ -152,7 +151,7 @@ async fn created_loop(
 				}
 			},
 			
-			_ = shutdown_notify.notified() => {
+			_ = shutdown_rcv.recv() => {
 				info!("Shutdown signal received. Exiting updated_loop...");
 				break;
 			}

@@ -1,5 +1,4 @@
 use std::fs;
-use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH, SystemTime};
 
 use anyhow::Context;
@@ -10,7 +9,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Certificate, Identity};
 use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{IntervalStream, BroadcastStream};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast};
 
 use ark::lightning::{SignedBolt11Payment, PaymentStatus};
 use bark_cln::ClnGrpcClient;
@@ -50,7 +49,7 @@ impl ClnConfig {
 }
 
 pub async fn run_process_sendpay_updates(
-	shutdown_notify: Arc<Notify>,
+	shutdown_channel: broadcast::Sender<()>,
 	cln_config: &ClnConfig,
 	tx: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
@@ -77,9 +76,9 @@ pub async fn run_process_sendpay_updates(
 	);
 
 	let subscribe_send_pay = SubscribeSendpay {
-		shutdown_notify: shutdown_notify.clone(),
+		shutdown_channel,
 		client: client.clone(),
-		created_index: created_index,
+		created_index,
 		update_index: updated_index,
 	};
 

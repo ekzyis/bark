@@ -576,7 +576,7 @@ pub async fn run_vtxo_sweeper(
 	app: Arc<App>,
 	mut sweep_trigger_rx: tokio::sync::mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
-	let shutdown_notify = app.shutdown_notify.clone();
+	let mut shutdown_rcv = app.shutdown_channel.subscribe();
 
 	let mut state = VtxoSweeper::load(app).await.context("failed to load VtxoSweeper state")?;
 
@@ -593,7 +593,7 @@ pub async fn run_vtxo_sweeper(
 				info!("Shutdown signal received. Exiting sweep loop...");
 				break;
 			},
-			_ = shutdown_notify.notified() => {
+			_ = shutdown_rcv.recv() => {
 				info!("Shutdown signal received. Exiting sweep loop...");
 			    break;
 	        }

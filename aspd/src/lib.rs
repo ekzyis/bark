@@ -33,7 +33,7 @@ use bitcoin::secp256k1::{self, Keypair, PublicKey};
 use lightning_invoice::Bolt11Invoice;
 
 use tokio::time::MissedTickBehavior;
-use tokio::sync::{broadcast, oneshot, Mutex, Notify};
+use tokio::sync::{broadcast, oneshot, Mutex};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
@@ -190,7 +190,7 @@ pub struct SendpayHandle {
 pub struct App {
 	config: Config,
 	db: database::Db,
-	shutdown_notify: Arc<Notify>,
+	shutdown_channel: broadcast::Sender<()>,
 	asp_key: Keypair,
 	wallet: Mutex<bdk_wallet::Wallet>,
 	bitcoind: bdk_bitcoind_rpc::bitcoincore_rpc::Client,
@@ -315,7 +315,9 @@ impl App {
 			&config.bitcoind_url,
 			bdk_bitcoind_rpc::bitcoincore_rpc::Auth::CookieFile(config.bitcoind_cookie.as_str().into()),
 		).context("failed to create bitcoind rpc client")?;
-
+		
+		let (shutdown_tx, _) = broadcast::channel::<()>(1);
+		
 		Ok(Arc::new(App {
 			wallet: Mutex::new(wallet),
 			//TODO(stevenroose) this 5s is wicked, but needed for now for testing
@@ -324,7 +326,7 @@ impl App {
 			trigger_round_sweep_tx: None,
 			sendpay_updates: None,
 			config, db,
-			shutdown_notify: Arc::new(Default::default()),
+			shutdown_channel: shutdown_tx,
 			asp_key, bitcoind,
 		}))
 	}
@@ -450,9 +452,8 @@ impl App {
 		let app = self.clone();
 		if self.config.cln_config.is_some() {
 			let cln_config = self.config.cln_config.clone().unwrap();
-			let shutdown_notify = app.shutdown_notify.clone();
 			let jh_sendpay = tokio::spawn(async move {
-				let ret = lightning::run_process_sendpay_updates(shutdown_notify, &cln_config, sendpay_tx)
+				let ret = lightning::run_process_sendpay_updates(app.shutdown_channel.clone(), &cln_config, sendpay_tx)
 					.await.context("error processing sendpays");
 				info!("Sendpay updater process exited with {:?}", ret);
 				ret
@@ -683,3 +684,50 @@ impl App {
 		self.db.clear_oor_cosigned()
 	}
 }
+
+// use tokio::sync::broadcast;
+// use tokio::time::{sleep, Duration};
+// 
+// #[tokio::main]
+// async fn main() {
+	// let (shutdown_tx, _) = broadcast::channel::<()>(10);
+	// 
+	// let mut handles = Vec::new();
+	// for i in 0..15 {
+	// 	let shutdown_rx = shutdown_tx.subscribe();
+	// 	let handle = tokio::spawn(async move {
+	// 		worker(i, shutdown_rx).await;
+	// 	});
+	// 	handles.push(handle);
+	// }
+	// 
+	// sleep(Duration::from_secs(4)).await;
+	// 
+	// println!("Sending shutdown signal");
+	// let _ = shutdown_tx.send(());
+	// 
+	// for handle in handles {
+	// 	let _ = handle.await;
+	// }
+	// 
+	// println!("All workers have shut down gracefully.");
+// }
+// 
+// async fn worker(id: usize, mut shutdown_rx: broadcast::Receiver<()>) {
+// 	let rn = ((rand::random::<u8>() as u64) % 7) + 1;
+// 	println!("Task {} started: {}s", id, rn);
+// 	loop {
+// 		sleep(Duration::from_secs(rn)).await;
+// 		tokio::select! {
+//             _ = shutdown_rx.recv() => {
+                // println!("Task {} shutting down time: {}", id, rn);
+                // break;
+            // }
+            // _ = sleep(Duration::from_secs(rn)) => {
+            //     println!("Worker {} is doing some some: {}", id, rn);
+            //     sleep(Duration::from_secs(rn)).await;
+            //     println!("Worker {} was doing some some: {}", id, rn);
+            // }
+        // }
+	// }
+// }
