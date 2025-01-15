@@ -10,14 +10,18 @@ use bitcoin::{Amount, FeeRate, OutPoint, Transaction};
 use bitcoin::hashes::Hash;
 use bitcoin::locktime::absolute::LockTime;
 use bitcoin::secp256k1::{rand, schnorr, Keypair, PublicKey};
+use opentelemetry::{global, KeyValue};
+use opentelemetry::trace::{FutureExt, Tracer, TraceContextExt, TracerProvider, Span};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId};
 use ark::connectors::ConnectorChain;
 use ark::musig::MusigPubNonce;
 use ark::tree::signed::{UnsignedVtxoTree, VtxoTreeSpec};
 
-use crate::{txindex, App, SECP};
+use crate::{txindex, App, Config, SECP};
 use crate::database::ForfeitVtxo;
+use crate::{telemetry};
 
 #[derive(Debug, Clone)]
 pub enum RoundEvent {
@@ -334,7 +338,7 @@ pub async fn run_round_coordinator(
 	// Whether we should sync the onchain wallet at the next round attempt.
 	let mut sync_next_attempt = true;
 
-	'round: loop {
+	loop {
 		// Sleep for the round interval, but discard all incoming messages.
 		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_interval); }
 		'sleep: loop {
@@ -353,32 +357,59 @@ pub async fn run_round_coordinator(
 			cfg.round_interval.as_millis()) as u64;
 		slog!(RoundStarted, round_id);
 
-		// Start new round, announce.
-		let _ = app.rounds().round_event_tx.send(RoundEvent::Start { id: round_id, offboard_feerate });
+		let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_RUN_ROUND_COORDINATOR);
+		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND);
+		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_ROUND_ID, round_id.to_string()));
+		let cx = opentelemetry::Context::current_with_span(span);
 
-		// Allocate this data once per round so that we can keep them
-		// Perhaps we could even keep allocations between all rounds, but time
-		// in between attempts is way more critial than in between rounds.
+		async {
+			let _ = run_round(&app, round_id, cfg, &mut round_input_rx, &mut sync_next_attempt,
+							  max_output_vtxos, round_tx_feerate, offboard_feerate)
+				.await;
+		}
+			.with_context(cx)
+			.await;
+	}
+}
 
-		// In this loop we will try to finish the round and make new attempts.
-		'attempt: for attempt_number in 1usize.. {
-			slog!(AttemptingRound, round_id, attempt_number);
-			if sync_next_attempt {
-				app.sync_onchain_wallet().await.context("error syncing onchain wallet")?;
-			}
-			sync_next_attempt = true;
+async fn run_round(
+	app: &Arc<App>,
+	round_id: u64,
+	cfg: &Config,
+	round_input_rx: &mut UnboundedReceiver<RoundInput>,
+	sync_next_attempt: &mut bool,
+	max_output_vtxos: usize,
+	round_tx_feerate: FeeRate,
+	offboard_feerate: FeeRate,
+) -> anyhow::Result<()> {
+	// Start new round, announce.
+	let _ = app.rounds().round_event_tx.send(RoundEvent::Start { id: round_id, offboard_feerate });
 
-			let attempt_start = Instant::now();
-			let mut state = CollectingPayments::new(round_id, attempt_number, max_output_vtxos, offboard_feerate);
+	// Allocate this data once per round so that we can keep them
+	// Perhaps we could even keep allocations between all rounds, but time
+	// in between attempts is way more critial than in between rounds.
 
-			// Generate a one-time use signing key.
-			let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
+	// In this loop we will try to finish the round and make new attempts.
+	'attempt: for attempt_number in 1usize.. {
+		slog!(AttemptingRound, round_id, attempt_number);
+		
+		if *sync_next_attempt {
+			app.sync_onchain_wallet().await.context("error syncing onchain wallet")?;
+		}
+		*sync_next_attempt = true;
 
-			// Start receiving payments.
-			tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
-			let receive_payments_start = Instant::now();
-			'receive: loop {
-				tokio::select! {
+		let attempt_start = Instant::now();
+		
+		let mut state = CollectingPayments::new(round_id, attempt_number, max_output_vtxos, offboard_feerate);
+
+		// Generate a one-time use signing key.
+		let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
+
+		// Start receiving payments.
+		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
+		let receive_payments_start = Instant::now();
+		'receive: loop {
+			tokio::select! {
 					() = &mut timeout => break 'receive,
 					input = round_input_rx.recv() => match input.expect("broken channel") {
 						RoundInput::RegisterPayment {
@@ -399,157 +430,173 @@ pub async fn run_round_coordinator(
 						_ => trace!("unexpected message"),
 					}
 				}
-			}
-			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
-			if state.all_inputs.is_empty() || (state.all_outputs.is_empty() && state.all_offboards.is_empty()) {
-				slog!(NoRoundPayments, round_id, attempt_number, duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
-				continue 'round;
-			}
-			slog!(ReceivedRoundPayments, round_id, attempt_number, nb_inputs: state.all_inputs.len(), nb_outputs: state.all_outputs.len(), duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
+		}
+		
+		let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
 
-			// Since it's possible in testing that we only have to do onboards,
-			// and since it's pretty annoying to deal with the case of no vtxos,
-			// if there are no vtxos, we will just add a fake vtxo for the ASP.
-			// In practice, in later versions, it is very likely that the ASP
-			// will actually want to create change vtxos, so temporarily, this
-			// dummy vtxo will be a placeholder for a potential change vtxo.
-			let mut change_vtxo = if state.all_outputs.is_empty() {
-				lazy_static::lazy_static! {
+		let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_RUN_ROUND_COORDINATOR);
+
+		if state.all_inputs.is_empty() || (state.all_outputs.is_empty() && state.all_offboards.is_empty()) {
+			slog!(NoRoundPayments, round_id, attempt_number, duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
+
+			tracer_provider.start(telemetry::TRACE_RUN_ROUND_EMPTY);
+			
+			return Ok(())
+		}
+		
+		slog!(ReceivedRoundPayments, round_id, attempt_number, nb_inputs: state.all_inputs.len(), nb_outputs: state.all_outputs.len(), duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
+
+		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND_POPULATED);
+		span.set_attribute(KeyValue::new("input-count", state.all_inputs.len().to_string()));
+		span.set_attribute(KeyValue::new("output-count", state.all_outputs.len().to_string()));
+		span.set_attribute(KeyValue::new("offboard-count", state.all_offboards.len().to_string()));
+
+		// Since it's possible in testing that we only have to do onboards,
+		// and since it's pretty annoying to deal with the case of no vtxos,
+		// if there are no vtxos, we will just add a fake vtxo for the ASP.
+		// In practice, in later versions, it is very likely that the ASP
+		// will actually want to create change vtxos, so temporarily, this
+		// dummy vtxo will be a placeholder for a potential change vtxo.
+		let mut change_vtxo = if state.all_outputs.is_empty() {
+			lazy_static::lazy_static! {
 					static ref UNSPENDABLE: PublicKey =
 						"031575a4c3ad397590ccf7aa97520a60635c3215047976afb9df220bc6b4241b0d".parse().unwrap();
 				}
-				let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
-				let (cosign_sec_nonces, cosign_pub_nonces) = {
-					let mut secs = Vec::with_capacity(cfg.nb_round_nonces);
-					let mut pubs = Vec::with_capacity(cfg.nb_round_nonces);
-					for _ in 0..cfg.nb_round_nonces {
-						let (s, p) = musig::nonce_pair(&cosign_key);
-						secs.push(s);
-						pubs.push(p);
-					}
-					(secs, pubs)
-				};
-				let req = VtxoRequest {
-					pubkey: *UNSPENDABLE,
-					amount: ark::fee::DUST,
-					cosign_pk: cosign_key.public_key(),
-				};
-				state.all_outputs.push(VtxoParticipant {
-					req: req.clone(),
-					nonces: cosign_pub_nonces.clone(),
-				});
-				Some((req, cosign_key, cosign_sec_nonces, cosign_pub_nonces))
-			} else {
-				None
-			};
-
-
-			// ****************************************************************
-			// * Vtxo tree construction and signing
-			// *
-			// * - We will always store vtxo tx data from top to bottom,
-			// *   meaning from the root tx down to the leaves.
-			// ****************************************************************
-
-			let tip = app.bitcoind.get_block_count()? as u32;
-			let expiry = tip + cfg.vtxo_expiry_delta as u32;
-			slog!(ConstructingRoundVtxoTree, round_id, attempt_number, tip_block_height: tip, vtxo_expiry_block_height: expiry);
-
-			let vtxos_spec = VtxoTreeSpec::new(
-				state.all_outputs.iter().map(|p| p.req.clone()).collect(),
-				app.asp_key.public_key(),
-				cosign_key.public_key(),
-				expiry,
-				cfg.vtxo_exit_delta,
-			);
-			//TODO(stevenroose) this is inefficient, improve this with direct getter
-			let nb_nodes = vtxos_spec.nb_nodes();
-			assert!(nb_nodes <= cfg.nb_round_nonces);
-			let connector_output = ConnectorChain::output(
-				state.all_inputs.len(), app.asp_key.public_key(),
-			);
-
-			// Build round tx.
-			//TODO(stevenroose) think about if we can release lock sooner
-			let mut wallet = app.wallet.lock().await;
-			let mut round_tx_psbt = {
-				let mut b = wallet.build_tx();
-				b.ordering(bdk_wallet::TxOrdering::Untouched);
-				b.nlocktime(LockTime::from_height(tip).expect("actual height"));
-				b.add_recipient(vtxos_spec.round_tx_spk(), vtxos_spec.total_required_value());
-				b.add_recipient(connector_output.script_pubkey, connector_output.value);
-				for offb in &state.all_offboards {
-					b.add_recipient(offb.script_pubkey.clone(), offb.amount);
-				}
-				b.fee_rate(round_tx_feerate);
-				b.finish().expect("bdk failed to create round tx")
-			};
-			let unsigned_round_tx = round_tx_psbt.clone().extract_tx()?;
-			let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 0);
-			let conns_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 1);
-
-			// Generate vtxo nonces and combine with user's nonces.
+			let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
 			let (cosign_sec_nonces, cosign_pub_nonces) = {
-				let mut secs = Vec::with_capacity(nb_nodes);
-				let mut pubs = Vec::with_capacity(nb_nodes);
-				for _ in 0..nb_nodes {
+				let mut secs = Vec::with_capacity(cfg.nb_round_nonces);
+				let mut pubs = Vec::with_capacity(cfg.nb_round_nonces);
+				for _ in 0..cfg.nb_round_nonces {
 					let (s, p) = musig::nonce_pair(&cosign_key);
 					secs.push(s);
 					pubs.push(p);
 				}
 				(secs, pubs)
 			};
-			let user_cosign_nonces = state.all_outputs.into_iter().map(|req| {
-				(req.req.cosign_pk, req.nonces)
-			}).collect::<HashMap<_, _>>();
-			let cosign_agg_nonces = vtxos_spec.calculate_cosign_agg_nonces(
-				&user_cosign_nonces, &cosign_pub_nonces,
-			);
-
-			// Send out vtxo proposal to signers.
-			let send_vtxo_proposal_start = Instant::now();
-			let _ = app.rounds().round_event_tx.send(RoundEvent::VtxoProposal {
-				id: round_id,
-				unsigned_round_tx: unsigned_round_tx.clone(),
-				vtxos_spec: vtxos_spec.clone(),
-				cosign_agg_nonces: cosign_agg_nonces.clone(),
-			});
-
-			let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
-			let mut state = SigningVtxoTree {
-				round_id,
-				attempt_number,
-				cosign_agg_nonces,
-				allowed_inputs: state.all_inputs.keys().copied().collect(),
-				all_inputs: state.all_inputs,
-				// Make sure we don't allow other inputs next attempt.
-				cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
-				unsigned_vtxo_tree,
-				user_cosign_nonces,
-				inputs_per_cosigner: state.inputs_per_cosigner,
-				proceed: false,
+			let req = VtxoRequest {
+				pubkey: *UNSPENDABLE,
+				amount: ark::fee::DUST,
+				cosign_pk: cosign_key.public_key(),
 			};
-			// first add our own change (or dummy) vtxo
-			if let Some((req, pk, sec, _pub)) = change_vtxo.take() {
-				let sigs = state.unsigned_vtxo_tree.cosign_branch(
-					&state.cosign_agg_nonces,
-					&req,
-					&pk,
-					sec,
-				).expect("we're in the tree");
-				state.cosign_part_sigs.insert(pk.public_key(), sigs);
-				state.proceed = true;
-			}
+			state.all_outputs.push(VtxoParticipant {
+				req: req.clone(),
+				nonces: cosign_pub_nonces.clone(),
+			});
+			Some((req, cosign_key, cosign_sec_nonces, cosign_pub_nonces))
+		} else {
+			None
+		};
 
-			// Wait for signatures from users.
-			slog!(AwaitingRoundSignatures, round_id, attempt_number, duration_since_sending: Instant::now().duration_since(send_vtxo_proposal_start), max_round_sign_time: cfg.round_sign_time);
-			let vtxo_signatures_receive_start = Instant::now();
-			tokio::pin! { let timeout = tokio::time::sleep(cfg.round_sign_time); }
-			'receive: loop {
-				if state.proceed {
-					break 'receive;
-				}
-				tokio::select! {
+
+		// ****************************************************************
+		// * Vtxo tree construction and signing
+		// *
+		// * - We will always store vtxo tx data from top to bottom,
+		// *   meaning from the root tx down to the leaves.
+		// ****************************************************************
+
+		let tip = app.bitcoind.get_block_count()? as u32;
+		let expiry = tip + cfg.vtxo_expiry_delta as u32;
+		slog!(ConstructingRoundVtxoTree, round_id, attempt_number, tip_block_height: tip, vtxo_expiry_block_height: expiry);
+
+		let vtxos_spec = VtxoTreeSpec::new(
+			state.all_outputs.iter().map(|p| p.req.clone()).collect(),
+			app.asp_key.public_key(),
+			cosign_key.public_key(),
+			expiry,
+			cfg.vtxo_exit_delta,
+		);
+		//TODO(stevenroose) this is inefficient, improve this with direct getter
+		let nb_nodes = vtxos_spec.nb_nodes();
+		assert!(nb_nodes <= cfg.nb_round_nonces);
+		let connector_output = ConnectorChain::output(
+			state.all_inputs.len(), app.asp_key.public_key(),
+		);
+
+		// Build round tx.
+		//TODO(stevenroose) think about if we can release lock sooner
+		let mut wallet = app.wallet.lock().await;
+		let mut round_tx_psbt = {
+			let mut b = wallet.build_tx();
+			b.ordering(bdk_wallet::TxOrdering::Untouched);
+			b.nlocktime(LockTime::from_height(tip).expect("actual height"));
+			b.add_recipient(vtxos_spec.round_tx_spk(), vtxos_spec.total_required_value());
+			b.add_recipient(connector_output.script_pubkey, connector_output.value);
+			for offb in &state.all_offboards {
+				b.add_recipient(offb.script_pubkey.clone(), offb.amount);
+			}
+			b.fee_rate(round_tx_feerate);
+			b.finish().expect("bdk failed to create round tx")
+		};
+		let unsigned_round_tx = round_tx_psbt.clone().extract_tx()?;
+		let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 0);
+		let conns_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 1);
+
+		// Generate vtxo nonces and combine with user's nonces.
+		let (cosign_sec_nonces, cosign_pub_nonces) = {
+			let mut secs = Vec::with_capacity(nb_nodes);
+			let mut pubs = Vec::with_capacity(nb_nodes);
+			for _ in 0..nb_nodes {
+				let (s, p) = musig::nonce_pair(&cosign_key);
+				secs.push(s);
+				pubs.push(p);
+			}
+			(secs, pubs)
+		};
+		let user_cosign_nonces = state.all_outputs.into_iter().map(|req| {
+			(req.req.cosign_pk, req.nonces)
+		}).collect::<HashMap<_, _>>();
+		let cosign_agg_nonces = vtxos_spec.calculate_cosign_agg_nonces(
+			&user_cosign_nonces, &cosign_pub_nonces,
+		);
+
+		// Send out vtxo proposal to signers.
+		let send_vtxo_proposal_start = Instant::now();
+		let _ = app.rounds().round_event_tx.send(RoundEvent::VtxoProposal {
+			id: round_id,
+			unsigned_round_tx: unsigned_round_tx.clone(),
+			vtxos_spec: vtxos_spec.clone(),
+			cosign_agg_nonces: cosign_agg_nonces.clone(),
+		});
+
+		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
+		let mut state = SigningVtxoTree {
+			round_id,
+			attempt_number,
+			cosign_agg_nonces,
+			allowed_inputs: state.all_inputs.keys().copied().collect(),
+			all_inputs: state.all_inputs,
+			// Make sure we don't allow other inputs next attempt.
+			cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
+			unsigned_vtxo_tree,
+			user_cosign_nonces,
+			inputs_per_cosigner: state.inputs_per_cosigner,
+			proceed: false,
+		};
+		// first add our own change (or dummy) vtxo
+		if let Some((req, pk, sec, _pub)) = change_vtxo.take() {
+			let sigs = state.unsigned_vtxo_tree.cosign_branch(
+				&state.cosign_agg_nonces,
+				&req,
+				&pk,
+				sec,
+			).expect("we're in the tree");
+			state.cosign_part_sigs.insert(pk.public_key(), sigs);
+			state.proceed = true;
+		}
+
+		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND_COLLECTING_VTXO_SIGNATURES);
+		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_BLOCKHEIGHT, tip.to_string()));
+
+		// Wait for signatures from users.
+		slog!(AwaitingRoundSignatures, round_id, attempt_number, duration_since_sending: Instant::now().duration_since(send_vtxo_proposal_start), max_round_sign_time: cfg.round_sign_time);
+		let vtxo_signatures_receive_start = Instant::now();
+		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_sign_time); }
+		'receive: loop {
+			if state.proceed {
+				break 'receive;
+			}
+			tokio::select! {
 					_ = &mut timeout => {
 						warn!("Timed out receiving vtxo partial signatures.");
 						for (pk, vtxos) in state.inputs_per_cosigner.iter() {
@@ -573,81 +620,83 @@ pub async fn run_round_coordinator(
 						_ => trace!("unexpected message"),
 					}
 				}
+		}
+		slog!(ReceivedRoundVtxoSignatures, round_id, attempt_number, duration: Instant::now().duration_since(vtxo_signatures_receive_start), max_round_sign_time: cfg.round_sign_time);
+
+		// Combine the vtxo signatures.
+		let combine_signatures_start = Instant::now();
+		let asp_cosign_sigs = state.unsigned_vtxo_tree.cosign_tree(
+			&state.cosign_agg_nonces,
+			&cosign_key,
+			cosign_sec_nonces,
+		);
+		debug_assert_eq!(state.unsigned_vtxo_tree.verify_all_cosign_partial_sigs(
+			cosign_key.public_key(),
+			&state.cosign_agg_nonces,
+			&cosign_pub_nonces,
+			&asp_cosign_sigs,
+		), Ok(()));
+		let cosign_sigs = state.unsigned_vtxo_tree.combine_partial_signatures(
+			&state.cosign_agg_nonces,
+			&state.cosign_part_sigs,
+			asp_cosign_sigs,
+		).context("failed to combine partial vtxo cosign signatures")?;
+		debug_assert_eq!(state.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
+
+		// Then construct the final signed vtxo tree.
+		let signed_vtxos = state.unsigned_vtxo_tree.into_signed_tree(cosign_sigs);
+		slog!(CreatedSignedVtxoTree, round_id, attempt_number, nb_vtxo_signatures: signed_vtxos.cosign_sigs.len(), duration: Instant::now().duration_since(combine_signatures_start));
+
+		// ****************************************************************
+		// * Broadcast signed vtxo tree and gather forfeit signatures
+		// ****************************************************************
+
+		// Prepare nonces for forfeit txs.
+		// We need to prepare N nonces for each of N inputs.
+		let mut forfeit_pub_nonces = HashMap::with_capacity(state.all_inputs.len());
+		let mut forfeit_sec_nonces = HashMap::with_capacity(state.all_inputs.len());
+		for id in state.all_inputs.keys() {
+			let mut secs = Vec::with_capacity(state.all_inputs.len());
+			let mut pubs = Vec::with_capacity(state.all_inputs.len());
+			for _ in 0..state.all_inputs.len() {
+				let (s, p) = musig::nonce_pair(&app.asp_key);
+				secs.push(s);
+				pubs.push(p);
 			}
-			slog!(ReceivedRoundVtxoSignatures, round_id, attempt_number, duration: Instant::now().duration_since(vtxo_signatures_receive_start), max_round_sign_time: cfg.round_sign_time);
+			forfeit_pub_nonces.insert(*id, pubs);
+			forfeit_sec_nonces.insert(*id, secs);
+		}
 
-			// Combine the vtxo signatures.
-			let combine_signatures_start = Instant::now();
-			let asp_cosign_sigs = state.unsigned_vtxo_tree.cosign_tree(
-				&state.cosign_agg_nonces,
-				&cosign_key,
-				cosign_sec_nonces,
-			);
-			debug_assert_eq!(state.unsigned_vtxo_tree.verify_all_cosign_partial_sigs(
-				cosign_key.public_key(),
-				&state.cosign_agg_nonces,
-				&cosign_pub_nonces,
-				&asp_cosign_sigs,
-			), Ok(()));
-			let cosign_sigs = state.unsigned_vtxo_tree.combine_partial_signatures(
-				&state.cosign_agg_nonces,
-				&state.cosign_part_sigs,
-				asp_cosign_sigs,
-			).context("failed to combine partial vtxo cosign signatures")?;
-			debug_assert_eq!(state.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
+		// Send out round proposal to signers.
+		let send_round_proposal_start = Instant::now();
+		let _ = app.rounds().round_event_tx.send(RoundEvent::RoundProposal {
+			id: round_id,
+			cosign_sigs: signed_vtxos.cosign_sigs.clone(),
+			forfeit_nonces: forfeit_pub_nonces.clone(),
+		});
 
-			// Then construct the final signed vtxo tree.
-			let signed_vtxos = state.unsigned_vtxo_tree.into_signed_tree(cosign_sigs);
-			slog!(CreatedSignedVtxoTree, round_id, attempt_number, nb_vtxo_signatures: signed_vtxos.cosign_sigs.len(), duration: Instant::now().duration_since(combine_signatures_start));
+		let connectors = ConnectorChain::new(
+			state.all_inputs.len(), conns_utxo, app.asp_key.public_key(),
+		);
 
-			// ****************************************************************
-			// * Broadcast signed vtxo tree and gather forfeit signatures
-			// ****************************************************************
+		let mut state = SigningForfeits {
+			round_id,
+			attempt_number,
+			forfeit_part_sigs: HashMap::with_capacity(state.all_inputs.len()),
+			all_inputs: state.all_inputs,
+			allowed_inputs: state.allowed_inputs,
+			connectors,
+			proceed: false,
+		};
 
-			// Prepare nonces for forfeit txs.
-			// We need to prepare N nonces for each of N inputs.
-			let mut forfeit_pub_nonces = HashMap::with_capacity(state.all_inputs.len());
-			let mut forfeit_sec_nonces = HashMap::with_capacity(state.all_inputs.len());
-			for id in state.all_inputs.keys() {
-				let mut secs = Vec::with_capacity(state.all_inputs.len());
-				let mut pubs = Vec::with_capacity(state.all_inputs.len());
-				for _ in 0..state.all_inputs.len() {
-					let (s, p) = musig::nonce_pair(&app.asp_key);
-					secs.push(s);
-					pubs.push(p);
-				}
-				forfeit_pub_nonces.insert(*id, pubs);
-				forfeit_sec_nonces.insert(*id, secs);
-			}
+		tracer_provider.start(telemetry::TRACE_RUN_ROUND_COLLECTING_FORFEIT_SIGNATURES);
 
-			// Send out round proposal to signers.
-			let send_round_proposal_start = Instant::now();
-			let _ = app.rounds().round_event_tx.send(RoundEvent::RoundProposal {
-				id: round_id,
-				cosign_sigs: signed_vtxos.cosign_sigs.clone(),
-				forfeit_nonces: forfeit_pub_nonces.clone(),
-			});
-
-			let connectors = ConnectorChain::new(
-				state.all_inputs.len(), conns_utxo, app.asp_key.public_key(),
-			);
-
-			let mut state = SigningForfeits {
-				round_id,
-				attempt_number,
-				forfeit_part_sigs: HashMap::with_capacity(state.all_inputs.len()),
-				all_inputs: state.all_inputs,
-				allowed_inputs: state.allowed_inputs,
-				connectors,
-				proceed: false,
-			};
-
-			// Wait for signatures from users.
-			slog!(AwaitingRoundForfeits, round_id, attempt_number, duration_since_sending: Instant::now().duration_since(send_round_proposal_start), max_round_sign_time: cfg.round_sign_time);
-			let receive_forfeit_signatures_start = Instant::now();
-			tokio::pin! { let timeout = tokio::time::sleep(cfg.round_sign_time); }
-			'receive: loop {
-				tokio::select! {
+		// Wait for signatures from users.
+		slog!(AwaitingRoundForfeits, round_id, attempt_number, duration_since_sending: Instant::now().duration_since(send_round_proposal_start), max_round_sign_time: cfg.round_sign_time);
+		let receive_forfeit_signatures_start = Instant::now();
+		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_sign_time); }
+		'receive: loop {
+			tokio::select! {
 					_ = &mut timeout => {
 						warn!("Timed out receiving forfeit signatures.");
 						for vtxo in state.all_inputs.keys() {
@@ -672,97 +721,103 @@ pub async fn run_round_coordinator(
 						_ => trace!("unexpected message"),
 					}
 				}
-			}
-			slog!(ReceivedRoundForfeits, round_id, attempt_number, nb_forfeits: state.forfeit_part_sigs.len(), duration: Instant::now().duration_since(receive_forfeit_signatures_start), max_round_sign_time: cfg.round_sign_time);
-
-			// Finish the forfeit signatures.
-			let mut forfeit_sigs = HashMap::with_capacity(state.all_inputs.len());
-			let mut missing_forfeits = HashSet::new();
-			for (id, vtxo) in &state.all_inputs {
-				if let Some((user_nonces, partial_sigs)) = state.forfeit_part_sigs.get(id) {
-					let sec_nonces = forfeit_sec_nonces.remove(id).unwrap().into_iter();
-					let pub_nonces = forfeit_pub_nonces.get(id).unwrap();
-					let connectors = state.connectors.connectors();
-					let mut sigs = Vec::with_capacity(state.all_inputs.len());
-					for (i, (conn, sec)) in connectors.zip(sec_nonces.into_iter()).enumerate() {
-						let (sighash, _) = ark::forfeit::forfeit_sighash(&vtxo, conn);
-						let agg_nonce = musig::nonce_agg(&[&user_nonces[i], &pub_nonces[i]]);
-						let (_, sig) = musig::partial_sign(
-							[app.asp_key.public_key(), vtxo.spec().user_pubkey],
-							agg_nonce,
-							&app.asp_key,
-							sec,
-							sighash.to_byte_array(),
-							Some(vtxo.spec().exit_taptweak().to_byte_array()),
-							Some(&[&partial_sigs[i]]),
-						);
-						sigs.push(sig.expect("should be signed"));
-					}
-					forfeit_sigs.insert(*id, sigs);
-				} else {
-					missing_forfeits.insert(*id);
-				}
-			}
-
-			if !missing_forfeits.is_empty() {
-				for input in missing_forfeits {
-					slog!(MissingForfeits, round_id, attempt_number, input);
-				}
-
-				slog!(RestartMissingForfeits, round_id, attempt_number);
-				continue 'attempt;
-			}
-
-
-
-			// ****************************************************************
-			// * Finish the round
-			// ****************************************************************
-
-			// Sign the on-chain tx.
-			let sign_start = Instant::now();
-			let opts = bdk_wallet::SignOptions {
-				trust_witness_utxo: true,
-				..Default::default()
-			};
-			let finalized = wallet.sign(&mut round_tx_psbt, opts)?;
-			assert!(finalized);
-			let signed_round_tx = round_tx_psbt.extract_tx()?;
-			let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("Unix epoch is in the past").as_secs();
-			wallet.apply_unconfirmed_txs([(Arc::new(signed_round_tx.clone()), now)]);
-			if let Some(change) = wallet.take_staged() {
-				app.db.store_changeset(&change).await?;
-			}
-			drop(wallet); // we no longer need the lock
-			slog!(BroadcastingFinalizedRoundTransaction, round_id, attempt_number, tx_hex: signed_round_tx.raw_hex(), signing_time: Instant::now().duration_since(sign_start));
-			let signed_round_tx = app.txindex.broadcast_tx(signed_round_tx).await;
-
-			// Send out the finished round to users.
-			trace!("Sending out finish event.");
-			let _ = app.rounds().round_event_tx.send(RoundEvent::Finished {
-				id: round_id,
-				signed_round_tx: signed_round_tx.clone(),
-			});
-
-			// Store forfeit txs and round info in database.
-			for (id, vtxo) in state.all_inputs {
-				let forfeit_sigs = forfeit_sigs.remove(&id).unwrap();
-				slog!(StoringForfeitVtxo, round_id, attempt_number, out_point: vtxo.point());
-				app.db.store_forfeit_vtxo(ForfeitVtxo { vtxo, forfeit_sigs })?;
-			}
-
-			trace!("Storing round result");
-			app.txindex.register_batch(signed_vtxos.all_signed_txs()).await;
-			app.txindex.register_batch(state.connectors.iter_signed_txs(&app.asp_key)).await;
-			app.db.store_round(signed_round_tx.tx.clone(), signed_vtxos, state.connectors.len())?;
-
-			slog!(RoundFinished, round_id, attempt_number, txid: signed_round_tx.txid, vtxo_expiry_block_height: expiry, duration: Instant::now().duration_since(attempt_start));
-
-			// Sync our wallet so that it sees the broadcasted tx.
-			app.sync_onchain_wallet().await.context("error syncing onchain wallet")?;
-			break 'attempt;
 		}
+		slog!(ReceivedRoundForfeits, round_id, attempt_number, nb_forfeits: state.forfeit_part_sigs.len(), duration: Instant::now().duration_since(receive_forfeit_signatures_start), max_round_sign_time: cfg.round_sign_time);
+
+		// Finish the forfeit signatures.
+		let mut forfeit_sigs = HashMap::with_capacity(state.all_inputs.len());
+		let mut missing_forfeits = HashSet::new();
+		for (id, vtxo) in &state.all_inputs {
+			if let Some((user_nonces, partial_sigs)) = state.forfeit_part_sigs.get(id) {
+				let sec_nonces = forfeit_sec_nonces.remove(id).unwrap().into_iter();
+				let pub_nonces = forfeit_pub_nonces.get(id).unwrap();
+				let connectors = state.connectors.connectors();
+				let mut sigs = Vec::with_capacity(state.all_inputs.len());
+				for (i, (conn, sec)) in connectors.zip(sec_nonces.into_iter()).enumerate() {
+					let (sighash, _) = ark::forfeit::forfeit_sighash(&vtxo, conn);
+					let agg_nonce = musig::nonce_agg(&[&user_nonces[i], &pub_nonces[i]]);
+					let (_, sig) = musig::partial_sign(
+						[app.asp_key.public_key(), vtxo.spec().user_pubkey],
+						agg_nonce,
+						&app.asp_key,
+						sec,
+						sighash.to_byte_array(),
+						Some(vtxo.spec().exit_taptweak().to_byte_array()),
+						Some(&[&partial_sigs[i]]),
+					);
+					sigs.push(sig.expect("should be signed"));
+				}
+				forfeit_sigs.insert(*id, sigs);
+			} else {
+				missing_forfeits.insert(*id);
+			}
+		}
+
+		if !missing_forfeits.is_empty() {
+			for input in missing_forfeits {
+				slog!(MissingForfeits, round_id, attempt_number, input);
+			}
+
+			slog!(RestartMissingForfeits, round_id, attempt_number);
+			continue 'attempt;
+		}
+
+		tracer_provider.start(telemetry::TRACE_RUN_ROUND_FINALIZING);
+
+		// ****************************************************************
+		// * Finish the round
+		// ****************************************************************
+
+		// Sign the on-chain tx.
+		let sign_start = Instant::now();
+		let opts = bdk_wallet::SignOptions {
+			trust_witness_utxo: true,
+			..Default::default()
+		};
+		let finalized = wallet.sign(&mut round_tx_psbt, opts)?;
+		assert!(finalized);
+		let signed_round_tx = round_tx_psbt.extract_tx()?;
+		let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("Unix epoch is in the past").as_secs();
+		wallet.apply_unconfirmed_txs([(Arc::new(signed_round_tx.clone()), now)]);
+		if let Some(change) = wallet.take_staged() {
+			app.db.store_changeset(&change).await?;
+		}
+		drop(wallet); // we no longer need the lock
+		slog!(BroadcastingFinalizedRoundTransaction, round_id, attempt_number, tx_hex: signed_round_tx.raw_hex(), signing_time: Instant::now().duration_since(sign_start));
+		let signed_round_tx = app.txindex.broadcast_tx(signed_round_tx).await;
+
+		// Send out the finished round to users.
+		trace!("Sending out finish event.");
+		let _ = app.rounds().round_event_tx.send(RoundEvent::Finished {
+			id: round_id,
+			signed_round_tx: signed_round_tx.clone(),
+		});
+
+		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND_PERSIST);
+		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_ROUND_ID, round_id.to_string()));
+		span.set_attribute(KeyValue::new("signed-VTXO-count", signed_vtxos.all_signed_txs().len().to_string()));
+		span.set_attribute(KeyValue::new("connectors-count", state.connectors.iter_signed_txs(&app.asp_key).len().to_string()));
+
+		// Store forfeit txs and round info in database.
+		for (id, vtxo) in state.all_inputs {
+			let forfeit_sigs = forfeit_sigs.remove(&id).unwrap();
+			slog!(StoringForfeitVtxo, round_id, attempt_number, out_point: vtxo.point());
+			app.db.store_forfeit_vtxo(ForfeitVtxo { vtxo, forfeit_sigs })?;
+		}
+
+		trace!("Storing round result");
+		app.txindex.register_batch(signed_vtxos.all_signed_txs()).await;
+		app.txindex.register_batch(state.connectors.iter_signed_txs(&app.asp_key)).await;
+		app.db.store_round(signed_round_tx.tx.clone(), signed_vtxos, state.connectors.len())?;
+
+		slog!(RoundFinished, round_id, attempt_number, txid: signed_round_tx.txid, vtxo_expiry_block_height: expiry, duration: Instant::now().duration_since(attempt_start));
+
+		// Sync our wallet so that it sees the broadcasted tx.
+		app.sync_onchain_wallet().await.context("error syncing onchain wallet")?;
+		break 'attempt;
 	}
+	
+	Ok(())
 }
 
 #[cfg(test)]

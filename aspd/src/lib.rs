@@ -14,6 +14,7 @@ mod vtxo_sweeper;
 mod rpcserver;
 mod round;
 mod txindex;
+mod telemetry;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -38,6 +39,11 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 use ark::{musig, BlockHeight, Vtxo};
 use ark::lightning::Bolt11Payment;
+
+use opentelemetry::{global, KeyValue};
+use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
+use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+use tonic::metadata::{MetadataMap, MetadataValue};
 
 use crate::round::{RoundEvent, RoundInput};
 use crate::txindex::TxIndex;
@@ -373,6 +379,28 @@ impl App {
 		info!("Starting startup tasks...");
 		self.startup().await.context("startup error")?;
 		info!("Startup tasks done");
+
+		let mut map = MetadataMap::with_capacity(3);
+
+		map.insert("x-host", "example.com".parse()?);
+		map.insert("x-number", "123".parse()?);
+		map.insert_bin("trace-proto-bin", MetadataValue::from_bytes(b"[binary data]"));
+		let exporter = opentelemetry_otlp::SpanExporter::builder()
+			.with_tonic()
+			.with_endpoint("http://localhost:4317")
+			.with_timeout(Duration::from_secs(3))
+			.with_metadata(map)
+			.build()?;
+
+		let tracer_provider = opentelemetry_sdk::trace::TracerProvider::builder()
+			.with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
+			.with_sampler(Sampler::AlwaysOn)
+			.with_id_generator(RandomIdGenerator::default())
+			.with_max_events_per_span(64)
+			.with_max_attributes_per_span(16)
+			.with_resource(Resource::new(vec![KeyValue::new("service.name", "aspd")]))
+			.build();
+		global::set_tracer_provider(tracer_provider);
 
 		let app = self.clone();
 		let jh_rpc_public = tokio::spawn(async move {

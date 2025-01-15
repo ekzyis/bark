@@ -57,6 +57,14 @@ rand = { version = "0.8.5", features = [ "std", "std_rng" ] }
 bdk_wallet = "1.0.0"
 bdk_esplora = { version = "0.20.1", features = [ "std", "async-https-rustls", "tokio" ], default-features = false }
 bdk_bitcoind_rpc = "0.17.1"
+# tracing and monitoring
+opentelemetry = "0.27.1"
+opentelemetry_sdk = { version = "0.27.0", features = ["tracing", "rt-tokio"] }
+opentelemetry-otlp = "0.27.0"
+opentelemetry-semantic-conventions = "0.27.0"
+tracing = "0.1.41"
+tracing-opentelemetry = "0.28.0"
+tracing-subscriber = "0.3.19"
 
 
 [profile.release]
