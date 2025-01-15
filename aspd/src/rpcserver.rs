@@ -13,14 +13,13 @@ use opentelemetry::global::BoxedSpan;
 use opentelemetry::trace::{Span, SpanKind, Tracer, TracerProvider};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
-use stream_until::{StreamUntilItem, StreamExt as StreamExtUntil};
+use stream_until::{StreamExt as StreamExtUntil, StreamUntilItem};
 use opentelemetry_semantic_conventions as semconv;
 use opentelemetry_semantic_conventions::trace::RPC_GRPC_STATUS_CODE;
 use tonic::{Code, Request, Response, Status};
 use tonic::service::Interceptor;
-use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId, telemetry};
-use aspd_rpc::Empty;
-use crate::App;
+use ark::{musig, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
+use crate::{telemetry, App};
 use crate::round::RoundInput;
 use crate::lightning::pay_bolt11;
 
@@ -60,12 +59,12 @@ impl<T> ToStatus<T> for anyhow::Result<T> {
 impl rpc::server::ArkService for App {
 	async fn get_ark_info(
 		&self,
-		_req: Request<rpc::Empty>,
+		req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::ArkInfo>, Status> {
 		let rpc_method = "get_ark_info";
 
 		let mut span =
-			Self::init_rpc_tracing(&_req,
+			Self::init_rpc_tracing(&req,
 								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
 								   vec![]);
 
@@ -81,7 +80,7 @@ impl rpc::server::ArkService for App {
 		
 		let response = Ok(Response::new(ret));
 		
-		process_telemetry(&_req, &response);
+		process_telemetry(&req, &response);
 		
 		response
 	}
@@ -166,54 +165,105 @@ impl rpc::server::ArkService for App {
 
 	async fn request_onboard_cosign(
 		&self,
-		req: tonic::Request<rpc::OnboardCosignRequest>,
-	) -> Result<tonic::Response<rpc::OnboardCosignResponse>, tonic::Status> {
-		let req = req.into_inner();
-		let user_part = ciborium::from_reader::<ark::onboard::UserPart, _>(&req.user_part[..])
-			.map_err(|e| badarg!("invalid user part: {}", e))?;
+		req: Request<rpc::OnboardCosignRequest>,
+	) -> Result<Response<rpc::OnboardCosignResponse>, Status> {
+		let rpc_method = "request_onboard_cosign";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![KeyValue::new("user_part", format!("{:?}", req.get_ref().user_part))]);
+
+		let user_part = ciborium::from_reader::<ark::onboard::UserPart, _>(&req.get_ref().user_part[..])
+			.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("invalid user part: {}", e)
+				})?;
+
 		if user_part.spec.asp_pubkey != self.asp_key.public_key() {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+			
 			return Err(badarg!("ASP public key is incorrect!"));
 		}
 
 		if let Some(max) = self.config.max_onboard_value {
 			if user_part.spec.amount > max {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
 				return Err(badarg!("onboard amount exceeds limit of {}", max));
 			}
 		}
 
 		let asp_part = self.cosign_onboard(user_part);
-		Ok(tonic::Response::new(rpc::OnboardCosignResponse {
+		let response = rpc::OnboardCosignResponse {
 			asp_part: {
 				let mut buf = Vec::new();
 				ciborium::into_writer(&asp_part, &mut buf).unwrap();
+				
 				buf
 			},
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	// oor
-
 	async fn request_oor_cosign(
 		&self,
-		req: tonic::Request<rpc::OorCosignRequest>,
-	) -> Result<tonic::Response<rpc::OorCosignResponse>, tonic::Status> {
-		let req = req.into_inner();
-		let payment = ark::oor::OorPayment::decode(&req.payment)
-			.map_err(|e| badarg!("invalid oor payment request: {}", e))?;
-		let user_nonces = req.pub_nonces.into_iter().map(|b| {
-			musig::MusigPubNonce::from_slice(&b)
-				.map_err(|e| badarg!("invalid public nonce: {}", e))
-		}).collect::<Result<Vec<_>, tonic::Status>>()?;
+		req: Request<rpc::OorCosignRequest>,
+	) -> Result<Response<rpc::OorCosignResponse>, Status> {
+		let rpc_method = "request_oor_cosign";
+		
+		let mut span = 
+			Self::init_rpc_tracing(&req, 
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("payment", format!("{:?}", req.get_ref().payment)),
+									   KeyValue::new("pub_nonces", format!("{:?}", req.get_ref().pub_nonces)),
+								   ]);
+		
+		let payment = ark::oor::OorPayment::decode(&req.get_ref().payment)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid oor payment request: {}", e)
+			})?;
+		
+		let user_nonces = req.get_ref().pub_nonces.iter().map(|b| {
+			musig::MusigPubNonce::from_slice(b)
+				.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("invalid public nonce: {}", e)
+				})
+		}).collect::<Result<Vec<_>, Status>>()?;
 
 		if payment.inputs.len() != user_nonces.len() {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+			
 			return Err(badarg!("wrong number of user nonces"));
 		}
 
 		let (nonces, sigs) = self.cosign_oor(&payment, &user_nonces).to_status()?;
-		Ok(tonic::Response::new(rpc::OorCosignResponse {
+		let response = rpc::OorCosignResponse {
 			pub_nonces: nonces.into_iter().map(|n| n.serialize().to_vec()).collect(),
 			partial_sigs: sigs.into_iter().map(|s| s.serialize().to_vec()).collect(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn post_oor_mailbox(
@@ -559,7 +609,7 @@ impl Interceptor for TelemetryInterceptor {
 		req.extensions_mut().insert(start_time);
 		req.extensions_mut().insert(method.clone());
 
-		info!("Starting gRPC call: {}", method);
+		trace!("Starting gRPC call: {}", method);
 
 		let meter = global::meter_provider().meter(telemetry::METER_RPC);
 		
@@ -601,7 +651,7 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 			]);
 			
 			match res {
-				Ok(_) => info!(
+				Ok(_) => trace!(
 					"Completed gRPC call: {} in {:?}, status: OK",
 					method, duration
 				),
@@ -613,20 +663,20 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 						KeyValue::new(telemetry::ATTRIBUTE_STATUS_CODE, status.code().to_string()),
 					]);
 					
-					info!(
+					trace!(
 	                	"Completed gRPC call: {} in {:?}, status: {}",
 						method, duration, status.code()
 					)
 				},
 			}
 		} else {
-			info!(
+			trace!(
 	            "Completed gRPC call in {:?}, but method data was missing.",
 	            duration
 	        );
 		}
 	} else {
-		info!("gRPC call completed, but timing data was missing.");
+		trace!("gRPC call completed, but timing data was missing.");
 	}
 }
 

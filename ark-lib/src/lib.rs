@@ -13,7 +13,6 @@ pub mod onboard;
 pub mod oor;
 pub mod tree;
 pub mod util;
-pub mod telemetry;
 #[cfg(test)]
 mod napkin;
 

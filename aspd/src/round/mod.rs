@@ -14,12 +14,12 @@ use opentelemetry::{global, KeyValue};
 use opentelemetry::trace::{FutureExt, Span, TraceContextExt, Tracer, TracerProvider};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
-use ark::{musig, telemetry, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
+use ark::{musig, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
 use ark::connectors::ConnectorChain;
 use ark::musig::MusigPubNonce;
 use ark::tree::signed::{UnsignedVtxoTree, VtxoTreeSpec};
 
-use crate::{txindex, App, Config, SECP};
+use crate::{telemetry, txindex, App, Config, SECP};
 use crate::database::ForfeitVtxo;
 #[derive(Debug, Clone)]
 pub enum RoundEvent {

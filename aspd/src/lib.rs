@@ -14,6 +14,7 @@ mod vtxo_sweeper;
 mod rpcserver;
 mod round;
 mod txindex;
+mod telemetry;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -36,13 +37,13 @@ use tokio::sync::{broadcast, oneshot, Mutex, Notify};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
-use ark::{musig, telemetry, BlockHeight, Vtxo};
+use ark::{musig, BlockHeight, Vtxo};
 use ark::lightning::Bolt11Payment;
 
 use opentelemetry::{global, KeyValue};
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
-use opentelemetry_otlp::{WithExportConfig};
+use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use tracing_opentelemetry::OpenTelemetryLayer;
