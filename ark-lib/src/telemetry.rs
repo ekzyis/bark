@@ -1,6 +1,6 @@
 use opentelemetry::{propagation::Extractor};
 
-pub const TRACER_TONIC: &str = "tonic_server";
+pub const TRACER_RPC: &str = "rpc_server";
 pub const TRACER_RUN_ROUND_COORDINATOR: &str = "round_coordinator";
 
 pub const TRACE_RUN_ROUND: &str = "round";
@@ -11,18 +11,20 @@ pub const TRACE_RUN_ROUND_COLLECTING_FORFEIT_SIGNATURES: &str = "collecting_forf
 pub const TRACE_RUN_ROUND_FINALIZING: &str = "round_final_stage";
 pub const TRACE_RUN_ROUND_PERSIST: &str = "round_persist";
 
-pub const TRACE_ATTRIBUTE_ROUND_ID: &str = "round_id";
-pub const TRACE_ATTRIBUTE_BLOCKHEIGHT: &str = "blockheight";
-
 
 pub const METER_MAIN: &str = "main";
-pub const METER_TONIC: &str = "tonic";
+pub const METER_RPC: &str = "rpc";
 
 pub const METER_COUNTER_MAIN_SPAWN: &str = "main_spawn_counter";
 pub const METER_COUNTER_GRPC_REQUEST: &str = "grpc_requests_total";
 pub const METER_COUNTER_GRPC_ERROR: &str = "grpc_errors_total";
 pub const METER_COUNTER_UD_GRPC_IN_PROCESS: &str = "grpc_requests_in_progress";
 pub const METER_HISTOGRAM_GRPC_LATENCY: &str = "grpc_request_duration_ms";
+
+pub const ATTRIBUTE_ROUND_ID: &str = "round_id";
+pub const ATTRIBUTE_BLOCKHEIGHT: &str = "blockheight";
+pub const ATTRIBUTE_METHOD: &str = "method";
+pub const ATTRIBUTE_STATUS_CODE: &str = "status_code";
 
 
 pub struct MetadataMap<'a>(pub &'a tonic::metadata::MetadataMap);

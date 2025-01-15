@@ -419,13 +419,13 @@ impl App {
 			.with_resource(resource.clone())
 			.build();
 		
-		let tonic_tracer = tracer_provider.tracer(telemetry::TRACER_TONIC);
+		let rpc_tracer = tracer_provider.tracer(telemetry::TRACER_RPC);
 		
 		global::set_tracer_provider(tracer_provider);
 
 		// Set up the tracing subscriber
-		let tonic_telemetry = OpenTelemetryLayer::new(tonic_tracer);
-		let subscriber = Registry::default().with(tonic_telemetry);
+		let rpc_telemetry = OpenTelemetryLayer::new(rpc_tracer);
+		let subscriber = Registry::default().with(rpc_telemetry);
 		tracing::subscriber::set_global_default(subscriber)
 			.map_err(|err| anyhow::anyhow!("Failed to set tracing subscriber: {:?}", err))?;
 		

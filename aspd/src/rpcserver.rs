@@ -9,6 +9,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
 use opentelemetry::{global, KeyValue};
+use opentelemetry::global::BoxedSpan;
 use opentelemetry::trace::{Span, SpanKind, Tracer, TracerProvider};
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
@@ -18,7 +19,7 @@ use opentelemetry_semantic_conventions::trace::RPC_GRPC_STATUS_CODE;
 use tonic::{Code, Request, Response, Status};
 use tonic::service::Interceptor;
 use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId, telemetry};
-
+use aspd_rpc::Empty;
 use crate::App;
 use crate::round::RoundInput;
 use crate::lightning::pay_bolt11;
@@ -41,8 +42,8 @@ macro_rules! not_found {
 	}};
 }
 
-const RPC_SYSTEM: &'static str = "grpc";
-const RPC_SERVICE: &'static str = "ArkService";
+const RPC_SYSTEM_GRPC: &'static str = "grpc";
+const RPC_SERVICE_ARK: &'static str = "ArkService";
 
 /// Just a trait to easily convert some kind of errors to tonic things.
 trait ToStatus<T> {
@@ -61,20 +62,12 @@ impl rpc::server::ArkService for App {
 		&self,
 		_req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::ArkInfo>, Status> {
-		let parent_cx =
-			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(_req.metadata())));
-		
-		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
-		
+		let rpc_method = "get_ark_info";
 
-		let mut span = tracer
-			.span_builder(format!("{}/{}", RPC_SERVICE, "get_ark_info"))
-			.with_kind(SpanKind::Server)
-			.start_with_context(&tracer, &parent_cx);
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_ark_info"));
-		span.add_event("Processing get ark info request".to_string(), vec![]);
+		let mut span =
+			Self::init_rpc_tracing(&_req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![]);
 
 		let ret = rpc::ArkInfo {
 			network: self.config.network.to_string(),
@@ -97,20 +90,13 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::FreshRoundsRequest>,
 	) -> Result<Response<rpc::FreshRounds>, Status> {
-		let parent_cx =
-			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
+		let rpc_method = "get_fresh_rounds";
 
-		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![KeyValue::new("start_height", format!("{:?}", req.get_ref().start_height))]);
 
-		let mut span = tracer
-			.span_builder(format!("{}/{}", RPC_SERVICE, "get_fresh_rounds"))
-			.with_kind(SpanKind::Server)
-			.start_with_context(&tracer, &parent_cx);
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_fresh_rounds"));
-		span.add_event("Processing get fresh rounds request".to_string(), vec![]);
-		
 		let ids = self.db.get_fresh_round_ids(req.get_ref().start_height)
 			.map_err(|e| {
 				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
@@ -135,20 +121,12 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::RoundId>,
 	) -> Result<Response<rpc::RoundInfo>, Status> {
-		let parent_cx =
-			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
-
-		let tracer = global::tracer_provider().tracer(telemetry::TRACER_TONIC);
+		let rpc_method = "get_round";
 		
-		let mut span = tracer
-			.span_builder(format!("{}/{}", RPC_SERVICE, "get_round"))
-			.with_kind(SpanKind::Server)
-			.start_with_context(&tracer, &parent_cx);
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, RPC_SYSTEM));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, RPC_SERVICE));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, "get_round"));
-		span.add_event("Processing get round request".to_string(), 
-					   vec![KeyValue::new("txid", format!("{:?}", req.get_ref().txid))]);
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![KeyValue::new("txid", format!("{:?}", req.get_ref().txid))]);
 		
 		let txid = Txid::from_slice(req.get_ref().txid.as_slice())
 			.map_err(|e| {
@@ -482,6 +460,34 @@ impl rpc::server::ArkService for App {
 	}
 }
 
+impl App {
+	fn init_rpc_tracing<T>(
+		req: &Request<T>, 
+		rpc_system: String,
+		rpc_service: String,
+		rpc_method: String,
+		attributes: Vec<KeyValue>) -> BoxedSpan {
+		let parent_cx =
+			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
+
+		let tracer = global::tracer_provider().tracer(telemetry::TRACER_RPC);
+		
+		let method_path = format!("{}://{}/{}", RPC_SYSTEM_GRPC, RPC_SERVICE_ARK, rpc_method);
+
+		let mut span = tracer
+			.span_builder(method_path.to_string())
+			.with_kind(SpanKind::Server)
+			.start_with_context(&tracer, &parent_cx);
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, rpc_system));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, rpc_service));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, rpc_method.to_string()));
+
+		span.add_event(format!("Processing {} request", method_path), attributes);
+
+		span
+	}
+}
+
 #[tonic::async_trait]
 impl rpc::server::AdminService for App {
 	async fn wallet_status(
@@ -555,12 +561,12 @@ impl Interceptor for TelemetryInterceptor {
 
 		info!("Starting gRPC call: {}", method);
 
-		let meter = global::meter_provider().meter(telemetry::METER_TONIC);
+		let meter = global::meter_provider().meter(telemetry::METER_RPC);
 		
-		let in_progress_counter = meter.i64_up_down_counter("grpc_requests_in_progress").build();
+		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
 
 		in_progress_counter.add(1, &[
-			KeyValue::new("method", method.clone()),
+			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method.clone()),
 		]);
 
 		Ok(req)
@@ -571,7 +577,7 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 	if let Some(start_time) = req.extensions().get::<Instant>() {
 		let duration = start_time.elapsed();
 		
-		let meter = global::meter_provider().meter(telemetry::METER_TONIC);
+		let meter = global::meter_provider().meter(telemetry::METER_RPC);
 
 		let latency_histogram = meter.u64_histogram(telemetry::METER_HISTOGRAM_GRPC_LATENCY).build();
 		
@@ -583,15 +589,15 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 			let method_value = method.clone();
 			
 			latency_histogram.record(duration.as_millis() as u64, &[
-				KeyValue::new("method", method_value.clone()),
+				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
 			
 			request_counter.add(1, &[
-				KeyValue::new("method", method_value.clone()),
+				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
 
 			in_progress_counter.add(-1, &[
-				KeyValue::new("method", method_value.clone()),
+				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
 			]);
 			
 			match res {
@@ -603,8 +609,8 @@ fn process_telemetry<T,V>(req: &Request<V>, res: &Result<Response<T>, Status>) {
 					let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
 					
 					error_counter.add(1, &[
-						KeyValue::new("method", method_value.clone()),
-						KeyValue::new("status_code", status.code().to_string()),
+						KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
+						KeyValue::new(telemetry::ATTRIBUTE_STATUS_CODE, status.code().to_string()),
 					]);
 					
 					info!(

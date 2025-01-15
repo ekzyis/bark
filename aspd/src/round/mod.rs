@@ -366,7 +366,7 @@ pub async fn run_round_coordinator(
 
 		let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_RUN_ROUND_COORDINATOR);
 		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND);
-		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_ROUND_ID, round_id.to_string()));
+		span.set_attribute(KeyValue::new(telemetry::ATTRIBUTE_ROUND_ID, round_id.to_string()));
 		let cx = opentelemetry::Context::current_with_span(span);
 
 		async {
@@ -593,7 +593,7 @@ async fn run_round(
 		}
 
 		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND_COLLECTING_VTXO_SIGNATURES);
-		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_BLOCKHEIGHT, tip.to_string()));
+		span.set_attribute(KeyValue::new(telemetry::ATTRIBUTE_BLOCKHEIGHT, tip.to_string()));
 
 		// Wait for signatures from users.
 		slog!(AwaitingRoundSignatures, round_id, attempt_number, duration_since_sending: Instant::now().duration_since(send_vtxo_proposal_start), max_round_sign_time: cfg.round_sign_time);
@@ -801,7 +801,7 @@ async fn run_round(
 		});
 
 		let mut span = tracer_provider.start(telemetry::TRACE_RUN_ROUND_PERSIST);
-		span.set_attribute(KeyValue::new(telemetry::TRACE_ATTRIBUTE_ROUND_ID, round_id.to_string()));
+		span.set_attribute(KeyValue::new(telemetry::ATTRIBUTE_ROUND_ID, round_id.to_string()));
 		span.set_attribute(KeyValue::new("signed-VTXO-count", signed_vtxos.all_signed_txs().len().to_string()));
 		span.set_attribute(KeyValue::new("connectors-count", state.connectors.iter_signed_txs(&app.asp_key).len().to_string()));
 
