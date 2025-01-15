@@ -2,7 +2,9 @@
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
+
 use ark::lightning::SignedBolt11Payment;
+use ark::{musig, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
 use aspd_rpc as rpc;
 use bitcoin::{Amount, ScriptBuf, Txid};
 use bitcoin::hashes::Hash;
@@ -11,14 +13,14 @@ use lightning_invoice::Bolt11Invoice;
 use opentelemetry::{global, KeyValue};
 use opentelemetry::global::BoxedSpan;
 use opentelemetry::trace::{Span, SpanKind, Tracer, TracerProvider};
-use tokio_stream::{Stream, StreamExt};
-use tokio_stream::wrappers::BroadcastStream;
-use stream_until::{StreamExt as StreamExtUntil, StreamUntilItem};
 use opentelemetry_semantic_conventions as semconv;
 use opentelemetry_semantic_conventions::trace::RPC_GRPC_STATUS_CODE;
+use stream_until::{StreamExt as StreamExtUntil, StreamUntilItem};
+use tokio_stream::{Stream, StreamExt};
+use tokio_stream::wrappers::BroadcastStream;
 use tonic::{Code, Request, Response, Status};
 use tonic::service::Interceptor;
-use ark::{musig, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
+
 use crate::{telemetry, App};
 use crate::round::RoundInput;
 use crate::lightning::pay_bolt11;
@@ -52,6 +54,34 @@ trait ToStatus<T> {
 impl<T> ToStatus<T> for anyhow::Result<T> {
 	fn to_status(self) -> Result<T, Status> {
 		self.map_err(|e| tonic::Status::internal(format!("internal error: {}", e)))
+	}
+}
+
+impl App {
+	fn init_rpc_tracing<T>(
+		req: &Request<T>,
+		rpc_system: String,
+		rpc_service: String,
+		rpc_method: String,
+		attributes: Vec<KeyValue>) -> BoxedSpan {
+		let parent_cx =
+			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
+
+		let tracer = global::tracer_provider().tracer(telemetry::TRACER_RPC);
+
+		let method_path = format!("{}://{}/{}", RPC_SYSTEM_GRPC, RPC_SERVICE_ARK, rpc_method);
+
+		let mut span = tracer
+			.span_builder(method_path.to_string())
+			.with_kind(SpanKind::Server)
+			.start_with_context(&tracer, &parent_cx);
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, rpc_system));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, rpc_service));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, rpc_method.to_string()));
+
+		span.add_event(format!("Processing {} request", method_path), attributes);
+
+		span
 	}
 }
 
@@ -268,90 +298,209 @@ impl rpc::server::ArkService for App {
 
 	async fn post_oor_mailbox(
 		&self,
-		req: tonic::Request<rpc::OorVtxo>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
-		let req = req.into_inner();
-		let pubkey = PublicKey::from_slice(&req.pubkey)
-			.map_err(|e| badarg!("invalid pubkey: {}", e))?;
-		let vtxo = Vtxo::decode(&req.vtxo)
-			.map_err(|e| badarg!("invalid vtxo: {}", e))?;
+		req: Request<rpc::OorVtxo>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "post_oor_mailbox";
+		
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)), 
+									   KeyValue::new("vtxo", format!("{:?}", req.get_ref().vtxo)), 
+								   ]);
+		
+		let pubkey = PublicKey::from_slice(&req.get_ref().pubkey)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid pubkey: {}", e)
+			})?;
+		
+		let vtxo = Vtxo::decode(&req.get_ref().vtxo)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid vtxo: {}", e)
+			})?;
+		
 		self.db.store_oor(pubkey, vtxo).to_status()?;
-		Ok(tonic::Response::new(rpc::Empty {}))
+		
+		let response = rpc::Empty {};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn empty_oor_mailbox(
 		&self,
-		req: tonic::Request<rpc::OorVtxosRequest>,
-	) -> Result<tonic::Response<rpc::OorVtxosResponse>, tonic::Status> {
-		let req = req.into_inner();
-		let pubkey = PublicKey::from_slice(&req.pubkey)
-			.map_err(|e| badarg!("invalid pubkey: {}", e))?;
+		req: Request<rpc::OorVtxosRequest>,
+	) -> Result<Response<rpc::OorVtxosResponse>, Status> {
+		let rpc_method = "empty_oor_mailbox";
+		
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey))]);
+
+		let pubkey = PublicKey::from_slice(&req.get_ref().pubkey)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid pubkey: {}", e)
+			})?;
+		
 		let vtxos = self.db.pull_oors(pubkey).to_status()?;
-		Ok(tonic::Response::new(rpc::OorVtxosResponse {
+		
+		let response = rpc::OorVtxosResponse {
 			vtxos: vtxos.into_iter().map(|v| v.encode()).collect(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	// lightning
 
 	async fn start_bolt11_payment(
 		&self,
-		req: tonic::Request<rpc::Bolt11PaymentRequest>,
-	) -> Result<tonic::Response<rpc::Bolt11PaymentDetails>, tonic::Status> {
-		let req = req.into_inner();
-		let invoice = Bolt11Invoice::from_str(&req.invoice)
-			.map_err(|e| badarg!("invalid invoice: {}", e))?;
-		invoice.check_signature().map_err(|_| badarg!("invalid invoice signature"))?;
+		req: Request<rpc::Bolt11PaymentRequest>,
+	) -> Result<Response<rpc::Bolt11PaymentDetails>, Status> {
+		let rpc_method = "start_bolt11_payment";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("invoice", format!("{:?}", req.get_ref().invoice)),
+									   KeyValue::new("amount_sats", format!("{:?}", req.get_ref().amount_sats)),
+								   ]);
+
+		let invoice = Bolt11Invoice::from_str(&req.get_ref().invoice)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid invoice: {}", e)
+			})?;
+		invoice.check_signature().map_err(|_| {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+			
+			badarg!("invalid invoice signature")
+		})?;
 
 		let inv_amount = invoice.amount_milli_satoshis()
 			.map(|v| Amount::from_sat(v.div_ceil(1000)));
-		if let (Some(_), Some(inv)) = (req.amount_sats, inv_amount) {
+		
+		if let (Some(_), Some(inv)) = (req.get_ref().amount_sats, inv_amount) {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+			
 			return Err(badarg!("Invoice has amount of {} encoded. Please omit amount field", inv));
 		}
-		let amount = req.amount_sats.map(|v| Amount::from_sat(v)).or(inv_amount)
-			.ok_or(badarg!("amount field required for invoice without amount"))?;
+		
+		let amount = req.get_ref().amount_sats.map(|v| Amount::from_sat(v)).or(inv_amount)
+			.ok_or({
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("amount field required for invoice without amount")
+			})?;
 
-		let input_vtxos = req.input_vtxos.into_iter().map(|v| Vtxo::decode(&v))
+		let input_vtxos = req.get_ref().input_vtxos.iter().map(|v| Vtxo::decode(v))
 			.collect::<Result<Vec<_>, _>>()
-			.map_err(|e| badarg!("invalid vtxo: {}", e))?;
-		let user_pubkey = PublicKey::from_slice(&req.user_pubkey)
-			.map_err(|e| badarg!("invalid user pubkey: {}", e))?;
-		let user_nonces = req.user_nonces.into_iter().map(|b| {
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid vtxo: {}", e)
+			})?;
+		let user_pubkey = PublicKey::from_slice(&req.get_ref().user_pubkey)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid user pubkey: {}", e)
+			})?;
+		let user_nonces = req.get_ref().user_nonces.iter().map(|b| {
 			musig::MusigPubNonce::from_slice(&b)
-				.map_err(|e| badarg!("invalid public nonce: {}", e))
-		}).collect::<Result<Vec<_>, tonic::Status>>()?;
+				.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("invalid public nonce: {}", e)
+				})
+		}).collect::<Result<Vec<_>, Status>>()?;
 
 		let (details, asp_nonces, part_sigs) = self.start_bolt11(
 			invoice, amount, input_vtxos, user_pubkey, &user_nonces,
-		).map_err(|e| internal!("error making payment: {}", e))?;
+		).map_err(|e| {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+			
+			internal!("error making payment: {}", e)
+		})?;
 
-		Ok(tonic::Response::new(rpc::Bolt11PaymentDetails {
+		let response = rpc::Bolt11PaymentDetails {
 			details: details.encode(),
 			pub_nonces: asp_nonces.into_iter().map(|n| n.serialize().to_vec()).collect(),
 			partial_sigs: part_sigs.into_iter().map(|s| s.serialize().to_vec()).collect(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	type FinishBolt11PaymentStream = Box<
-		dyn Stream<Item = Result<rpc::Bolt11PaymentUpdate, tonic::Status>> + Unpin + Send + 'static
+		dyn Stream<Item = Result<rpc::Bolt11PaymentUpdate, Status>> + Unpin + Send + 'static
 	>;
 
 	async fn finish_bolt11_payment(
 		&self,
-		req: tonic::Request<rpc::SignedBolt11PaymentDetails>,
-	) -> Result<tonic::Response<Self::FinishBolt11PaymentStream>, tonic::Status> {
-		let req = req.into_inner();
-		let signed = SignedBolt11Payment::decode(&req.signed_payment)
-			.map_err(|e| badarg!("invalid payment encoding: {}", e))?;
+		req: Request<rpc::SignedBolt11PaymentDetails>,
+	) -> Result<Response<Self::FinishBolt11PaymentStream>, Status> {
+		let rpc_method = "finish_bolt11_payment";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("signed_payment", format!("{:?}", req.get_ref().signed_payment)),
+								   ]);
+		
+		let signed = SignedBolt11Payment::decode(&req.get_ref().signed_payment)
+			.map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid payment encoding: {}", e)
+			})?;
 		if let Err(e) = signed.validate_signatures(&crate::SECP) {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+			
 			return Err(badarg!("bad signatures on payment: {}", e));
 		}
 
 		let invoice = signed.payment.invoice.clone();
 
 		// Connecting to the grpc-client
-		let cln_config = self.config.cln_config.as_ref().ok_or(not_found!("This asp does not support lightning"))?;
-		let cln_client = cln_config.grpc_client().await.map_err(|_| internal!("Failed to connect to lightning"))?;
+		let cln_config = self.config.cln_config.as_ref().ok_or({
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::NotFound as i64));
+			
+			not_found!("This asp does not support lightning")
+		})?;
+		let cln_client = cln_config.grpc_client().await.map_err(|_| {
+			span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+			
+			internal!("Failed to connect to lightning")
+		})?;
 		let sendpay_rx = self.sendpay_updates.as_ref().unwrap().sendpay_rx.resubscribe();
 
 		// Spawn a task that performs the payment
@@ -396,50 +545,97 @@ impl rpc::server::ArkService for App {
 			Ok(item)
 		});
 
-		Ok(tonic::Response::new(Box::new(result)))
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		// creating dummy because the return type is a stream
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+		
+		Ok(Response::new(Box::new(result)))
 	}
 
 	// round
 
 	type SubscribeRoundsStream = Box<
-		dyn Stream<Item = Result<rpc::RoundEvent, tonic::Status>> + Unpin + Send + 'static
+		dyn Stream<Item = Result<rpc::RoundEvent, Status>> + Unpin + Send + 'static
 	>;
 
 	async fn subscribe_rounds(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<Self::SubscribeRoundsStream>, tonic::Status> {
+		req: Request<rpc::Empty>,
+	) -> Result<Response<Self::SubscribeRoundsStream>, Status> {
+		let rpc_method = "subscribe_rounds";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![]);
+
 		let chan = self.try_rounds().to_status()?.round_event_tx.subscribe();
 		let stream = BroadcastStream::new(chan);
 
-		Ok(tonic::Response::new(Box::new(stream.map(|e| {
-			let e = e.map_err(|e| internal!("broken stream: {}", e))?;
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		// creating dummy because the return type is a stream
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+
+		Ok(Response::new(Box::new(stream.map(|e| {
+			let e = e.map_err(|e| {
+				internal!("broken stream: {}", e)
+			})?;
+			
 			Ok(e.into())
 		}))))
 	}
 
 	async fn submit_payment(
 		&self,
-		req: tonic::Request<rpc::SubmitPaymentRequest>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
-		let req = req.into_inner();
+		req: Request<rpc::SubmitPaymentRequest>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "submit_payment";
 
-		let inputs =  req.input_vtxos.into_iter().map(|vtxo| {
-			Ok(Vtxo::decode(&vtxo).map_err(|e| badarg!("invalid vtxo: {}", e))?)
-		}).collect::<Result<_, tonic::Status>>()?;
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("input_vtxos_count", format!("{:?}", req.get_ref().input_vtxos.len())),
+									   KeyValue::new("vtxo_requests_count", format!("{:?}", req.get_ref().vtxo_requests.len())),
+									   KeyValue::new("offboard_requests_count", format!("{:?}", req.get_ref().offboard_requests.len())),
+								   ]);
+		
+		let inputs =  req.get_ref().input_vtxos.iter().map(|vtxo| {
+			Ok(Vtxo::decode(vtxo).map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid vtxo: {}", e)
+			})?)
+		}).collect::<Result<_, Status>>()?;
 
-		let mut vtxo_requests = Vec::with_capacity(req.vtxo_requests.len());
-		let mut cosign_pub_nonces = Vec::with_capacity(req.vtxo_requests.len());
-		for r in req.vtxo_requests {
+		let mut vtxo_requests = Vec::with_capacity(req.get_ref().vtxo_requests.len());
+		let mut cosign_pub_nonces = Vec::with_capacity(req.get_ref().vtxo_requests.len());
+		for r in req.get_ref().vtxo_requests.clone() {
 			let amount = Amount::from_sat(r.amount);
 			let pubkey= PublicKey::from_slice(&r.vtxo_public_key)
-				.map_err(|e| badarg!("malformed pubkey: {}", e))?;
+				.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("malformed pubkey: {}", e)
+				})?;
 			let cosign_pk = PublicKey::from_slice(&r.cosign_pubkey)
-				.map_err(|e| badarg!("malformed cosign pubkey: {}", e))?;
+				.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("malformed cosign pubkey: {}", e)
+				})?;
 			vtxo_requests.push(VtxoRequest { amount, pubkey, cosign_pk });
 
 			// Make sure users provided right number of nonces.
 			if r.public_nonces.len() != self.config.nb_round_nonces {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
 				return Err(badarg!(
 					"need exactly {} public nonces", self.config.nb_round_nonces,
 				));
@@ -448,131 +644,232 @@ impl rpc::server::ArkService for App {
 				.take(self.config.nb_round_nonces)
 				.map(|n| {
 					musig::MusigPubNonce::from_slice(&n)
-						.map_err(|e| badarg!("invalid public nonce: {}", e))
+						.map_err(|e| {
+							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+							
+							badarg!("invalid public nonce: {}", e)
+						})
 				}).collect::<Result<_, tonic::Status>>()?;
 			cosign_pub_nonces.push(public_nonces);
 		}
 
-		let offboards = req.offboard_requests.into_iter().map(|r| {
+		let offboards = req.get_ref().offboard_requests.iter().map(|r| {
 			let amount = Amount::from_sat(r.amount);
-			let script_pubkey = ScriptBuf::from_bytes(r.offboard_spk);
+			let script_pubkey = ScriptBuf::from_bytes(r.clone().offboard_spk);
 			let ret = OffboardRequest { script_pubkey, amount };
-			ret.validate().map_err(|e| badarg!("invalid offboard request: {}", e))?;
+			ret.validate().map_err(|e| {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+				
+				badarg!("invalid offboard request: {}", e)
+			})?;
 			Ok(ret)
-		}).collect::<Result<_, tonic::Status>>()?;
+		}).collect::<Result<_, Status>>()?;
 
 		let inp = RoundInput::RegisterPayment {
 			inputs, vtxo_requests, cosign_pub_nonces, offboards,
 		};
 		self.try_rounds().to_status()?.round_input_tx.send(inp).expect("input channel closed");
-		Ok(tonic::Response::new(rpc::Empty {}))
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+		
+		response
 	}
 
 	async fn provide_vtxo_signatures(
 		&self,
-		req: tonic::Request<rpc::VtxoSignaturesRequest>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
-		let req = req.into_inner();
+		req: Request<rpc::VtxoSignaturesRequest>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "provide_vtxo_signatures";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)),
+									   KeyValue::new("signatures_count", format!("{:?}", req.get_ref().signatures.len())),
+								   ]);
 
 		let inp = RoundInput::VtxoSignatures {
-			pubkey: PublicKey::from_slice(&req.pubkey)
-				.map_err(|e| badarg!("invalid pubkey: {}", e))?,
-			signatures: req.signatures.into_iter().map(|s| {
-				musig::MusigPartialSignature::from_slice(&s)
-					.map_err(|e| badarg!("invalid signature: {}", e))
-			}).collect::<Result<_, tonic::Status>>()?,
+			pubkey: PublicKey::from_slice(&req.get_ref().pubkey)
+				.map_err(|e| {
+					span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+					
+					badarg!("invalid pubkey: {}", e)
+				})?,
+			signatures: req.get_ref().signatures.iter().map(|s| {
+				musig::MusigPartialSignature::from_slice(s)
+					.map_err(|e| {
+						span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+						
+						badarg!("invalid signature: {}", e)
+					})
+			}).collect::<Result<_, Status>>()?,
 		};
 		self.try_rounds().to_status()?.round_input_tx.send(inp).expect("input channel closed");
-		Ok(tonic::Response::new(rpc::Empty {}))
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn provide_forfeit_signatures(
 		&self,
-		req: tonic::Request<rpc::ForfeitSignaturesRequest>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
+		req: Request<rpc::ForfeitSignaturesRequest>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "provide_forfeit_signatures";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![
+									   KeyValue::new("signatures_count", format!("{:?}", req.get_ref().signatures.len())),
+								   ]);
+		
 		let inp = RoundInput::ForfeitSignatures {
-			signatures: req.into_inner().signatures.into_iter().map(|ff| {
+			signatures: req.get_ref().signatures.iter().map(|ff| {
 				let id = VtxoId::from_slice(&ff.input_vtxo_id)
-					.map_err(|e| badarg!("invalid vtxo id: {}", e))?;
-				let nonces = ff.pub_nonces.into_iter().map(|n| {
-					musig::MusigPubNonce::from_slice(&n)
-						.map_err(|e| badarg!("invalid forfeit nonce: {}", e))
+					.map_err(|e| {
+						span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+						
+						badarg!("invalid vtxo id: {}", e)
+					})?;
+				let nonces = ff.pub_nonces.iter().map(|n| {
+					musig::MusigPubNonce::from_slice(n)
+						.map_err(|e| {
+							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+							
+							badarg!("invalid forfeit nonce: {}", e)
+						})
 				}).collect::<Result<_, tonic::Status>>()?;
-				let signatures = ff.signatures.into_iter().map(|s| {
-					musig::MusigPartialSignature::from_slice(&s)
-						.map_err(|e| badarg!("invalid forfeit sig: {}", e))
-				}).collect::<Result<_, tonic::Status>>()?;
+				let signatures = ff.signatures.iter().map(|s| {
+					musig::MusigPartialSignature::from_slice(s)
+						.map_err(|e| {
+							span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::InvalidArgument as i64));
+							
+							badarg!("invalid forfeit sig: {}", e)
+						})
+				}).collect::<Result<_, Status>>()?;
 				Ok((id, nonces, signatures))
-			}).collect::<Result<_, tonic::Status>>()?
+			}).collect::<Result<_, Status>>()?
 		};
 		self.try_rounds().to_status()?.round_input_tx.send(inp).expect("input channel closed");
-		Ok(tonic::Response::new(rpc::Empty {}))
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 }
-
-impl App {
-	fn init_rpc_tracing<T>(
-		req: &Request<T>, 
-		rpc_system: String,
-		rpc_service: String,
-		rpc_method: String,
-		attributes: Vec<KeyValue>) -> BoxedSpan {
-		let parent_cx =
-			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
-
-		let tracer = global::tracer_provider().tracer(telemetry::TRACER_RPC);
-		
-		let method_path = format!("{}://{}/{}", RPC_SYSTEM_GRPC, RPC_SERVICE_ARK, rpc_method);
-
-		let mut span = tracer
-			.span_builder(method_path.to_string())
-			.with_kind(SpanKind::Server)
-			.start_with_context(&tracer, &parent_cx);
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, rpc_system));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, rpc_service));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, rpc_method.to_string()));
-
-		span.add_event(format!("Processing {} request", method_path), attributes);
-
-		span
-	}
-}
-
 #[tonic::async_trait]
 impl rpc::server::AdminService for App {
 	async fn wallet_status(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<rpc::WalletStatusResponse>, tonic::Status> {
-		Ok(tonic::Response::new(rpc::WalletStatusResponse {
+		req: Request<rpc::Empty>,
+	) -> Result<Response<rpc::WalletStatusResponse>, Status> {
+		let rpc_method = "wallet_status";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![]);
+		
+		let response = rpc::WalletStatusResponse {
 			// NB the order matters here, we want to sync first
 			balance: self.sync_onchain_wallet().await.to_status()?.to_sat(),
 			address: self.new_onchain_address().await.to_status()?.to_string(),
-		}))
+		};
+
+		span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+
+		let response = Ok(Response::new(response));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn trigger_round(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
+		req: Request<rpc::Empty>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "trigger_round";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![]);
+
 		match self.try_rounds().to_status()?.round_trigger_tx.try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+				
 				panic!("round scheduler closed");
 			},
-			_ => Ok(tonic::Response::new(rpc::Empty {})),
+			Err(e) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+				
+				warn!("Failed to send round trigger: {:?}", e);
+			}
+			Ok(_) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+				
+				trace!("round scheduler not closed");
+			}
 		}
+
+
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn trigger_sweep(
 		&self,
-		_req: tonic::Request<rpc::Empty>,
-	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
+		req: Request<rpc::Empty>,
+	) -> Result<Response<rpc::Empty>, Status> {
+		let rpc_method = "trigger_sweep";
+
+		let mut span =
+			Self::init_rpc_tracing(&req,
+								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+								   vec![]);
+		
 		match self.trigger_round_sweep_tx.as_ref().unwrap().try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+				
 				panic!("sweep trigger channel closed");
 			},
-			_ => Ok(tonic::Response::new(rpc::Empty {})),
+			Err(e) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Internal as i64));
+				
+				warn!("Failed to send sweep trigger: {:?}", e);
+			},
+			Ok(_) => {
+				span.set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, Code::Ok as i64));
+				
+				trace!("round sweep not closed");
+			}
 		}
+
+		let response = Ok(Response::new(rpc::Empty{}));
+
+		process_telemetry(&req, &response);
+
+		response
 	}
 
 	async fn stop(
