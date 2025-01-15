@@ -40,17 +40,10 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 use ark::{musig, BlockHeight, Vtxo};
 use ark::lightning::Bolt11Payment;
 
-use opentelemetry::{global, KeyValue};
-use opentelemetry::trace::TracerProvider;
-use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
-use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
-use tracing_opentelemetry::OpenTelemetryLayer;
-use tracing_subscriber::prelude::*;
-use tracing_subscriber::Registry;
+use opentelemetry::{KeyValue};
 
 use crate::round::{RoundEvent, RoundInput};
+use crate::telemetry::init_telemetry;
 use crate::txindex::TxIndex;
 
 lazy_static::lazy_static! {
@@ -391,62 +384,8 @@ impl App {
 		info!("Starting startup tasks...");
 		self.startup().await.context("startup error")?;
 		info!("Startup tasks done");
-		
-		let resource = Resource::new(
-			vec![
-				KeyValue::new("service.name", "aspd"),
-				KeyValue::new("aspd.pubic_key", self.asp_key.public_key().to_string()),
-				KeyValue::new("aspd.network", self.config.network.to_string()),
-				KeyValue::new("aspd.round_interval", self.config.round_interval.as_secs().to_string()),
-				KeyValue::new("aspd.maximum_onboard_value", self.config.max_onboard_value.unwrap_or_else(|| Amount::ZERO).to_string())
-			]);
-		
-		let otel_collector_endpoint = self.config.otel_collector_endpoint.clone().unwrap_or_else(|| "http://localhost:4317".to_string());
-		
-		global::set_text_map_propagator(TraceContextPropagator::new());
-		
-		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
-			.with_tonic()
-			.with_endpoint(otel_collector_endpoint.clone())
-			.with_timeout(Duration::from_secs(3))
-			.build()?;
 
-		let tracer_provider = opentelemetry_sdk::trace::TracerProvider::builder()
-			.with_batch_exporter(trace_exporter, opentelemetry_sdk::runtime::Tokio)
-			.with_sampler(Sampler::AlwaysOn)
-			.with_id_generator(RandomIdGenerator::default())
-			.with_max_events_per_span(64)
-			.with_max_attributes_per_span(16)
-			.with_resource(resource.clone())
-			.build();
-		
-		let rpc_tracer = tracer_provider.tracer(telemetry::TRACER_RPC);
-		
-		global::set_tracer_provider(tracer_provider);
-
-		// Set up the tracing subscriber
-		let rpc_telemetry = OpenTelemetryLayer::new(rpc_tracer);
-		let subscriber = Registry::default().with(rpc_telemetry);
-		tracing::subscriber::set_global_default(subscriber)
-			.map_err(|err| anyhow::anyhow!("Failed to set tracing subscriber: {:?}", err))?;
-		
-		let metrics_exporter = opentelemetry_otlp::MetricExporter::builder()
-			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
-			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)
-			.with_tonic()
-			.with_endpoint(otel_collector_endpoint.clone())
-			.with_timeout(Duration::from_secs(3))
-			.build()?;
-
-		let metrics_reader = PeriodicReader::builder(metrics_exporter, opentelemetry_sdk::runtime::Tokio).build();
-		let provider = SdkMeterProvider::builder()
-			.with_reader(metrics_reader)
-			.with_resource(resource)
-			.build();
-		global::set_meter_provider(provider);
-
-		let meter = global::meter_provider().meter(telemetry::METER_MAIN);
-		let spawn_counter = meter.u64_counter(telemetry::METER_COUNTER_MAIN_SPAWN).build();
+		let spawn_counter = init_telemetry(self)?;
 
 		let app = self.clone();
 		let jh_rpc_public = tokio::spawn(async move {
