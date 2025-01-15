@@ -387,6 +387,18 @@ impl App {
 		self.startup().await.context("startup error")?;
 		info!("Startup tasks done");
 
+		// Spawn a task to handle Ctrl+C
+		let shutdown_channel = self.shutdown_channel.clone();
+		tokio::spawn(async move {
+			tokio::signal::ctrl_c()
+				.await
+				.expect("Failed to listen for Ctrl+C");
+
+			info!("Ctrl+C received! Sending shutdown signal...");
+			
+			let _ = shutdown_channel.send(());
+		});
+		
 		let spawn_counter = init_telemetry(self)?;
 
 		let app = self.clone();

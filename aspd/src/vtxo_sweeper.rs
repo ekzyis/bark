@@ -589,10 +589,6 @@ pub async fn run_vtxo_sweeper(
 			Some(()) = sweep_trigger_rx.recv() => {
 				slog!(ReceivedSweepTrigger);
 			},
-			_ = tokio::signal::ctrl_c() => {
-				info!("Shutdown signal received. Exiting sweep loop...");
-				break;
-			},
 			_ = shutdown_rcv.recv() => {
 				info!("Shutdown signal received. Exiting sweep loop...");
 			    break;

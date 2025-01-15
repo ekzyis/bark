@@ -349,10 +349,6 @@ pub async fn run_round_coordinator(
 					break 'sleep;
 				},
 				_ = round_input_rx.recv() => {},
-			 	_ = tokio::signal::ctrl_c() => {
-					info!("Shutdown signal received. Exiting round coordinator loop...");
-					return Ok(())
-				}
 				_ = shutdown_rcv.recv() => {
 					info!("Shutdown signal received. Exiting round coordinator loop...");
 					return Ok(());
