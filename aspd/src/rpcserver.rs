@@ -985,10 +985,10 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 		let mut shutdown_rcv = app.shutdown_channel.subscribe();
 		async move {
 			tokio::select! {
-	            _ = shutdown_rcv.recv() => {
-	                info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
-	            }
-	        }
+				_ = shutdown_rcv.recv() => {
+					info!("Shutdown triggered via gRPC method. Stopping gRPC server...");
+				}
+			}
 		}
 	};
 	
@@ -1022,7 +1022,7 @@ pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 		let mut shutdown_rcv = app.shutdown_channel.subscribe();
 		async move {
 			tokio::select! {
-	            _ = shutdown_rcv.recv() => {
+			    _ = shutdown_rcv.recv() => {
 	                info!("Shutdown triggered via gRPC method. Stopping admin gRPC server...");
 	            }
 	        }

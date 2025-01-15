@@ -591,8 +591,8 @@ pub async fn run_vtxo_sweeper(
 			},
 			_ = shutdown_rcv.recv() => {
 				info!("Shutdown signal received. Exiting sweep loop...");
-			    break;
-	        }
+				break;
+			}
 		}
 
 		//TODO(stevenroose) do this better
