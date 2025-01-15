@@ -1003,7 +1003,7 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 			e
 		})?;
 	
-	info!("Started public gRPC service on address {}", addr);
+	info!("Terminated public gRPC service on address {}", addr);
 	
 	Ok(())
 }
@@ -1041,7 +1041,7 @@ pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 			e
 		})?;
 	
-	info!("Started admin gRPC service on address {}", addr);
+	info!("Terminated admin gRPC service on address {}", addr);
 	
 	Ok(())
 }
