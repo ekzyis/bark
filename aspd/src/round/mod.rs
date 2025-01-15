@@ -11,18 +11,16 @@ use bitcoin::hashes::Hash;
 use bitcoin::locktime::absolute::LockTime;
 use bitcoin::secp256k1::{rand, schnorr, Keypair, PublicKey};
 use opentelemetry::{global, KeyValue};
-use opentelemetry::trace::{FutureExt, Tracer, TraceContextExt, TracerProvider, Span};
+use opentelemetry::trace::{FutureExt, Span, TraceContextExt, Tracer, TracerProvider};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
-use ark::{musig, OffboardRequest, VtxoRequest, Vtxo, VtxoId};
+use ark::{musig, telemetry, OffboardRequest, Vtxo, VtxoId, VtxoRequest};
 use ark::connectors::ConnectorChain;
 use ark::musig::MusigPubNonce;
 use ark::tree::signed::{UnsignedVtxoTree, VtxoTreeSpec};
 
 use crate::{txindex, App, Config, SECP};
 use crate::database::ForfeitVtxo;
-use crate::{telemetry};
-
 #[derive(Debug, Clone)]
 pub enum RoundEvent {
 	Start {

@@ -11,3 +11,7 @@ pub const TRACE_RUN_ROUND_PERSIST: &str = "round_persist";
 
 pub const TRACE_ATTRIBUTE_ROUND_ID: &str = "round_id";
 pub const TRACE_ATTRIBUTE_BLOCKHEIGHT: &str = "blockheight";
+
+
+pub const METER_MAIN: &str = "main";
+pub const METER_COUNTER_MAIN_SPAWN: &str = "main_spawn_counter";

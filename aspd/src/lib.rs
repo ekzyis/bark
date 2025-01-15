@@ -14,7 +14,6 @@ mod vtxo_sweeper;
 mod rpcserver;
 mod round;
 mod txindex;
-mod telemetry;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -30,19 +29,21 @@ use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
 use bitcoin::{bip32, Address, Amount, FeeRate, Network, Transaction};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
+use clap::builder::TypedValueParser;
 use lightning_invoice::Bolt11Invoice;
 
 use tokio::time::MissedTickBehavior;
 use tokio::sync::{broadcast, oneshot, Mutex};
-use tokio_stream::{StreamExt, Stream};
+use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
-use ark::{musig, BlockHeight, Vtxo};
+use ark::{musig, telemetry, BlockHeight, Vtxo};
 use ark::lightning::Bolt11Payment;
 
 use opentelemetry::{global, KeyValue};
 use opentelemetry_sdk::{trace::{RandomIdGenerator, Sampler}, Resource};
 use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use tonic::metadata::{MetadataMap, MetadataValue};
 
 use crate::round::{RoundEvent, RoundInput};
@@ -382,18 +383,18 @@ impl App {
 
 		let mut map = MetadataMap::with_capacity(3);
 
-		map.insert("x-host", "example.com".parse()?);
-		map.insert("x-number", "123".parse()?);
-		map.insert_bin("trace-proto-bin", MetadataValue::from_bytes(b"[binary data]"));
-		let exporter = opentelemetry_otlp::SpanExporter::builder()
+		map.insert("network", serde_json::to_string(&self.config.network).unwrap().parse()?);
+		map.insert("round_interval", self.config.round_interval.as_secs().to_string().parse()?);
+		map.insert("maximum_onboard_value", self.config.max_onboard_value.unwrap_or_else(|| Amount::ZERO).to_string().parse()?);
+		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
 			.with_tonic()
 			.with_endpoint("http://localhost:4317")
 			.with_timeout(Duration::from_secs(3))
-			.with_metadata(map)
+			.with_metadata(map.clone())
 			.build()?;
 
 		let tracer_provider = opentelemetry_sdk::trace::TracerProvider::builder()
-			.with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
+			.with_batch_exporter(trace_exporter, opentelemetry_sdk::runtime::Tokio)
 			.with_sampler(Sampler::AlwaysOn)
 			.with_id_generator(RandomIdGenerator::default())
 			.with_max_events_per_span(64)
@@ -402,6 +403,25 @@ impl App {
 			.build();
 		global::set_tracer_provider(tracer_provider);
 
+		let metrics_exporter = opentelemetry_otlp::MetricExporter::builder()
+			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
+			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)
+			.with_tonic()
+			.with_endpoint("http://localhost:4317")
+			.with_timeout(Duration::from_secs(3))
+			.with_metadata(map)
+			.build()?;
+	
+		let metrics_reader = PeriodicReader::builder(metrics_exporter, opentelemetry_sdk::runtime::Tokio).build();
+		let provider = SdkMeterProvider::builder()
+			.with_reader(metrics_reader)
+			.with_resource(Resource::new(vec![KeyValue::new("service.name", "aspd")]))
+			.build();
+		global::set_meter_provider(provider);
+
+		let meter = global::meter_provider().meter(telemetry::METER_MAIN);
+		let spawn_counter = meter.u64_counter(telemetry::METER_COUNTER_MAIN_SPAWN).build();
+
 		let app = self.clone();
 		let jh_rpc_public = tokio::spawn(async move {
 			let ret = rpcserver::run_public_rpc_server(app)
@@ -409,6 +429,11 @@ impl App {
 			info!("RPC server exited with {:?}", ret);
 			ret
 		});
+		
+		spawn_counter.add(
+			1,
+			&[KeyValue::new("spawn", "rpcserver::run_public_rpc_server")],
+		);
 
 		let app = self.clone();
 		let jh_round_coord = tokio::spawn(async move {
@@ -418,6 +443,11 @@ impl App {
 			ret
 		});
 
+		spawn_counter.add(
+			1,
+			&[KeyValue::new("spawn", "round::run_round_coordinator")],
+		);
+
 		let app = self.clone();
 		let jh_round_sweeper = tokio::spawn(async move {
 			let ret = vtxo_sweeper::run_vtxo_sweeper(app, sweep_trigger_rx)
@@ -425,6 +455,11 @@ impl App {
 			info!("Round sweeper exited with {:?}", ret);
 			ret
 		});
+
+		spawn_counter.add(
+			1,
+			&[KeyValue::new("spawn", "vtxo_sweeper::run_vtxo_sweeper")],
+		);
 
 		// The tasks that always run
 		let mut jhs = vec![jh_rpc_public, jh_round_coord, jh_round_sweeper];
@@ -438,6 +473,12 @@ impl App {
 				info!("Admin RPC server exited with {:?}", ret);
 				ret
 			});
+
+			spawn_counter.add(
+				1,
+				&[KeyValue::new("spawn", "rpcserver::run_admin_rpc_server")],
+			);
+			
 			jhs.push(jh_rpc_admin)
 		}
 
@@ -449,6 +490,12 @@ impl App {
 				info!("Sendpay updater process exited with {:?}", ret);
 				ret
 			});
+
+			spawn_counter.add(
+				1,
+				&[KeyValue::new("spawn", "lightning::run_process_sendpay_updates")],
+			);
+
 			jhs.push(jh_sendpay)
 		}
 
