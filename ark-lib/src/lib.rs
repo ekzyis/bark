@@ -147,31 +147,31 @@ impl OffboardRequest {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct VtxoSubset {
-	pub id: VtxoId, 
+	pub id: VtxoId,
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount
 }
 
 /// A [`Movement`] represents any balance change, it can be of three kinds.
-/// 
+///
 ///  ### Incoming payment
 /// The wallet receives a new VTXO: the balance increases.
 /// The resulting movement will only have `receives` field filled
-///  
+///
 ///  ### Outgoing payment
 /// The wallet sends a set of VTXOs: the balance decreases.
-///	The resulting movement will reference spent VTXOs in `spends` field, 
+///	The resulting movement will reference spent VTXOs in `spends` field,
 /// change VTXO in `receives` one and a non-null destination (either pubkey or BOLT11)
-///  
+///
 ///  ### Refreshes
 /// Wallet's VTXOs are replaced by new ones, and a small fee is paid: the balance decreases.
-/// The resulting movement will reference refreshed VTXOs in `spends` field, 
+/// The resulting movement will reference refreshed VTXOs in `spends` field,
 /// new ones in `receives`, and no destination.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Movement {
 	pub id: u32,
 	/// Can either be a publickey or a bolt11 invoice
-	/// 
+	///
 	/// Paid amount can be computed as: `paid = sum(spends) - sum(receives) - fees`
 	pub destination: Option<String>,
 	/// Fees paid for the movement
@@ -467,7 +467,7 @@ impl Vtxo {
 				for input in inputs {
 					input.collect_exit_txs(txs);
 				}
-				
+
 				txs.push(self.vtxo_tx());
 			},
 			Vtxo::Bolt11Change { inputs, htlc_tx, .. } => {
@@ -572,7 +572,7 @@ use oor::unsigned_oor_transaction;
 		let point = "f338d94399994750d07607e2984b38d967b91fcc0d05e5dd856d674832620ba6:2".parse().unwrap();
 		let sig = "cc8b93e9f6fbc2506bb85ae8bbb530b178daac49704f5ce2e3ab69c266fd59320b28d028eef212e3b9fdc42cfd2e0760a0359d3ea7d2e9e8cfe2040e3f1b71ea".parse().unwrap();
 		let tx = bitcoin::consensus::deserialize::<Transaction>(&Vec::<u8>::from_hex("010000000001040cd1965a17fec47521b619d56225abc6a33f73c6afac353048e5f386e10c6bf10000000000ffffffff0cd1965a17fec47521b619d56225abc6a33f73c6afac353048e5f386e10c6bf10100000000ffffffff91cc47b491ae94ea71cd727959e1758cdc3c0d8b14432497122ba9c566794be20000000000ffffffff91cc47b491ae94ea71cd727959e1758cdc3c0d8b14432497122ba9c566794be20100000000ffffffff03e2833d3600000000225120de391fbef06ac409794f11b0589835cb0850f866e8795b6a9b4ac16c479a4ca04a010000000000002251203ecd5454d152946220d6a4ab0ecd61441aa1982486d792c69bb108229283cd0a64b0953e000000002251203ecd5454d152946220d6a4ab0ecd61441aa1982486d792c69bb108229283cd0a0340122a381f3e05949d772022456524e5fb15cc54411f9543ae6a83442730f01dd12738d9c6696bd37559d29d5b0061022d9fc2ca41e1d6f34d04dc8b3f18e6d75b2702d601b17520d1520b6d6ac840e0c1478e514d5a14daac218a5dbb945789cc3aee628c25dc60ac21c0693471477e72768671054c1edf30412712c5a34ab2a3f14e16088f21bc21317d0140d5c2d47cba2bc70380c6b47ee01a5d8cd461515451562250ffb95dd7333f40f45b87977c8a98b63d6c2b641648e989844dbd2d4dfb51a6e06939caa30c80345203401cb74b31e35b1c3f0b033f1264f4b7167883d157814f99f350c546514d31c49989856986d2c894a6f665b896720fd77a7154cae2cad3097c88e8efaa5bc7b92e2702d701b17520d1520b6d6ac840e0c1478e514d5a14daac218a5dbb945789cc3aee628c25dc60ac21c1c06081bed228f8d624d05e58ff9ca0315d14c328648bb27a950b7cc9cb404e4f0140a09b7d8c0bd24707a077be0e3c9a93601f01954aa563a50eb41cbfdd0db0eb5e5df6971aa11eacd2b9faf9a2d9f3dd4d107c9bc8e5ba273c01052e633fa746760f020000").unwrap()).unwrap();
-		
+
 		let oor_sig1 = schnorr::Signature::from_str("784d3ad041909063648c33d076510e357646e60038835c40ec838f9e98ae8aaea4c583e7303ef86be17032d212df7d0276c369e616e905b4a192d97047bd141a").unwrap();
 		let oor_sig2 = schnorr::Signature::from_str("115e203be50944e96c00b30f88be5d4523397f66a1845addc95851fbe27ecd82b8e4d5bbd96229b8167a9196de77b3cd62a27c368d00774889900cffe2c932da").unwrap();
 		let oor_sig3 = schnorr::Signature::from_str("4be220ff1dabd0f7c35798eb19d587de1ad88e80369ef037c5e803f9d776e1c74bc4458698a783add458730d1dbd144c86f3b848cff5486b0fcbd1c17ecc5f76").unwrap();

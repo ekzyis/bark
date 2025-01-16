@@ -117,17 +117,36 @@ pub struct VtxoParticipant {
 	pub nonces: Vec<MusigPubNonce>,
 }
 
+pub struct Payments(Vec<(HashMap<VtxoId, Vtxo>, Vec<VtxoParticipant>, Vec<OffboardRequest>)>);
+
+impl Payments {
+	fn register_payment(&mut self, inputs: HashMap<VtxoId, Vtxo>, outputs: Vec<VtxoParticipant>, offboards: Vec<OffboardRequest>) {
+		self.0.push((inputs, outputs, offboards));
+	}
+
+	fn all_inputs(&self) -> HashMap<VtxoId, Vtxo> {
+		self.0.clone().into_iter().flat_map(|(inputs, _, _)| inputs).collect()
+	}
+
+	fn all_outputs(&self) -> Vec<VtxoParticipant> {
+		self.0.clone().into_iter().flat_map(|(_, outputs, _)| outputs).collect()
+	}
+
+	fn all_offboards(&self) -> Vec<OffboardRequest> {
+		self.0.clone().into_iter().flat_map(|(_, _, offboards)| offboards).collect()
+	}
+}
+
 pub struct CollectingPayments {
 	round_id: u64,
 	attempt_number: usize,
 	max_output_vtxos: usize,
 	offboard_feerate: FeeRate,
 
-	all_inputs: HashMap<VtxoId, Vtxo>,
-	all_outputs: Vec<VtxoParticipant>,
+	all_payments: Payments,
+
 	/// Keep track of which input vtxos belong to which inputs.
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
-	all_offboards: Vec<OffboardRequest>,
 
 	//TODO(stevenroose) this can become a notify once we multitask
 	proceed: bool,
@@ -139,11 +158,10 @@ impl CollectingPayments {
 		CollectingPayments {
 			round_id, attempt_number, max_output_vtxos, offboard_feerate,
 
+			all_payments: Payments(Vec::new()),
+
 			//TODO(stevenroose) allocate this more effectively
-			all_inputs: HashMap::new(),
-			all_outputs: Vec::new(),
 			inputs_per_cosigner: HashMap::new(),
-			all_offboards: Vec::new(),
 
 			proceed: false,
 			// proceed: tokio::sync::Notify::new(),
@@ -156,7 +174,7 @@ impl CollectingPayments {
 		outputs: Vec<VtxoParticipant>,
 		offboards: Vec<OffboardRequest>,
 	) -> anyhow::Result<()> {
-		if self.all_outputs.len() + outputs.len() > self.max_output_vtxos {
+		if self.all_payments.all_outputs().len() + outputs.len() > self.max_output_vtxos {
 			warn!("Got payment we don't have space for, dropping");
 			bail!("not enough outputs left in this round, try next round");
 		}
@@ -176,17 +194,21 @@ impl CollectingPayments {
 
 		slog!(RoundPaymentRegistered, round_id: self.round_id, attempt_number: self.attempt_number, nb_inputs: inputs.len(), nb_outputs: outputs.len(), nb_offboards: offboards.len());
 		let input_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
-		self.all_inputs.extend(inputs.into_iter().map(|v| (v.id(), v)));
+
 		for out in &outputs {
 			assert!(self.inputs_per_cosigner.insert(out.req.cosign_pk, input_ids.clone()).is_none());
 		}
-		self.all_outputs.extend(outputs);
-		self.all_offboards.extend(offboards);
+		self.all_payments.register_payment(
+			inputs.into_iter().map(|v| (v.id(), v)).collect::<HashMap<VtxoId, Vtxo>>(),
+			outputs,
+			offboards
+		);
 
 		// Check whether our round is full.
 		const REGULAR_PAYMENT_NB_OUTPUTS: usize = 2;
-		if self.all_outputs.len() + REGULAR_PAYMENT_NB_OUTPUTS >= self.max_output_vtxos {
-			slog!(FullRound, round_id: self.round_id, attempt_number: self.attempt_number, nb_outputs: self.all_outputs.len(), max_output_vtxos: self.max_output_vtxos);
+		let all_outputs = self.all_payments.all_outputs();
+		if all_outputs.len() + REGULAR_PAYMENT_NB_OUTPUTS >= self.max_output_vtxos {
+			slog!(FullRound, round_id: self.round_id, attempt_number: self.attempt_number, nb_outputs: all_outputs.len(), max_output_vtxos: self.max_output_vtxos);
 			self.proceed = true;
 			// self.proceed.notify_one();
 		}
@@ -202,8 +224,8 @@ pub struct SigningVtxoTree {
 	cosign_agg_nonces: Vec<musig::MusigAggNonce>,
 	unsigned_vtxo_tree: UnsignedVtxoTree,
 
-	// data from earlier
-	all_inputs: HashMap<VtxoId, Vtxo>,
+	// data from earlier state
+	all_payments: Payments,
 	user_cosign_nonces: HashMap<PublicKey, Vec<musig::MusigPubNonce>>,
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
 
@@ -259,8 +281,8 @@ pub struct SigningForfeits {
 
 	forfeit_part_sigs: HashMap<VtxoId, (Vec<musig::MusigPubNonce>, Vec<musig::MusigPartialSignature>)>,
 
-	// data from earlier
-	all_inputs: HashMap<VtxoId, Vtxo>,
+	// data from earlier state
+	all_payments: Payments,
 
 	// other public data
 	connectors: ConnectorChain,
@@ -275,8 +297,9 @@ impl SigningForfeits {
 		signatures: Vec<(VtxoId, Vec<musig::MusigPubNonce>, Vec<musig::MusigPartialSignature>)>,
 	) -> anyhow::Result<()> {
 		slog!(ReceivedForfeitSignatures, round_id: self.round_id, attempt_number: self.attempt_number, nb_forfeits: signatures.len(), vtxo_ids: signatures.iter().map(|v| v.0).collect::<Vec<_>>());
+		let all_inputs = self.all_payments.all_inputs();
 		for (id, nonces, sigs) in signatures {
-			if let Some(_vtxo) = self.all_inputs.get(&id) {
+			if let Some(_vtxo) = all_inputs.get(&id) {
 				match validate_forfeit_sigs(
 					&self.connectors,
 					&nonces,
@@ -291,7 +314,7 @@ impl SigningForfeits {
 		}
 
 		// Check whether we have all and can skip the loop.
-		if self.forfeit_part_sigs.len() == self.all_inputs.len() {
+		if self.forfeit_part_sigs.len() == all_inputs.len() {
 			self.proceed = true;
 		}
 		Ok(())
@@ -390,11 +413,16 @@ pub async fn run_round_coordinator(
 				}
 			}
 			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
-			if state.all_inputs.is_empty() || (state.all_outputs.is_empty() && state.all_offboards.is_empty()) {
+
+			let all_inputs = state.all_payments.all_inputs();
+			let mut all_outputs = state.all_payments.all_outputs();
+			let all_offboards = state.all_payments.all_offboards();
+
+			if all_inputs.is_empty() || (all_outputs.is_empty() && all_offboards.is_empty()) {
 				slog!(NoRoundPayments, round_id, attempt_number, duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
 				continue 'round;
 			}
-			slog!(ReceivedRoundPayments, round_id, attempt_number, nb_inputs: state.all_inputs.len(), nb_outputs: state.all_outputs.len(), duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
+			slog!(ReceivedRoundPayments, round_id, attempt_number, nb_inputs: all_inputs.len(), nb_outputs: all_outputs.len(), duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
 
 			// Since it's possible in testing that we only have to do onboards,
 			// and since it's pretty annoying to deal with the case of no vtxos,
@@ -402,7 +430,7 @@ pub async fn run_round_coordinator(
 			// In practice, in later versions, it is very likely that the ASP
 			// will actually want to create change vtxos, so temporarily, this
 			// dummy vtxo will be a placeholder for a potential change vtxo.
-			let mut change_vtxo = if state.all_outputs.is_empty() {
+			let mut change_vtxo = if all_outputs.is_empty() {
 				lazy_static::lazy_static! {
 					static ref UNSPENDABLE: PublicKey =
 						"031575a4c3ad397590ccf7aa97520a60635c3215047976afb9df220bc6b4241b0d".parse().unwrap();
@@ -423,7 +451,7 @@ pub async fn run_round_coordinator(
 					amount: ark::fee::DUST,
 					cosign_pk: cosign_key.public_key(),
 				};
-				state.all_outputs.push(VtxoParticipant {
+				all_outputs.push(VtxoParticipant {
 					req: req.clone(),
 					nonces: cosign_pub_nonces.clone(),
 				});
@@ -445,7 +473,7 @@ pub async fn run_round_coordinator(
 			slog!(ConstructingRoundVtxoTree, round_id, attempt_number, tip_block_height: tip, vtxo_expiry_block_height: expiry);
 
 			let vtxos_spec = VtxoTreeSpec::new(
-				state.all_outputs.iter().map(|p| p.req.clone()).collect(),
+				all_outputs.iter().map(|p| p.req.clone()).collect(),
 				app.asp_key.public_key(),
 				cosign_key.public_key(),
 				expiry,
@@ -455,7 +483,7 @@ pub async fn run_round_coordinator(
 			let nb_nodes = vtxos_spec.nb_nodes();
 			assert!(nb_nodes <= cfg.nb_round_nonces);
 			let connector_output = ConnectorChain::output(
-				state.all_inputs.len(), app.asp_key.public_key(),
+				all_inputs.len(), app.asp_key.public_key(),
 			);
 
 			// Build round tx.
@@ -467,7 +495,7 @@ pub async fn run_round_coordinator(
 				b.nlocktime(LockTime::from_height(tip).expect("actual height"));
 				b.add_recipient(vtxos_spec.round_tx_spk(), vtxos_spec.total_required_value());
 				b.add_recipient(connector_output.script_pubkey, connector_output.value);
-				for offb in &state.all_offboards {
+				for offb in &all_offboards {
 					b.add_recipient(offb.script_pubkey.clone(), offb.amount);
 				}
 				b.fee_rate(round_tx_feerate);
@@ -488,7 +516,7 @@ pub async fn run_round_coordinator(
 				}
 				(secs, pubs)
 			};
-			let user_cosign_nonces = state.all_outputs.into_iter().map(|req| {
+			let user_cosign_nonces = all_outputs.into_iter().map(|req| {
 				(req.req.cosign_pk, req.nonces)
 			}).collect::<HashMap<_, _>>();
 			let cosign_agg_nonces = vtxos_spec.calculate_cosign_agg_nonces(
@@ -509,7 +537,7 @@ pub async fn run_round_coordinator(
 				round_id,
 				attempt_number,
 				cosign_agg_nonces,
-				all_inputs: state.all_inputs,
+				all_payments: state.all_payments,
 				// Make sure we don't allow other inputs next attempt.
 				cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
 				unsigned_vtxo_tree,
@@ -590,14 +618,16 @@ pub async fn run_round_coordinator(
 			// * Broadcast signed vtxo tree and gather forfeit signatures
 			// ****************************************************************
 
+			let all_inputs = state.all_payments.all_inputs();
+
 			// Prepare nonces for forfeit txs.
 			// We need to prepare N nonces for each of N inputs.
-			let mut forfeit_pub_nonces = HashMap::with_capacity(state.all_inputs.len());
-			let mut forfeit_sec_nonces = HashMap::with_capacity(state.all_inputs.len());
-			for id in state.all_inputs.keys() {
-				let mut secs = Vec::with_capacity(state.all_inputs.len());
-				let mut pubs = Vec::with_capacity(state.all_inputs.len());
-				for _ in 0..state.all_inputs.len() {
+			let mut forfeit_pub_nonces = HashMap::with_capacity(all_inputs.len());
+			let mut forfeit_sec_nonces = HashMap::with_capacity(all_inputs.len());
+			for id in all_inputs.keys() {
+				let mut secs = Vec::with_capacity(all_inputs.len());
+				let mut pubs = Vec::with_capacity(all_inputs.len());
+				for _ in 0..all_inputs.len() {
 					let (s, p) = musig::nonce_pair(&app.asp_key);
 					secs.push(s);
 					pubs.push(p);
@@ -615,14 +645,14 @@ pub async fn run_round_coordinator(
 			});
 
 			let connectors = ConnectorChain::new(
-				state.all_inputs.len(), conns_utxo, app.asp_key.public_key(),
+				all_inputs.len(), conns_utxo, app.asp_key.public_key(),
 			);
 
 			let mut state = SigningForfeits {
 				round_id,
 				attempt_number,
-				forfeit_part_sigs: HashMap::with_capacity(state.all_inputs.len()),
-				all_inputs: state.all_inputs,
+				forfeit_part_sigs: HashMap::with_capacity(all_inputs.len()),
+				all_payments: state.all_payments,
 				connectors,
 				proceed: false,
 			};
@@ -635,7 +665,7 @@ pub async fn run_round_coordinator(
 				tokio::select! {
 					_ = &mut timeout => {
 						warn!("Timed out receiving forfeit signatures.");
-						for vtxo in state.all_inputs.keys() {
+						for vtxo in all_inputs.keys() {
 							if !state.forfeit_part_sigs.contains_key(vtxo) {
 								slog!(DroppingLateForfeitSignatureVtxo, round_id, attempt_number, disallowed_vtxo: vtxo.clone());
 								// TODO: remove vtxo from state
@@ -660,15 +690,17 @@ pub async fn run_round_coordinator(
 			}
 			slog!(ReceivedRoundForfeits, round_id, attempt_number, nb_forfeits: state.forfeit_part_sigs.len(), duration: Instant::now().duration_since(receive_forfeit_signatures_start), max_round_sign_time: cfg.round_sign_time);
 
+			let all_inputs = state.all_payments.all_inputs();
+
 			// Finish the forfeit signatures.
-			let mut forfeit_sigs = HashMap::with_capacity(state.all_inputs.len());
+			let mut forfeit_sigs = HashMap::with_capacity(all_inputs.len());
 			let mut missing_forfeits = HashSet::new();
-			for (id, vtxo) in &state.all_inputs {
+			for (id, vtxo) in &all_inputs {
 				if let Some((user_nonces, partial_sigs)) = state.forfeit_part_sigs.get(id) {
 					let sec_nonces = forfeit_sec_nonces.remove(id).unwrap().into_iter();
 					let pub_nonces = forfeit_pub_nonces.get(id).unwrap();
 					let connectors = state.connectors.connectors();
-					let mut sigs = Vec::with_capacity(state.all_inputs.len());
+					let mut sigs = Vec::with_capacity(all_inputs.len());
 					for (i, (conn, sec)) in connectors.zip(sec_nonces.into_iter()).enumerate() {
 						let (sighash, _) = ark::forfeit::forfeit_sighash(&vtxo, conn);
 						let agg_nonce = musig::nonce_agg(&[&user_nonces[i], &pub_nonces[i]]);
@@ -730,7 +762,7 @@ pub async fn run_round_coordinator(
 			});
 
 			// Store forfeit txs and round info in database.
-			for (id, vtxo) in state.all_inputs {
+			for (id, vtxo) in all_inputs {
 				let forfeit_sigs = forfeit_sigs.remove(&id).unwrap();
 				slog!(StoringForfeitVtxo, round_id, attempt_number, out_point: vtxo.point());
 				app.db.store_forfeit_vtxo(ForfeitVtxo { vtxo, forfeit_sigs })?;
@@ -848,9 +880,9 @@ mod tests {
 		);
 
 		assert!(result.is_ok(), "register_payment failed with valid inputs");
-		assert_eq!(collecting_payments.all_inputs.len(), 1);
-		assert_eq!(collecting_payments.all_outputs.len(), 1);
-		assert_eq!(collecting_payments.all_offboards.len(), 0);
+		assert_eq!(collecting_payments.all_payments.all_inputs().len(), 1);
+		assert_eq!(collecting_payments.all_payments.all_outputs().len(), 1);
+		assert_eq!(collecting_payments.all_payments.all_offboards().len(), 0);
 		assert_eq!(collecting_payments.inputs_per_cosigner.len(), 1);
 		assert_eq!(
 			collecting_payments.inputs_per_cosigner.get(&outputs[0].req.cosign_pk).unwrap().len(),
@@ -1041,8 +1073,8 @@ mod tests {
 		);
 
 		assert!(result2.is_ok(), "Second register_payment should succeed");
-		assert_eq!(collecting_payments.all_inputs.len(), 2);
-		assert_eq!(collecting_payments.all_outputs.len(), 2);
+		assert_eq!(collecting_payments.all_payments.all_inputs().len(), 2);
+		assert_eq!(collecting_payments.all_payments.all_outputs().len(), 2);
 		assert_eq!(collecting_payments.inputs_per_cosigner.len(), 2);
 		assert!(collecting_payments.inputs_per_cosigner.contains_key(&outputs1[0].req.cosign_pk));
 		assert!(collecting_payments.inputs_per_cosigner.contains_key(&outputs2[0].req.cosign_pk));
