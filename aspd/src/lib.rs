@@ -397,6 +397,13 @@ impl App {
 			info!("Ctrl+C received! Sending shutdown signal...");
 			
 			let _ = shutdown_channel.send(());
+
+			for i in (1..=60).rev() {
+				info!("Forced exit in {} seconds...", i);
+				tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+			}
+
+			std::process::exit(0);
 		});
 		
 		let spawn_counter = init_telemetry(self)?;
