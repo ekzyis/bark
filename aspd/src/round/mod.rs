@@ -123,7 +123,6 @@ pub struct CollectingPayments {
 	max_output_vtxos: usize,
 	offboard_feerate: FeeRate,
 
-	allowed_inputs: Option<HashSet<VtxoId>>,
 	all_inputs: HashMap<VtxoId, Vtxo>,
 	all_outputs: Vec<VtxoParticipant>,
 	/// Keep track of which input vtxos belong to which inputs.
@@ -140,7 +139,6 @@ impl CollectingPayments {
 		CollectingPayments {
 			round_id, attempt_number, max_output_vtxos, offboard_feerate,
 
-			allowed_inputs: None,
 			//TODO(stevenroose) allocate this more effectively
 			all_inputs: HashMap::new(),
 			all_outputs: Vec::new(),
@@ -163,13 +161,6 @@ impl CollectingPayments {
 			bail!("not enough outputs left in this round, try next round");
 		}
 		//TODO(stevenroose) verify ownership over inputs
-
-		if let Some(ref allowed) = self.allowed_inputs {
-			// This means we're not trying first time and we filter inputs.
-			if let Some(bad) = inputs.iter().find(|i| !allowed.contains(&i.id())) {
-				bail!("input vtxo {} has been banned for this round", bad.id());
-			}
-		}
 
 		//TODO(stevenroose) check that vtxos exist!
 
@@ -215,7 +206,6 @@ pub struct SigningVtxoTree {
 	all_inputs: HashMap<VtxoId, Vtxo>,
 	user_cosign_nonces: HashMap<PublicKey, Vec<musig::MusigPubNonce>>,
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
-	allowed_inputs: HashSet<VtxoId>,
 
 	//TODO(stevenroose) this can become a notify once we multitask
 	proceed: bool,
@@ -271,7 +261,6 @@ pub struct SigningForfeits {
 
 	// data from earlier
 	all_inputs: HashMap<VtxoId, Vtxo>,
-	allowed_inputs: HashSet<VtxoId>,
 
 	// other public data
 	connectors: ConnectorChain,
@@ -520,7 +509,6 @@ pub async fn run_round_coordinator(
 				round_id,
 				attempt_number,
 				cosign_agg_nonces,
-				allowed_inputs: state.all_inputs.keys().copied().collect(),
 				all_inputs: state.all_inputs,
 				// Make sure we don't allow other inputs next attempt.
 				cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
@@ -556,9 +544,7 @@ pub async fn run_round_coordinator(
 							if !state.cosign_part_sigs.contains_key(pk) {
 								// Disallow all inputs by this cosigner.
 								slog!(DroppingLateVtxoSignatureVtxos, round_id, attempt_number, disallowed_vtxos: vtxos.clone());
-								for id in vtxos {
-									state.allowed_inputs.remove(id);
-								}
+								// TODO: remove VTXO from state
 							}
 						}
 						continue 'attempt;
@@ -637,7 +623,6 @@ pub async fn run_round_coordinator(
 				attempt_number,
 				forfeit_part_sigs: HashMap::with_capacity(state.all_inputs.len()),
 				all_inputs: state.all_inputs,
-				allowed_inputs: state.allowed_inputs,
 				connectors,
 				proceed: false,
 			};
@@ -653,7 +638,7 @@ pub async fn run_round_coordinator(
 						for vtxo in state.all_inputs.keys() {
 							if !state.forfeit_part_sigs.contains_key(vtxo) {
 								slog!(DroppingLateForfeitSignatureVtxo, round_id, attempt_number, disallowed_vtxo: vtxo.clone());
-								state.allowed_inputs.remove(vtxo);
+								// TODO: remove vtxo from state
 							}
 						}
 						continue 'attempt;
@@ -965,7 +950,6 @@ mod tests {
 		let offboards = vec![];
 
 		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
-		collecting_payments.allowed_inputs = Some(HashSet::new());
 
 		let result = collecting_payments.register_payment(
 			inputs,
