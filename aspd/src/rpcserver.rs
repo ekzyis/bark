@@ -58,27 +58,45 @@ impl<T> ToStatus<T> for anyhow::Result<T> {
 	}
 }
 
+#[derive(Clone, Debug)]
+pub struct RpcMethodDetails {
+	rpc_system: String,
+	rpc_service: String,
+	rpc_method: String,
+}
+
+impl RpcMethodDetails {
+	pub fn format_path(&self) -> String {
+		format!("{}://{}/{}", self.rpc_system, self.rpc_service, self.rpc_method)
+	}
+}
 impl App {
 	fn init_rpc_tracing<T>(
 		req: &Request<T>,
-		rpc_system: String,
-		rpc_service: String,
-		rpc_method: String,
+		rpc_method_details: RpcMethodDetails,
 		attributes: Vec<KeyValue>) -> BoxedSpan {
+		let method_path = rpc_method_details.format_path();
+
+		let meter = global::meter_provider().meter(telemetry::METER_RPC);
+
+		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
+
+		in_progress_counter.add(1, &[
+			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_path.clone()),
+		]);
+
 		let parent_cx =
 			global::get_text_map_propagator(|prop| prop.extract(&telemetry::MetadataMap(req.metadata())));
 
 		let tracer = global::tracer_provider().tracer(telemetry::TRACER_RPC);
 
-		let method_path = format!("{}://{}/{}", RPC_SYSTEM_GRPC, RPC_SERVICE_ARK, rpc_method);
-
 		let mut span = tracer
 			.span_builder(method_path.to_string())
 			.with_kind(SpanKind::Server)
 			.start_with_context(&tracer, &parent_cx);
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, rpc_system));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, rpc_service));
-		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, rpc_method.to_string()));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SYSTEM, rpc_method_details.rpc_system));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_SERVICE, rpc_method_details.rpc_service));
+		span.set_attribute(KeyValue::new(semconv::trace::RPC_METHOD, rpc_method_details.rpc_method));
 
 		span.add_event(format!("Processing {} request", method_path), attributes);
 
@@ -92,12 +110,13 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::ArkInfo>, Status> {
-		let rpc_method = "get_ark_info";
+		let rpc_method_details = RpcMethodDetails {
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "get_ark_info".to_string(),
+		};
 
-		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
-								   vec![]);
+		let mut span = Self::init_rpc_tracing(&req, rpc_method_details.clone(), vec![]);
 
 		let ret = rpc::ArkInfo {
 			network: self.config.network.to_string(),
@@ -111,7 +130,7 @@ impl rpc::server::ArkService for App {
 		
 		let response = Ok(Response::new(ret));
 		
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 		
 		response
 	}
@@ -120,11 +139,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::FreshRoundsRequest>,
 	) -> Result<Response<rpc::FreshRounds>, Status> {
-		let rpc_method = "get_fresh_rounds";
+		let rpc_method_details = RpcMethodDetails {
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "get_fresh_rounds".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![KeyValue::new("start_height", format!("{:?}", req.get_ref().start_height))]);
 
 		let ids = self.db.get_fresh_round_ids(req.get_ref().start_height)
@@ -142,7 +164,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -151,11 +173,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::RoundId>,
 	) -> Result<Response<rpc::RoundInfo>, Status> {
-		let rpc_method = "get_round";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "get_round".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![KeyValue::new("txid", format!("{:?}", req.get_ref().txid))]);
 		
 		let txid = Txid::from_slice(req.get_ref().txid.as_slice())
@@ -187,7 +212,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -198,11 +223,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::OnboardCosignRequest>,
 	) -> Result<Response<rpc::OnboardCosignResponse>, Status> {
-		let rpc_method = "request_onboard_cosign";
+		let rpc_method_details = RpcMethodDetails {
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "request_onboard_cosign".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![KeyValue::new("user_part", format!("{:?}", req.get_ref().user_part))]);
 
 		let user_part = ciborium::from_reader::<ark::onboard::UserPart, _>(&req.get_ref().user_part[..])
@@ -240,7 +268,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -250,11 +278,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::OorCosignRequest>,
 	) -> Result<Response<rpc::OorCosignResponse>, Status> {
-		let rpc_method = "request_oor_cosign";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "request_oor_cosign".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("payment", format!("{:?}", req.get_ref().payment)),
 									   KeyValue::new("pub_nonces", format!("{:?}", req.get_ref().pub_nonces)),
@@ -292,7 +323,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -301,11 +332,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::OorVtxo>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "post_oor_mailbox";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "post_oor_mailbox".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)),
 									   KeyValue::new("vtxo", format!("{:?}", req.get_ref().vtxo)),
@@ -333,7 +367,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -342,11 +376,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::OorVtxosRequest>,
 	) -> Result<Response<rpc::OorVtxosResponse>, Status> {
-		let rpc_method = "empty_oor_mailbox";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "empty_oor_mailbox".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey))]);
 
 		let pubkey = PublicKey::from_slice(&req.get_ref().pubkey)
@@ -366,7 +403,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -377,11 +414,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::Bolt11PaymentRequest>,
 	) -> Result<Response<rpc::Bolt11PaymentDetails>, Status> {
-		let rpc_method = "start_bolt11_payment";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "start_bolt11_payment".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("invoice", format!("{:?}", req.get_ref().invoice)),
 									   KeyValue::new("amount_sats", format!("{:?}", req.get_ref().amount_sats)),
@@ -455,7 +495,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -468,11 +508,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::SignedBolt11PaymentDetails>,
 	) -> Result<Response<Self::FinishBolt11PaymentStream>, Status> {
-		let rpc_method = "finish_bolt11_payment";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "finish_bolt11_payment".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("signed_payment", format!("{:?}", req.get_ref().signed_payment)),
 								   ]);
@@ -551,7 +594,7 @@ impl rpc::server::ArkService for App {
 		// creating dummy because the return type is a stream
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		Ok(Response::new(Box::new(result)))
 	}
@@ -566,12 +609,13 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::Empty>,
 	) -> Result<Response<Self::SubscribeRoundsStream>, Status> {
-		let rpc_method = "subscribe_rounds";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "subscribe_rounds".to_string(),
+		};
 
-		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
-								   vec![]);
+		let mut span = Self::init_rpc_tracing(&req, rpc_method_details.clone(), vec![]);
 
 		let chan = self.try_rounds().to_status()?.round_event_tx.subscribe();
 		let stream = BroadcastStream::new(chan);
@@ -581,7 +625,7 @@ impl rpc::server::ArkService for App {
 		// creating dummy because the return type is a stream
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		Ok(Response::new(Box::new(stream.map(|e| {
 			let e = e.map_err(|e| {
@@ -596,11 +640,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::SubmitPaymentRequest>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "submit_payment";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "submit_payment".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("input_vtxos_count", format!("{:?}", req.get_ref().input_vtxos.len())),
 									   KeyValue::new("vtxo_requests_count", format!("{:?}", req.get_ref().vtxo_requests.len())),
@@ -675,7 +722,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -684,11 +731,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::VtxoSignaturesRequest>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "provide_vtxo_signatures";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "provide_vtxo_signatures".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("pubkey", format!("{:?}", req.get_ref().pubkey)),
 									   KeyValue::new("signatures_count", format!("{:?}", req.get_ref().signatures.len())),
@@ -716,7 +766,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -725,11 +775,14 @@ impl rpc::server::ArkService for App {
 		&self,
 		req: Request<rpc::ForfeitSignaturesRequest>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "provide_forfeit_signatures";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ARK.to_string(),
+			rpc_method: "provide_forfeit_signatures".to_string(),
+		};
 
 		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ARK.to_string(), rpc_method.to_string(),
+			Self::init_rpc_tracing(&req, rpc_method_details.clone(),
 								   vec![
 									   KeyValue::new("signatures_count", format!("{:?}", req.get_ref().signatures.len())),
 								   ]);
@@ -767,7 +820,7 @@ impl rpc::server::ArkService for App {
 
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -778,12 +831,13 @@ impl rpc::server::AdminService for App {
 		&self,
 		req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::WalletStatusResponse>, Status> {
-		let rpc_method = "wallet_status";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ADMIN.to_string(),
+			rpc_method: "wallet_status".to_string(),
+		};
 
-		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
-								   vec![]);
+		let mut span = Self::init_rpc_tracing(&req, rpc_method_details.clone(), vec![]);
 
 		let response = rpc::WalletStatusResponse {
 			// NB the order matters here, we want to sync first
@@ -795,7 +849,7 @@ impl rpc::server::AdminService for App {
 
 		let response = Ok(Response::new(response));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -804,12 +858,13 @@ impl rpc::server::AdminService for App {
 		&self,
 		req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "trigger_round";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ADMIN.to_string(),
+			rpc_method: "trigger_round".to_string(),
+		};
 
-		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
-								   vec![]);
+		let mut span = Self::init_rpc_tracing(&req, rpc_method_details.clone(), vec![]);
 
 		match self.try_rounds().to_status()?.round_trigger_tx.try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
@@ -832,7 +887,7 @@ impl rpc::server::AdminService for App {
 
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -841,12 +896,13 @@ impl rpc::server::AdminService for App {
 		&self,
 		req: Request<rpc::Empty>,
 	) -> Result<Response<rpc::Empty>, Status> {
-		let rpc_method = "trigger_sweep";
+		let rpc_method_details = RpcMethodDetails{
+			rpc_system: RPC_SYSTEM_GRPC.to_string(),
+			rpc_service: RPC_SERVICE_ADMIN.to_string(),
+			rpc_method: "trigger_sweep".to_string(),
+		};
 
-		let mut span =
-			Self::init_rpc_tracing(&req,
-								   RPC_SYSTEM_GRPC.to_string(), RPC_SERVICE_ADMIN.to_string(), rpc_method.to_string(),
-								   vec![]);
+		let mut span = Self::init_rpc_tracing(&req, rpc_method_details.clone(), vec![]);
 
 		match self.trigger_round_sweep_tx.as_ref().unwrap().try_send(()) {
 			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
@@ -868,7 +924,7 @@ impl rpc::server::AdminService for App {
 
 		let response = Ok(Response::new(rpc::Empty{}));
 
-		process_telemetry(&req, &response);
+		process_telemetry(&req, rpc_method_details, &response);
 
 		response
 	}
@@ -895,27 +951,9 @@ struct TelemetryInterceptor;
 
 impl Interceptor for TelemetryInterceptor {
 	fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
-		// Get gRPC method name from the extensions
-		let method = req.metadata().get(":path")
-			.and_then(|v| v.to_str().ok())
-			.unwrap_or("unknown method")
-			.to_string();
-		
 		let start_time = Instant::now();
-
-		// Store timing data in the request's extensions.
-		req.extensions_mut().insert(start_time);
-		req.extensions_mut().insert(method.clone());
-
-		trace!("Starting gRPC call: {}", method);
-
-		let meter = global::meter_provider().meter(telemetry::METER_RPC);
 		
-		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
-
-		in_progress_counter.add(1, &[
-			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method.clone()),
-		]);
+		req.extensions_mut().insert(start_time);
 
 		Ok(req)
 	}
@@ -923,7 +961,10 @@ impl Interceptor for TelemetryInterceptor {
 
 fn process_telemetry<T,V>(
 	req: &Request<V>,
+	rpc_method_details: RpcMethodDetails,
 	res: &Result<Response<T>, Status>) {
+	let method_path = rpc_method_details.format_path();
+	
 	if let Some(start_time) = req.extensions().get::<Instant>() {
 		let duration = start_time.elapsed();
 		
@@ -934,40 +975,34 @@ fn process_telemetry<T,V>(
 		let request_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_REQUEST).build();
 
 		let in_progress_counter = meter.i64_up_down_counter(telemetry::METER_COUNTER_UD_GRPC_IN_PROCESS).build();
+		
+		latency_histogram.record(duration.as_millis() as u64, &[
+			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_path.clone()),
+		]);
 
-		if let Some(method) = req.extensions().get::<String>() {
-			let method_value = method.clone();
+		request_counter.add(1, &[
+			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_path.clone()),
+		]);
 
-			latency_histogram.record(duration.as_millis() as u64, &[
-				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
-			]);
+		in_progress_counter.add(-1, &[
+			KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_path.clone()),
+		]);
 
-			request_counter.add(1, &[
-				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
-			]);
+		match res {
+			Err(status) => {
+				let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
 
-			in_progress_counter.add(-1, &[
-				KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
-			]);
+				error_counter.add(1, &[
+					KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_path.clone()),
+					KeyValue::new(telemetry::ATTRIBUTE_STATUS_CODE, status.code().to_string()),
+				]);
 
-			match res {
-				Err(status) => {
-					let error_counter = meter.u64_counter(telemetry::METER_COUNTER_GRPC_ERROR).build();
-
-					error_counter.add(1, &[
-						KeyValue::new(telemetry::ATTRIBUTE_METHOD, method_value.clone()),
-						KeyValue::new(telemetry::ATTRIBUTE_STATUS_CODE, status.code().to_string()),
-					]);
-
-					trace!("Completed gRPC call: {} in {:?}, status: {}", method, duration, status.code())
-				},
-				Ok(_) => trace!("Completed gRPC call: {} in {:?}, status: OK", method, duration),
-			}
-		} else {
-			trace!("Completed gRPC call in {:?}, but method data was missing.", duration);
+				trace!("Completed gRPC call: {} in {:?}, status: {}", method_path, duration, status.code())
+			},
+			Ok(_) => trace!("Completed gRPC call: {} in {:?}, status: OK", method_path, duration),
 		}
 	} else {
-		trace!("gRPC call completed, but timing data was missing.");
+		trace!("gRPC call {} completed, but timing data was missing.", method_path);
 	}
 }
 
