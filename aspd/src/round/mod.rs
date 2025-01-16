@@ -117,6 +117,7 @@ pub struct VtxoParticipant {
 	pub nonces: Vec<MusigPubNonce>,
 }
 
+#[derive(Clone)]
 pub struct Payments(Vec<(HashMap<VtxoId, Vtxo>, Vec<VtxoParticipant>, Vec<OffboardRequest>)>);
 
 impl Payments {
@@ -154,9 +155,10 @@ pub struct CollectingPayments {
 }
 
 impl CollectingPayments {
-	fn new(round_id: u64, attempt_number: usize, max_output_vtxos: usize, offboard_feerate: FeeRate) -> CollectingPayments {
+	fn new(round_id: u64, max_output_vtxos: usize, offboard_feerate: FeeRate) -> CollectingPayments {
 		CollectingPayments {
-			round_id, attempt_number, max_output_vtxos, offboard_feerate,
+			round_id, max_output_vtxos, offboard_feerate,
+			attempt_number: 0,
 
 			all_payments: Payments(Vec::new()),
 
@@ -368,6 +370,35 @@ pub async fn run_round_coordinator(
 		// Start new round, announce.
 		let _ = app.rounds().round_event_tx.send(RoundEvent::Start { id: round_id, offboard_feerate });
 
+		let mut state = CollectingPayments::new(round_id, max_output_vtxos, offboard_feerate);
+
+		// Start receiving payments.
+		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
+		let receive_payments_start = Instant::now();
+		'receive: loop {
+			tokio::select! {
+				() = &mut timeout => break 'receive,
+				input = round_input_rx.recv() => match input.expect("broken channel") {
+					RoundInput::RegisterPayment {
+						inputs, vtxo_requests, cosign_pub_nonces, offboards,
+					} => {
+						let outputs = vtxo_requests.into_iter().zip(cosign_pub_nonces.into_iter())
+							.map(|(req, nonces)| VtxoParticipant { req, nonces })
+							.collect();
+						if let Err(e) = state.register_payment(inputs, outputs, offboards) {
+							slog!(RoundPaymentRegistrationFailed, round_id, error: e.to_string());
+							continue 'receive;
+						}
+
+						if state.proceed {
+							break 'receive;
+						}
+					},
+					_ => trace!("unexpected message"),
+				}
+			}
+		}
+
 		// Allocate this data once per round so that we can keep them
 		// Perhaps we could even keep allocations between all rounds, but time
 		// in between attempts is way more critial than in between rounds.
@@ -381,37 +412,10 @@ pub async fn run_round_coordinator(
 			sync_next_attempt = true;
 
 			let attempt_start = Instant::now();
-			let mut state = CollectingPayments::new(round_id, attempt_number, max_output_vtxos, offboard_feerate);
 
 			// Generate a one-time use signing key.
 			let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
 
-			// Start receiving payments.
-			tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
-			let receive_payments_start = Instant::now();
-			'receive: loop {
-				tokio::select! {
-					() = &mut timeout => break 'receive,
-					input = round_input_rx.recv() => match input.expect("broken channel") {
-						RoundInput::RegisterPayment {
-							inputs, vtxo_requests, cosign_pub_nonces, offboards,
-						} => {
-							let outputs = vtxo_requests.into_iter().zip(cosign_pub_nonces.into_iter())
-								.map(|(req, nonces)| VtxoParticipant { req, nonces })
-								.collect();
-							if let Err(e) = state.register_payment(inputs, outputs, offboards) {
-								slog!(RoundPaymentRegistrationFailed, round_id, attempt_number, error: e.to_string());
-								continue 'receive;
-							}
-
-							if state.proceed {
-								break 'receive;
-							}
-						},
-						_ => trace!("unexpected message"),
-					}
-				}
-			}
 			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
 
 			let all_inputs = state.all_payments.all_inputs();
@@ -537,12 +541,12 @@ pub async fn run_round_coordinator(
 				round_id,
 				attempt_number,
 				cosign_agg_nonces,
-				all_payments: state.all_payments,
+				all_payments: state.all_payments.clone(),
 				// Make sure we don't allow other inputs next attempt.
 				cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
 				unsigned_vtxo_tree,
 				user_cosign_nonces,
-				inputs_per_cosigner: state.inputs_per_cosigner,
+				inputs_per_cosigner: state.inputs_per_cosigner.clone(),
 				proceed: false,
 			};
 			// first add our own change (or dummy) vtxo
@@ -788,7 +792,6 @@ mod tests {
 	use ark::{fee, BaseVtxo, Vtxo, VtxoRequest, VtxoSpec};
 	use bitcoin::secp256k1::{PublicKey, Secp256k1};
 	use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
-	use std::collections::HashSet;
 	use std::str::FromStr;
 
 	fn generate_pubkey() -> PublicKey {
@@ -872,7 +875,7 @@ mod tests {
 		let outputs = vec![create_vtxo_participant(OUTPUT_AMOUNT)];
 		let offboards = vec![];
 
-		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 2, FeeRate::MIN);
 		let result = collecting_payments.register_payment(
 			inputs,
 			outputs.clone(),
@@ -902,7 +905,7 @@ mod tests {
 		let outputs = vec![create_vtxo_participant(OUTPUT_AMOUNT)];
 		let offboards = vec![];
 
-		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 2, FeeRate::MIN);
 		let result = collecting_payments.register_payment(
 			inputs,
 			outputs,
@@ -927,7 +930,7 @@ mod tests {
 		let outputs = vec![create_vtxo_participant(OUTPUT_AMOUNT)];
 		let offboards = vec![];
 
-		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 2, FeeRate::MIN);
 		let result = collecting_payments.register_payment(
 			inputs,
 			outputs,
@@ -956,7 +959,7 @@ mod tests {
 		];
 		let offboards = vec![];
 
-		let mut collecting_payments = CollectingPayments::new(0, 0, 1, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 1, FeeRate::MIN);
 		let result = collecting_payments.register_payment(
 			inputs,
 			outputs,
@@ -981,7 +984,7 @@ mod tests {
 		let outputs = vec![create_vtxo_participant(OUTPUT_AMOUNT)];
 		let offboards = vec![];
 
-		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 2, FeeRate::MIN);
 
 		let result = collecting_payments.register_payment(
 			inputs,
@@ -1018,7 +1021,7 @@ mod tests {
 		}];
 
 		let offboards = vec![];
-		let mut collecting_payments = CollectingPayments::new(0, 0, 2, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 2, FeeRate::MIN);
 
 		let result1 = collecting_payments.register_payment(
 			inputs1,
@@ -1048,7 +1051,7 @@ mod tests {
 		let outputs1 = vec![create_vtxo_participant(OUTPUT_AMOUNT_1)];
 
 		let offboards = vec![];
-		let mut collecting_payments = CollectingPayments::new(0, 0, 4, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 4, FeeRate::MIN);
 
 		let result1 = collecting_payments.register_payment(
 			inputs1,
@@ -1092,7 +1095,7 @@ mod tests {
 		let outputs1 = vec![create_vtxo_participant(OUTPUT_AMOUNT_1)];
 
 		let offboards = vec![];
-		let mut collecting_payments = CollectingPayments::new(0, 0, 4, FeeRate::MIN);
+		let mut collecting_payments = CollectingPayments::new(0, 4, FeeRate::MIN);
 
 		let result1 = collecting_payments.register_payment(
 			inputs1,

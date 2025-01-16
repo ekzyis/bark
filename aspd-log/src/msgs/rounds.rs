@@ -28,7 +28,6 @@ impl_slog!(AttemptingRound, Debug, "Attempting to complete a round");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundPaymentRegistrationFailed {
 	pub round_id: u64,
-	pub attempt_number: usize,
 	pub error: String,
 }
 impl_slog!(RoundPaymentRegistrationFailed, Trace, "Participant failed to register a payment");
