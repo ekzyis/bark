@@ -125,6 +125,10 @@ impl Payments {
 		self.0.push((inputs, outputs, offboards));
 	}
 
+	fn remove_payment(&mut self, input: &VtxoId) {
+		self.0.retain(|(inputs, _, _)| inputs.get(input).is_none());
+	}
+
 	fn all_inputs(&self) -> HashMap<VtxoId, Vtxo> {
 		self.0.clone().into_iter().flat_map(|(inputs, _, _)| inputs).collect()
 	}
@@ -168,6 +172,14 @@ impl CollectingPayments {
 			proceed: false,
 			// proceed: tokio::sync::Notify::new(),
 		}
+	}
+
+	fn new_attempt(&mut self) {
+		self.attempt_number += 1
+	}
+
+	fn remove_payment(&mut self, input: &VtxoId) {
+		self.all_payments.remove_payment(input);
 	}
 
 	fn register_payment(
@@ -370,7 +382,8 @@ pub async fn run_round_coordinator(
 		// Start new round, announce.
 		let _ = app.rounds().round_event_tx.send(RoundEvent::Start { id: round_id, offboard_feerate });
 
-		let mut state = CollectingPayments::new(round_id, max_output_vtxos, offboard_feerate);
+		// Init round payment collection state
+		let mut collect_payments = CollectingPayments::new(round_id, max_output_vtxos, offboard_feerate);
 
 		// Start receiving payments.
 		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
@@ -385,12 +398,12 @@ pub async fn run_round_coordinator(
 						let outputs = vtxo_requests.into_iter().zip(cosign_pub_nonces.into_iter())
 							.map(|(req, nonces)| VtxoParticipant { req, nonces })
 							.collect();
-						if let Err(e) = state.register_payment(inputs, outputs, offboards) {
+						if let Err(e) = collect_payments.register_payment(inputs, outputs, offboards) {
 							slog!(RoundPaymentRegistrationFailed, round_id, error: e.to_string());
 							continue 'receive;
 						}
 
-						if state.proceed {
+						if collect_payments.proceed {
 							break 'receive;
 						}
 					},
@@ -418,9 +431,9 @@ pub async fn run_round_coordinator(
 
 			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
 
-			let all_inputs = state.all_payments.all_inputs();
-			let mut all_outputs = state.all_payments.all_outputs();
-			let all_offboards = state.all_payments.all_offboards();
+			let all_inputs = collect_payments.all_payments.all_inputs();
+			let mut all_outputs = collect_payments.all_payments.all_outputs();
+			let all_offboards = collect_payments.all_payments.all_offboards();
 
 			if all_inputs.is_empty() || (all_outputs.is_empty() && all_offboards.is_empty()) {
 				slog!(NoRoundPayments, round_id, attempt_number, duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);
@@ -541,12 +554,12 @@ pub async fn run_round_coordinator(
 				round_id,
 				attempt_number,
 				cosign_agg_nonces,
-				all_payments: state.all_payments.clone(),
+				all_payments: collect_payments.all_payments.clone(),
 				// Make sure we don't allow other inputs next attempt.
 				cosign_part_sigs: HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves()),
 				unsigned_vtxo_tree,
 				user_cosign_nonces,
-				inputs_per_cosigner: state.inputs_per_cosigner.clone(),
+				inputs_per_cosigner: collect_payments.inputs_per_cosigner.clone(),
 				proceed: false,
 			};
 			// first add our own change (or dummy) vtxo
@@ -576,9 +589,13 @@ pub async fn run_round_coordinator(
 							if !state.cosign_part_sigs.contains_key(pk) {
 								// Disallow all inputs by this cosigner.
 								slog!(DroppingLateVtxoSignatureVtxos, round_id, attempt_number, disallowed_vtxos: vtxos.clone());
-								// TODO: remove VTXO from state
+								for id in vtxos {
+									collect_payments.remove_payment(id);
+								}
 							}
 						}
+
+						collect_payments.new_attempt();
 						continue 'attempt;
 					},
 					input = round_input_rx.recv() => match input.expect("broken channel") {
@@ -672,9 +689,11 @@ pub async fn run_round_coordinator(
 						for vtxo in all_inputs.keys() {
 							if !state.forfeit_part_sigs.contains_key(vtxo) {
 								slog!(DroppingLateForfeitSignatureVtxo, round_id, attempt_number, disallowed_vtxo: vtxo.clone());
-								// TODO: remove vtxo from state
+								collect_payments.remove_payment(vtxo);
 							}
 						}
+
+						collect_payments.new_attempt();
 						continue 'attempt;
 					}
 					input = round_input_rx.recv() => match input.expect("broken channel") {
@@ -731,6 +750,8 @@ pub async fn run_round_coordinator(
 				}
 
 				slog!(RestartMissingForfeits, round_id, attempt_number);
+
+				collect_payments.new_attempt();
 				continue 'attempt;
 			}
 
