@@ -985,83 +985,257 @@ impl <P>Wallet<P> where
 				_ => {},
 			}
 		};
-		info!("Round started");
+
+		info!("Round started: {}", round_id);
 
 		let (input_vtxos, pay_reqs, offb_reqs) = round_input(round_id, offboard_feerate)
 			.context("error providing round input")?;
-		// Assign cosign pubkeys to the payment requests.
-		let cosign_keys = iter::repeat_with(|| Keypair::new(&SECP, &mut rand::thread_rng()))
-			.take(pay_reqs.len())
-			.collect::<Vec<_>>();
-		let vtxo_reqs = pay_reqs.into_iter().zip(cosign_keys.iter()).map(|(req, ck)| {
-			VtxoRequest {
-				pubkey: req.pubkey,
-				amount: req.amount,
-				cosign_pk: ck.public_key(),
-			}
-		}).collect::<Vec<_>>();
-
-		let vtxo_ids = input_vtxos.iter().map(|v| v.id()).collect::<HashSet<_>>();
-		debug!("Spending vtxos: {:?}", vtxo_ids);
 
 
 		'round: loop {
-			// Prepare round participation info.
-			// For each of our requested vtxo output, we need a set of public and secret nonces.
-			let cosign_nonces = cosign_keys.iter().map(|key| {
-				let mut secs = Vec::with_capacity(asp.info.nb_round_nonces);
-				let mut pubs = Vec::with_capacity(asp.info.nb_round_nonces);
-				for _ in 0..asp.info.nb_round_nonces {
-					let (s, p) = musig::nonce_pair(key);
-					secs.push(s);
-					pubs.push(p);
+			'attempt: for attempt_number in 1usize.. {
+				// Assign cosign pubkeys to the payment requests.
+				// We must assign new cosign_pk each round
+				let cosign_keys = iter::repeat_with(|| Keypair::new(&SECP, &mut rand::thread_rng()))
+					.take(pay_reqs.len())
+					.collect::<Vec<_>>();
+				let vtxo_reqs = pay_reqs.clone().into_iter().zip(cosign_keys.iter()).map(|(req, ck)| {
+					VtxoRequest {
+						pubkey: req.pubkey,
+						amount: req.amount,
+						cosign_pk: ck.public_key(),
+					}
+				}).collect::<Vec<_>>();
+
+				let vtxo_ids = input_vtxos.iter().map(|v| v.id()).collect::<HashSet<_>>();
+				debug!("Spending vtxos: {:?}", vtxo_ids);
+
+				// Prepare round participation info.
+				// For each of our requested vtxo output, we need a set of public and secret nonces.
+				let cosign_nonces = cosign_keys.iter().map(|key| {
+					let mut secs = Vec::with_capacity(asp.info.nb_round_nonces);
+					let mut pubs = Vec::with_capacity(asp.info.nb_round_nonces);
+					for _ in 0..asp.info.nb_round_nonces {
+						let (s, p) = musig::nonce_pair(key);
+						secs.push(s);
+						pubs.push(p);
+					}
+					(secs, pubs)
+				})
+					.take(vtxo_reqs.len())
+					.collect::<Vec<(Vec<MusigSecNonce>, Vec<MusigPubNonce>)>>();
+
+				// The round has now started. We can submit our payment.
+				debug!("Submitting payment request with {} inputs, {} vtxo outputs and {} offboard outputs",
+					input_vtxos.len(), vtxo_reqs.len(), offb_reqs.len(),
+				);
+				asp.client.submit_payment(rpc::SubmitPaymentRequest {
+					input_vtxos: input_vtxos.iter().map(|v| v.encode()).collect(),
+					vtxo_requests: vtxo_reqs.iter().zip(cosign_nonces.iter()).map(|(r, n)| {
+						rpc::VtxoRequest {
+							amount: r.amount.to_sat(),
+							vtxo_public_key: r.pubkey.serialize().to_vec(),
+							cosign_pubkey: r.cosign_pk.serialize().to_vec(),
+							public_nonces: n.1.iter().map(|n| n.serialize().to_vec()).collect(),
+						}
+					}).collect(),
+					offboard_requests: offb_reqs.iter().map(|r| {
+						rpc::OffboardRequest {
+							amount: r.amount.to_sat(),
+							offboard_spk: r.script_pubkey.to_bytes(),
+						}
+					}).collect(),
+				}).await.context("submitting payment to asp")?;
+
+				// ****************************************************************
+				// * Wait for vtxo proposal from asp.
+				// ****************************************************************
+
+				debug!("Waiting for vtxo proposal from asp...");
+				let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces) = {
+					match events.next().await.context("events stream broke")??.event.unwrap() {
+						rpc::round_event::Event::VtxoProposal(p) => {
+							assert_eq!(p.round_id, round_id, "missing messages");
+							let vtxos = VtxoTreeSpec::decode(&p.vtxos_spec)
+								.context("decoding vtxo spec")?;
+							let tx = bitcoin::consensus::deserialize::<Transaction>(&p.unsigned_round_tx)
+								.context("decoding round tx")?;
+							let vtxo_nonces = p.vtxos_agg_nonces.into_iter().map(|k| {
+								musig::MusigAggNonce::from_slice(&k).context("invalid agg nonce")
+							}).collect::<anyhow::Result<Vec<_>>>()?;
+
+							(vtxos, tx, vtxo_nonces)
+						},
+						// If a new round started meanwhile, pick up on that one.
+						rpc::round_event::Event::Start(rpc::RoundStart { round_id: id, .. }) => {
+							warn!("Unexpected new round started...");
+							round_id = id;
+							continue 'round;
+						},
+						rpc::round_event::Event::NewAttempt(rpc::NewRoundAttempt { round_id: id, attempt_number }) => {
+							if round_id != id {
+								panic!("Round id changed without start event")
+							}
+
+							info!("New round attempt: {}", attempt_number);
+							round_id = id;
+							continue 'attempt;
+						},
+						//TODO(stevenroose) make this robust
+						other => panic!("Unexpected message: {:?}", other),
+					}
+				};
+
+				//TODO(stevenroose) remove these magic numbers
+				let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 0);
+				let conns_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 1);
+
+				// Check that the proposal contains our inputs.
+				{
+					let mut my_vtxos = vtxo_reqs.clone();
+					for vtxo_req in vtxo_tree.iter_vtxos() {
+						if let Some(i) = my_vtxos.iter().position(|v| v == vtxo_req) {
+							my_vtxos.swap_remove(i);
+						}
+					}
+					if !my_vtxos.is_empty() {
+						bail!("asp didn't include all of our vtxos, missing: {:?}", my_vtxos);
+					}
+					let mut my_offbs = offb_reqs.clone();
+					for offb in unsigned_round_tx.output.iter().skip(2) {
+						if let Some(i) = my_offbs.iter().position(|o| o.to_txout() == *offb) {
+							my_offbs.swap_remove(i);
+						}
+					}
+					if !my_offbs.is_empty() {
+						bail!("asp didn't include all of our offboards, missing: {:?}", my_offbs);
+					}
 				}
-				(secs, pubs)
-			})
-				.take(vtxo_reqs.len())
-				.collect::<Vec<(Vec<MusigSecNonce>, Vec<MusigPubNonce>)>>();
 
-			// The round has now started. We can submit our payment.
-			debug!("Submitting payment request with {} inputs, {} vtxo outputs and {} offboard outputs",
-				input_vtxos.len(), vtxo_reqs.len(), offb_reqs.len(),
-			);
-			asp.client.submit_payment(rpc::SubmitPaymentRequest {
-				input_vtxos: input_vtxos.iter().map(|v| v.encode()).collect(),
-				vtxo_requests: vtxo_reqs.iter().zip(cosign_nonces.iter()).map(|(r, n)| {
-					rpc::VtxoRequest {
-						amount: r.amount.to_sat(),
-						vtxo_public_key: r.pubkey.serialize().to_vec(),
-						cosign_pubkey: r.cosign_pk.serialize().to_vec(),
-						public_nonces: n.1.iter().map(|n| n.serialize().to_vec()).collect(),
+				// Make vtxo signatures from top to bottom, just like sighashes are returned.
+				let unsigned_vtxos = vtxo_tree.into_unsigned_tree(vtxos_utxo);
+				for ((req, key), (sec, _pub)) in vtxo_reqs.iter().zip(&cosign_keys).zip(cosign_nonces) {
+					let part_sigs = unsigned_vtxos.cosign_branch(
+						&vtxo_cosign_agg_nonces,
+						req,
+						key,
+						sec,
+					).context("failed to cosign branch: our request not part of tree")?;
+					info!("Sending {} partial vtxo cosign signatures for pk {}",
+						part_sigs.len(), key.public_key(),
+					);
+					asp.client.provide_vtxo_signatures(rpc::VtxoSignaturesRequest {
+						pubkey: key.public_key().serialize().to_vec(),
+						signatures: part_sigs.iter().map(|s| s.serialize().to_vec()).collect(),
+					}).await.context("providing signatures to asp")?;
+				}
+
+
+				// ****************************************************************
+				// * Then proceed to get a round proposal and sign forfeits
+				// ****************************************************************
+
+				debug!("Wait for round proposal from asp...");
+				let (vtxo_cosign_sigs, forfeit_nonces) = {
+					match events.next().await.context("events stream broke")??.event.unwrap() {
+						rpc::round_event::Event::RoundProposal(p) => {
+							assert_eq!(p.round_id, round_id, "missing messages");
+							let vtxo_cosign_sigs = p.vtxo_cosign_signatures.iter().map(|s| {
+								schnorr::Signature::from_slice(s).context("invalid vtxo sig")
+							}).collect::<Result<Vec<_>, _>>()?;
+
+							// Directly filter the forfeit nonces only for out inputs.
+							let mut forfeit_nonces = HashMap::with_capacity(p.forfeit_nonces.len());
+							for f in p.forfeit_nonces {
+								let id = VtxoId::from_slice(&f.input_vtxo_id)
+									.map_err(|e| anyhow!("invalid vtxoid from asp: {}", e))?;
+								if vtxo_ids.contains(&id) {
+									let nonces = f.pub_nonces.into_iter().map(|s| {
+										Ok(musig::MusigPubNonce::from_slice(&s)
+											.context("invalid forfeit nonce from asp")?)
+									}).collect::<anyhow::Result<Vec<_>>>()?;
+									forfeit_nonces.insert(id, nonces);
+								}
+							}
+
+							(vtxo_cosign_sigs, forfeit_nonces)
+						},
+						// If a new round started meanwhile, pick up on that one.
+						rpc::round_event::Event::Start(rpc::RoundStart { round_id: id, .. }) => {
+							warn!("Unexpected new round started...");
+							round_id = id;
+							continue 'round;
+						},
+						rpc::round_event::Event::NewAttempt(rpc::NewRoundAttempt { round_id: id, attempt_number }) => {
+							if round_id != id {
+								panic!("Round id changed without start event")
+							}
+
+							info!("New round attempt: {}", attempt_number);
+							round_id = id;
+							continue 'attempt;
+						},
+						//TODO(stevenroose) make this robust
+						other => panic!("Unexpected message: {:?}", other),
 					}
-				}).collect(),
-				offboard_requests: offb_reqs.iter().map(|r| {
-					rpc::OffboardRequest {
-						amount: r.amount.to_sat(),
-						offboard_spk: r.script_pubkey.to_bytes(),
-					}
-				}).collect(),
-			}).await.context("submitting payment to asp")?;
+				};
+
+				// Validate the vtxo tree.
+				if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
+					bail!("Received incorrect vtxo cosign signatures from asp: {}", e);
+				}
+				let signed_vtxos = unsigned_vtxos.into_signed_tree(vtxo_cosign_sigs);
+
+				// Make forfeit signatures.
+				let connectors = ConnectorChain::new(
+					forfeit_nonces.values().next().unwrap().len(),
+					conns_utxo,
+					asp.info.asp_pubkey,
+				);
+				let forfeit_sigs = input_vtxos.iter().map(|v| {
+					let sigs = connectors.connectors().enumerate().map(|(i, conn)| {
+						let (sighash, _tx) = ark::forfeit::forfeit_sighash(v, conn);
+						let asp_nonce = forfeit_nonces.get(&v.id())
+							.with_context(|| format!("missing asp forfeit nonce for {}", v.id()))?
+							.get(i)
+							.context("asp didn't provide enough forfeit nonces")?;
+
+						let (nonce, sig) = musig::deterministic_partial_sign(
+							&vtxo_key,
+							[vtxo_key.public_key(), asp.info.asp_pubkey],
+							&[asp_nonce],
+							sighash.to_byte_array(),
+							Some(v.spec().exit_taptweak().to_byte_array()),
+						);
+						Ok((nonce, sig))
+					}).collect::<anyhow::Result<Vec<_>>>()?;
+					Ok((v.id(), sigs))
+				}).collect::<anyhow::Result<HashMap<_, _>>>()?;
+				debug!("Sending {} sets of forfeit signatures for our inputs", forfeit_sigs.len());
+				asp.client.provide_forfeit_signatures(rpc::ForfeitSignaturesRequest {
+					signatures: forfeit_sigs.into_iter().map(|(id, sigs)| {
+						rpc::ForfeitSignatures {
+							input_vtxo_id: id.bytes().to_vec(),
+							pub_nonces: sigs.iter().map(|s| s.0.serialize().to_vec()).collect(),
+							signatures: sigs.iter().map(|s| s.1.serialize().to_vec()).collect(),
+						}
+					}).collect(),
+				}).await.context("providing signatures to asp")?;
 
 
-			// ****************************************************************
-			// * Wait for vtxo proposal from asp.
-			// ****************************************************************
+				// ****************************************************************
+				// * Wait for the finishing of the round.
+				// ****************************************************************
 
-			debug!("Waiting for vtxo proposal from asp...");
-			let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces) = {
-				match events.next().await.context("events stream broke")??.event.unwrap() {
-					rpc::round_event::Event::VtxoProposal(p) => {
-						assert_eq!(p.round_id, round_id, "missing messages");
-						let vtxos = VtxoTreeSpec::decode(&p.vtxos_spec)
-							.context("decoding vtxo spec")?;
-						let tx = bitcoin::consensus::deserialize::<Transaction>(&p.unsigned_round_tx)
-							.context("decoding round tx")?;
-						let vtxo_nonces = p.vtxos_agg_nonces.into_iter().map(|k| {
-							musig::MusigAggNonce::from_slice(&k).context("invalid agg nonce")
-						}).collect::<anyhow::Result<Vec<_>>>()?;
-
-						(vtxos, tx, vtxo_nonces)
+				debug!("Waiting for round to finish...");
+				let signed_round_tx = match events.next().await.context("events stream broke")??.event.unwrap() {
+					rpc::round_event::Event::Finished(f) => {
+						if f.round_id != round_id {
+							bail!("Unexpected round ID from round finished event: {} != {}",
+								f.round_id, round_id);
+						}
+						bitcoin::consensus::deserialize::<Transaction>(&f.signed_round_tx)
+							.context("invalid round tx from asp")?
 					},
 					// If a new round started meanwhile, pick up on that one.
 					rpc::round_event::Event::Start(rpc::RoundStart { round_id: id, .. }) => {
@@ -1069,192 +1243,51 @@ impl <P>Wallet<P> where
 						round_id = id;
 						continue 'round;
 					},
-					//TODO(stevenroose) make this robust
-					other => panic!("Unexpected message: {:?}", other),
-				}
-			};
-
-			//TODO(stevenroose) remove these magic numbers
-			let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 0);
-			let conns_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), 1);
-
-			// Check that the proposal contains our inputs.
-			{
-				let mut my_vtxos = vtxo_reqs.clone();
-				for vtxo_req in vtxo_tree.iter_vtxos() {
-					if let Some(i) = my_vtxos.iter().position(|v| v == vtxo_req) {
-						my_vtxos.swap_remove(i);
-					}
-				}
-				if !my_vtxos.is_empty() {
-					bail!("asp didn't include all of our vtxos, missing: {:?}", my_vtxos);
-				}
-				let mut my_offbs = offb_reqs.clone();
-				for offb in unsigned_round_tx.output.iter().skip(2) {
-					if let Some(i) = my_offbs.iter().position(|o| o.to_txout() == *offb) {
-						my_offbs.swap_remove(i);
-					}
-				}
-				if !my_offbs.is_empty() {
-					bail!("asp didn't include all of our offboards, missing: {:?}", my_offbs);
-				}
-			}
-
-			// Make vtxo signatures from top to bottom, just like sighashes are returned.
-			let unsigned_vtxos = vtxo_tree.into_unsigned_tree(vtxos_utxo);
-			for ((req, key), (sec, _pub)) in vtxo_reqs.iter().zip(&cosign_keys).zip(cosign_nonces) {
-				let part_sigs = unsigned_vtxos.cosign_branch(
-					&vtxo_cosign_agg_nonces,
-					req,
-					key,
-					sec,
-				).context("failed to cosign branch: our request not part of tree")?;
-				info!("Sending {} partial vtxo cosign signatures for pk {}",
-					part_sigs.len(), key.public_key(),
-				);
-				asp.client.provide_vtxo_signatures(rpc::VtxoSignaturesRequest {
-					pubkey: key.public_key().serialize().to_vec(),
-					signatures: part_sigs.iter().map(|s| s.serialize().to_vec()).collect(),
-				}).await.context("providing signatures to asp")?;
-			}
-
-
-			// ****************************************************************
-			// * Then proceed to get a round proposal and sign forfeits
-			// ****************************************************************
-
-			debug!("Wait for round proposal from asp...");
-			let (vtxo_cosign_sigs, forfeit_nonces) = {
-				match events.next().await.context("events stream broke")??.event.unwrap() {
-					rpc::round_event::Event::RoundProposal(p) => {
-						assert_eq!(p.round_id, round_id, "missing messages");
-						let vtxo_cosign_sigs = p.vtxo_cosign_signatures.iter().map(|s| {
-							schnorr::Signature::from_slice(s).context("invalid vtxo sig")
-						}).collect::<Result<Vec<_>, _>>()?;
-
-						// Directly filter the forfeit nonces only for out inputs.
-						let mut forfeit_nonces = HashMap::with_capacity(p.forfeit_nonces.len());
-						for f in p.forfeit_nonces {
-							let id = VtxoId::from_slice(&f.input_vtxo_id)
-								.map_err(|e| anyhow!("invalid vtxoid from asp: {}", e))?;
-							if vtxo_ids.contains(&id) {
-								let nonces = f.pub_nonces.into_iter().map(|s| {
-									Ok(musig::MusigPubNonce::from_slice(&s)
-										.context("invalid forfeit nonce from asp")?)
-								}).collect::<anyhow::Result<Vec<_>>>()?;
-								forfeit_nonces.insert(id, nonces);
-							}
+					rpc::round_event::Event::NewAttempt(rpc::NewRoundAttempt { round_id: id, attempt_number }) => {
+						if round_id != id {
+							panic!("Round id changed without start event")
 						}
 
-						(vtxo_cosign_sigs, forfeit_nonces)
-					},
-					// If a new round started meanwhile, pick up on that one.
-					rpc::round_event::Event::Start(rpc::RoundStart { round_id: id, .. }) => {
-						warn!("Unexpected new round started...");
+						info!("New round attempt: {}", attempt_number);
 						round_id = id;
-						continue 'round;
+						continue 'attempt;
 					},
 					//TODO(stevenroose) make this robust
 					other => panic!("Unexpected message: {:?}", other),
+				};
+
+				if signed_round_tx.compute_txid() != unsigned_round_tx.compute_txid() {
+					warn!("ASP changed the round transaction during the round!");
+					warn!("unsigned tx: {}", bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx));
+					warn!("signed tx: {}", bitcoin::consensus::encode::serialize_hex(&signed_round_tx));
+					//TODO(stevenroose) keep the unsigned tx because it might get broadcast
+					// we have vtxos in it
+					bail!("unsigned and signed round txids don't match");
 				}
-			};
 
-			// Validate the vtxo tree.
-			if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
-				bail!("Received incorrect vtxo cosign signatures from asp: {}", e);
-			}
-			let signed_vtxos = unsigned_vtxos.into_signed_tree(vtxo_cosign_sigs);
+				// We also broadcast the tx, just to have it go around faster.
+				info!("Broadcasting round tx {}", signed_round_tx.compute_txid());
+				if let Err(e) = self.onchain.broadcast_tx(&signed_round_tx).await {
+					warn!("Couldn't broadcast round tx: {}", e);
+				}
 
-			// Make forfeit signatures.
-			let connectors = ConnectorChain::new(
-				forfeit_nonces.values().next().unwrap().len(),
-				conns_utxo,
-				asp.info.asp_pubkey,
-			);
-			let forfeit_sigs = input_vtxos.iter().map(|v| {
-				let sigs = connectors.connectors().enumerate().map(|(i, conn)| {
-					let (sighash, _tx) = ark::forfeit::forfeit_sighash(v, conn);
-					let asp_nonce = forfeit_nonces.get(&v.id())
-						.with_context(|| format!("missing asp forfeit nonce for {}", v.id()))?
-						.get(i)
-						.context("asp didn't provide enough forfeit nonces")?;
-
-					let (nonce, sig) = musig::deterministic_partial_sign(
-						&vtxo_key,
-						[vtxo_key.public_key(), asp.info.asp_pubkey],
-						&[asp_nonce],
-						sighash.to_byte_array(),
-						Some(v.spec().exit_taptweak().to_byte_array()),
-					);
-					Ok((nonce, sig))
-				}).collect::<anyhow::Result<Vec<_>>>()?;
-				Ok((v.id(), sigs))
-			}).collect::<anyhow::Result<HashMap<_, _>>>()?;
-			debug!("Sending {} sets of forfeit signatures for our inputs", forfeit_sigs.len());
-			asp.client.provide_forfeit_signatures(rpc::ForfeitSignaturesRequest {
-				signatures: forfeit_sigs.into_iter().map(|(id, sigs)| {
-					rpc::ForfeitSignatures {
-						input_vtxo_id: id.bytes().to_vec(),
-						pub_nonces: sigs.iter().map(|s| s.0.serialize().to_vec()).collect(),
-						signatures: sigs.iter().map(|s| s.1.serialize().to_vec()).collect(),
-					}
-				}).collect(),
-			}).await.context("providing signatures to asp")?;
-
-
-			// ****************************************************************
-			// * Wait for the finishing of the round.
-			// ****************************************************************
-
-			debug!("Waiting for round to finish...");
-			let signed_round_tx = match events.next().await.context("events stream broke")??.event.unwrap() {
-				rpc::round_event::Event::Finished(f) => {
-					if f.round_id != round_id {
-						bail!("Unexpected round ID from round finished event: {} != {}",
-							f.round_id, round_id);
-					}
-					bitcoin::consensus::deserialize::<Transaction>(&f.signed_round_tx)
-						.context("invalid round tx from asp")?
-				},
-				// If a new round started meanwhile, pick up on that one.
-				rpc::round_event::Event::Start(rpc::RoundStart { round_id: id, .. }) => {
-					warn!("Unexpected new round started...");
-					round_id = id;
-					continue 'round;
-				},
-				//TODO(stevenroose) make this robust
-				other => panic!("Unexpected message: {:?}", other),
-			};
-
-			if signed_round_tx.compute_txid() != unsigned_round_tx.compute_txid() {
-				warn!("ASP changed the round transaction during the round!");
-				warn!("unsigned tx: {}", bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx));
-				warn!("signed tx: {}", bitcoin::consensus::encode::serialize_hex(&signed_round_tx));
-				//TODO(stevenroose) keep the unsigned tx because it might get broadcast
-				// we have vtxos in it
-				bail!("unsigned and signed round txids don't match");
-			}
-
-			// We also broadcast the tx, just to have it go around faster.
-			info!("Broadcasting round tx {}", signed_round_tx.compute_txid());
-			if let Err(e) = self.onchain.broadcast_tx(&signed_round_tx).await {
-				warn!("Couldn't broadcast round tx: {}", e);
-			}
-
-			// Finally we save state after refresh
-			let mut new_vtxos: Vec<Vtxo> = vec![];
-			for (idx, dest) in signed_vtxos.spec.vtxos.iter().enumerate() {
-				//TODO(stevenroose) this is broken, need to match vtxorequest exactly
-				if dest.pubkey == vtxo_key.public_key() {
-					if let Some(vtxo) = self.build_vtxo(&signed_vtxos, idx)? {
-						new_vtxos.push(vtxo);
+				// Finally we save state after refresh
+				let mut new_vtxos: Vec<Vtxo> = vec![];
+				for (idx, dest) in signed_vtxos.spec.vtxos.iter().enumerate() {
+					//TODO(stevenroose) this is broken, need to match vtxorequest exactly
+					if dest.pubkey == vtxo_key.public_key() {
+						if let Some(vtxo) = self.build_vtxo(&signed_vtxos, idx)? {
+							new_vtxos.push(vtxo);
+						}
 					}
 				}
+
+				self.db.register_refresh(&input_vtxos, &new_vtxos)?;
+
+				info!("Round finished in {} attempt(s)", attempt_number);
+				break;
 			}
 
-			self.db.register_refresh(&input_vtxos, &new_vtxos)?;
-
-			info!("Round finished");
 			break;
 		}
 

@@ -146,6 +146,7 @@ impl Payments {
 	}
 }
 
+#[derive(Clone)]
 pub struct CollectingPayments {
 	round_id: u64,
 	attempt_number: usize,
