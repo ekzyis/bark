@@ -25,6 +25,10 @@ pub enum RoundEvent {
 		id: u64,
 		offboard_feerate: FeeRate,
 	},
+	NewAttempt {
+		round_id: u64,
+		attempt_number: u64,
+	},
 	VtxoProposal {
 		id: u64,
 		unsigned_round_tx: Transaction,
@@ -228,6 +232,28 @@ impl CollectingPayments {
 		}
 		Ok(())
 	}
+
+	fn replace_payment(
+		&mut self,
+		inputs: Vec<Vtxo>,
+		outputs: Vec<VtxoParticipant>,
+		offboards: Vec<OffboardRequest>
+	) -> anyhow::Result<Vec<Vtxo>> {
+		let new_inputs = inputs.iter().map(|v| (v.id(), v.clone())).collect::<HashMap<VtxoId, Vtxo>>();
+
+		let prev_payment_idx = self.all_payments.0.iter().position(|(prev_inputs, _, _)| *prev_inputs == new_inputs);
+		if let Some(prev_payment_idx) = prev_payment_idx {
+			// we remove payment from state
+			self.all_payments.0.remove(prev_payment_idx);
+
+			// then we add it back with updated outputs/offboards
+			self.register_payment(inputs.clone(), outputs, offboards)?;
+		} else {
+			bail!("inputs must match previous attempt inputs");
+		}
+
+		Ok(inputs)
+	}
 }
 
 pub struct SigningVtxoTree {
@@ -381,13 +407,13 @@ pub async fn run_round_coordinator(
 
 		// Start new round, announce.
 		let _ = app.rounds().round_event_tx.send(RoundEvent::Start { id: round_id, offboard_feerate });
+		let mut receive_payments_start = Instant::now();
 
 		// Init round payment collection state
 		let mut collect_payments = CollectingPayments::new(round_id, max_output_vtxos, offboard_feerate);
 
 		// Start receiving payments.
 		tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
-		let receive_payments_start = Instant::now();
 		'receive: loop {
 			tokio::select! {
 				() = &mut timeout => break 'receive,
@@ -429,11 +455,64 @@ pub async fn run_round_coordinator(
 			// Generate a one-time use signing key.
 			let cosign_key = Keypair::new(&SECP, &mut rand::thread_rng());
 
-			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
+			// On new round attempt, we need to collect again payments
+			// But we only want to accept payments whose inputs were on previous payment collection state
+			// Afterwards, we clean inputs that weren't submit again on this attempt,
+			// Then we can proceed to finalise the round
+			if attempt_number > 1 {
+				// Start new round, announce.
+				let _ = app.rounds().round_event_tx.send(RoundEvent::NewAttempt { round_id, attempt_number: attempt_number as u64 });
+				receive_payments_start = Instant::now();
+
+				let mut missing_inputs: HashSet<VtxoId> =
+					HashSet::from_iter(collect_payments.all_payments.all_inputs().keys().map(|v| v.clone()));
+
+				// Start receiving payments.
+				tokio::pin! { let timeout = tokio::time::sleep(cfg.round_submit_time); }
+				'receive: loop {
+					tokio::select! {
+						() = &mut timeout => break 'receive,
+						input = round_input_rx.recv() => match input.expect("broken channel") {
+							RoundInput::RegisterPayment {
+								inputs, vtxo_requests, cosign_pub_nonces, offboards,
+							} => {
+								let outputs = vtxo_requests.into_iter().zip(cosign_pub_nonces.into_iter())
+									.map(|(req, nonces)| VtxoParticipant { req, nonces })
+									.collect();
+
+								match collect_payments.replace_payment(inputs, outputs, offboards) {
+									Err(e) => {
+										slog!(RoundPaymentRegistrationFailed, round_id, error: e.to_string());
+										continue 'receive;
+									},
+									Ok(inputs) => {
+										// inputs are not missing anymore
+										for input in inputs {
+											missing_inputs.remove(&input.id());
+										}
+									}
+								};
+
+								if collect_payments.proceed || missing_inputs.is_empty() {
+									break 'receive;
+								}
+							},
+							_ => trace!("unexpected message"),
+						}
+					}
+				}
+
+				// we remove all inputs that weren't resubmit in due time
+				for input in missing_inputs {
+					collect_payments.remove_payment(&input);
+				}
+			}
 
 			let all_inputs = collect_payments.all_payments.all_inputs();
 			let mut all_outputs = collect_payments.all_payments.all_outputs();
 			let all_offboards = collect_payments.all_payments.all_offboards();
+
+			let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
 
 			if all_inputs.is_empty() || (all_outputs.is_empty() && all_offboards.is_empty()) {
 				slog!(NoRoundPayments, round_id, attempt_number, duration: receive_payment_duration, max_round_submit_time: cfg.round_submit_time);

@@ -1,6 +1,7 @@
 use crate::rpc;
 use crate::round::RoundEvent;
 
+// TODO: could we get rid of this?
 impl From<RoundEvent> for rpc::RoundEvent {
 	fn from(e: RoundEvent) -> Self {
 		rpc::RoundEvent {
@@ -9,6 +10,12 @@ impl From<RoundEvent> for rpc::RoundEvent {
 					rpc::round_event::Event::Start(rpc::RoundStart {
 						round_id: id,
 						offboard_feerate_sat_vkb: offboard_feerate.to_sat_per_kwu() * 4,
+					})
+				},
+				RoundEvent::NewAttempt { round_id, attempt_number } => {
+					rpc::round_event::Event::NewAttempt(rpc::NewRoundAttempt {
+						round_id,
+						attempt_number
 					})
 				},
 				RoundEvent::VtxoProposal {
