@@ -11,7 +11,8 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Error, schnorr, PublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 
-use crate::{fee, musig, util, ArkoorVtxo, PaymentRequest, Vtxo, VtxoSpec};
+use crate::{fee, musig, ArkoorVtxo, PaymentRequest, Vtxo, VtxoSpec};
+use crate::util::{self, WitnessExt};
 
 
 /// The minimum fee we consider for an oor transaction.
@@ -58,13 +59,17 @@ pub fn unsigned_oor_transaction<V: Borrow<Vtxo>>(inputs: &[V], outputs: &[VtxoSp
 /// or if some input witnesses are not empty
 pub fn signed_oor_tx<V: Borrow<Vtxo>>(
 	inputs: &[V],
-	signatures: &[schnorr::Signature],
+	witnesses: &[Witness],
 	outputs: &[VtxoSpec]
 ) -> Transaction {
 	// build the oor_tx
 	let mut tx = unsigned_oor_transaction(inputs, outputs);
 
-	util::fill_taproot_sigs(&mut tx, signatures);
+	// Fill the witnesses
+	for (input, wit) in tx.input.iter_mut().zip(witnesses.iter()) {
+		assert!(input.witness.is_empty());
+		input.witness = wit.clone();
+	}
 
 	tx
 }
@@ -77,7 +82,7 @@ pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), Error> {
 		Vtxo::Arkoor(v) => {
 			// TODO: we also need to check that inputs are valid (round tx broadcasted, not spent yet, etc...)
 
-			let tx = signed_oor_tx(&v.inputs, &v.signatures, &v.output_specs);
+			let tx = signed_oor_tx(&v.inputs, &v.witnesses, &v.output_specs);
 
 			let sighashes = oor_sighashes(&v.inputs, &tx);
 			for (idx, input) in v.inputs.iter().enumerate() {
@@ -209,7 +214,7 @@ impl OorPayment {
 		assert_eq!(self.inputs.len(), asp_part_sigs.len());
 		let sighashes = self.sighashes();
 
-		let mut sigs = Vec::with_capacity(self.inputs.len());
+		let mut witnesses = Vec::with_capacity(self.inputs.len());
 		for (idx, (input, sec_nonce)) in self.inputs.iter().zip(our_sec_nonces.into_iter()).enumerate() {
 			let keypair = &our_keypairs[idx];
 			assert_eq!(keypair.public_key(), input.spec().user_pubkey);
@@ -229,12 +234,12 @@ impl OorPayment {
 				&sighashes[idx].into(),
 				&input.spec().exit_taproot().output_key().to_inner(),
 			).is_ok(), "invalid oor tx signature produced");
-			sigs.push(final_sig);
+			witnesses.push(Witness::p2tr_keyspend_all(&final_sig));
 		}
 
 		SignedOorPayment {
 			payment: self,
-			signatures: sigs,
+			witnesses: witnesses,
 		}
 	}
 
@@ -249,7 +254,7 @@ impl OorPayment {
 		self.outputs.iter().enumerate().map(|(idx, _output)| {
 			Vtxo::Arkoor(ArkoorVtxo {
 				inputs: self.inputs.clone(),
-				signatures: vec![],
+				witnesses: vec![],
 				output_specs: outputs.clone(),
 				point: OutPoint::new(tx.compute_txid(), idx as u32)
 			})
@@ -271,12 +276,12 @@ impl OorPayment {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SignedOorPayment {
 	pub payment: OorPayment,
-	pub signatures: Vec<schnorr::Signature>,
+	pub witnesses: Vec<Witness>,
 }
 
 impl SignedOorPayment {
 	pub fn signed_transaction(&self) -> Transaction {
-		let tx = signed_oor_tx(&self.payment.inputs, &self.signatures, &self.payment.output_specs());
+		let tx = signed_oor_tx(&self.payment.inputs, &self.witnesses, &self.payment.output_specs());
 
 		//TODO(stevenroose) there seems to be a bug in the tx.weight method,
 		// this +2 might be fixed later
@@ -290,7 +295,7 @@ impl SignedOorPayment {
 		let mut ret = self.payment.unsigned_output_vtxos();
 		for vtxo in ret.iter_mut() {
 			if let Vtxo::Arkoor(v) = vtxo {
-				v.signatures = self.signatures.clone();
+				v.witnesses = self.witnesses.clone();
 			} else {
 				unreachable!("vtxos are all OOR");
 			}

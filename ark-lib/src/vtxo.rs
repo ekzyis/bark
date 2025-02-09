@@ -2,7 +2,7 @@
 use std::{fmt, io};
 use std::str::FromStr;
 
-use bitcoin::{taproot, Amount, OutPoint, ScriptBuf, Transaction, TxOut, Txid, Weight};
+use bitcoin::{taproot, Amount, OutPoint, ScriptBuf, Transaction, TxOut, Txid, Weight, Witness};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 
@@ -218,7 +218,7 @@ impl RoundVtxo {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ArkoorVtxo {
 	pub inputs: Vec<Vtxo>,
-	pub signatures: Vec<schnorr::Signature>,
+	pub witnesses: Vec<Witness>,
 	pub output_specs:  Vec<VtxoSpec>,
 	pub point: OutPoint,
 }
@@ -313,7 +313,7 @@ impl Vtxo {
 			Vtxo::Onboard(v) => v.reveal_tx(),
 			Vtxo::Round(v) => v.exit_branch.last().unwrap().clone(),
 			Vtxo::Arkoor(v) => {
-				let tx = oor::signed_oor_tx(&v.inputs, &v.signatures, &v.output_specs);
+				let tx = oor::signed_oor_tx(&v.inputs, &v.witnesses, &v.output_specs);
 				assert_eq!(tx.compute_txid(), v.point.txid);
 				tx
 			},
@@ -513,8 +513,10 @@ impl From<Bolt11ChangeVtxo> for Vtxo {
 #[cfg(test)]
 mod test {
 	use super::*;
+
 	use bitcoin::hashes::hex::FromHex;
-use oor::unsigned_oor_transaction;
+	use oor::unsigned_oor_transaction;
+	use util::WitnessExt;
 
 	#[test]
 	fn vtxo_roundtrip() {
@@ -568,9 +570,9 @@ use oor::unsigned_oor_transaction;
 		let oor = Vtxo::Arkoor(ArkoorVtxo {
 			inputs,
 			output_specs,
-			signatures: vec![
-				oor_sig1,
-				oor_sig2
+			witnesses: vec![
+				Witness::p2tr_keyspend_all(&oor_sig1),
+				Witness::p2tr_keyspend_all(&oor_sig2),
 			],
 			point: OutPoint::new(tx.compute_txid(), 0)
 		});
@@ -592,10 +594,10 @@ use oor::unsigned_oor_transaction;
 		let oor_recursive = Vtxo::Arkoor(ArkoorVtxo {
 			inputs: inputs_recursive,
 			output_specs: output_specs_recursive,
-			signatures: vec![
-				oor_sig1,
-				oor_sig2,
-				oor_sig3
+			witnesses: vec![
+				Witness::p2tr_keyspend_all(&oor_sig1),
+				Witness::p2tr_keyspend_all(&oor_sig2),
+				Witness::p2tr_keyspend_all(&oor_sig3),
 			],
 			point: OutPoint::new(tx_recursive.compute_txid(), 0)
 		});

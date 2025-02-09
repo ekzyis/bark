@@ -2,7 +2,7 @@
 use std::borrow::Borrow;
 
 use bitcoin::hashes::Hash;
-use bitcoin::{opcodes, taproot, OutPoint, ScriptBuf, Transaction};
+use bitcoin::{opcodes, taproot, OutPoint, ScriptBuf, Transaction, Witness};
 use bitcoin::secp256k1::{self, schnorr, Keypair, XOnlyPublicKey};
 use bitcoin::hashes::{sha256, ripemd160};
 
@@ -37,6 +37,16 @@ pub trait TransactionExt: Borrow<Transaction> {
 	}
 }
 impl TransactionExt for Transaction {}
+
+pub trait WitnessExt {
+	fn p2tr_keyspend_all(sig: &schnorr::Signature) -> Witness {
+		Witness::p2tr_key_spend(&taproot::Signature {
+			signature: sig.clone(),
+			sighash_type: bitcoin::TapSighashType::Default,
+		})
+	}
+}
+impl WitnessExt for Witness {}
 
 /// Create a tapscript that is a checksig and a relative timelock.
 pub fn delayed_sign(delay_blocks: u16, pubkey: XOnlyPublicKey) -> ScriptBuf {

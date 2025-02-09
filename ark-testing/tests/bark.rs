@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
+use ark::util::WitnessExt;
 use ark_testing::util::FutureExt;
 use aspd_log::{MissingForfeits, RestartMissingForfeits, RoundUserVtxoNotAllowed};
 use bitcoin::key::Keypair;
+use bitcoin::Witness;
 use bitcoincore_rpc::{bitcoin::amount::Amount, RpcApi};
 
 use ark::{ArkoorVtxo, Vtxo};
@@ -427,10 +429,15 @@ async fn reject_oor_with_bad_signature() {
 			);
 			for sighash in sighashes.into_iter() {
 				let sig = ark::util::SECP.sign_schnorr(&sighash.into(), &keypair);
-				fake_sigs.push(sig);
+				fake_sigs.push(Witness::p2tr_keyspend_all(&sig));
 			}
 
-			let vtxo = Vtxo::Arkoor(ArkoorVtxo { inputs, signatures: fake_sigs, output_specs, point });
+			let vtxo = Vtxo::Arkoor(ArkoorVtxo {
+				inputs,
+				witnesses: fake_sigs,
+				output_specs,
+				point,
+			});
 
 			Ok(rpc::OorVtxosResponse {
 				vtxos: vec![vtxo.encode()]
