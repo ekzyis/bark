@@ -247,6 +247,17 @@ impl Bolt11ChangeVtxo {
 	}
 }
 
+/// This vtxo type is not a common vtxo, but a special kind that we keep
+/// separate outside the [Vtxo] enum.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HtlcVtxo {
+	pub inputs: Vec<Vtxo>,
+	pub preimage_user: PublicKey,
+	pub timelock_user: PublicKey,
+	pub change_spec: VtxoSpec,
+}
+
+
 /// Represents a VTXO in the Ark.
 ///
 /// Implementations of [PartialEq], [Eq], [PartialOrd], [Ord] and [Hash] are

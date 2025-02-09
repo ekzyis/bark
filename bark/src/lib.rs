@@ -14,6 +14,7 @@ pub use persist::sqlite::SqliteClient;
 pub mod vtxo_selection;
 mod exit;
 pub use exit::ExitStatus;
+mod htlc;
 mod lnurl;
 pub mod onchain;
 mod psbtext;
@@ -203,7 +204,7 @@ pub struct Wallet<P: BarkPersister> {
 	asp: Option<AspConnection>,
 }
 
-impl <P>Wallet<P> where
+impl<P> Wallet<P> where
 	P: BarkPersister,
 	<P as WalletPersister>::Error: 'static + std::fmt::Debug + std::fmt::Display + Send + Sync + StdError
 {
