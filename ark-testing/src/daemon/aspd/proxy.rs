@@ -73,6 +73,14 @@ pub trait AspdRpcProxy: Send + Sync + Clone + 'static {
 	async fn provide_forfeit_signatures(&mut self, req: rpc::ForfeitSignaturesRequest) -> Result<rpc::Empty, tonic::Status> {
 		Ok(self.upstream().provide_forfeit_signatures(req).await?.into_inner())
 	}
+
+	async fn start_htlc(&mut self, req: rpc::StartHtlcRequest) -> Result<rpc::StartHtlcResponse, tonic::Status> {
+		Ok(self.upstream().start_htlc(req).await?.into_inner())
+	}
+
+	async fn settle_htlc(&mut self, req: rpc::SettleHtlcRequest) -> Result<rpc::SettleHtlcResponse, tonic::Status> {
+		Ok(self.upstream().settle_htlc(req).await?.into_inner())
+	}
 }
 
 pub struct AspdRpcProxyServer {
@@ -229,5 +237,17 @@ impl<T: AspdRpcProxy> rpc::ark_service_server::ArkService for AspdRpcProxyWrappe
 		&self, req: tonic::Request<rpc::ForfeitSignaturesRequest>,
 	) -> Result<tonic::Response<rpc::Empty>, tonic::Status> {
 		Ok(tonic::Response::new(AspdRpcProxy::provide_forfeit_signatures(&mut self.0.clone(), req.into_inner()).await?))
+	}
+
+	async fn start_htlc(
+		&self, req: tonic::Request<rpc::StartHtlcRequest>,
+	) -> Result<tonic::Response<rpc::StartHtlcResponse>, tonic::Status> {
+		Ok(tonic::Response::new(AspdRpcProxy::start_htlc(&mut self.0.clone(), req.into_inner()).await?))
+	}
+
+	async fn settle_htlc(
+		&self, req: tonic::Request<rpc::SettleHtlcRequest>,
+	) -> Result<tonic::Response<rpc::SettleHtlcResponse>, tonic::Status> {
+		Ok(tonic::Response::new(AspdRpcProxy::settle_htlc(&mut self.0.clone(), req.into_inner()).await?))
 	}
 }

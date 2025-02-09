@@ -586,7 +586,22 @@ impl rpc::server::ArkService for App {
 
 		Ok(tonic::Response::new(rpc::Empty{}))
 	}
+
+	async fn start_htlc(
+		&self,
+		req: tonic::Request<rpc::StartHtlcRequest>,
+	) -> Result<tonic::Response<rpc::StartHtlcResponse>, tonic::Status> {
+		todo!()
+	}
+
+	async fn settle_htlc(
+		&self,
+		req: tonic::Request<rpc::SettleHtlcRequest>,
+	) -> Result<tonic::Response<rpc::SettleHtlcResponse>, tonic::Status> {
+		todo!()
+	}
 }
+
 #[tonic::async_trait]
 impl rpc::server::AdminService for App {
 	async fn wallet_status(

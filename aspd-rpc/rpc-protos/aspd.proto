@@ -27,6 +27,10 @@ service ArkService {
 	rpc SubmitPayment(SubmitPaymentRequest) returns (Empty) {}
 	rpc ProvideVtxoSignatures(VtxoSignaturesRequest) returns (Empty) {}
 	rpc ProvideForfeitSignatures(ForfeitSignaturesRequest) returns (Empty) {}
+
+	// * HTLC STUFF *
+	rpc StartHtlc(StartHtlcRequest) returns (StartHtlcResponse) {}
+	rpc SettleHtlc(SettleHtlcRequest) returns (SettleHtlcResponse) {}
 }
 
 message ArkInfo {
@@ -232,4 +236,26 @@ enum PaymentStatus {
 	PENDING = 0;
 	FAILED = 1;
 	COMPLETE = 2;
+}
+
+// HTLC STUFF
+
+message StartHtlcRequest {
+	bytes preimage_hash = 1;
+	bytes preimage_pubkey = 2;
+	bytes timeout_pubkey = 3;
+	repeated bytes pub_nonces = 4;
+}
+
+message StartHtlcResponse {
+	repeated bytes pub_nonces = 1;
+	repeated bytes partial_sigs = 2;
+}
+
+message SettleHtlcRequest {
+
+}
+
+message SettleHtlcResponse {
+
 }
