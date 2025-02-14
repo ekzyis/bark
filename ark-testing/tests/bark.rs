@@ -562,9 +562,11 @@ async fn reject_oor_with_bad_signature() {
 	assert_eq!(bark2.vtxos().await.len(), 0);
 
 	// check that we saw a log
+	let msg = "Could not validate OOR signature, dropping vtxo. Invalid arkoor tx: signature failed verification";
 	tokio::time::sleep(Duration::from_millis(250)).await;
-	assert!(io::BufReader::new(fs::File::open(bark2.command_log_file()).unwrap()).lines().any(|line| {
-		line.unwrap().contains("Could not validate OOR signature, dropping vtxo. signature failed verification")
+	assert!(io::BufReader::new(
+		fs::File::open(bark2.command_log_file()).unwrap()).lines().any(|line| {
+			line.unwrap().contains(msg)
 	}));
 }
 

@@ -1,6 +1,7 @@
 
-
 use std::borrow::Borrow;
+use std::fmt;
+use std::error;
 use std::io;
 
 use bitcoin::key::Keypair;
@@ -8,7 +9,7 @@ use bitcoin::{
 	Amount, FeeRate, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Weight, Witness
 };
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::{Error, schnorr, PublicKey};
+use bitcoin::secp256k1::{schnorr, PublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 
 use crate::{fee, musig, util, ArkoorVtxo, PaymentRequest, Vtxo, VtxoSpec};
@@ -29,6 +30,13 @@ pub fn oor_sighashes<T: Borrow<Vtxo>>(input_vtxos: &Vec<T>, oor_tx: &Transaction
 }
 
 pub fn unsigned_oor_transaction<V: Borrow<Vtxo>>(inputs: &[V], outputs: &[VtxoSpec]) -> Transaction {
+	// TODO: Can we improve this API and get rid of the debug-assert
+	// This should probably become a result
+
+	let min_expiry_height = inputs.iter().map(|v| v.borrow().min_expiry_height()).min().expect("At least one input");
+	debug_assert!(outputs.iter().all(|o| o.expiry_height == min_expiry_height));
+
+
 	Transaction {
 		version: bitcoin::transaction::Version(3),
 		lock_time: bitcoin::absolute::LockTime::ZERO,
@@ -74,13 +82,48 @@ pub fn signed_oor_tx<V: Borrow<Vtxo>>(
 	tx
 }
 
+#[derive(Debug, Clone)]
+pub enum InvalidOorError {
+	Signature(bitcoin::secp256k1::Error),
+	InvalidTransaction(String),
+}
+
+impl fmt::Display for InvalidOorError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			InvalidOorError::Signature(s) => write!(f, "Invalid arkoor tx: {}", s),
+			InvalidOorError::InvalidTransaction(e) => write!(f, "Invalid arkoor tx: {}", e),
+		}
+	}
+}
+
+impl error::Error for InvalidOorError {}
+
 /// Build the oor tx with signatures and verify it
 ///
 /// If a pubkey is provided, it'll check that vtxo's output user pubkey match it (later want to check it's derived from it)
-pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), Error> {
+pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), InvalidOorError> {
 	match vtxo {
 		Vtxo::Arkoor(v) => {
 			// TODO: we also need to check that inputs are valid (round tx broadcasted, not spent yet, etc...)
+
+			if v.inputs.is_empty() {
+				return Err(InvalidOorError::InvalidTransaction(
+					String::from("The arkoor transaction has no inputs"))
+				);
+			}
+
+
+			let input_expiry_height = v.inputs.iter()
+				.map(|v| v.min_expiry_height())
+				.min()
+				.expect("The arkoor transaction has at least one input");
+
+			if !v.output_specs.iter().all(|x| x.expiry_height >= input_expiry_height) {
+				return Err(InvalidOorError::InvalidTransaction(String::from(
+					"An output expires before one of the inputs"
+				)))
+			}
 
 			let tx = signed_oor_tx(&v.inputs, &v.signatures, &v.output_specs);
 
@@ -90,7 +133,7 @@ pub fn verify_oor(vtxo: Vtxo, pubkey: Option<PublicKey>) -> Result<(), Error> {
 					&schnorr::Signature::from_slice(&tx.input[idx].witness.to_vec()[0][..]).unwrap(),
 					&sighashes[idx].into(),
 					&input.spec().exit_taproot().output_key().to_inner(),
-				)?;
+				).map_err(|e| InvalidOorError::Signature(e))?;
 			}
 
 			if let Some(pubkey) = pubkey {
