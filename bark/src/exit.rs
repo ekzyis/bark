@@ -109,7 +109,20 @@ impl ExitIndex {
 	pub (crate) fn spendable_at_height(&self, vtxo: &Vtxo) -> Option<u32> {
 		let txid = vtxo.point().txid;
 		match self.exit_tx_status.get(&txid) {
-			Some(TxStatus::ConfirmedIn(height)) => Some(height + vtxo.spec().exit_delta as u32),
+			Some(TxStatus::ConfirmedIn(h)) => {
+				// An exit transaction has both an absolute (nlocktime)
+				// and relative timelock (nsequence).
+				// The client can only access the money
+				// when both timelocks have expired
+				let nlocktime_height = vtxo.max_expiry_height();
+				let nsequence_height = h + vtxo.spec().exit_delta as u32;
+
+				if nlocktime_height > nsequence_height {
+					Some(nlocktime_height)
+				} else {
+					Some(nsequence_height)
+				}
+			},
 			_ => None
 		}
 	}

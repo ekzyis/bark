@@ -43,13 +43,19 @@ impl TxBuilderExt for TxBuilder<'_, BranchAndBoundCoinSelection> {
 				value: input.vtxo.spec().amount,
 			});
 
+			let sequence = Sequence::from_height(input.vtxo.spec().exit_delta);
 			self.add_foreign_utxo_with_sequence(
 				input.vtxo.point(),
 				psbt_in,
 				input.vtxo.claim_satisfaction_weight(),
-				Sequence::from_height(input.vtxo.spec().exit_delta),
+				sequence,
 			).expect("error adding foreign utxo for claim input");
 		}
+
+		// If no vtxo's are spendable we set to locktime to 0
+		let nlocktime = exit_outputs.iter().map(|x| x.spendable_at_height).max().unwrap_or(0);
+		let nlocktime = bitcoin::absolute::Height::from_consensus(nlocktime).unwrap();
+		self.nlocktime(bitcoin::locktime::absolute::LockTime::Blocks(nlocktime));
 	}
 }
 

@@ -84,7 +84,7 @@ impl From<Utxo> for UtxoInfo {
 				UtxoInfo {
 					outpoint: e.vtxo.point(),
 					amount: e.vtxo.amount(),
-					spendable_at: Some(e.spendable_at_height - e.vtxo.spec().exit_delta as u32)
+					spendable_at: Some(e.vtxo.max_expiry_height() as u32)
 				}
 		}
 	}
@@ -443,8 +443,8 @@ impl <P>Wallet<P> where
 		let spec = ark::VtxoSpec {
 			user_pubkey: user_keypair.public_key(),
 			asp_pubkey: asp.info.asp_pubkey,
-			expiry_height: current_height + asp.info.vtxo_expiry_delta as u32,
 			exit_delta: asp.info.vtxo_exit_delta,
+			expiry_height: current_height + asp.info.vtxo_expiry_delta as u32,
 			amount: amount,
 		};
 
@@ -466,8 +466,8 @@ impl <P>Wallet<P> where
 		let mut spec = ark::VtxoSpec {
 			user_pubkey: user_keypair.public_key(),
 			asp_pubkey: asp.info.asp_pubkey,
-			expiry_height: current_height + asp.info.vtxo_expiry_delta as u32,
 			exit_delta: asp.info.vtxo_exit_delta,
+			expiry_height: current_height + asp.info.vtxo_expiry_delta as u32,
 			// amount is temporarily set to total balance but will
 			// have fees deducted after psbt construction
 			amount: self.onchain.balance()
@@ -548,8 +548,8 @@ impl <P>Wallet<P> where
 			spec: VtxoSpec {
 				user_pubkey: dest.pubkey,
 				asp_pubkey: vtxos.spec.spec.asp_pk,
-				expiry_height: vtxos.spec.spec.expiry_height,
 				exit_delta: vtxos.spec.spec.exit_delta,
+				expiry_height: vtxos.spec.spec.expiry_height,
 				amount: dest.amount,
 			},
 			leaf_idx: leaf_idx,

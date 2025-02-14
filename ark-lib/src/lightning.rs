@@ -31,6 +31,14 @@ pub struct Bolt11Payment {
 }
 
 impl Bolt11Payment {
+	pub fn max_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.max_expiry_height()).max().unwrap()
+	}
+
+	pub fn min_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.min_expiry_height()).min().unwrap()
+	}
+
 	pub fn check_amounts(&self) -> bool {
 		let inputs = self.inputs.iter().map(|v| v.amount()).sum::<Amount>();
 		//TODO(stevenroose) account for relay fee
@@ -56,7 +64,15 @@ impl Bolt11Payment {
 	}
 
 	fn change_output(&self) -> TxOut {
-		let spk = crate::vtxo::exit_spk(self.user_pubkey, self.asp_pubkey, self.exit_delta);
+		// We have to use `min_expiry_height` here.
+		// We only need to worry about the safety of subsequent receivers
+		// They refresh before min_expiry_height anyhow
+		let spk = crate::vtxo::exit_spk(
+			self.user_pubkey,
+			self.asp_pubkey,
+			self.exit_delta,
+			self.min_expiry_height()
+		);
 		TxOut {
 			value: self.change_amount(),
 			script_pubkey: spk,
@@ -282,19 +298,20 @@ impl SignedBolt11Payment {
 
 	pub fn change_vtxo(&self) -> Vtxo {
 		let tx = self.signed_transaction();
-		let expiry_height = self.payment.inputs.iter().map(|i| i.spec().expiry_height).min().unwrap();
-		Vtxo::Bolt11Change(Bolt11ChangeVtxo {
-			inputs: self.payment.inputs.clone(),
-			pseudo_spec: VtxoSpec {
-				amount: self.payment.change_amount(),
-				exit_delta: self.payment.exit_delta,
-				expiry_height: expiry_height,
-				asp_pubkey: self.payment.asp_pubkey,
-				user_pubkey: self.payment.user_pubkey,
-			},
-			final_point: OutPoint::new(tx.compute_txid(), 1),
-			htlc_tx: tx,
-		})
+		Vtxo::Bolt11Change(
+			Bolt11ChangeVtxo {
+				inputs: self.payment.inputs.clone(),
+				pseudo_spec: VtxoSpec {
+					amount: self.payment.change_amount(),
+					exit_delta: self.payment.exit_delta,
+					expiry_height: self.payment.min_expiry_height(),
+					asp_pubkey: self.payment.asp_pubkey,
+					user_pubkey: self.payment.user_pubkey,
+				},
+				final_point: OutPoint::new(tx.compute_txid(), 1),
+				htlc_tx: tx,
+			}
+		)
 	}
 
 	//TODO(stevenroose) make change_vtxo method here

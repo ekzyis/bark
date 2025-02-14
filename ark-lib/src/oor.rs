@@ -41,7 +41,12 @@ pub fn unsigned_oor_transaction<V: Borrow<Vtxo>>(inputs: &[V], outputs: &[VtxoSp
 			}
 		}).collect(),
 		output: outputs.into_iter().map(|output| {
-			let spk = crate::vtxo::exit_spk(output.user_pubkey, output.asp_pubkey, output.exit_delta);
+			let spk = crate::vtxo::exit_spk(
+				output.user_pubkey,
+				output.asp_pubkey,
+				output.exit_delta,
+				output.expiry_height
+			);
 			TxOut {
 				value: output.amount,
 				script_pubkey: spk,
@@ -124,11 +129,11 @@ impl OorPayment {
 	fn output_specs(&self) -> Vec<VtxoSpec> {
 		let expiry_height = self.expiry_height();
 		self.outputs.iter().map(|o| VtxoSpec {
-				user_pubkey: o.pubkey,
-				amount: o.amount,
-				expiry_height: expiry_height,
-				asp_pubkey: self.asp_pubkey,
-				exit_delta: self.exit_delta,
+			user_pubkey: o.pubkey,
+			amount: o.amount,
+			exit_delta: self.exit_delta,
+			expiry_height: expiry_height,
+			asp_pubkey: self.asp_pubkey,
 		}).collect::<Vec<_>>()
 	}
 

@@ -145,6 +145,7 @@ impl VtxoTreeSpec {
 			vtxo.pubkey,
 			self.asp_pk,
 			self.exit_delta,
+			self.expiry_height,
 			vtxo.amount,
 			OutPoint::null(),
 			None,
@@ -690,8 +691,8 @@ impl CachedSignedVtxoTree {
 				spec: VtxoSpec {
 					user_pubkey: req.pubkey,
 					asp_pubkey: self.spec.spec.asp_pk,
-					expiry_height: self.spec.spec.expiry_height,
 					exit_delta: self.spec.spec.exit_delta,
+					expiry_height: self.spec.spec.expiry_height,
 					amount: req.amount,
 				},
 				leaf_idx: idx,
@@ -795,7 +796,7 @@ mod test {
 			unsigned.sighashes.iter().for_each(|h| eng.input(&h[..]));
 			siphash24::Hash::from_engine(eng)
 		};
-		assert_eq!(sighashes_hash.to_string(), "2179a0be7c366ef5");
+		assert_eq!(sighashes_hash.to_string(), "7c1d04320d1711b2");
 
 		let signed = unsigned.into_signed_tree(vec![random_sig; nb_leaves]);
 

@@ -67,6 +67,7 @@ impl UserPart {
 			self.spec.user_pubkey,
 			self.spec.asp_pubkey,
 			self.spec.exit_delta,
+			self.spec.expiry_height,
 			self.spec.amount,
 			self.utxo,
 			None,

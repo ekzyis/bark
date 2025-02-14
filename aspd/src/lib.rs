@@ -579,10 +579,6 @@ impl App {
 			bail!("vtxo already expired: {} (tip = {})", spec.expiry_height, tip);
 		}
 
-		if spec.exit_delta != self.config.vtxo_exit_delta {
-			bail!("invalid exit delta: {} != {}", spec.exit_delta, self.config.vtxo_exit_delta);
-		}
-
 		Ok(())
 	}
 

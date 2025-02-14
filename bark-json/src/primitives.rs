@@ -31,8 +31,8 @@ pub struct VtxoInfo {
 	pub utxo: OutPoint,
 	pub user_pubkey: PublicKey,
 	pub asp_pubkey: PublicKey,
-	pub expiry_height: u32,
 	pub exit_delta: u16,
+	pub expiry_height: u32,
 }
 
 impl From<Vtxo> for VtxoInfo {
@@ -49,8 +49,8 @@ impl From<Vtxo> for VtxoInfo {
 			utxo: v.point(),
 			user_pubkey: v.spec().user_pubkey,
 			asp_pubkey: v.spec().asp_pubkey,
-			expiry_height: v.spec().expiry_height,
 			exit_delta: v.spec().exit_delta,
+			expiry_height: v.spec().expiry_height,
 		}
 	}
 }

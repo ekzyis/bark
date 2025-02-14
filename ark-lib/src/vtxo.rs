@@ -15,7 +15,7 @@ use crate::{fee, musig, onboard, oor, util};
 pub const EXIT_TX_WEIGHT: Weight = Weight::from_vb_unchecked(154);
 
 /// The input weight required to claim a VTXO.
-const VTXO_CLAIM_INPUT_WEIGHT: Weight = Weight::from_wu(138);
+const VTXO_CLAIM_INPUT_WEIGHT: Weight = Weight::from_wu(143);
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,18 +127,25 @@ impl<'de> serde::Deserialize<'de> for VtxoId {
 pub fn exit_clause(
 	user_pubkey: PublicKey,
 	exit_delta: u16,
+	expiry_height: u32,
 ) -> ScriptBuf {
-	util::delayed_sign(exit_delta, user_pubkey.x_only_public_key().0)
+	util::delay_timelock_sign(
+		exit_delta,
+		expiry_height,
+		user_pubkey.x_only_public_key().0
+	)
 }
 
 pub fn exit_taproot(
 	user_pubkey: PublicKey,
 	asp_pubkey: PublicKey,
 	exit_delta: u16,
+	expiry_height: u32,
 ) -> taproot::TaprootSpendInfo {
 	let combined_pk = musig::combine_keys([user_pubkey, asp_pubkey]);
+	let exit_clause = exit_clause(user_pubkey, exit_delta, expiry_height);
 	bitcoin::taproot::TaprootBuilder::new()
-		.add_leaf(0, exit_clause(user_pubkey, exit_delta)).unwrap()
+		.add_leaf(0, exit_clause).unwrap()
 		.finalize(&util::SECP, combined_pk).unwrap()
 }
 
@@ -146,9 +153,10 @@ pub fn exit_spk(
 	user_pubkey: PublicKey,
 	asp_pubkey: PublicKey,
 	exit_delta: u16,
+	expiry_height: u32,
 ) -> ScriptBuf {
-	let taproot = exit_taproot(user_pubkey, asp_pubkey, exit_delta);
-	ScriptBuf::new_p2tr_tweaked(taproot.output_key())
+	let tr = exit_taproot(user_pubkey, asp_pubkey, exit_delta, expiry_height);
+	ScriptBuf::new_p2tr_tweaked(tr.output_key())
 }
 
 /// Create an exit tx.
@@ -159,6 +167,7 @@ pub fn create_exit_tx(
 	user_pubkey: PublicKey,
 	asp_pubkey: PublicKey,
 	exit_delta: u16,
+	expiry_height: u32,
 	amount: Amount,
 	prevout: OutPoint,
 	signature: Option<&schnorr::Signature>,
@@ -180,7 +189,9 @@ pub fn create_exit_tx(
 		}],
 		output: vec![
 			TxOut {
-				script_pubkey: exit_spk(user_pubkey, asp_pubkey, exit_delta),
+				script_pubkey: exit_spk(
+					user_pubkey, asp_pubkey, exit_delta, expiry_height
+				),
 				value: amount,
 			},
 			fee::dust_anchor(),
@@ -194,10 +205,17 @@ pub fn exit_tx_sighash(
 	prev_utxo: &TxOut,
 ) -> (TapSighash, Transaction) {
 	let exit_tx = create_exit_tx(
-		spec.user_pubkey, spec.asp_pubkey, spec.exit_delta, spec.amount, utxo, None,
+		spec.user_pubkey,
+		spec.asp_pubkey,
+		spec. exit_delta,
+		spec.expiry_height,
+		spec.amount,
+		utxo, None,
 	);
 	let sighash = SighashCache::new(&exit_tx).taproot_key_spend_signature_hash(
-		0, &sighash::Prevouts::All(&[prev_utxo]), sighash::TapSighashType::Default,
+		0,
+		&sighash::Prevouts::All(&[prev_utxo]),
+		sighash::TapSighashType::Default,
 	).expect("matching prevouts");
 	(sighash, exit_tx)
 }
@@ -223,19 +241,20 @@ impl VtxoSpec {
 	}
 
 	pub fn exit_clause(&self) -> ScriptBuf {
-		exit_clause(self.user_pubkey, self.exit_delta)
+		exit_clause(self.user_pubkey, self.exit_delta, self.expiry_height)
 	}
 
 	pub fn exit_taproot(&self) -> taproot::TaprootSpendInfo {
-		exit_taproot(self.user_pubkey, self.asp_pubkey, self.exit_delta)
+		exit_taproot(self.user_pubkey, self.asp_pubkey, self.exit_delta, self.expiry_height)
 	}
 
 	pub fn exit_taptweak(&self) -> taproot::TapTweakHash {
-		exit_taproot(self.user_pubkey, self.asp_pubkey, self.exit_delta).tap_tweak()
+		exit_taproot(self.user_pubkey, self.asp_pubkey, self.exit_delta, self.expiry_height)
+			.tap_tweak()
 	}
 
 	pub fn exit_spk(&self) -> ScriptBuf {
-		exit_spk(self.user_pubkey, self.asp_pubkey, self.exit_delta)
+		exit_spk(self.user_pubkey, self.asp_pubkey, self.exit_delta, self.expiry_height)
 	}
 }
 
@@ -266,6 +285,7 @@ impl OnboardVtxo {
 			self.spec.user_pubkey,
 			self.spec.asp_pubkey,
 			self.spec.exit_delta,
+			self.spec.expiry_height,
 			self.spec.amount,
 			self.onchain_output,
 			Some(&self.exit_tx_signature),
@@ -346,6 +366,14 @@ impl ArkoorVtxo {
 	pub fn id(&self) -> VtxoId {
 		self.point.into()
 	}
+
+	pub fn max_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.max_expiry_height()).max().unwrap()
+	}
+
+	pub fn min_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.min_expiry_height()).min().unwrap()
+	}
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -363,6 +391,14 @@ pub struct Bolt11ChangeVtxo {
 impl Bolt11ChangeVtxo {
 	pub fn id(&self) -> VtxoId {
 		self.final_point.into()
+	}
+
+	pub fn min_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.min_expiry_height()).min().unwrap()
+	}
+
+	pub fn max_expiry_height(&self) -> u32 {
+		self.inputs.iter().map(|v| v.max_expiry_height()).max().unwrap()
 	}
 }
 
@@ -413,6 +449,26 @@ impl Vtxo {
 			Vtxo::Bolt11Change(v) => {
 				v.htlc_tx.output[v.final_point.vout as usize].value
 			},
+		}
+	}
+
+	// The lower-bound on the expiry_height of a vtxo.
+	// The client should refresh a vtxo before `min_expiry_height`
+	pub fn min_expiry_height(&self) -> u32 {
+		match self {
+			Vtxo::Onboard(v) => v.spec.expiry_height,
+			Vtxo::Round(v) => v.spec.expiry_height,
+			Vtxo::Arkoor(v) => v.min_expiry_height(),
+			Vtxo::Bolt11Change(v) => v.min_expiry_height()
+		}
+	}
+
+	pub fn max_expiry_height(&self) -> u32 {
+		match self {
+			Vtxo::Onboard(v) => v.spec.expiry_height,
+			Vtxo::Round(v) => v.spec.expiry_height,
+			Vtxo::Arkoor(v) => v.max_expiry_height(),
+			Vtxo::Bolt11Change(v) => v.max_expiry_height()
 		}
 	}
 

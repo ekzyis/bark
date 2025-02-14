@@ -302,8 +302,8 @@ mod test {
 			spec: VtxoSpec {
 				user_pubkey: pk,
 				asp_pubkey: pk,
+				exit_delta: 10,
 				expiry_height: 1001,
-				exit_delta: 40,
 				amount: Amount::from_sat(500)
 			},
 		});
@@ -314,8 +314,8 @@ mod test {
 			spec: VtxoSpec {
 				user_pubkey: pk,
 				asp_pubkey: pk,
+				exit_delta: 10,
 				expiry_height: 1002,
-				exit_delta: 40,
 				amount: Amount::from_sat(500)
 			},
 		});
@@ -326,8 +326,8 @@ mod test {
 			spec: VtxoSpec {
 				user_pubkey: pk,
 				asp_pubkey: pk,
+				exit_delta: 10,
 				expiry_height: 1003,
-				exit_delta: 40,
 				amount: Amount::from_sat(500)
 			},
 		});

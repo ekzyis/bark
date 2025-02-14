@@ -257,11 +257,17 @@ async fn double_exit_call() {
 
 	let last_moves = &movements[0..=2];
 	assert!(
-		vtxos.iter().all(|v| last_moves.iter().any(|m|
+		vtxos.iter().all(|v| last_moves.iter().any(|m| {
+			let exit_spk = exit_spk(
+				v.user_pubkey,
+				v.asp_pubkey,
+				v.exit_delta,
+				v.expiry_height
+			).to_string();
+			
 			m.spends.first().unwrap().id == v.id &&
-			m.destination.clone().unwrap() ==
-				exit_spk(v.user_pubkey, v.asp_pubkey, v.exit_delta).to_string()
-		)), "each exited vtxo should be linked to a movement with exit_spk as destination"
+				m.destination.clone().unwrap() == exit_spk
+		})), "each exited vtxo should be linked to a movement with exit_spk as destination"
 	);
 	assert_eq!(bark1.vtxos().await.len(), 0, "all vtxos should be marked as spent");
 
@@ -280,7 +286,13 @@ async fn double_exit_call() {
 	let last_move = movements.first().unwrap();
 	assert_eq!(last_move.spends.len(), 1, "we should only exit last spendable vtxo");
 	assert_eq!(last_move.spends.first().unwrap().id, vtxo.id);
-	let exit_spk = exit_spk(vtxo.user_pubkey, vtxo.asp_pubkey, vtxo.exit_delta).to_string();
+	let exit_spk = exit_spk(
+		vtxo.user_pubkey,
+		vtxo.asp_pubkey,
+		vtxo.exit_delta,
+		vtxo.expiry_height
+	).to_string();
+
 	assert_eq!(last_move.destination.clone().unwrap(), exit_spk, "movement destination should be exit_spk");
 	assert_eq!(bark1.vtxos().await.len(), 0, "vtxo should be marked as spent");
 
