@@ -18,7 +18,7 @@ steps:
   - name: prechecks
     image: registry.2nd.dev/build:7
     commands:
-      - just check-commits
+      - just prechecks
 
   - name: merge-master
     depends_on: prechecks
@@ -63,6 +63,12 @@ steps:
       - ls -al $${BITCOIND_EXEC}
       - ls -al $${LIGHTNINGD_EXEC}
       - TEST_DIRECTORY=./test/btc28 cargo test --package ark-testing
+
+  - name: commit-checks
+    depends_on: prechecks
+    image: registry.2nd.dev/build:7
+    commands:
+      - just check-commits
 
   - name: use-bark-as-dependency
     depends_on: merge-master
