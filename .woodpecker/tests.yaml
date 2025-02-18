@@ -65,6 +65,15 @@ steps:
       - ls -al $${LIGHTNINGD_EXEC}
       - TEST_DIRECTORY=./test/btc28 cargo test --package ark-testing
 
+  - name: aspd-default-config-file
+    depends_on: build
+    image: registry.2nd.dev/build:7
+    commands:
+      - git log --oneline | head -n 1
+      - cargo run --locked --offline -p bark-aspd --example dump-default-config
+      - git diff | cat
+      - ./contrib/check-clean-git.sh
+
   - name: use-bark-as-dependency
     depends_on: prechecks
     image: registry.2nd.dev/build:7
