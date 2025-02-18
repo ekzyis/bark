@@ -16,7 +16,7 @@ check:
 checks: prechecks check
 
 check-commits:
-	bash contrib/check_commits.sh
+	bash contrib/check-commits.sh
 
 build:
 	cargo build --workspace

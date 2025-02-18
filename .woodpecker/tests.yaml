@@ -15,40 +15,64 @@ clone:
       lfs: false
 
 steps:
+  - name: push-github-mirror
+    when:
+      - event: push
+        branch: master
+    failure: ignore
+    image: appleboy/drone-git-push@sha256:b7fbe3c66653f36d5898ccaf142be65274dc18ba260783b3a99ccc3098eed7b2
+    settings:
+      remote: git@github.com:ark-bitcoin/bark.git
+      branch: master
+      local_branch: master
+      force: true
+      ssh_key:
+        from_secret: github-mirror-push-key
+
   - name: prechecks
+    image: registry.2nd.dev/build:7
+    commands:
+      - just prechecks
+
+  - name: check-commits
+    depends_on: prechecks
     image: registry.2nd.dev/build:7
     commands:
       - just check-commits
 
-  - name: merge-master
-    depends_on: prechecks
+  - name: test-unit
+    depends_on: check-commits
     image: registry.2nd.dev/build:7
     commands:
-      - git fetch --no-tags --depth=200 origin master
-      - git log --oneline | head
-      - git log --oneline origin/master | head
-      - git branch prtip
-      - git checkout origin/master
-      - git config --global user.email "ci@codeberg.org"
-      - git config --global user.name "ci"
-      - git merge prtip || { git merge --abort; git checkout prtip; }
-      - git log --oneline | head
+      - git log --oneline | head -n 1
+      - cargo test --workspace --exclude ark-testing --target-dir ./target-unit
+
+  - name: aspd-default-config-file
+    depends_on: check-commits
+    image: registry.2nd.dev/build:7
+    commands:
+      - git log --oneline | head -n 1
+      - just default-aspd-config
+      - bash contrib/check-clean-default-config.sh
+
+  - name: use-bark-as-dependency
+    depends_on: check-commits
+    image: registry.2nd.dev/build:7
+    commands:
+      - git log --oneline | head -n 1
+      - cargo init barktest && cd barktest
+      - cargo add bark-client
+      - cargo update
+      - cargo build
 
   - name: build
-    depends_on: merge-master
+    depends_on: check-commits
     image: registry.2nd.dev/build:7
     commands:
       - git log --oneline | head -n 1
       - cargo version
       - just build
       - ls -al ./target/debug
-
-  - name: test-unit
-    depends_on: merge-master
-    image: registry.2nd.dev/build:7
-    commands:
-      - git log --oneline | head -n 1
-      - cargo test --workspace --exclude ark-testing --target-dir ./target-unit
 
   - name: test-integration-btc28.0
     depends_on: build
@@ -63,39 +87,6 @@ steps:
       - ls -al $${BITCOIND_EXEC}
       - ls -al $${LIGHTNINGD_EXEC}
       - TEST_DIRECTORY=./test/btc28 cargo test --package ark-testing
-
-  - name: aspd-default-config-file
-    depends_on: build
-    image: registry.2nd.dev/build:7
-    commands:
-      - git log --oneline | head -n 1
-      - cargo run --locked --offline -p bark-aspd --example dump-default-config
-      - git diff | cat
-      - ./contrib/check-clean-git.sh
-
-  - name: use-bark-as-dependency
-    depends_on: merge-master
-    image: registry.2nd.dev/build:7
-    commands:
-      - git log --oneline | head -n 1
-      - cargo init barktest && cd barktest
-      - cargo add bark-client
-      - cargo update
-      - cargo build
-
-  - name: push-github-mirror
-    when:
-      - event: push
-        branch: master
-    failure: ignore
-    image: appleboy/drone-git-push@sha256:b7fbe3c66653f36d5898ccaf142be65274dc18ba260783b3a99ccc3098eed7b2
-    settings:
-      remote: git@github.com:ark-bitcoin/bark.git
-      branch: master
-      local_branch: master
-      force: true
-      ssh_key:
-        from_secret: github-mirror-push-key
 
   - name: release-macos15.1-windows-linux
     when:
