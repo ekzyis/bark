@@ -133,6 +133,7 @@ dependencies = [
  "lazy_static",
  "lightning-invoice",
  "rand 0.8.5",
+ "rand 0.9.0",
  "secp256k1 0.30.0",
  "serde",
 ]
@@ -476,9 +477,9 @@ dependencies = [
 
 [[package]]
 name = "bdk_bitcoind_rpc"
-version = "0.17.1"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ac1a1da33a22949c3e2b3a715431eaed50c2c9278c8cdac06f0254b7659291f"
+checksum = "f96e987f8736f34c1628743684f66b31faeda72f3bc86b60314197f2d8cb9731"
 dependencies = [
  "bdk_core",
  "bitcoin",
