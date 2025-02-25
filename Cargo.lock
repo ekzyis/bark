@@ -133,7 +133,6 @@ dependencies = [
  "lazy_static",
  "lightning-invoice",
  "rand 0.8.5",
- "rand 0.9.0",
  "secp256k1 0.30.0",
  "serde",
 ]
@@ -478,8 +477,7 @@ dependencies = [
 [[package]]
 name = "bdk_bitcoind_rpc"
 version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f96e987f8736f34c1628743684f66b31faeda72f3bc86b60314197f2d8cb9731"
+source = "git+https://github.com/stevenroose/bdk.git?rev=9f75ef894da28893ce8efa86b2571c4b26aa7405#9f75ef894da28893ce8efa86b2571c4b26aa7405"
 dependencies = [
  "bdk_core",
  "bitcoin",
@@ -489,8 +487,7 @@ dependencies = [
 [[package]]
 name = "bdk_chain"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4955734f97b2baed3f36d16ae7c203fdde31ae85391ac44ee3cbcaf0886db5ce"
+source = "git+https://github.com/stevenroose/bdk.git?rev=9f75ef894da28893ce8efa86b2571c4b26aa7405#9f75ef894da28893ce8efa86b2571c4b26aa7405"
 dependencies = [
  "bdk_core",
  "bitcoin",
@@ -502,8 +499,7 @@ dependencies = [
 [[package]]
 name = "bdk_core"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b545aea1efc090e4f71f1dd5468090d9f54c3de48002064c04895ef811fbe0b2"
+source = "git+https://github.com/stevenroose/bdk.git?rev=9f75ef894da28893ce8efa86b2571c4b26aa7405#9f75ef894da28893ce8efa86b2571c4b26aa7405"
 dependencies = [
  "bitcoin",
  "hashbrown 0.14.5",
@@ -513,8 +509,7 @@ dependencies = [
 [[package]]
 name = "bdk_esplora"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7fdf5efbebabc0c0bb46c0348ef0d4db505856c7d6c5d50cebba1e5eda5fe4"
+source = "git+https://github.com/stevenroose/bdk.git?rev=9f75ef894da28893ce8efa86b2571c4b26aa7405#9f75ef894da28893ce8efa86b2571c4b26aa7405"
 dependencies = [
  "async-trait",
  "bdk_core",
@@ -526,8 +521,7 @@ dependencies = [
 [[package]]
 name = "bdk_wallet"
 version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a13c947be940d32a91b876fc5223a6d839a40bc219496c5c78af74714b1b3f7"
+source = "git+https://github.com/stevenroose/bdk.git?rev=9f75ef894da28893ce8efa86b2571c4b26aa7405#9f75ef894da28893ce8efa86b2571c4b26aa7405"
 dependencies = [
  "bdk_chain",
  "bitcoin",
