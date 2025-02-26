@@ -20,11 +20,11 @@ tonic-build.workspace = true
 [dependencies]
 
 # OWN
-ark-lib = { path = "../ark-lib" }
-aspd-rpc = { path = "../aspd-rpc", features = ["server"] }
-bark-cln = { path = "../bark-cln" }
-aspd-log = { path = "../aspd-log" }
-stream-until = { path = "../stream-until" }
+ark-lib.workspace = true
+aspd-rpc = { workspace = true, features = ["server"] }
+bark-cln.workspace = true
+aspd-log.workspace = true
+stream-until.workspace = true
 
 # EXPORTED
 bitcoin.workspace = true
@@ -37,7 +37,7 @@ log.workspace = true
 tokio-postgres.workspace = true
 bb8.workspace = true
 bb8-postgres.workspace = true
-refinery = { version = "0.8.14", features = ["tokio-postgres"] }
+refinery = { workspace = true, features = ["tokio-postgres"] }
 
 lazy_static.workspace = true
 fern.workspace = true

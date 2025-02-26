@@ -11,7 +11,7 @@ server = []
 
 [dependencies]
 # OWN
-ark-lib = { path = "../ark-lib" }
+ark-lib.workspace = true
 bitcoin.workspace = true
 
 # EXPORTED
@@ -22,4 +22,4 @@ prost.workspace = true
 tokio.workspace = true
 
 [build-dependencies]
-tonic-build.workspace= true
+tonic-build.workspace = true

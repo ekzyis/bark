@@ -22,9 +22,9 @@ required-features = ["cli"]
 [dependencies]
 
 # OWN
-ark-lib = { path = "../ark-lib" }
-bark-json = { path = "../bark-json" }
-aspd-rpc = { path = "../aspd-rpc" }
+ark-lib.workspace = true
+bark-json.workspace = true
+aspd-rpc.workspace = true
 
 # EXPORTED
 bitcoin.workspace = true
@@ -35,7 +35,7 @@ log.workspace = true
 serde.workspace = true
 
 # INTERNAL
-rusqlite =  "0.31.0"
+rusqlite =  { workspace = true }
 
 lazy_static.workspace = true
 fern.workspace = true
@@ -55,7 +55,7 @@ tonic.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 
-home = { version = "=0.5.9", optional = true }
+home = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand.workspace = true

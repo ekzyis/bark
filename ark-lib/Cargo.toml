@@ -30,5 +30,5 @@ features = [ "serde" ]
 
 
 [dev-dependencies]
-bitcoinconsensus = "0.106.0+26.0"
-rand = { version = "*", features = [ "small_rng" ] }
+bitcoinconsensus.workspace = true
+rand = { workspace = true, features = ["small_rng"] }

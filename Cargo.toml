@@ -69,3 +69,24 @@ opentelemetry-semantic-conventions = { version = "0.27.0", features = ["semconv_
 tracing = { version = "0.1.41", features = ["std", "attributes"] }
 tracing-opentelemetry = "0.28.0"
 tracing-subscriber = { version = "0.3.19", features = ["std", "registry", "ansi", "fmt", "env-filter"] }
+ark-lib = { path = "ark-lib" }
+aspd-log = { path = "aspd-log" }
+aspd-rpc = { path = "aspd-rpc" }
+async-trait = "0.1.83"
+bark-aspd = { path = "aspd" }
+bark-client = { path = "bark" }
+bark-cln = { path = "bark-cln" }
+bark-json = { path = "bark-json" }
+bitcoinconsensus = "0.106.0"
+bitcoincore-rpc = "0.19.0"
+futures-core = "0.3.30"
+home = "=0.5.9"
+nix = "0.29"
+portpicker = "0.1.1"
+refinery = "0.8.14"
+regex = "1.10.5"
+rusqlite = "0.31.0"
+secp256k1-musig = { git = "https://github.com/jlest01/rust-secp256k1.git", rev = "1cc7410df436b73d06db3c8ff7cbb29a78916b06" }
+stream-until = { path = "stream-until" }
+users = "0.11"
+which = "6.0.1"
