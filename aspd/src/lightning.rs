@@ -24,11 +24,11 @@ impl Lightningd {
 	pub async fn grpc_client(&self) ->  anyhow::Result<NodeClient<tonic::transport::Channel>> {
 		// Client doesn't support grpc over http
 		// We need to use https using m-TLS authentication
-		let ca_pem = fs::read_to_string(&self.server_cert_path)?;
-		let id_pem = fs::read_to_string(&self.client_cert_path)?;
-		let id_key = fs::read_to_string(&self.client_key_path)?;
+		let ca_pem = fs::read_to_string(self.clone().server_cert_path.unwrap())?;
+		let id_pem = fs::read_to_string(self.clone().client_cert_path.unwrap())?;
+		let id_key = fs::read_to_string(self.clone().client_key_path.unwrap())?;
 
-		let channel = Channel::builder(self.uri.clone().into())
+		let channel = Channel::builder(self.clone().uri.unwrap())
 			.tls_config(ClientTlsConfig::new()
 				.ca_certificate(Certificate::from_pem(ca_pem))
 				.identity(Identity::from_pem(&id_pem, &id_key))

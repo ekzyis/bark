@@ -20,29 +20,36 @@ pub struct Bitcoind {
 	pub cookie: Option<PathBuf>,
 	/// the user for the bitcoind RPC
 	/// It is mandatory to configure exactly one authentication method
-	/// If a [bitcoind.rpc_pass] is provided [bitcoind.rpc_user] must be provided
+	/// If a [bitcoind.rpc-pass] is provided [bitcoind.rpc-user] must be provided
+	#[serde(rename = "rpc-user")]
 	pub rpc_user: Option<String>,
 	/// the password for the bitcoind RPC
 	/// It is mandatory to configure exactly one authentication method
-	/// If a [bitcoind.rpc_user] is provided [bitcoind.rpc_pass] must be provided
+	/// If a [bitcoind.rpc-user] is provided [bitcoind.rpc-pass] must be provided
+	#[serde(rename = "rpc-pass")]
 	pub rpc_pass: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Rpc {
 	/// The socket to bind to for the public Ark gRPC.
+	#[serde(rename = "public-address")]
 	pub public_address: SocketAddr,
 	/// The socket to bind to for the private admin gRPC.
+	#[serde(rename = "admin-address")]
 	pub admin_address: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Lightningd {
 	#[serde(with = "serde_util::uri")]
-	pub uri: tonic::transport::Uri,
-	pub server_cert_path: PathBuf,
-	pub client_cert_path: PathBuf,
-	pub client_key_path: PathBuf,
+	pub uri: Option<tonic::transport::Uri>,
+	#[serde(rename = "server-cert-path")]
+	pub server_cert_path: Option<PathBuf>,
+	#[serde(rename = "client-cert-path")]
+	pub client_cert_path: Option<PathBuf>,
+	#[serde(rename = "client-key-path")]
+	pub client_key_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -56,35 +63,45 @@ pub struct Postgres {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
+	#[serde(rename = "data-dir")]
 	pub data_dir: PathBuf,
 	pub network: bitcoin::Network,
+	#[serde(rename = "vtxo-expiry-delta")]
 	pub vtxo_expiry_delta: u16,
+	#[serde(rename = "vtxo-exit-delta")]
 	pub vtxo_exit_delta: u16,
+	#[serde(rename = "htlc-delta")]
 	pub htlc_delta: u16,
+	#[serde(rename = "htlc-expiry-delta")]
 	pub htlc_expiry_delta: u16,
-	#[serde(with = "serde_util::duration")]
+	#[serde(rename = "round-interval", with = "serde_util::duration")]
 	pub round_interval: Duration,
-	#[serde(with = "serde_util::duration")]
+	#[serde(rename = "round-submit-time", with = "serde_util::duration")]
 	pub round_submit_time: Duration,
-	#[serde(with = "serde_util::duration")]
+	#[serde(rename = "round-sign-time", with = "serde_util::duration")]
 	pub round_sign_time: Duration,
+	#[serde(rename = "nb-round-nonces")]
 	pub nb_round_nonces: usize,
-	#[serde(with = "serde_util::fee_rate")]
+	#[serde(rename = "round-tx-feerate", with = "serde_util::fee_rate")]
 	pub round_tx_feerate: FeeRate,
-	#[serde(with = "serde_util::fee_rate")]
+	#[serde(rename = "sweep-tx-fallback-feerate", with = "serde_util::fee_rate")]
 	pub sweep_tx_fallback_feerate: FeeRate,
-	#[serde(with = "serde_util::duration")]
+	#[serde(rename = "round-sweep-interval", with = "serde_util::duration")]
 	pub round_sweep_interval: Duration,
 	/// Number of confirmations needed for onboard vtxos to be spend in rounds.
+	#[serde(rename = "round-onboard-confirmations")]
 	pub round_onboard_confirmations: usize,
 	/// Maximum value any vtxo can have.
-	#[serde(with = "bitcoin::amount::serde::as_sat::opt")]
+	#[serde(rename = "max-vtxo-amount", with = "bitcoin::amount::serde::as_sat::opt")]
 	pub max_vtxo_amount: Option<Amount>,
 	/// Don't make sweep txs for amounts lower than this amount.
+	#[serde(rename = "sweep-threshold")]
 	pub sweep_threshold: Amount,
 	/// Whether or not to add full error information to RPC internal errors.
+	#[serde(rename = "rpc-rich-errors")]
 	pub rpc_rich_errors: bool,
 
+	#[serde(rename = "otel-collector-endpoint")]
 	pub otel_collector_endpoint: Option<String>,
 
 	pub rpc: Rpc,
@@ -92,8 +109,7 @@ pub struct Config {
 
 	pub bitcoind: Bitcoind,
 
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub lightningd: Option<Lightningd>,
+	pub lightningd: Lightningd,
 }
 
 impl Config {
@@ -114,6 +130,7 @@ impl Config {
 		builder = builder.add_source(Environment::with_prefix("ASPD").separator("_"));
 
 		let cfg = builder.build().context("error building config")?;
+		
 		Ok(cfg.try_deserialize().context("error parsing config")?)
 	}
 
@@ -144,10 +161,10 @@ impl Config {
 	pub fn bitcoind_auth(&self) -> bdk_bitcoind_rpc::bitcoincore_rpc::Auth {
 		match (&self.bitcoind.rpc_user, &self.bitcoind.rpc_pass) {
 			(Some(user), Some(pass)) => bdk_bitcoind_rpc::bitcoincore_rpc::Auth::UserPass(
-				user.into(), pass.into(),
+				user.clone(), pass.clone(),
 			),
-			(Some(_), None) => panic!("Missing configuration for bitcoind.rpc_pass."),
-			(None, Some(_)) => panic!("Missing configuration for bitcoind.rpc_user."),
+			(Some(_), None) => panic!("Missing configuration for bitcoind.rpc-pass."),
+			(None, Some(_)) => panic!("Missing configuration for bitcoind.rpc-user."),
 			(None, None) => {
 				let bitcoind_cookie_file = self.bitcoind.cookie.as_ref()
 					.expect("The bitcoind.cookie must be set if username and password aren't provided");
@@ -204,7 +221,12 @@ impl Default for Config {
 				user: None,
 				password: None
 			},
-			lightningd : None,
+			lightningd : Lightningd{
+				uri: None,
+				server_cert_path: None,
+				client_cert_path: None,
+				client_key_path: None,
+			},
 		}
 	}
 }
@@ -252,7 +274,7 @@ mod test {
 	}
 
 	#[test]
-	fn init_accepts_full_cln_config() {
+	fn init_accepts_full_lightningd_config() {
 		let bitcoind_cookie = Some(PathBuf::from("/not/hot/dog/but/cookie"));
 		let uri = "http://belson.labs:13444".to_string();
 		let server_cert_path = "/hooli/http_public/certs/server.crt".to_string();
@@ -262,49 +284,100 @@ mod test {
 		let mut configurations = Config::load(None).unwrap();
 
 		let cln = Lightningd {
-			uri: Uri::from_str(uri.clone().as_str()).unwrap(),
-			server_cert_path: PathBuf::from(server_cert_path.clone()),
-			client_cert_path: PathBuf::from(client_cert_path.clone()),
-			client_key_path: PathBuf::from(client_key_path.clone()),
+			uri: Some(Uri::from_str(uri.clone().as_str()).unwrap()),
+			server_cert_path: Some(PathBuf::from(server_cert_path.clone())),
+			client_cert_path: Some(PathBuf::from(client_cert_path.clone())),
+			client_key_path: Some(PathBuf::from(client_key_path.clone())),
 		};
 
 		configurations.bitcoind.cookie = bitcoind_cookie.clone();
-		configurations.lightningd = Some(cln);
+		configurations.lightningd = cln;
 
 		configurations.validate().expect("invalid configuration");
 
-		assert_eq!(configurations.clone().lightningd.unwrap().uri, Uri::from_str(uri.clone().as_str()).unwrap());
-		assert_eq!(configurations.clone().lightningd.unwrap().server_cert_path, PathBuf::from(server_cert_path));
-		assert_eq!(configurations.clone().lightningd.unwrap().client_cert_path, PathBuf::from(client_cert_path));
-		assert_eq!(configurations.clone().lightningd.unwrap().client_key_path, PathBuf::from(client_key_path));
+		assert_eq!(configurations.clone().lightningd.clone().uri.unwrap(), Uri::from_str(uri.clone().as_str()).unwrap());
+		assert_eq!(configurations.clone().lightningd.clone().server_cert_path.unwrap(), PathBuf::from(server_cert_path));
+		assert_eq!(configurations.clone().lightningd.clone().client_cert_path.unwrap(), PathBuf::from(client_cert_path));
+		assert_eq!(configurations.clone().lightningd.clone().client_key_path.unwrap(), PathBuf::from(client_key_path));
 	}
 
 	#[test]
 	#[ignore]
 	// ignoring this test because concurrency with environment variables is causing problems.
-	fn cln_config_from_env_vars() {
+	fn lightningd_config_from_env_vars() {
+		let bitcoind_cookie = Some(PathBuf::from("/not/hot/dog/but/cookie"));
 		let uri = "http://belson.labs:12345".to_string();
 		let server_cert_path = "/hooli/http_public/certs/server.crt".to_string();
 		let client_cert_path = "/hooli/http_public/certs/client.crt".to_string();
 		let client_key_path = "/hooli/http_public/certs/client.key".to_string();
 
-		env::set_var("ASPD_CLN_URI", uri.clone());
-		env::set_var("ASPD_CLN_SERVER_CERT_PATH", server_cert_path.clone());
-		env::set_var("ASPD_CLN_CLIENT_CERT_PATH", client_cert_path.clone());
-		env::set_var("ASPD_CLN_CLIENT_KEY_PATH", client_key_path.clone());
+		env::set_var("ASPD_LIGHTNINGD_URI", uri.clone());
+		env::set_var("ASPD_LIGHTNINGD_SERVER-CERT-PATH", server_cert_path.clone());
+		env::set_var("ASPD_LIGHTNINGD_CLIENT-CERT-PATH", client_cert_path.clone());
+		env::set_var("ASPD_LIGHTNINGD_CLIENT-KEY-PATH", client_key_path.clone());
+
+		let mut configurations = Config::load(None).unwrap();
+		configurations.bitcoind.cookie = bitcoind_cookie.clone();
+
+		println!("{:#?}", configurations);
+
+		configurations.validate().expect("invalid configuration");
+
+		assert_eq!(configurations.clone().lightningd.clone().uri.unwrap(), Uri::from_str(uri.clone().as_str()).unwrap());
+		assert_eq!(configurations.clone().lightningd.clone().server_cert_path.unwrap(), PathBuf::from(server_cert_path));
+		assert_eq!(configurations.clone().lightningd.clone().client_cert_path.unwrap(), PathBuf::from(client_cert_path));
+		assert_eq!(configurations.clone().lightningd.clone().client_key_path.unwrap(), PathBuf::from(client_key_path));
+
+		env::remove_var("ASPD_LIGHTNINGD_URI");
+		env::remove_var("ASPD_LIGHTNINGD_SERVER-CERT-PATH");
+		env::remove_var("ASPD_LIGHTNINGD_CLIENT-CERT-PATH");
+		env::remove_var("ASPD_LIGHTNINGD_CLIENT-KEY-PATH");
+	}
+
+
+	#[test]
+	#[ignore]
+	// ignoring this test because concurrency with environment variables is causing problems.
+	fn bitcoind_cookie_config_from_env_vars() {
+		let url = "belson.labs:18443".to_string();
+		let cookie_path = "/hooli/http_public/.cookie".to_string();
+
+		env::set_var("ASPD_BITCOIND_URL", url.clone());
+		env::set_var("ASPD_BITCOIND_COOKIE", cookie_path.clone());
 
 		let configurations = Config::load(None).unwrap();
 
 		configurations.validate().expect("invalid configuration");
 
-		assert_eq!(configurations.clone().lightningd.unwrap().uri, Uri::from_str(uri.clone().as_str()).unwrap());
-		assert_eq!(configurations.clone().lightningd.unwrap().server_cert_path, PathBuf::from(server_cert_path));
-		assert_eq!(configurations.clone().lightningd.unwrap().client_cert_path, PathBuf::from(client_cert_path));
-		assert_eq!(configurations.clone().lightningd.unwrap().client_key_path, PathBuf::from(client_key_path));
+		assert_eq!(configurations.clone().bitcoind.url, url.clone().as_str());
+		assert_eq!(configurations.clone().bitcoind.cookie.unwrap(), PathBuf::from(cookie_path));
 
-		env::remove_var("ASPD_CLN_URI");
-		env::remove_var("ASPD_CLN_SERVER_CERT_PATH");
-		env::remove_var("ASPD_CLN_CLIENT_CERT_PATH");
-		env::remove_var("ASPD_CLN_CLIENT_KEY_PATH");
+		env::remove_var("ASPD_BITCOIND_URL");
+		env::remove_var("ASPD_BITCOIND_COOKIE");
+	}
+
+	#[test]
+	#[ignore]
+	// ignoring this test because concurrency with environment variables is causing problems.
+	fn bitcoind_user_pass_config_from_env_vars() {
+		let url = "belson.labs:18443".to_string();
+		let user = "gavin".to_string();
+		let pass = "loves_richard".to_string();
+
+		env::set_var("ASPD_BITCOIND_URL", url.clone());
+		env::set_var("ASPD_BITCOIND_RPC-USER", user.clone());
+		env::set_var("ASPD_BITCOIND_RPC-PASS", pass.clone());
+		
+		let configurations = Config::load(None).unwrap();
+
+		configurations.validate().expect("invalid configuration");
+
+		assert_eq!(configurations.clone().bitcoind.url, url.clone().as_str());
+		assert_eq!(configurations.clone().bitcoind.rpc_user.unwrap(), user);
+		assert_eq!(configurations.clone().bitcoind.rpc_pass.unwrap(), pass);
+
+		env::remove_var("ASPD_BITCOIND_URL");
+		env::remove_var("ASPD_BITCOIND_RPC-USER");
+		env::remove_var("ASPD_BITCOIND_RPC-PASS");
 	}
 }

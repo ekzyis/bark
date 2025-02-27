@@ -503,8 +503,7 @@ impl rpc::server::ArkService for App {
 		let invoice = signed.payment.invoice.clone();
 
 		// Connecting to the grpc-client
-		let cln_config = self.config.lightningd.as_ref()
-			.context("This asp does not support lightning")?;
+		let cln_config = self.config.lightningd.clone();
 		let cln_client = cln_config.grpc_client().await
 			.context("failed to connect to lightning")?;
 		let sendpay_rx = self.sendpay_updates.as_ref().unwrap().sendpay_rx.resubscribe();

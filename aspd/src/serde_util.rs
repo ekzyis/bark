@@ -3,30 +3,33 @@ use std::fmt;
 use std::str::FromStr;
 use serde::{de, Deserialize, Deserializer, Serializer};
 
+pub mod string {
+}
+
 pub mod uri {
 	use super::*;
 
 	use tonic::transport::Uri;
 
-	pub fn serialize<S: Serializer>(a: &Uri, s: S) -> Result<S::Ok, S::Error> {
-		s.collect_str(a)
+	pub fn serialize<S>(uri: &Option<Uri>, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		match uri {
+			Some(u) => serializer.serialize_str(u.to_string().as_str()),
+			None => serializer.serialize_none(),
+		}
 	}
 
-	pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Uri, D::Error> {
-		struct Visitor;
-
-		impl<'de> serde::de::Visitor<'de> for Visitor {
-			type Value = Uri;
-
-			fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-				f.write_str("a URI")
-			}
-
-			fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-				Uri::from_str(v).map_err(E::custom)
-			}
+	pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Uri>, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		let opt_str: Option<String> = Option::deserialize(deserializer)?;
+		match opt_str {
+			Some(s) => s.parse::<Uri>().map(Some).map_err(serde::de::Error::custom),
+			None => Ok(None),
 		}
-		d.deserialize_str(Visitor)
 	}
 }
 

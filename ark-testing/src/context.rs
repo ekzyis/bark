@@ -162,10 +162,10 @@ impl TestContext {
 		let lightningd = if let Some(lnd) = lightningd {
 			let grpc_details = lnd.grpc_details().await;
 			Some(config::Lightningd {
-				uri: Uri::from_str(&grpc_details.uri).expect("failed to parse cln grpc uri"),
-				server_cert_path: grpc_details.server_cert_path,
-				client_cert_path: grpc_details.client_cert_path,
-				client_key_path: grpc_details.client_key_path,
+				uri: Some(Uri::from_str(&grpc_details.uri).expect("failed to parse cln grpc uri")),
+				server_cert_path: Some(grpc_details.server_cert_path),
+				client_cert_path: Some(grpc_details.client_cert_path),
+				client_key_path: Some(grpc_details.client_key_path),
 			})
 		} else {
 			None
@@ -205,7 +205,12 @@ impl TestContext {
 				rpc_pass: None,
 			},
 			postgres: self.postgres_default_cfg(name),
-			lightningd,
+			lightningd: config::Lightningd{
+				uri: None,
+				server_cert_path: None,
+				client_cert_path: None,
+				client_key_path: None,
+			}
 		}
 	}
 

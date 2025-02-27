@@ -420,8 +420,8 @@ impl App {
 		}
 
 		let app = self.clone();
-		if self.config.lightningd.is_some() {
-			let cln_config = self.config.lightningd.clone().unwrap();
+		if self.config.lightningd.uri.is_some() {
+			let cln_config = self.config.lightningd.clone();
 			let jh_sendpay = tokio::spawn(async move {
 				let shutdown = app.shutdown_channel.clone();
 				let ret = lightning::run_process_sendpay_updates(shutdown, &cln_config, sendpay_tx)
