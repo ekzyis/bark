@@ -8,7 +8,8 @@ pub struct UtxoInfo {
 	pub outpoint: OutPoint,
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount,
-	pub confirmation_height: Option<u32>
+	/// The lowest blockheight in which this [`UtxoInfo`] can be spent
+	pub spendable_at: Option<u32>,
 
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

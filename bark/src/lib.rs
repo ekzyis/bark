@@ -78,13 +78,13 @@ impl From<Utxo> for UtxoInfo {
 				UtxoInfo {
 					outpoint: o.outpoint,
 					amount: o.txout.value,
-					confirmation_height: o.chain_position.confirmation_height_upper_bound()
+					spendable_at: o.chain_position.confirmation_height_upper_bound()
 				},
 			Utxo::Exit(e) =>
 				UtxoInfo {
 					outpoint: e.vtxo.point(),
 					amount: e.vtxo.amount(),
-					confirmation_height: Some(e.spendable_at_height - e.vtxo.spec().exit_delta as u32)
+					spendable_at: Some(e.spendable_at_height - e.vtxo.spec().exit_delta as u32)
 				}
 		}
 	}
