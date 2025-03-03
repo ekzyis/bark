@@ -451,8 +451,9 @@ impl <P>Wallet<P> where
 		let onboard_amount = amount + ark::onboard::onboard_surplus();
 		let addr = Address::from_script(&ark::onboard::onboard_spk(&spec), properties.network).unwrap();
 
+		let lt = bitcoin::absolute::LockTime::from_height(current_height)?;
 		// We create the onboard tx template, but don't sign it yet.
-		let onboard_tx = self.onchain.prepare_tx(addr, onboard_amount)?;
+		let onboard_tx = self.onchain.prepare_tx(addr, onboard_amount, lt)?;
 
 		self.onboard(spec, user_keypair, onboard_tx).await
 	}
@@ -474,7 +475,9 @@ impl <P>Wallet<P> where
 		};
 
 		let addr = Address::from_script(&ark::onboard::onboard_spk(&spec), properties.network).unwrap();
-		let onboard_all_tx = self.onchain.prepare_send_all_tx(addr)?;
+
+		let lt = bitcoin::absolute::LockTime::from_height(current_height)?;
+		let onboard_all_tx = self.onchain.prepare_send_all_tx(addr, lt)?;
 
 		// Deduct fee from vtxo spec
 		let fee = onboard_all_tx.fee().context("Unable to calculate fee")?;

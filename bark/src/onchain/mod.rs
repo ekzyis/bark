@@ -51,11 +51,6 @@ impl TxBuilderExt for TxBuilder<'_, BranchAndBoundCoinSelection> {
 				sequence,
 			).expect("error adding foreign utxo for claim input");
 		}
-
-		// If no vtxo's are spendable we set to locktime to 0
-		let nlocktime = exit_outputs.iter().map(|x| x.spendable_at_height).max().unwrap_or(0);
-		let nlocktime = bitcoin::absolute::Height::from_consensus(nlocktime).unwrap();
-		self.nlocktime(bitcoin::locktime::absolute::LockTime::Blocks(nlocktime));
 	}
 }
 
@@ -144,23 +139,44 @@ impl <P>Wallet<P> where
 		utxos
 	}
 
-	pub (crate) fn prepare_tx(&mut self, dest: Address, amount: Amount) -> anyhow::Result<Psbt> {
+	/// Creates a [`Psbt`] that spends `amount`to `dest`.
+	///
+	/// The `locktime` must be equal to the current tip
+	/// of the chain to ensure that exit's are spendable.
+	pub (crate) fn prepare_tx(
+		&mut self,
+		dest: Address,
+		amount: Amount,
+		locktime: bitcoin::absolute::LockTime,
+	) -> anyhow::Result<Psbt> {
 		let fee_rate = self.chain_source.regular_feerate();
 		let mut b = self.wallet.build_tx();
 		b.add_exit_outputs(&self.exit_outputs.clone());
 		b.ordering(TxOrdering::Untouched);
 		b.add_recipient(dest.script_pubkey(), amount);
 		b.fee_rate(fee_rate);
+		b.nlocktime(locktime);
 		Ok(b.finish()?)
 	}
 
-	pub (crate) fn prepare_send_all_tx(&mut self, dest: Address) -> anyhow::Result<Psbt> {
+	/// Creates a [`Psbt`] that spends all spendable
+	/// coins in the wallet.
+	///
+	/// The locktime argument must at least equal to
+	/// tip of the chain to ensure that exit's can
+	/// be spent.
+	pub (crate) fn prepare_send_all_tx(
+		&mut self,
+		dest: Address,
+		locktime: bitcoin::absolute::LockTime,
+	) -> anyhow::Result<Psbt> {
 		let fee_rate = self.chain_source.regular_feerate();
 		let mut b = self.wallet.build_tx();
 		b.add_exit_outputs(&self.exit_outputs.clone());
 		b.drain_to(dest.script_pubkey());
 		b.drain_wallet();
 		b.fee_rate(fee_rate);
+		b.nlocktime(locktime);
 		b.finish().context("error building tx")
 	}
 
@@ -211,7 +227,11 @@ impl <P>Wallet<P> where
 	}
 
 	pub async fn send(&mut self, dest: Address, amount: Amount) -> anyhow::Result<Txid> {
-		let psbt = self.prepare_tx(dest, amount)?;
+		let blockheight: u32 = self.chain_source.tip().await?;
+		let locktime = bitcoin::absolute::LockTime::from_height(blockheight)
+			.with_context(|| format!("Tip is not a valid block-height: {}", blockheight))?;
+
+		let psbt = self.prepare_tx(dest, amount, locktime)?;
 		let tx = self.finish_tx(psbt)?;
 		self.broadcast_tx(&tx).await?;
 		Ok(tx.compute_txid())
