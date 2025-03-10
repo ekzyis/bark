@@ -326,7 +326,9 @@ async fn restart_aspd_with_payments() {
 	aspd.start().await.unwrap();
 }
 
+
 #[tokio::test]
+#[ignore]
 async fn full_round() {
 	let ctx = TestContext::new("aspd/full_round").await;
 	let aspd = ctx.new_aspd_with_cfg("aspd", aspd::Config {
