@@ -9,6 +9,7 @@ repository = "https://github.com/ark-bitcoin/bark"
 [features]
 default = ["cli"]
 cli = ["home"]
+ctv = [ "ark-lib/ctv", "aspd-rpc/ctv" ]
 
 [lib]
 name = "bark"
@@ -18,6 +19,7 @@ path = "src/lib.rs"
 name = "bark"
 path = "src/bin/bark/main.rs"
 required-features = ["cli"]
+
 
 [dependencies]
 

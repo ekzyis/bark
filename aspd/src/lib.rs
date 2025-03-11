@@ -14,6 +14,7 @@ mod database;
 mod lightning;
 mod psbtext;
 mod serde_util;
+#[cfg(not(feature = "ctv"))]
 mod vtxo_sweeper;
 mod rpcserver;
 mod round;
@@ -231,7 +232,7 @@ impl App {
 		while let Some(Ok(round)) = rounds.next().await {
 			trace!("Adding txs for round {} to txindex", round.id);
 			self.txindex.register(round.tx).await;
-			self.txindex.register_batch(round.signed_tree.all_signed_txs()).await;
+			self.txindex.register_batch(round.vtxo_tree.all_final_txs()).await;
 		}
 
 		let onboards = self.db.get_expired_onboards(BlockHeight::MAX).await?;
@@ -266,6 +267,7 @@ impl App {
 		let (round_event_tx, _rx) = tokio::sync::broadcast::channel(8);
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
+		#[allow(unused)]
 		let (sweep_trigger_tx, sweep_trigger_rx) = tokio::sync::mpsc::channel(1);
 		let (sendpay_tx, sendpay_rx) = broadcast::channel(1024);
 
@@ -326,8 +328,12 @@ impl App {
 			sc.add(1, &[KeyValue::new("spawn", "round::run_round_coordinator")])
 		});
 
+		#[cfg(not(feature = "ctv"))]
+		let jh_round_sweeper;
+		#[cfg(not(feature = "ctv"))]
+		{
 		let app = self.clone();
-		let jh_round_sweeper = tokio::spawn(async move {
+		jh_round_sweeper = tokio::spawn(async move {
 			let ret = vtxo_sweeper::run_vtxo_sweeper(app, sweep_trigger_rx)
 				.await.context("error from round sweeper");
 			info!("Round sweeper exited with {:?}", ret);
@@ -336,6 +342,7 @@ impl App {
 		spawn_counter.as_ref().map(|sc| {
 			sc.add(1, &[KeyValue::new("spawn", "vtxo_sweeper::run_vtxo_sweeper")])
 		});
+		}
 
 		let app = self.clone();
 		let mut shutdown = app.shutdown_channel.clone().subscribe();
@@ -375,6 +382,7 @@ impl App {
 			jh_txindex,
 			jh_rpc_public,
 			jh_round_coord,
+			#[cfg(not(feature = "ctv"))]
 			jh_round_sweeper,
 			jh_tip_fetcher,
 		];

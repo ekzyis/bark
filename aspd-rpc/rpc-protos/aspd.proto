@@ -168,6 +168,11 @@ message RoundProposal {
 	/// The cosign signatures to plug into the vtxo tree.
 	repeated bytes vtxo_cosign_signatures = 2;
 	repeated ForfeitNonces forfeit_nonces = 3;
+
+	// ctv impl fields
+	bytes connector_pubkey = 10;
+	bytes unsigned_round_tx = 11;
+	bytes vtxos_spec = 12;
 }
 
 message RoundFinished {

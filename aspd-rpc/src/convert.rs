@@ -7,7 +7,7 @@ use bitcoin::secp256k1::{schnorr, PublicKey};
 use bitcoin::{self, FeeRate};
 
 use ark::{musig, VtxoId};
-use ark::tree::signed::VtxoTreeSpec;
+use ark::tree::VtxoTreeSpec;
 
 #[derive(Debug)]
 pub struct ConvertError {
@@ -60,6 +60,7 @@ impl From<ark::rounds::RoundEvent> for crate::RoundEvent {
 						vtxo_ownership_challenge: challenge.inner().to_vec(),
 					})
 				},
+				#[cfg(not(feature = "ctv"))]
 				ark::rounds::RoundEvent::VtxoProposal {
 					round_seq, vtxos_spec, unsigned_round_tx, cosign_agg_nonces, connector_pubkey,
 				} => {
@@ -73,11 +74,40 @@ impl From<ark::rounds::RoundEvent> for crate::RoundEvent {
 						connector_pubkey: connector_pubkey.serialize().to_vec(),
 					})
 				},
-				ark::rounds::RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
+				ark::rounds::RoundEvent::RoundProposal {
+					round_seq,
+					#[cfg(feature = "ctv")]
+					connector_pubkey,
+					#[cfg(feature = "ctv")]
+					unsigned_round_tx,
+					#[cfg(feature = "ctv")]
+					vtxos_spec,
+					#[cfg(not(feature = "ctv"))]
+					cosign_sigs,
+					forfeit_nonces,
+				} => {
 					crate::round_event::Event::RoundProposal(crate::RoundProposal {
 						round_seq: round_seq as u64,
+
+						#[cfg(feature = "ctv")]
+						vtxos_spec: vtxos_spec.encode(),
+						#[cfg(not(feature = "ctv"))]
+						vtxos_spec: Vec::new(),
+						#[cfg(feature = "ctv")]
+						unsigned_round_tx: bitcoin::consensus::serialize(&unsigned_round_tx),
+						#[cfg(not(feature = "ctv"))]
+						unsigned_round_tx: Vec::new(),
+						#[cfg(feature = "ctv")]
+						connector_pubkey: connector_pubkey.serialize().to_vec(),
+						#[cfg(not(feature = "ctv"))]
+						connector_pubkey: Vec::new(),
+
+						#[cfg(not(feature = "ctv"))]
 						vtxo_cosign_signatures: cosign_sigs.into_iter()
 							.map(|s| s.serialize().to_vec()).collect(),
+						#[cfg(feature = "ctv")]
+						vtxo_cosign_signatures: Vec::new(),
+
 						forfeit_nonces: forfeit_nonces.into_iter().map(|(id, nonces)| {
 							crate::ForfeitNonces {
 								input_vtxo_id: id.to_bytes().to_vec(),
@@ -120,6 +150,7 @@ impl TryFrom<crate::RoundEvent> for ark::rounds::RoundEvent {
 					),
 				})
 			},
+			#[cfg(not(feature = "ctv"))]
 			crate::round_event::Event::VtxoProposal(m) => {
 				ark::rounds::RoundEvent::VtxoProposal {
 					round_seq: m.round_seq as usize,
@@ -135,13 +166,28 @@ impl TryFrom<crate::RoundEvent> for ark::rounds::RoundEvent {
 						.map_err(|_| "invaid connector pubkey")?,
 				}
 			},
+			#[cfg(feature = "ctv")]
+			crate::round_event::Event::VtxoProposal(_) => return Err(ConvertError { msg: "ctv" }),
 			crate::round_event::Event::RoundProposal(m) => {
 				ark::rounds::RoundEvent::RoundProposal {
 					round_seq: m.round_seq as usize,
+
+					#[cfg(feature = "ctv")]
+					connector_pubkey: PublicKey::from_slice(&m.connector_pubkey)
+						.map_err(|_| "invaid connector pubkey")?,
+					#[cfg(feature = "ctv")]
+					unsigned_round_tx: bitcoin::consensus::deserialize(&m.unsigned_round_tx)
+						.map_err(|_| "invalid unsigned_round_tx")?,
+					#[cfg(feature = "ctv")]
+					vtxos_spec: VtxoTreeSpec::decode(&m.vtxos_spec)
+						.map_err(|_| "invalid vtxos_spec")?,
+
+					#[cfg(not(feature = "ctv"))]
 					cosign_sigs: m.vtxo_cosign_signatures.into_iter().map(|s| {
 						schnorr::Signature::from_slice(&s)
 							.map_err(|_| "invalid vtxo_cosign_signatures")
 					}).collect::<Result<_, _>>()?,
+
 					forfeit_nonces: m.forfeit_nonces.into_iter().map(|f| {
 						let vtxo_id = VtxoId::from_slice(&f.input_vtxo_id)
 							.map_err(|_| "invalid input_vtxo_id")?;

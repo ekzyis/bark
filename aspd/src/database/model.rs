@@ -8,13 +8,19 @@ use tokio_postgres::Row;
 use ark::{Vtxo, VtxoId};
 use ark::musig::secpm::schnorr;
 use ark::rounds::RoundId;
+#[cfg(not(feature = "ctv"))]
 use ark::tree::signed::SignedVtxoTreeSpec;
+#[cfg(feature = "ctv")]
+use ark::tree::ctv::FinalVtxoTreeSpec;
 
 #[derive(Debug, Clone)]
 pub struct StoredRound {
 	pub id: RoundId,
 	pub tx: Transaction,
-	pub signed_tree: SignedVtxoTreeSpec,
+	#[cfg(not(feature = "ctv"))]
+	pub vtxo_tree: SignedVtxoTreeSpec,
+	#[cfg(feature = "ctv")]
+	pub vtxo_tree: FinalVtxoTreeSpec,
 	pub nb_input_vtxos: u64,
 	pub connector_key: SecretKey,
 }
@@ -29,7 +35,10 @@ impl TryFrom<Row> for StoredRound {
 
 		Ok(Self {
 			id, tx,
-			signed_tree: SignedVtxoTreeSpec::decode(value.get("signed_tree"))?,
+			#[cfg(not(feature = "ctv"))]
+			vtxo_tree: SignedVtxoTreeSpec::decode(value.get("vtxo_tree"))?,
+			#[cfg(feature = "ctv")]
+			vtxo_tree: FinalVtxoTreeSpec::decode(value.get("vtxo_tree"))?,
 			nb_input_vtxos: u64::try_from(value.get::<_, i32>("nb_input_vtxos"))?,
 			connector_key: SecretKey::from_slice(value.get("connector_key"))?,
 		})

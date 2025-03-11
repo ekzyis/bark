@@ -20,6 +20,8 @@ check-commits:
 
 build:
 	cargo build --workspace
+build-ctv:
+	cargo build --workspace --features ctv
 
 docker-pull:
 	if [ -n "${LIGHTNINGD_DOCKER_IMAGE-""}" ]; then docker pull "$LIGHTNINGD_DOCKER_IMAGE"; fi
@@ -31,6 +33,10 @@ test-unit TEST="":
 alias int := test-integration
 test-integration TEST="": build docker-pull
 	cargo test --package ark-testing {{TEST}}
+
+alias int-ctv := test-integration-ctv
+test-integration-ctv TEST="": build-ctv docker-pull
+	cargo test --package ark-testing --features ctv {{TEST}}
 
 alias int-esplora := test-integration-esplora
 test-integration-esplora TEST="": build docker-pull

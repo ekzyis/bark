@@ -14,7 +14,7 @@ SELECT * FROM all_vtxo WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS all_round (
 	id 				TEXT NOT NULL PRIMARY KEY,
 	tx 				BYTEA NOT NULL,
-	signed_tree 	BYTEA NOT NULL,
+	vtxo_tree 	BYTEA NOT NULL,
 	nb_input_vtxos 	INTEGER NOT NULL,
 	connector_key	BYTEA NOT NULL,
 	expiry 			INTEGER NOT NULL,

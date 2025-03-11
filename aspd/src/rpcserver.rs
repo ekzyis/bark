@@ -299,7 +299,7 @@ impl rpc::server::ArkService for App {
 
 		let response = rpc::RoundInfo {
 			round_tx: bitcoin::consensus::serialize(&ret.tx),
-			signed_vtxos: ret.signed_tree.encode(),
+			signed_vtxos: ret.vtxo_tree.encode(),
 		};
 
 		Ok(tonic::Response::new(response))
@@ -553,11 +553,19 @@ impl rpc::server::ArkService for App {
 			let amount = Amount::from_sat(r.amount);
 			let pubkey= PublicKey::from_slice(&r.vtxo_public_key)
 				.badarg("malformed pubkey")?;
+			#[cfg(not(feature = "ctv"))]
 			let cosign_pk = PublicKey::from_slice(&r.cosign_pubkey)
 				.badarg("malformed cosign pubkey")?;
-			vtxo_requests.push(VtxoRequest { amount, pubkey, cosign_pk });
+			vtxo_requests.push(VtxoRequest {
+				amount,
+				pubkey,
+				#[cfg(not(feature = "ctv"))]
+				cosign_pk,
+			});
 
 			// Make sure users provided right number of nonces.
+			#[cfg(not(feature = "ctv"))]
+			{
 			if r.public_nonces.len() != self.config.nb_round_nonces {
 				badarg!("need exactly {} public nonces", self.config.nb_round_nonces);
 			}
@@ -568,6 +576,7 @@ impl rpc::server::ArkService for App {
 						.badarg("invalid public nonce")
 				}).collect::<Result<Vec<_>, _>>()?;
 			cosign_pub_nonces.push(public_nonces);
+			}
 		}
 
 		let offboards = req.get_ref().offboard_requests.iter().map(|r| {

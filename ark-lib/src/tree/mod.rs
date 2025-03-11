@@ -1,5 +1,14 @@
 
+#[cfg(not(feature = "ctv"))]
 pub mod signed;
+#[cfg(feature = "ctv")]
+pub mod ctv;
+
+#[cfg(not(feature = "ctv"))]
+pub use self::signed::VtxoTreeSpec;
+#[cfg(feature = "ctv")]
+pub use self::ctv::VtxoTreeSpec;
+
 
 use std::cmp;
 

@@ -49,6 +49,9 @@ use ark::{
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
 use ark::rounds::{RoundAttempt, RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge};
+#[cfg(feature = "ctv")]
+use ark::tree::ctv::{CachedVtxoTree, FinalVtxoTreeSpec};
+#[cfg(not(feature = "ctv"))]
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use aspd_rpc as rpc;
 use bitcoin_ext::P2TR_DUST;
@@ -59,6 +62,11 @@ use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::VtxoState;
 
+
+#[cfg(not(feature = "ctv"))]
+type VtxoTree = CachedSignedVtxoTree;
+#[cfg(feature = "ctv")]
+type VtxoTree = CachedVtxoTree;
 
 lazy_static::lazy_static! {
 	/// Global secp context.
@@ -580,7 +588,7 @@ impl <P>Wallet<P> where
 		)
 	}
 
-	fn build_vtxo(&self, vtxos: &CachedSignedVtxoTree, leaf_idx: usize) -> anyhow::Result<Option<Vtxo>> {
+	fn build_vtxo(&self, vtxos: &VtxoTree, leaf_idx: usize) -> anyhow::Result<Option<Vtxo>> {
 		let exit_branch = vtxos.exit_branch(leaf_idx).unwrap();
 		let dest = &vtxos.spec.spec.vtxos[leaf_idx];
 		let vtxo = Vtxo::Round(RoundVtxo {
@@ -641,7 +649,12 @@ impl <P>Wallet<P> where
 			let req = rpc::RoundId { txid: txid.to_byte_array().to_vec() };
 			let round = asp.client.get_round(req).await?.into_inner();
 
+			#[cfg(not(feature = "ctv"))]
 			let tree = SignedVtxoTreeSpec::decode(&round.signed_vtxos)
+				.context("invalid signed vtxo tree from asp")?
+				.into_cached_tree();
+			#[cfg(feature = "ctv")]
+			let tree = FinalVtxoTreeSpec::decode(&round.signed_vtxos)
 				.context("invalid signed vtxo tree from asp")?
 				.into_cached_tree();
 
@@ -1149,9 +1162,11 @@ impl <P>Wallet<P> where
 				assert!(round_state.attempt.is_some());
 
 				// Assign cosign pubkeys to the payment requests.
+				#[cfg(not(feature = "ctv"))]
 				let cosign_keys = iter::repeat_with(|| Keypair::new(&SECP, &mut rand::thread_rng()))
 					.take(pay_reqs.len())
 					.collect::<Vec<_>>();
+				#[cfg(not(feature = "ctv"))]
 				let vtxo_reqs = pay_reqs.iter().zip(cosign_keys.iter()).map(|(req, ck)| {
 					VtxoRequest {
 						pubkey: req.pubkey,
@@ -1159,9 +1174,17 @@ impl <P>Wallet<P> where
 						cosign_pk: ck.public_key(),
 					}
 				}).collect::<Vec<_>>();
+				#[cfg(feature = "ctv")]
+				let vtxo_reqs = pay_reqs.iter().map(|req| {
+					VtxoRequest {
+						pubkey: req.pubkey,
+						amount: req.amount,
+					}
+				}).collect::<Vec<_>>();
 
 				// Prepare round participation info.
 				// For each of our requested vtxo output, we need a set of public and secret nonces.
+				#[cfg(not(feature = "ctv"))]
 				let cosign_nonces = cosign_keys.iter().map(|key| {
 					let mut secs = Vec::with_capacity(asp.info.nb_round_nonces);
 					let mut pubs = Vec::with_capacity(asp.info.nb_round_nonces);
@@ -1194,12 +1217,21 @@ impl <P>Wallet<P> where
 							},
 						}
 					}).collect(),
+					#[cfg(not(feature = "ctv"))]
 					vtxo_requests: vtxo_reqs.iter().zip(cosign_nonces.iter()).map(|(r, n)| {
 						rpc::VtxoRequest {
 							amount: r.amount.to_sat(),
 							vtxo_public_key: r.pubkey.serialize().to_vec(),
 							cosign_pubkey: r.cosign_pk.serialize().to_vec(),
 							public_nonces: n.1.iter().map(|n| n.serialize().to_vec()).collect(),
+						}
+					}).collect(),
+					#[cfg(feature = "ctv")]
+					vtxo_requests: vtxo_reqs.iter().map(|r| {
+						rpc::VtxoRequest {
+							amount: r.amount.to_sat(),
+							vtxo_public_key: r.pubkey.serialize().to_vec(),
+							..Default::default()
 						}
 					}).collect(),
 					offboard_requests: offb_reqs.iter().map(|r| {
@@ -1221,7 +1253,10 @@ impl <P>Wallet<P> where
 				// ****************************************************************
 
 				debug!("Waiting for vtxo proposal from asp...");
-				let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces, connector_pubkey) = {
+				let (vtxo_tree, round_forfeit_nonces);
+
+				#[cfg(not(feature = "ctv"))]
+				let (unsigned_round_tx, vtxo_cosign_agg_nonces, connector_pubkey) = {
 					match events.next().await.context("events stream broke")?? {
 						RoundEvent::VtxoProposal {
 							round_seq,
@@ -1234,7 +1269,41 @@ impl <P>Wallet<P> where
 								warn!("Unexpected different round id");
 								continue 'round;
 							}
-							(vtxos_spec, unsigned_round_tx, cosign_agg_nonces, connector_pubkey)
+							vtxo_tree = vtxos_spec;
+							(unsigned_round_tx, cosign_agg_nonces, connector_pubkey)
+						},
+						RoundEvent::Start(e) => {
+							next_round_info = Some(e);
+							continue 'round;
+						},
+						RoundEvent::Attempt(e) => {
+							if round_state.process_attempt(e) {
+								continue 'attempt;
+							} else {
+								continue 'round;
+							}
+						},
+						//TODO(stevenroose) make this robust
+						other => panic!("Unexpected message: {:?}", other),
+					}
+				};
+				#[cfg(feature = "ctv")]
+				let (unsigned_round_tx, connector_pubkey) = {
+					match events.next().await.context("events stream broke")?? {
+						RoundEvent::RoundProposal {
+							round_seq,
+							unsigned_round_tx,
+							vtxos_spec,
+							connector_pubkey,
+							forfeit_nonces,
+						} => {
+							if round_seq != round_state.info.round_seq {
+								warn!("Unexpected different round id");
+								continue 'round;
+							}
+							vtxo_tree = vtxos_spec;
+							round_forfeit_nonces = forfeit_nonces;
+							(unsigned_round_tx, connector_pubkey)
 						},
 						RoundEvent::Start(e) => {
 							next_round_info = Some(e);
@@ -1281,8 +1350,12 @@ impl <P>Wallet<P> where
 					}
 				}
 
+				#[cfg(not(feature = "ctv"))]
+				let (unsigned_vtxos, vtxo_cosign_sigs);
+				#[cfg(not(feature = "ctv"))]
+				{
 				// Make vtxo signatures from top to bottom, just like sighashes are returned.
-				let unsigned_vtxos = vtxo_tree.into_unsigned_tree(vtxos_utxo);
+				unsigned_vtxos = vtxo_tree.into_unsigned_tree(vtxos_utxo);
 				for ((req, key), (sec, _pub)) in vtxo_reqs.iter().zip(&cosign_keys).zip(cosign_nonces) {
 					let part_sigs = unsigned_vtxos.cosign_branch(
 						&vtxo_cosign_agg_nonces,
@@ -1310,14 +1383,15 @@ impl <P>Wallet<P> where
 				// ****************************************************************
 
 				debug!("Wait for round proposal from asp...");
-				let (vtxo_cosign_sigs, forfeit_nonces) = {
+				vtxo_cosign_sigs = {
 					match events.next().await.context("events stream broke")?? {
 						RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
 							if round_seq != round_state.info.round_seq {
 								warn!("Unexpected different round id");
 								continue 'round;
 							}
-							(cosign_sigs, forfeit_nonces)
+							round_forfeit_nonces = forfeit_nonces;
+							cosign_sigs
 						},
 						RoundEvent::Start(e) => {
 							next_round_info = Some(e);
@@ -1339,13 +1413,11 @@ impl <P>Wallet<P> where
 				if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
 					bail!("Received incorrect vtxo cosign signatures from asp: {}", e);
 				}
-				let signed_vtxos = unsigned_vtxos
-					.into_signed_tree(vtxo_cosign_sigs)
-					.into_cached_tree();
+				} // end #[cfg(not(feature = "ctv"))]
 
 				// Make forfeit signatures.
 				let connectors = ConnectorChain::new(
-					forfeit_nonces.values().next().unwrap().len(),
+					round_forfeit_nonces.values().next().unwrap().len(),
 					conns_utxo,
 					connector_pubkey,
 				);
@@ -1357,7 +1429,7 @@ impl <P>Wallet<P> where
 						let (sighash, _tx) = ark::forfeit::forfeit_sighash_exit(
 							v, conn, connector_pubkey,
 						);
-						let asp_nonce = forfeit_nonces.get(&v.id())
+						let asp_nonce = round_forfeit_nonces.get(&v.id())
 							.with_context(|| format!("missing asp forfeit nonce for {}", v.id()))?
 							.get(i)
 							.context("asp didn't provide enough forfeit nonces")?;
@@ -1434,11 +1506,18 @@ impl <P>Wallet<P> where
 				}
 
 				// Finally we save state after refresh
+				#[cfg(feature = "ctv")]
+				let vtxo_tree = vtxo_tree.to_final_spec(vtxos_utxo).into_cached_tree();
+				#[cfg(not(feature = "ctv"))]
+				let vtxo_tree = unsigned_vtxos
+					.into_signed_tree(vtxo_cosign_sigs)
+					.into_cached_tree();
+
 				let mut new_vtxos: Vec<Vtxo> = vec![];
-				for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
+				for (idx, req) in vtxo_tree.spec.spec.vtxos.iter().enumerate() {
 					//TODO(stevenroose) this is broken, need to match vtxorequest exactly
 					if pay_reqs.iter().any(|p| p.pubkey == req.pubkey && p.amount == req.amount) {
-						let vtxo = self.build_vtxo(&signed_vtxos, idx)?.expect("must be in tree");
+						let vtxo = self.build_vtxo(&vtxo_tree, idx)?.expect("must be in tree");
 						new_vtxos.push(vtxo);
 					}
 				}

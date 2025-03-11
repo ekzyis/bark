@@ -44,7 +44,7 @@ pub struct Bark {
 	name: String,
 	config: BarkConfig,
 	counter: AtomicUsize,
-	timeout: Duration,
+	pub timeout: Duration,
 	_bitcoind: Option<Bitcoind>,
 	command_log: Mutex<fs::File>,
 }
@@ -354,6 +354,11 @@ impl Bark {
 
 		match exit_result {
 			Ok(Ok(ret)) if ret.success() => Ok(out.trim().to_string()),
+			Err(e) => {
+				bail!("Command on {} '{}': TIMED OUT; error={:?}\nOUTPUT:\n{}\n\nLOGS:\n{}",
+					self.name(), command_str, e, out, logs,
+				)
+			},
 			_ => {
 				bail!("Failed to execute command on {} '{}': error={:?}\nOUTPUT:\n{}\n\nLOGS:\n{}",
 					self.name(), command_str, exit_result, out, logs,

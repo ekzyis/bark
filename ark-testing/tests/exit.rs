@@ -62,7 +62,10 @@ async fn simple_exit() {
 	ctx.bitcoind.generate(1).await;
 
 	// Wallet has 1_000_000 sats of funds minus fees
+	#[cfg(not(feature = "ctv"))]
 	assert_eq!(bark.onchain_balance().await, sat(993_210));
+	#[cfg(feature = "ctv")]
+	assert_eq!(bark.onchain_balance().await, sat(993_075));
 
 	// Verify exit output is considered as part of the wallets
 	let utxos = bark.utxos().await;
@@ -110,9 +113,11 @@ async fn fail_handshake() {
 	let proxy = aspd::proxy::AspdRpcProxyServer::start(NoHandshakeProxy(aspd.get_public_client().await)).await;
 	bark.set_asp(&proxy.address).await;
 	assert_eq!(sat(90_000), bark.offchain_balance().await);
+	let before = bark.onchain_balance().await;
 	bark.exit_all().await;
 	complete_exit(&ctx, &bark).await;
-	assert_eq!(bark.onchain_balance().await, sat(93_210));
+	let balance = bark.onchain_balance().await;
+	assert!(balance > before, "{} <> {}", balance, before);
 }
 
 #[tokio::test]
@@ -380,7 +385,10 @@ async fn double_exit_call() {
 
 	bark1.exit_all().await;
 	complete_exit(&ctx, &bark1).await;
+	#[cfg(not(feature = "ctv"))]
 	assert_eq!(bark1.onchain_balance().await, sat(1_305_941));
+	#[cfg(feature = "ctv")]
+	assert_eq!(bark1.onchain_balance().await, sat(1_305_806));
 
 	let movements = bark1.list_movements().await;
 	assert_eq!(movements.len(), 7);

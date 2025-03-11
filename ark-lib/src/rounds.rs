@@ -8,11 +8,21 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin::{key::Keypair, FeeRate, Transaction, Txid};
-use bitcoin::secp256k1::{schnorr::{self, Signature}, Message};
+use bitcoin::secp256k1::{schnorr, Message};
 use rand::Rng;
 
 use crate::{musig, util, Vtxo, VtxoId};
+#[cfg(not(feature = "ctv"))]
 use crate::tree::signed::VtxoTreeSpec;
+#[cfg(feature = "ctv")]
+use crate::tree::ctv::VtxoTreeSpec;
+
+
+/// The output index of the ctxo output in the round tx.
+pub const ROUND_TX_VTXO_VOUT: u32 = 0;
+/// The output index of the connector output in the round tx.
+pub const ROUND_TX_CONNECTOR_VOUT: u32 = 1;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VtxoOwnershipChallenge([u8; 32]);
@@ -45,11 +55,11 @@ impl VtxoOwnershipChallenge {
 		Message::from_digest(hash)
 	}
 
-	pub fn sign_with(&self, vtxo_id: VtxoId, vtxo_keypair: Keypair) -> Signature {
+	pub fn sign_with(&self, vtxo_id: VtxoId, vtxo_keypair: Keypair) -> schnorr::Signature {
 		util::SECP.sign_schnorr(&self.as_signable_message(vtxo_id), &vtxo_keypair)
 	}
 
-	pub fn verify_input_vtxo_sig(&self, vtxo: &Vtxo, sig: &Signature) -> Result<(), bitcoin::secp256k1::Error> {
+	pub fn verify_input_vtxo_sig(&self, vtxo: &Vtxo, sig: &schnorr::Signature) -> Result<(), bitcoin::secp256k1::Error> {
 		util::SECP.verify_schnorr(sig, &self.as_signable_message(vtxo.id()), &vtxo.spec().user_pubkey.x_only_public_key().0)
 	}
 }
@@ -153,6 +163,7 @@ pub struct RoundAttempt {
 pub enum RoundEvent {
 	Start(RoundInfo),
 	Attempt(RoundAttempt),
+	#[cfg(not(feature = "ctv"))]
 	VtxoProposal {
 		round_seq: usize,
 		unsigned_round_tx: Transaction,
@@ -162,7 +173,18 @@ pub enum RoundEvent {
 	},
 	RoundProposal {
 		round_seq: usize,
+
+		#[cfg(not(feature = "ctv"))]
 		cosign_sigs: Vec<schnorr::Signature>,
+
+		// some that for signed trees lives above
+		#[cfg(feature = "ctv")]
+		unsigned_round_tx: Transaction,
+		#[cfg(feature = "ctv")]
+		vtxos_spec: VtxoTreeSpec,
+		#[cfg(feature = "ctv")]
+		connector_pubkey: PublicKey,
+
 		forfeit_nonces: HashMap<VtxoId, Vec<musig::MusigPubNonce>>,
 	},
 	Finished {
@@ -188,6 +210,7 @@ impl fmt::Display for RoundEvent {
 					.field("challenge", &challenge.inner().as_hex())
 					.finish()
 			},
+			#[cfg(not(feature = "ctv"))]
 			Self::VtxoProposal { round_seq, unsigned_round_tx, connector_pubkey, .. } => {
 				f.debug_struct("VtxoProposal")
 					.field("round_seq", round_seq)

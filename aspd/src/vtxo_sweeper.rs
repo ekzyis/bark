@@ -128,8 +128,8 @@ impl<'a> RoundSweepInput<'a> {
 	}
 
 	fn psbt(&self) -> psbt::Input {
-		let round_cosign_pk = self.round.round.signed_tree.spec.round_tx_cosign_pk();
-		let taproot = self.round.round.signed_tree.spec.cosign_taproot(round_cosign_pk);
+		let round_cosign_pk = self.round.round.vtxo_tree.spec.round_tx_cosign_pk();
+		let taproot = self.round.round.vtxo_tree.spec.cosign_taproot(round_cosign_pk);
 		let mut ret = psbt::Input{
 			witness_utxo: Some(self.utxo.clone()),
 			sighash_type: Some(sighash::TapSighashType::Default.into()),
@@ -156,7 +156,7 @@ struct ExpiredRound {
 impl ExpiredRound {
 	fn new(id: RoundId, round: StoredRound) -> Self {
 		Self {
-			vtxo_txs: round.signed_tree.all_signed_txs(),
+			vtxo_txs: round.vtxo_tree.all_final_txs(),
 			connectors: ConnectorChain::new(
 				round.nb_input_vtxos as usize,
 				OutPoint::new(id.as_round_txid(), 1),
@@ -227,7 +227,7 @@ impl<'a> SweepBuilder<'a> {
 		trace!("Adding connector sweep input {}", point);
 		self.sweeps.push(RoundSweepInput {
 			point, utxo, round,
-			internal_key: round.round.signed_tree.spec.asp_pk.x_only_public_key().0,
+			internal_key: round.round.vtxo_tree.spec.asp_pk.x_only_public_key().0,
 			sweep_meta: SweepMeta::Connector(round.round.connector_key),
 			weight: ark::connectors::INPUT_WEIGHT,
 		});
@@ -317,7 +317,7 @@ impl<'a> SweepBuilder<'a> {
 			} else {
 				trace!("Sweeping round tx vtxo output {}", point);
 				let utxo = round.round.tx.output[0].clone();
-				let agg_pk = round.round.signed_tree.spec.round_tx_cosign_pk();
+				let agg_pk = round.round.vtxo_tree.spec.round_tx_cosign_pk();
 				self.add_vtxo_output(round, point, utxo, agg_pk);
 				return None;
 			}
@@ -334,8 +334,8 @@ impl<'a> SweepBuilder<'a> {
 		//     - if not, we add the spend info to the set
 
 		let mut ret = Some(0);
-		let signed_txs = round.round.signed_tree.all_signed_txs();
-		let agg_pkgs = round.round.signed_tree.spec.cosign_agg_pks();
+		let signed_txs = round.round.vtxo_tree.all_final_txs();
+		let agg_pkgs = round.round.vtxo_tree.spec.cosign_agg_pks();
 		for (signed_tx, agg_pk) in signed_txs.into_iter().zip(agg_pkgs).rev() {
 			let tx = self.sweeper.app.txindex.get(&signed_tx.compute_txid()).await
 				.expect("txindex should contain all round txs");
@@ -572,7 +572,7 @@ impl VtxoSweeper {
 		self.app.txindex.unregister(round.id.as_round_txid()).await;
 
 		// vtxo tree txs
-		let vtxo_txs = round.round.signed_tree.all_signed_txs();
+		let vtxo_txs = round.round.vtxo_tree.all_final_txs();
 		trace!("Removing vtxo txs from internal pending...");
 		for tx in &vtxo_txs {
 			for i in 0..tx.output.len() {

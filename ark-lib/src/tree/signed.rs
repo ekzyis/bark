@@ -632,7 +632,7 @@ impl SignedVtxoTreeSpec {
 
 	/// Construct the exit branch starting from the root ending in the leaf.
 	pub fn exit_branch(&self, leaf_idx: usize) -> Option<Vec<Transaction>> {
-		let txs = self.all_signed_txs();
+		let txs = self.all_final_txs();
 
 		if leaf_idx >= self.spec.nb_leaves() {
 			return None;
@@ -647,15 +647,22 @@ impl SignedVtxoTreeSpec {
 	}
 
 	/// Get all signed txs in this tree, starting with the leaves, towards the root.
-	pub fn all_signed_txs(&self) -> Vec<Transaction> {
+	pub fn all_final_txs(&self) -> Vec<Transaction> {
 		self.spec.signed_transactions(self.utxo, &self.cosign_sigs)
 	}
 
 	pub fn into_cached_tree(self) -> CachedSignedVtxoTree {
 		CachedSignedVtxoTree {
-			txs: self.all_signed_txs(),
+			txs: self.all_final_txs(),
 			spec: self,
 		}
+	}
+}
+
+impl std::ops::Deref for SignedVtxoTreeSpec {
+	type Target = VtxoTreeSpec;
+	fn deref(&self) -> &Self::Target {
+		&self.spec
 	}
 }
 
@@ -687,7 +694,7 @@ impl CachedSignedVtxoTree {
 	}
 
 	/// Get all signed txs in this tree, starting with the leaves, towards the root.
-	pub fn all_signed_txs(&self) -> &[Transaction] {
+	pub fn all_final_txs(&self) -> &[Transaction] {
 		&self.txs
 	}
 

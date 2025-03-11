@@ -273,6 +273,7 @@ impl DaemonHelper for BitcoindHelper {
 	}
 
 	async fn get_command(&self) -> anyhow::Result<Command> {
+		debug!("Using bitcoind executable {}", self.exec.display());
 		let mut cmd = Command::new(self.exec.clone());
 		if self.config.network != Network::Bitcoin {
 			cmd.arg(format!("-{}", self.config.network));

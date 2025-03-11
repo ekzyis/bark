@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
-use ark::{rounds::RoundId, tree::signed::CachedSignedVtxoTree, BlockHeight, OnboardVtxo, Vtxo, VtxoId};
 use bb8::Pool;
 use bb8_postgres::PostgresConnectionManager;
 use bdk_wallet::{chain::Merge, ChangeSet};
@@ -11,6 +10,13 @@ use bitcoin::secp256k1::{schnorr, PublicKey, SecretKey};
 use futures::{Stream, StreamExt, TryStreamExt};
 use model::{MailboxArkoor, PendingSweep, StoredRound, VtxoState};
 use tokio_postgres::{types::Type, Client, GenericClient, NoTls};
+
+use ark::{BlockHeight, OnboardVtxo, Vtxo, VtxoId};
+use ark::rounds::RoundId;
+#[cfg(not(feature = "ctv"))]
+use ark::tree::signed::CachedSignedVtxoTree;
+#[cfg(feature = "ctv")]
+use ark::tree::ctv::CachedVtxoTree;
 
 use crate::Config;
 
@@ -327,7 +333,10 @@ impl Db {
 	pub async fn store_round(
 		&self,
 		round_tx: &Transaction,
+		#[cfg(not(feature = "ctv"))]
 		vtxos: &CachedSignedVtxoTree,
+		#[cfg(feature = "ctv")]
+		vtxos: &CachedVtxoTree,
 		nb_input_vtxos: usize,
 		connector_key: &SecretKey,
 	) -> anyhow::Result<()> {
@@ -337,7 +346,7 @@ impl Db {
 		let tx = conn.transaction().await?;
 
 		let statement = tx.prepare_typed("
-			INSERT INTO round (id, tx, signed_tree, nb_input_vtxos, connector_key, expiry)
+			INSERT INTO round (id, tx, vtxo_tree, nb_input_vtxos, connector_key, expiry)
 			VALUES ($1, $2, $3, $4, $5, $6);
 		", &[Type::TEXT, Type::BYTEA, Type::BYTEA, Type::INT4, Type::BYTEA, Type::INT4]).await?;
 		tx.execute(
@@ -364,7 +373,7 @@ impl Db {
 	pub async fn fetch_all_rounds(&self) -> anyhow::Result<impl Stream<Item = anyhow::Result<StoredRound>> + '_> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key FROM round
+			SELECT id, tx, vtxo_tree, nb_input_vtxos, connector_key FROM round
 		").await?;
 
 		let params: Vec<String> = vec![];
@@ -380,7 +389,7 @@ impl Db {
 	pub async fn get_round(&self, id: RoundId) -> anyhow::Result<Option<StoredRound>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key FROM round WHERE id = $1;
+			SELECT id, tx, vtxo_tree, nb_input_vtxos, connector_key FROM round WHERE id = $1;
 		").await?;
 
 		let rows = conn.query(&statement, &[&id.to_string()]).await?;
@@ -408,7 +417,7 @@ impl Db {
 	pub async fn get_expired_rounds(&self, height: BlockHeight) -> anyhow::Result<Vec<RoundId>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key FROM round WHERE expiry <= $1
+			SELECT id, tx, vtxo_tree, nb_input_vtxos, connector_key FROM round WHERE expiry <= $1
 		").await?;
 
 		let rows = conn.query_raw(&statement, &[&(height as i32)]).await?;
@@ -418,7 +427,7 @@ impl Db {
 	pub async fn get_fresh_round_ids(&self, height: u32) -> anyhow::Result<Vec<RoundId>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key FROM round WHERE expiry > $1
+			SELECT id, tx, vtxo_tree, nb_input_vtxos, connector_key FROM round WHERE expiry > $1
 		").await?;
 
 		let rows = conn.query_raw(&statement, &[&(height as i32)]).await?;

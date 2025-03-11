@@ -2,11 +2,18 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
-use cbitcoin::taproot::ControlBlock;
-use cbitcoin::{taproot, Amount, Denomination, FeeRate, OutPoint, ScriptBuf, Transaction, Weight};
+use cbitcoin::{Amount, Denomination, FeeRate, OutPoint, ScriptBuf, Transaction, Weight};
+use cbitcoin::consensus::encode::Encodable;
+use cbitcoin::hashes::{sha256, Hash, HashEngine};
+use cbitcoin::taproot::{self, ControlBlock};
 use cbitcoin::secp256k1::{self, Keypair, Secp256k1};
 
 use crate::fee;
+
+bitcoin::hashes::hash_newtype! {
+    /// CTV template hash
+    pub struct TemplateHash(pub sha256::Hash);
+}
 
 /// Extension trait for [Keypair].
 pub trait KeypairExt: Borrow<Keypair> {
@@ -37,6 +44,42 @@ pub trait TransactionExt: Borrow<Transaction> {
 	/// Returns total output value of the transaction.
 	fn output_value(&self) -> Amount {
 		self.borrow().output.iter().map(|o| o.value).sum()
+	}
+
+	fn template_hash(&self, input_index: usize) -> TemplateHash {
+		let tx = self.borrow();
+
+		let sequences_hash = {
+			let mut eng = sha256::Hash::engine();
+			for txin in &tx.input {
+				txin.sequence.consensus_encode(&mut eng).unwrap();
+			}
+			sha256::Hash::from_engine(eng)
+		};
+		let outputs_hash = {
+			let mut eng = sha256::Hash::engine();
+			for txout in &tx.output {
+				txout.consensus_encode(&mut eng).unwrap();
+			}
+			sha256::Hash::from_engine(eng)
+		};
+
+		let mut engine = sha256::Hash::engine();
+		tx.version.consensus_encode(&mut engine).unwrap();
+		tx.lock_time.consensus_encode(&mut engine).unwrap();
+		if tx.input.iter().any(|i| !i.script_sig.is_empty()) {
+			let mut scriptsigs = sha256::Hash::engine();
+			for inp in &tx.input {
+				inp.script_sig.consensus_encode(&mut scriptsigs).unwrap();
+			}
+			engine.input(&sha256::Hash::from_engine(scriptsigs)[..]);
+		}
+		u32::consensus_encode(&(tx.input.len() as u32), &mut engine).unwrap();
+		engine.input(&sequences_hash[..]);
+		u32::consensus_encode(&(tx.output.len() as u32), &mut engine).unwrap();
+		engine.input(&outputs_hash[..]);
+		u32::consensus_encode(&(input_index as u32), &mut engine).unwrap();
+		sha256::Hash::from_engine(engine).into()
 	}
 }
 impl TransactionExt for Transaction {}

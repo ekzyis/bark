@@ -79,6 +79,7 @@ pub trait PsbtExt: BorrowMut<Psbt> {
 						let wit = Witness::from_slice(
 							&[&sig[..], script.as_bytes(), &control.serialize()],
 						);
+						#[cfg(not(feature = "ctv"))]
 						debug_assert_eq!(wit.size(), ark::tree::signed::NODE_SPEND_WEIGHT.to_wu() as usize);
 						input.final_script_witness = Some(wit);
 					},

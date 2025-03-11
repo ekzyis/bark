@@ -19,16 +19,24 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use ark::{BlockHeight, OffboardRequest, Vtxo, VtxoId, VtxoIdInput, VtxoRequest};
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
-use ark::rounds::{RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge};
-use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
+use ark::rounds::{RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_VOUT};
+use ark::tree::VtxoTreeSpec;
+#[cfg(feature = "ctv")]
+use ark::tree::ctv::CachedVtxoTree;
+#[cfg(not(feature = "ctv"))]
+use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree};
 use bitcoin_ext::P2WSH_DUST;
 
 use crate::{telemetry, App, SECP};
 use crate::wallet::BdkWalletExt;
 
 
-/// The output index of the connector output in the round tx.
-pub const ROUND_TX_CONNECTOR_VOUT: u32 = 1;
+// Some typing shenanigans to make ctv conditional more succint.
+#[cfg(feature = "ctv")]
+type StageAfterSubmit = SigningForfeits;
+#[cfg(not(feature = "ctv"))]
+type StageAfterSubmit = SigningVtxoTree;
+
 
 #[derive(Debug)]
 pub enum RoundInput {
@@ -60,6 +68,7 @@ fn validate_forfeit_sigs(
 	Ok(())
 }
 
+#[cfg(not(feature = "ctv"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VtxoParticipant {
 	pub req: VtxoRequest,
@@ -85,7 +94,10 @@ pub struct CollectingPayments {
 	cosign_key: Keypair,
 	allowed_inputs: Option<HashSet<VtxoId>>,
 	all_inputs: HashMap<VtxoId, Vtxo>,
+	#[cfg(not(feature = "ctv"))]
 	all_outputs: Vec<VtxoParticipant>,
+	#[cfg(feature = "ctv")]
+	all_outputs: Vec<VtxoRequest>,
 	/// Keep track of which input vtxos belong to which inputs.
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
 	all_offboards: Vec<OffboardRequest>,
@@ -225,6 +237,8 @@ impl CollectingPayments {
 			}
 		}
 
+		#[cfg(not(feature = "ctv"))]
+		{
 		if outputs.len() != cosign_pub_nonces.len() {
 			bail!("incorrect number of sets of cosign nonces");
 		}
@@ -235,6 +249,7 @@ impl CollectingPayments {
 			if self.inputs_per_cosigner.contains_key(&out.cosign_pk) {
 				bail!("duplicate cosign key {}", out.cosign_pk);
 			}
+		}
 		}
 
 		Ok(())
@@ -340,7 +355,13 @@ impl CollectingPayments {
 		}
 
 		// Finally we are done
-		self.register_payment(input_vtxos, vtxo_requests, cosign_pub_nonces, offboards);
+		self.register_payment(
+			input_vtxos,
+			vtxo_requests,
+			#[cfg(not(feature = "ctv"))]
+			cosign_pub_nonces,
+			offboards,
+		);
 
 		Ok(())
 	}
@@ -349,6 +370,7 @@ impl CollectingPayments {
 		&mut self,
 		inputs: Vec<Vtxo>,
 		vtxo_requests: Vec<VtxoRequest>,
+		#[cfg(not(feature = "ctv"))]
 		cosign_pub_nonces: Vec<Vec<musig::MusigPubNonce>>,
 		offboards: Vec<OffboardRequest>,
 	) {
@@ -361,16 +383,24 @@ impl CollectingPayments {
 			self.locked_inputs.extend(inputs.iter().map(|v| v.id()));
 		}
 
+		#[allow(unused)]
 		let input_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
 		self.all_inputs.extend(inputs.into_iter().map(|v| (v.id(), v)));
 
-		assert_eq!(vtxo_requests.len(), cosign_pub_nonces.len());
 		self.all_outputs.reserve(vtxo_requests.len());
 		self.inputs_per_cosigner.reserve(vtxo_requests.len());
-		for (output, nonces) in vtxo_requests.into_iter().zip(cosign_pub_nonces) {
-			assert!(self.inputs_per_cosigner.insert(output.cosign_pk, input_ids.clone()).is_none());
-			self.all_outputs.push(VtxoParticipant { req: output, nonces });
+
+		#[cfg(not(feature = "ctv"))]
+		{
+			assert_eq!(vtxo_requests.len(), cosign_pub_nonces.len());
+			for (output, nonces) in vtxo_requests.into_iter().zip(cosign_pub_nonces) {
+				#[cfg(not(feature = "ctv"))]
+				assert!(self.inputs_per_cosigner.insert(output.cosign_pk, input_ids.clone()).is_none());
+				self.all_outputs.push(VtxoParticipant { req: output, nonces });
+			}
 		}
+		#[cfg(feature = "ctv")]
+		self.all_outputs.extend(vtxo_requests);
 
 		self.all_offboards.extend(offboards);
 
@@ -383,7 +413,7 @@ impl CollectingPayments {
 		}
 	}
 
-	async fn progress(mut self, app: &App) -> SigningVtxoTree {
+	async fn progress(mut self, app: &App) -> StageAfterSubmit {
 		let tip = app.chain_tip().await.height;
 		let expiry_height = tip + app.config.vtxo_expiry_delta as BlockHeight;
 
@@ -426,17 +456,22 @@ impl CollectingPayments {
 			let req = VtxoRequest {
 				pubkey: *UNSPENDABLE,
 				amount: P2WSH_DUST,
+				#[cfg(not(feature = "ctv"))]
 				cosign_pk: cosign_key.public_key(),
 			};
+			#[cfg(not(feature = "ctv"))]
 			self.all_outputs.push(VtxoParticipant {
 				req: req.clone(),
 				nonces: cosign_pub_nonces.clone(),
 			});
+			#[cfg(feature = "ctv")]
+			self.all_outputs.push(req.clone());
 			Some((req, cosign_key, cosign_sec_nonces, cosign_pub_nonces))
 		} else {
 			None
 		};
 
+		#[cfg(not(feature = "ctv"))]
 		let vtxos_spec = VtxoTreeSpec::new(
 			self.all_outputs.iter().map(|p| p.req.clone()).collect(),
 			app.asp_key.public_key(),
@@ -444,7 +479,14 @@ impl CollectingPayments {
 			expiry_height,
 			app.config.vtxo_exit_delta,
 		);
-		//TODO(stevenroose) this is inefficient, improve this with direct getter
+		#[cfg(feature = "ctv")]
+		let vtxos_spec = VtxoTreeSpec::new(
+			self.all_outputs.clone(),
+			app.asp_key.public_key(),
+			expiry_height,
+			app.config.vtxo_exit_delta,
+		);
+
 		let nb_nodes = vtxos_spec.nb_nodes();
 		assert!(nb_nodes <= app.config.nb_round_nonces);
 		let connector_key = Keypair::new(&*SECP, &mut rand::thread_rng());
@@ -470,76 +512,147 @@ impl CollectingPayments {
 		let unsigned_round_tx = round_tx_psbt.clone().extract_tx()
 			.expect("failed to extract tx from psbt");
 		let round_txid = unsigned_round_tx.compute_txid();
-		let vtxos_utxo = OutPoint::new(round_txid, 0);
+		let vtxos_utxo = OutPoint::new(round_txid, ROUND_TX_VTXO_VOUT);
 
-		// Generate vtxo nonces and combine with user's nonces.
-		let (cosign_sec_nonces, cosign_pub_nonces) = {
-			let mut secs = Vec::with_capacity(nb_nodes);
-			let mut pubs = Vec::with_capacity(nb_nodes);
-			for _ in 0..nb_nodes {
-				let (s, p) = musig::nonce_pair(&self.cosign_key);
-				secs.push(s);
-				pubs.push(p);
-			}
-			(secs, pubs)
-		};
-		let user_cosign_nonces = self.all_outputs.into_iter().map(|req| {
-			(req.req.cosign_pk, req.nonces)
-		}).collect::<HashMap<_, _>>();
-		let cosign_agg_nonces = vtxos_spec.calculate_cosign_agg_nonces(
-			&user_cosign_nonces, &cosign_pub_nonces,
-		);
-
-		// Send out vtxo proposal to signers.
-		app.rounds().round_event_tx.send(RoundEvent::VtxoProposal {
-			round_seq: self.round_seq,
-			unsigned_round_tx: unsigned_round_tx.clone(),
-			vtxos_spec: vtxos_spec.clone(),
-			cosign_agg_nonces: cosign_agg_nonces.clone(),
-			connector_pubkey: connector_key.public_key(),
-		}).expect("round event channel broken");
-
-		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
-		let mut cosign_part_sigs = HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves());
 		let mut proceed = false;
 
-		// first add our own change (or dummy) vtxo
-		if let Some((req, pk, sec, _pub)) = change_vtxo.take() {
-			let sigs = unsigned_vtxo_tree.cosign_branch(
-				&cosign_agg_nonces,
-				&req,
-				&pk,
-				sec,
-			).expect("we're in the tree");
-			cosign_part_sigs.insert(pk.public_key(), sigs);
-			proceed = true;
+		#[cfg(not(feature = "ctv"))]
+		let (
+			cosign_sec_nonces, cosign_pub_nonces, cosign_agg_nonces, mut cosign_part_sigs,
+			unsigned_vtxo_tree, user_cosign_nonces,
+		);
+		#[cfg(not(feature = "ctv"))]
+		{
+			// Generate vtxo nonces and combine with user's nonces.
+			(cosign_sec_nonces, cosign_pub_nonces) = {
+				let mut secs = Vec::with_capacity(nb_nodes);
+				let mut pubs = Vec::with_capacity(nb_nodes);
+				for _ in 0..nb_nodes {
+					let (s, p) = musig::nonce_pair(&self.cosign_key);
+					secs.push(s);
+					pubs.push(p);
+				}
+				(secs, pubs)
+			};
+			user_cosign_nonces = self.all_outputs.into_iter().map(|req| {
+				(req.req.cosign_pk, req.nonces)
+			}).collect::<HashMap<_, _>>();
+			cosign_agg_nonces = vtxos_spec.calculate_cosign_agg_nonces(
+				&user_cosign_nonces, &cosign_pub_nonces,
+			);
+
+			// Send out vtxo proposal to signers.
+			app.rounds().round_event_tx.send(RoundEvent::VtxoProposal {
+				round_seq: self.round_seq,
+				unsigned_round_tx: unsigned_round_tx.clone(),
+				vtxos_spec: vtxos_spec.clone(),
+				cosign_agg_nonces: cosign_agg_nonces.clone(),
+				connector_pubkey: connector_key.public_key(),
+			}).expect("round event channel broken");
+
+			unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
+			cosign_part_sigs = HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves());
+
+			// first add our own change (or dummy) vtxo
+			if let Some((req, pk, sec, _pub)) = change_vtxo.take() {
+				let sigs = unsigned_vtxo_tree.cosign_branch(
+					&cosign_agg_nonces,
+					&req,
+					&pk,
+					sec,
+				).expect("we're in the tree");
+				cosign_part_sigs.insert(pk.public_key(), sigs);
+				proceed = true;
+			}
 		}
 
-		SigningVtxoTree {
+		#[cfg(feature = "ctv")]
+		let (connectors, mut forfeit_pub_nonces, mut forfeit_sec_nonces, vtxo_tree);
+		#[cfg(feature = "ctv")]
+		{
+			// Prepare nonces for forfeit txs.
+			// We need to prepare N nonces for each of N inputs.
+			forfeit_pub_nonces = HashMap::with_capacity(self.all_inputs.len());
+			forfeit_sec_nonces = HashMap::with_capacity(self.all_inputs.len());
+			for id in self.all_inputs.keys() {
+				let mut secs = Vec::with_capacity(self.all_inputs.len());
+				let mut pubs = Vec::with_capacity(self.all_inputs.len());
+				for _ in 0..self.all_inputs.len() {
+					let (s, p) = musig::nonce_pair(&app.asp_key);
+					secs.push(s);
+					pubs.push(p);
+				}
+				forfeit_pub_nonces.insert(*id, pubs);
+				forfeit_sec_nonces.insert(*id, secs);
+			}
+
+			vtxo_tree = vtxos_spec.clone().to_final_spec(vtxos_utxo).into_cached_tree();
+
+			app.rounds().round_event_tx.send(RoundEvent::RoundProposal {
+				round_seq: self.round_seq,
+				unsigned_round_tx,
+				vtxos_spec,
+				connector_pubkey: connector_key.public_key(),
+				forfeit_nonces: forfeit_pub_nonces.clone(),
+			}).expect("round event channel broken");
+
+			let conns_utxo = OutPoint::new(round_txid, ROUND_TX_CONNECTOR_VOUT);
+			connectors = ConnectorChain::new(
+				self.all_inputs.len(), conns_utxo, connector_key.public_key(),
+			);
+		}
+
+
+		StageAfterSubmit {
 			round_seq: self.round_seq,
 			round_data: self.round_data,
 			attempt_seq: self.attempt_seq,
 			expiry_height,
-			cosign_key: self.cosign_key,
-			cosign_sec_nonces,
-			cosign_pub_nonces,
-			cosign_agg_nonces,
-			all_inputs: self.all_inputs,
 			locked_inputs: self.locked_inputs,
-			cosign_part_sigs,
-			unsigned_vtxo_tree,
 			wallet_lock,
 			round_tx_psbt,
-			round_txid,
 			connector_key,
-			user_cosign_nonces,
-			inputs_per_cosigner: self.inputs_per_cosigner,
 			attempt_start: self.attempt_start,
 			proceed,
+
+			#[cfg(feature = "ctv")]
+			vtxo_tree,
+			#[cfg(feature = "ctv")]
+			connectors,
+			#[cfg(feature = "ctv")]
+			forfeit_pub_nonces,
+			#[cfg(feature = "ctv")]
+			forfeit_sec_nonces: Some(forfeit_sec_nonces),
+			#[cfg(feature = "ctv")]
+			forfeit_sigs: None,
+			#[cfg(feature = "ctv")]
+			forfeit_part_sigs: HashMap::with_capacity(self.all_inputs.len()),
+
+			#[cfg(not(feature = "ctv"))]
+			cosign_key: self.cosign_key,
+			#[cfg(not(feature = "ctv"))]
+			cosign_sec_nonces,
+			#[cfg(not(feature = "ctv"))]
+			cosign_pub_nonces,
+			#[cfg(not(feature = "ctv"))]
+			cosign_agg_nonces,
+			#[cfg(not(feature = "ctv"))]
+			cosign_part_sigs,
+			#[cfg(not(feature = "ctv"))]
+			unsigned_vtxo_tree,
+			#[cfg(not(feature = "ctv"))]
+			round_txid,
+			#[cfg(not(feature = "ctv"))]
+			user_cosign_nonces,
+			#[cfg(not(feature = "ctv"))]
+			inputs_per_cosigner: self.inputs_per_cosigner,
+
+			all_inputs: self.all_inputs,
 		}
 	}
 }
 
+#[cfg(not(feature = "ctv"))]
 pub struct SigningVtxoTree {
 	round_seq: usize,
 	attempt_seq: usize,
@@ -569,6 +682,7 @@ pub struct SigningVtxoTree {
 	proceed: bool,
 }
 
+#[cfg(not(feature = "ctv"))]
 impl SigningVtxoTree {
 	pub fn register_signature(
 		&mut self,
@@ -665,11 +779,11 @@ impl SigningVtxoTree {
 		debug_assert_eq!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
 
 		// Then construct the final signed vtxo tree.
-		let signed_vtxos = self.unsigned_vtxo_tree
+		let vtxo_tree = self.unsigned_vtxo_tree
 			.into_signed_tree(cosign_sigs)
 			.into_cached_tree();
 		slog!(CreatedSignedVtxoTree, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
-			nb_vtxo_signatures: signed_vtxos.spec.cosign_sigs.len(),
+			nb_vtxo_signatures: vtxo_tree.spec.cosign_sigs.len(),
 			duration: Instant::now().duration_since(combine_signatures_start),
 		);
 
@@ -696,7 +810,7 @@ impl SigningVtxoTree {
 		// Send out round proposal to signers.
 		app.rounds().round_event_tx.send(RoundEvent::RoundProposal {
 			round_seq: self.round_seq,
-			cosign_sigs: signed_vtxos.spec.cosign_sigs.clone(),
+			cosign_sigs: vtxo_tree.spec.cosign_sigs.clone(),
 			forfeit_nonces: forfeit_pub_nonces.clone(),
 		}).expect("round event channel broken");
 
@@ -714,7 +828,7 @@ impl SigningVtxoTree {
 			forfeit_pub_nonces,
 			forfeit_part_sigs: HashMap::with_capacity(self.all_inputs.len()),
 			forfeit_sigs: None,
-			signed_vtxos,
+			vtxo_tree,
 			all_inputs: self.all_inputs,
 			locked_inputs: self.locked_inputs,
 			connectors,
@@ -739,7 +853,10 @@ pub struct SigningForfeits {
 	forfeit_sigs: Option<HashMap<VtxoId, Vec<schnorr::Signature>>>,
 
 	// data from earlier
-	signed_vtxos: CachedSignedVtxoTree,
+	#[cfg(not(feature = "ctv"))]
+	vtxo_tree: CachedSignedVtxoTree,
+	#[cfg(feature = "ctv")]
+	vtxo_tree: CachedVtxoTree,
 	all_inputs: HashMap<VtxoId, Vtxo>,
 	/// All inputs that have participated, but might have dropped out.
 	locked_inputs: HashSet<VtxoId>,
@@ -904,15 +1021,15 @@ impl SigningForfeits {
 		let mut span = tracer_provider
 			.span_builder(telemetry::TRACE_RUN_ROUND_PERSIST)
 			.start_with_context(&tracer_provider, &parent_context.clone());
-		span.set_attribute(KeyValue::new("signed-vtxo-count", self.signed_vtxos.nb_leaves().to_string()));
+		span.set_attribute(KeyValue::new("signed-vtxo-count", self.vtxo_tree.nb_leaves().to_string()));
 		span.set_attribute(KeyValue::new("connectors-count", self.connectors.len().to_string()));
 
 		trace!("Storing round result");
-		app.txindex.register_batch(self.signed_vtxos.all_signed_txs().iter().cloned()).await;
+		app.txindex.register_batch(self.vtxo_tree.all_final_txs().iter().cloned()).await;
 		app.txindex.register_batch(self.connectors.iter_signed_txs(&self.connector_key).unwrap()).await;
 		app.db.store_round(
 			&signed_round_tx.tx.clone(),
-			&self.signed_vtxos,
+			&self.vtxo_tree,
 			self.connectors.len(),
 			&self.connector_key.secret_key(),
 		).await?;
@@ -932,6 +1049,7 @@ impl SigningForfeits {
 
 pub enum RoundState {
 	CollectingPayments(CollectingPayments),
+	#[cfg(not(feature = "ctv"))]
 	SigningVtxoTree(SigningVtxoTree),
 	SigningForfeits(SigningForfeits),
 }
@@ -940,6 +1058,7 @@ impl RoundState {
 	fn proceed(&self) -> bool {
 		match self {
 			Self::CollectingPayments(s) => s.proceed,
+			#[cfg(not(feature = "ctv"))]
 			Self::SigningVtxoTree(s) => s.proceed,
 			Self::SigningForfeits(s) => s.proceed,
 		}
@@ -951,12 +1070,14 @@ impl RoundState {
 			_ => panic!("wrong state"),
 		}
 	}
+	#[cfg(not(feature = "ctv"))]
 	fn signing_vtxo_tree(&mut self) -> &mut SigningVtxoTree {
 		match self {
 			RoundState::SigningVtxoTree(s) => s,
 			_ => panic!("wrong state"),
 		}
 	}
+	#[cfg(not(feature = "ctv"))]
 	fn into_signing_vtxo_tree(self) -> SigningVtxoTree {
 		match self {
 			RoundState::SigningVtxoTree(s) => s,
@@ -979,6 +1100,7 @@ impl RoundState {
 	async fn progress(self, app: &App) -> Self {
 		match self {
 			Self::CollectingPayments(s) => s.progress(app).await.into(),
+			#[cfg(not(feature = "ctv"))]
 			Self::SigningVtxoTree(s) => s.progress(app).into(),
 			Self::SigningForfeits(_) => panic!("can't progress from signingforfeits"),
 		}
@@ -991,6 +1113,7 @@ impl From<CollectingPayments> for RoundState {
 	}
 }
 
+#[cfg(not(feature = "ctv"))]
 impl From<SigningVtxoTree> for RoundState {
 	fn from(s: SigningVtxoTree) -> RoundState {
 		RoundState::SigningVtxoTree(s)
@@ -1182,6 +1305,11 @@ pub async fn run_round_coordinator(
 			// * - We will always store vtxo tx data from top to bottom,
 			// *   meaning from the root tx down to the leaves.
 			// ****************************************************************
+
+			round_state = round_state.progress(app).await;
+
+			#[cfg(not(feature = "ctv"))]
+			{
 			let send_vtxo_proposal_start = Instant::now();
 
 			let mut span = tracer_provider
@@ -1191,7 +1319,6 @@ pub async fn run_round_coordinator(
 			span.set_attribute(KeyValue::new(telemetry::ATTRIBUTE_ROUND_ID, round_seq.to_string()));
 			span.set_attribute(KeyValue::new("attempt_seq", attempt_seq.to_string()));
 
-			round_state = round_state.progress(app).await;
 			// Wait for signatures from users.
 			slog!(AwaitingRoundSignatures, round_seq, attempt_seq,
 				max_round_sign_time: app.config.round_sign_time,
@@ -1257,6 +1384,9 @@ pub async fn run_round_coordinator(
 				max_round_sign_time: app.config.round_sign_time,
 			);
 
+			round_state = round_state.progress(&app).await;
+			}
+
 			let send_round_proposal_start = Instant::now();
 
 			let mut span = tracer_provider
@@ -1265,8 +1395,6 @@ pub async fn run_round_coordinator(
 				.start_with_context(&tracer_provider, &parent_context);
 			span.set_attribute(KeyValue::new(telemetry::ATTRIBUTE_ROUND_ID, round_seq.to_string()));
 			span.set_attribute(KeyValue::new("attempt_seq", attempt_seq.to_string()));
-
-			round_state = round_state.progress(&app).await;
 
 			// Wait for signatures from users.
 			slog!(AwaitingRoundForfeits, round_seq, attempt_seq,
