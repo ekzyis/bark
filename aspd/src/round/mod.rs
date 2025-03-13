@@ -9,6 +9,8 @@ use bitcoin::{Amount, FeeRate, OutPoint, Psbt, Txid};
 use bitcoin::hashes::Hash;
 use bitcoin::locktime::absolute::LockTime;
 use bitcoin::secp256k1::{rand, schnorr, Keypair, PublicKey};
+use bitcoin_ext::P2WSH_DUST;
+use bitcoin_ext::bdk::WalletExt;
 use opentelemetry::{global, KeyValue};
 use opentelemetry::trace::{Span, SpanKind, TraceContextExt, Tracer, TracerProvider};
 use tokio::sync::{oneshot, OwnedMutexGuard};
@@ -21,7 +23,6 @@ use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
 use ark::rounds::{RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge};
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
-use bitcoin_ext::P2WSH_DUST;
 
 use crate::{telemetry, App, SECP};
 use crate::error::ContextExt;
@@ -458,10 +459,12 @@ impl CollectingPayments {
 		// Build round tx.
 		//TODO(stevenroose) think about if we can release lock sooner
 		let mut wallet_lock = app.wallet.clone().lock_owned().await;
+		let untrusted = wallet_lock.untrusted_utxos();
 		let round_tx_psbt = {
 			let mut b = wallet_lock.build_tx();
 			b.ordering(bdk_wallet::TxOrdering::Untouched);
 			b.nlocktime(LockTime::from_height(tip as u32).expect("actual height"));
+			b.unspendable(untrusted);
 			b.add_recipient(vtxos_spec.round_tx_spk(), vtxos_spec.total_required_value());
 			b.add_recipient(connector_output.script_pubkey, connector_output.value);
 			for offb in &self.all_offboards {

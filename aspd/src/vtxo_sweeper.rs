@@ -49,6 +49,7 @@ use bitcoin::{
 
 use ark::{BlockHeight, BoardVtxo, VtxoSpec};
 use ark::connectors::ConnectorChain;
+use bitcoin_ext::bdk::WalletExt;
 use bitcoin_ext::TaprootSpendInfoExt;
 use futures::StreamExt;
 
@@ -464,10 +465,12 @@ impl<'a> SweepBuilder<'a> {
 	async fn create_tx(&self, tip: BlockHeight) -> anyhow::Result<Transaction> {
 		let mut wallet = self.sweeper.app.wallet.lock().await;
 		let drain_addr = wallet.reveal_next_address(bdk_wallet::KeychainKind::Internal).address;
+		let untrusted = wallet.untrusted_utxos();
 
 		let mut txb = wallet.build_tx();
 		txb.ordering(bdk_wallet::TxOrdering::Untouched);
 		txb.nlocktime(LockTime::from_height(tip as u32).expect("actual height"));
+		txb.unspendable(untrusted);
 
 		for sweep in &self.sweeps {
 			txb.add_foreign_utxo_with_sequence(
