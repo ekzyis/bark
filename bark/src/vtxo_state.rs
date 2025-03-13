@@ -4,7 +4,8 @@ use std::str::FromStr;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VtxoState {
 	Ready,
-	Spent
+	Spent,
+	UnregisteredOnboard,
 }
 
 impl fmt::Display for VtxoState {
@@ -19,6 +20,7 @@ impl FromStr for VtxoState {
 
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		match s {
+			"UnregisteredOnboard" => Ok(VtxoState::UnregisteredOnboard),
 			"Ready" => Ok(VtxoState::Ready),
 			"Spent" => Ok(VtxoState::Spent),
 			_ => bail!("Invalid VtxoState: {}", s)
@@ -29,6 +31,7 @@ impl FromStr for VtxoState {
 impl VtxoState {
 	pub fn as_str(&self) -> &str {
 		match self {
+			Self::UnregisteredOnboard => "UnregisteredOnboard",
 			Self::Ready => "Ready",
 			Self::Spent => "Spent"
 		}
@@ -44,16 +47,19 @@ mod test {
 		// From str to vtxostate
 		assert_eq!(VtxoState::from_str("Ready").unwrap(), VtxoState::Ready);
 		assert_eq!(VtxoState::from_str("Spent").unwrap(), VtxoState::Spent);
+		assert_eq!(VtxoState::from_str("UnregisteredOnboard").unwrap(), VtxoState::UnregisteredOnboard);
 
 		// From VtxoState to str
 		assert_eq!(VtxoState::Ready.as_str(), "Ready");
 		assert_eq!(VtxoState::Spent.as_str(), "Spent");
+		assert_eq!(VtxoState::UnregisteredOnboard.as_str(), "UnregisteredOnboard");
 
 		// If a compiler error occurs,
-		// TThis is a reminder that you should update the test above
+		// This is a reminder that you should update the test above
 		match VtxoState::Spent {
 			VtxoState::Ready => {},
-			VtxoState::Spent => {}
+			VtxoState::Spent => {},
+			VtxoState::UnregisteredOnboard => (),
 		}
 	}
 }
