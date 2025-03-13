@@ -4,7 +4,10 @@ use ark::{Movement, Vtxo, VtxoId};
 use bdk_wallet::WalletPersister;
 use bitcoin::{secp256k1::PublicKey, Amount};
 
-use crate::{exit::ExitIndex, Config, Pagination, WalletProperties};
+use crate::{
+	exit::ExitIndex, Config, OnboardVtxo, Pagination,
+	VtxoState, WalletProperties
+};
 
 pub trait BarkPersister: Clone + WalletPersister {
 	/// Initialise wallet in the database
@@ -18,8 +21,16 @@ pub trait BarkPersister: Clone + WalletPersister {
 
 	/// Returns a paginated list of movements
 	fn list_movements(&self, pagination: Pagination) -> anyhow::Result<Vec<Movement>>;
+
+	fn store_onboard(
+		&self,
+		vtxo: &Vtxo,
+		funding_tx: &bitcoin::Transaction
+	) -> anyhow::Result<()>;
+
 	/// Register incoming payment
 	fn register_receive(&self, vtxo: &Vtxo) -> anyhow::Result<()>;
+
 	/// Register outgoint payment
 	fn register_send<'a>(
 		&self,
@@ -28,6 +39,7 @@ pub trait BarkPersister: Clone + WalletPersister {
 		change: Option<&Vtxo>,
 		fees: Option<Amount>
 	) -> anyhow::Result<()>;
+
 	/// Register in-round refresh
 	fn register_refresh<'a>(
 		&self,
@@ -45,6 +57,15 @@ pub trait BarkPersister: Clone + WalletPersister {
 	fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo>>;
 	/// Check whether a VTXO has been spent already or not
 	fn has_spent_vtxo(&self, id: VtxoId) -> anyhow::Result<bool>;
+
+	/// Update the vtxo state from [old_state] to [new_state]
+	fn update_vtxo_state(
+		&self,
+		id: VtxoId,
+		old_state: VtxoState,
+		new_state: VtxoState
+	) -> anyhow::Result<()>;
+
 
 	/// Store a newly revealed index
 	fn store_vtxo_key_index(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()>;

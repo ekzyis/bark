@@ -43,7 +43,8 @@ use serde::ser::StdError;
 use tokio_stream::StreamExt;
 
 use ark::{
-	oor, ArkoorVtxo, BlockHeight, Bolt11ChangeVtxo, Movement, OffboardRequest, PaymentRequest,
+	oor, ArkoorVtxo, BlockHeight, Bolt11ChangeVtxo, Movement,
+	OffboardRequest, OnboardVtxo, PaymentRequest,
 	RoundVtxo, Vtxo, VtxoId, VtxoRequest, VtxoSpec,
 };
 use ark::connectors::ConnectorChain;

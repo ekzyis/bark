@@ -6,11 +6,15 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use ark::Movement;
+use json::cli::Onboard;
 use rusqlite::{Connection, Transaction};
 use bdk_wallet::{ChangeSet, WalletPersister};
 use bitcoin::{secp256k1::PublicKey, Amount};
 
-use crate::{exit::ExitIndex, persist::BarkPersister, Config, Pagination, Vtxo, VtxoId, VtxoState, WalletProperties};
+use crate::{
+	exit::ExitIndex, persist::BarkPersister, Config, OnboardVtxo,
+	Pagination, Vtxo, VtxoId, VtxoState, WalletProperties
+};
 
 #[derive(Clone)]
 pub struct SqliteClient {
@@ -90,6 +94,28 @@ impl BarkPersister for SqliteClient {
 		query::get_paginated_movements(&conn, pagination)
 	}
 
+	fn store_onboard(
+		&self,
+		vtxo: &Vtxo,
+		funding_tx: &bitcoin::Transaction
+	) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+
+		let movement_id = self.create_movement(&tx, None, None)?;
+		query::store_vtxo_with_initial_state(
+			&tx,
+			&vtxo,
+			movement_id,
+			VtxoState::UnregisteredOnboard
+		)?;
+
+		query::insert_onboard_info(&tx, vtxo.id(), &funding_tx)?;
+
+		tx.commit()?;
+		Ok(())
+	}
+
 	fn register_receive(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
@@ -156,6 +182,7 @@ impl BarkPersister for SqliteClient {
 		tx.commit()?;
 		Ok(())
 	}
+
 	fn get_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo>> {
 		let conn = self.connect()?;
 		query::get_vtxo_by_id(&conn, id)
@@ -177,6 +204,18 @@ impl BarkPersister for SqliteClient {
 		let state : Option<VtxoState> = query::get_vtxo_state(&conn, id)?;
 		let result = state.map(|s| s == VtxoState::Spent).unwrap_or(false);
 		Ok(result)
+	}
+
+	/// Update the vtxo state
+	fn update_vtxo_state(
+		&self,
+		id: VtxoId,
+		old_state: VtxoState,
+		new_state: VtxoState,
+	) -> anyhow::Result<()> {
+		let conn = self.connect()?;
+		query::update_vtxo_state_atomic(&conn, id, old_state, new_state)?;
+		Ok(())
 	}
 
 	fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo>> {
@@ -292,7 +331,7 @@ mod test {
 	#[test]
 	fn test_add_and_retreive_vtxos() {
 		// We can use stupid data here.
-		// If the vtxo/signatures are invalid the database does't care
+		// If the vtxo/signatures are invalid the database doesn't care
 		// It is the job of the application to worry about this
 		let pk = "024b859e37a3a4b22731c9c452b1b55e17e580fb95dac53472613390b600e1e3f0".parse().unwrap();
 		let point_1 = "0000000000000000000000000000000000000000000000000000000000000000:1".parse().unwrap();
@@ -377,6 +416,85 @@ mod test {
 		// It shouldn't be used for coin selection
 		let vs = db.get_expiring_vtxos(Amount::from_sat(501)).unwrap();
 		assert_eq!(vs, [vtxo_2.clone(), vtxo_3.clone()]);
+
+		conn.close().unwrap();
+	}
+
+	#[test]
+	fn test_update_vtxo_state() {
+		let (cs, conn) = in_memory();
+
+		let pk = "024b859e37a3a4b22731c9c452b1b55e17e580fb95dac53472613390b600e1e3f0".parse().unwrap();
+		let point_1 = "0000000000000000000000000000000000000000000000000000000000000000:1".parse().unwrap();
+		let point_2 = "0000000000000000000000000000000000000000000000000000000000000000:2".parse().unwrap();
+
+		let sig = "cc8b93e9f6fbc2506bb85ae8bbb530b178daac49704f5ce2e3ab69c266fd59320b28d028eef212e3b9fdc42cfd2e0760a0359d3ea7d2e9e8cfe2040e3f1b71ea".parse().unwrap();
+
+		let vtxo_1 = Vtxo::Onboard(OnboardVtxo {
+			exit_tx_signature: sig,
+			onchain_output: point_1,
+			spec: VtxoSpec {
+				user_pubkey: pk,
+				asp_pubkey: pk,
+				expiry_height: 1001,
+				exit_delta: 40,
+				amount: Amount::from_sat(500)
+			},
+		});
+		let tx1 = bitcoin::Transaction {
+			version: bitcoin::transaction::Version::non_standard(3),
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![],
+		};
+
+
+		// We are not really using vtxo_2 in the test
+		// However, I'd like to have it to verify
+		// that we don't update other vtxo's by accident
+		let vtxo_2 = Vtxo::Onboard(OnboardVtxo {
+			exit_tx_signature: sig,
+			onchain_output: point_2,
+			spec: VtxoSpec {
+				user_pubkey: pk,
+				asp_pubkey: pk,
+				expiry_height: 1001,
+				exit_delta: 40,
+				amount: Amount::from_sat(500)
+			}
+		});
+
+		let vtxo_1_id = vtxo_1.id();
+
+		let db = SqliteClient::open(cs).unwrap();
+
+		// Onboard both vtxo's
+		db.store_onboard(&vtxo_1, &tx1).unwrap();
+		db.store_onboard(&vtxo_2, &tx1).unwrap();
+
+		// They are unspendable because they haven't
+		// been registered with the ASP yet
+		assert!(db.get_all_spendable_vtxos().unwrap().is_empty());
+
+		// Register the state-update and check that
+		// it became spendable
+		db.update_vtxo_state(
+			vtxo_1_id,
+			VtxoState::UnregisteredOnboard,
+			VtxoState::Ready
+		).unwrap();
+		assert_eq!(db.get_all_spendable_vtxos().unwrap(), [vtxo_1.clone()]);
+
+		// Verify that poor state updates cannot happen
+		db.update_vtxo_state(
+			vtxo_1_id,
+			VtxoState::UnregisteredOnboard,
+			VtxoState::Spent
+		).expect_err("The old_state is not correct");
+		assert_eq!(db.get_all_spendable_vtxos().unwrap(), [vtxo_1]);
+
+		// TODO: Add a check that vtxo_2 is never
+		// changed
 
 		conn.close().unwrap();
 	}

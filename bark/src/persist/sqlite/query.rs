@@ -1,9 +1,14 @@
 use std::{path::PathBuf, str::FromStr};
 use anyhow::Context;
 use ark::Movement;
-use bitcoin::{bip32::Fingerprint, Amount, Network, secp256k1::PublicKey};
+use bitcoin::{
+	bip32::Fingerprint,
+	consensus::encode::serialize as serialize_tx,
+	Amount, Network, secp256k1::PublicKey};
 use rusqlite::{Connection, named_params, Transaction};
 use crate::{exit::ExitIndex, Config, Pagination, Vtxo, VtxoId, VtxoState, WalletProperties};
+
+
 
 /// Set read-only properties for the wallet
 ///
@@ -330,6 +335,34 @@ pub fn update_vtxo_state(
 	Ok(())
 }
 
+pub fn update_vtxo_state_atomic(
+	conn: &Connection,
+	vtxo_id: VtxoId,
+	old_state: VtxoState,
+	new_state: VtxoState,
+) -> anyhow::Result<()> {
+	let query = r"
+		INSERT INTO bark_vtxo_state (vtxo_id, state)
+		SELECT id as vtxo_id, ?3 as state
+		FROM vtxo_view
+		WHERE id = ?1 AND state = ?2
+	";
+
+	let mut statement = conn.prepare(query)?;
+	let nb_updated = statement.execute([
+		vtxo_id.to_string(),
+		old_state.to_string(),
+		new_state.to_string()]
+	)?;
+
+	if nb_updated == 0 {
+		bail!("No vtxo with id {} and state {}. No update performed", vtxo_id, old_state)
+	}
+
+	debug_assert_eq!(nb_updated, 1, "Only one record should be updated");
+	Ok(())
+}
+
 pub fn store_vtxo_key_index(
 	conn: &Connection,
 	index: u32,
@@ -375,6 +408,26 @@ pub fn get_last_vtxo_key_index(conn: &Connection) -> anyhow::Result<Option<u32>>
 		Ok(Some(index))
 	} else {
 		Ok(None)
+	}
+}
+
+pub fn insert_onboard_info(
+	conn: &Connection,
+	vtxo_id: VtxoId,
+	funding_tx: &bitcoin::Transaction
+) -> anyhow::Result<()> {
+	let query =
+		"INSERT INTO bark_onboard_info (vtxo_id, funding_tx) VALUES (?1, ?2)";
+
+	let mut statement = conn.prepare(query)?;
+	let nb_updated = statement.execute(
+		(vtxo_id.to_string(), serialize_tx(&funding_tx))
+	)?;
+
+	if nb_updated == 1 {
+		Ok(())
+	} else {
+		bail!("Failed to insert onboard info for vtxo_id={}", vtxo_id);
 	}
 }
 
