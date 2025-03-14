@@ -350,6 +350,9 @@ impl rpc::server::ArkService for App {
 		Ok(tonic::Response::new(response))
 	}
 
+	/// Registers an onboard
+	///
+	/// This method is idempotent
 	async fn register_onboard_vtxo(
 		&self,
 		req: tonic::Request<rpc::OnboardVtxoRequest>,
