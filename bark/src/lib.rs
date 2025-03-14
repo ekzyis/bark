@@ -561,21 +561,63 @@ impl <P>Wallet<P> where
 		// Store vtxo first before we actually make the on-chain tx.
 		let vtxo = ark::onboard::finish(user_part, asp_part, priv_user_part, &user_keypair).into();
 
-		self.db.register_receive(&vtxo).context("db error storing vtxo")?;
 		let tx = self.onchain.finish_tx(onboard_tx)?;
+		self.db.store_onboard(&vtxo, &tx).context("db error storing vtxo")?;
+
 		trace!("Broadcasting onboard tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
 		self.onchain.broadcast_tx(&tx).await?;
 
+		self.register_onboard(
+			vtxo.into_onboard().expect("Is onboard"),
+			&tx
+		).await
+	}
+
+	/// Registers the onboard to the Ark Server
+	///
+	/// If the onboard is registered successfully, it is captured
+	/// in the database.
+	///
+	/// This method is idempotent.
+	async fn register_onboard(
+		&self,
+		vtxo: OnboardVtxo,
+		onboard_tx : &bitcoin::Transaction
+	) -> anyhow::Result<Onboard> {
+		let mut asp = self.require_asp()?;
+		let vtxo_id = vtxo.id();
+		let vtxo = Vtxo::Onboard(vtxo);
+
 		asp.client.register_onboard_vtxo(rpc::OnboardVtxoRequest {
 			onboard_vtxo: vtxo.encode(),
-			onboard_tx: bitcoin::consensus::serialize(&tx),
-		}).await.context("error registering onboard with the asp")?;
+			onboard_tx: bitcoin::consensus::serialize(&onboard_tx),
+		}).await.with_context(
+			|| format!("Failed to register onboard for vtxo {}", vtxo_id)
+		)?;
 
-		info!("Onboard successful");
+		// Update the vtxo-state
+		let err = self.db.update_vtxo_state(
+			vtxo_id,
+			VtxoState::UnregisteredOnboard,
+			VtxoState::Ready,
+		).context("Failed to mark vtxo as regsiterd in database");
+
+		// If the database update failed we check the new status
+		// If we are lucky the VtxoState is spendable and we can continue
+		// We bail otherwise
+		match err {
+			Ok(_) => {},
+			Err(err) => {
+				let vtxo_state = self.db.get_vtxo_state(vtxo_id)?;
+				if vtxo_state != Some(VtxoState::Ready) {
+					return Err(err)
+				}
+			}
+		}
 
 		Ok(
 			Onboard {
-				funding_txid: tx.compute_txid(),
+				funding_txid: onboard_tx.compute_txid(),
 				vtxos: vec![vtxo.into()],
 			}
 		)
