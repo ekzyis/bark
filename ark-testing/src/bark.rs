@@ -140,6 +140,14 @@ impl Bark {
 		self.try_client().await.expect("failed to create bark::Wallet client")
 	}
 
+	pub fn sqlite_path(&self) -> PathBuf {
+		self.config.datadir.join("db.sqlite")
+	}
+
+	pub fn sqlite_client(&self) -> bark::persist::sqlite::SqliteClient {
+		bark::persist::sqlite::SqliteClient::open(self.sqlite_path()).unwrap()
+	}
+
 	pub fn command_log_file(&self) -> PathBuf {
 		self.config.datadir.join(COMMAND_LOG_FILE)
 	}

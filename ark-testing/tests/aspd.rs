@@ -5,7 +5,9 @@ use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bark::persist::BarkPersister;
 use bitcoin::Amount;
+use bitcoin::consensus::encode;
 use bitcoin::hashes::Hash;
 use bitcoin::script::PushBytes;
 use bitcoin::secp256k1::{Keypair, PublicKey};
@@ -13,7 +15,7 @@ use bitcoin::{ScriptBuf, WPubkeyHash};
 use futures::future::join_all;
 use tokio::sync::{mpsc, Mutex};
 
-use ark::{musig, VtxoId};
+use ark::{musig, Vtxo, VtxoId};
 use ark::rounds::VtxoOwnershipChallenge;
 use ark::util::SECP;
 use aspd_log::{
@@ -721,3 +723,33 @@ async fn bad_round_input() {
 	assert!(err.message().contains("OP_RETURN"), "{}", err.message());
 }
 
+#[ignore]
+#[tokio::test]
+async fn register_onboard_is_idempotent() {
+	let ctx = TestContext::new("aspd/register_onboard_is_idempotent").await;
+	let aspd = ctx.new_aspd("aspd", None).await;
+	let bark_wallet = ctx.new_bark("bark", &aspd).await;
+
+	ctx.fund_bark(&bark_wallet, bitcoin::Amount::from_sat(50_000)).await;
+	let onboard = bark_wallet.onboard_all().await;
+
+	// Dive in the bark database to get the vtxo, and funding_tx
+	let sqlite_client = bark_wallet.sqlite_client();
+	let onboard_info = sqlite_client.get_onboard_info(onboard.vtxos[0].id)
+		.expect("Query succeeded")
+		.expect("Query yielded a result");
+
+
+	// We will now call the register_onboard a few times
+	let mut rpc = aspd.get_public_client().await;
+	let request = rpc::OnboardVtxoRequest {
+		onboard_vtxo: Vtxo::Onboard(onboard_info.vtxo).encode(),
+		onboard_tx: encode::serialize(&onboard_info.funding_tx),
+	};
+
+	for _ in 0..5 {
+		rpc.register_onboard_vtxo(request.clone()).await.unwrap();
+	}
+
+
+}
