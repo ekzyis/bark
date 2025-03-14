@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use ark::Movement;
-use json::cli::Onboard;
 use rusqlite::{Connection, Transaction};
 use bdk_wallet::{ChangeSet, WalletPersister};
 use bitcoin::{secp256k1::PublicKey, Amount};
 
 use crate::{
-	exit::ExitIndex, persist::BarkPersister, Config, OnboardVtxo,
-	Pagination, Vtxo, VtxoId, VtxoState, WalletProperties
+	exit::ExitIndex,
+	persist::{BarkPersister, OnboardInfo},
+	Config, Pagination, Vtxo, VtxoId, VtxoState, WalletProperties
 };
 
 #[derive(Clone)]
@@ -114,6 +114,14 @@ impl BarkPersister for SqliteClient {
 
 		tx.commit()?;
 		Ok(())
+	}
+
+	fn get_onboard_info(
+		&self,
+		vtxo_id: VtxoId,
+	) -> anyhow::Result<Option<OnboardInfo>> {
+		let conn = self.connect()?;
+		query::get_onboard_info(&conn, vtxo_id)
 	}
 
 	fn register_receive(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
@@ -496,7 +504,14 @@ mod test {
 			VtxoState::UnregisteredOnboard,
 			VtxoState::Spent
 		).expect_err("The old_state is not correct");
-		assert_eq!(db.get_all_spendable_vtxos().unwrap(), [vtxo_1]);
+		assert_eq!(db.get_all_spendable_vtxos().unwrap(), [vtxo_1.clone()]);
+
+		// Verify that we can read the onboard-info
+		let onboard_info = db.get_onboard_info(vtxo_1_id)
+			.expect("Query works")
+			.expect("Query yields results");
+		assert_eq!(onboard_info.funding_tx, tx1);
+		assert_eq!(onboard_info.vtxo.id(), vtxo_1.id());
 
 		// TODO: Add a check that vtxo_2 is never
 		// changed

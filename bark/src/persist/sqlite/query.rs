@@ -7,6 +7,7 @@ use bitcoin::{
 	Amount, Network, secp256k1::PublicKey};
 use rusqlite::{Connection, named_params, Transaction};
 use crate::{exit::ExitIndex, Config, Pagination, Vtxo, VtxoId, VtxoState, WalletProperties};
+use crate::persist::OnboardInfo;
 
 
 
@@ -428,6 +429,35 @@ pub fn insert_onboard_info(
 		Ok(())
 	} else {
 		bail!("Failed to insert onboard info for vtxo_id={}", vtxo_id);
+	}
+}
+
+pub fn get_onboard_info(
+	conn: &Connection,
+	vtxo_id: VtxoId,
+) -> anyhow::Result<Option<OnboardInfo>> {
+	let query = r"
+		SELECT v.raw_vtxo, o.funding_tx
+		FROM vtxo_view as v
+		JOIN bark_onboard_info as o
+		ON v.id = o.vtxo_id
+		WHERE v.id = ?
+	";
+
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query([&vtxo_id.to_string()])?;
+
+	if let Some(row) = rows.next()? {
+		let funding_tx_bytes: Vec<u8> = row.get("funding_tx")?;
+		let vtxo_bytes: Vec<u8> = row.get("raw_vtxo")?;
+
+		let funding_tx : bitcoin::Transaction = bitcoin::consensus::encode::deserialize(&funding_tx_bytes)?;
+		let vtxo = Vtxo::decode(&vtxo_bytes)?.into_onboard()
+			.ok_or(anyhow!("Not an onboard tx"))?;
+
+		Ok(Some(OnboardInfo { funding_tx, vtxo }))
+	} else {
+		Ok(None)
 	}
 }
 

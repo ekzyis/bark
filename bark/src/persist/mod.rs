@@ -9,6 +9,11 @@ use crate::{
 	VtxoState, WalletProperties
 };
 
+pub struct OnboardInfo {
+	pub vtxo: OnboardVtxo,
+	pub funding_tx: bitcoin::Transaction,
+}
+
 pub trait BarkPersister: Clone + WalletPersister {
 	/// Initialise wallet in the database
 	///
@@ -22,11 +27,19 @@ pub trait BarkPersister: Clone + WalletPersister {
 	/// Returns a paginated list of movements
 	fn list_movements(&self, pagination: Pagination) -> anyhow::Result<Vec<Movement>>;
 
+	/// Stores an onboard Vtxo in the database
+	/// together with the fully signed funding transaction
 	fn store_onboard(
 		&self,
 		vtxo: &Vtxo,
 		funding_tx: &bitcoin::Transaction
 	) -> anyhow::Result<()>;
+
+
+	fn get_onboard_info(
+		&self,
+		vtxo_id: VtxoId,
+	) -> anyhow::Result<Option<OnboardInfo>>;
 
 	/// Register incoming payment
 	fn register_receive(&self, vtxo: &Vtxo) -> anyhow::Result<()>;
