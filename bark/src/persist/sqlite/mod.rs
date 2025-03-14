@@ -188,6 +188,11 @@ impl BarkPersister for SqliteClient {
 		query::get_vtxo_by_id(&conn, id)
 	}
 
+	fn get_vtxo_state(&self, id: VtxoId) -> anyhow::Result<Option<VtxoState>> {
+		let conn = self.connect()?;
+		query::get_vtxo_state(&conn, id)
+	}
+
 	fn get_all_spendable_vtxos(&self) -> anyhow::Result<Vec<Vtxo>> {
 		let conn = self.connect()?;
 		query::get_vtxos_by_state(&conn, VtxoState::Ready)
