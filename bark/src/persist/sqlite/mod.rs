@@ -206,6 +206,14 @@ impl BarkPersister for SqliteClient {
 		query::get_vtxos_by_state(&conn, VtxoState::Ready)
 	}
 
+	fn get_vtxos_by_state(
+		&self,
+		state: VtxoState
+	) -> anyhow::Result<Vec<Vtxo>> {
+		let conn = self.connect()?;
+		query::get_vtxos_by_state(&conn, state)
+	}
+
 	/// Get the soonest-expiring vtxos with total value at least `min_value`.
 	fn get_expiring_vtxos(&self, min_value: Amount) -> anyhow::Result<Vec<Vtxo>> {
 		let conn = self.connect()?;

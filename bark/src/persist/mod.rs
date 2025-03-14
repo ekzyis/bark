@@ -67,6 +67,10 @@ pub trait BarkPersister: Clone + WalletPersister {
 
 	/// Fetch all currently spendable VTXOs in the database
 	fn get_all_spendable_vtxos(&self) -> anyhow::Result<Vec<Vtxo>>;
+
+	/// Fetch all vtxos of a given state
+	fn get_vtxos_by_state(&self, state: VtxoState) -> anyhow::Result<Vec<Vtxo>>;
+
 	/// Get the soonest-expiring vtxos with total value at least `min_value`.
 	fn get_expiring_vtxos(&self, min_value: Amount) -> anyhow::Result<Vec<Vtxo>>;
 	/// Remove a VTXO from the database
