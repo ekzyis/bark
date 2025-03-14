@@ -453,10 +453,11 @@ impl <P>Wallet<P> where
 	}
 
 	/// Sync both the onchain and offchain wallet.
-	pub async fn sync(&mut self) -> anyhow::Result<()> {
+	pub async fn maintenance(&mut self) -> anyhow::Result<()> {
 		self.onchain.sync().await?;
 		self.exit.sync_exit(&mut self.onchain).await?;
 		self.sync_ark().await?;
+		self.reattempt_onboard_registrations().await?;
 		Ok(())
 	}
 

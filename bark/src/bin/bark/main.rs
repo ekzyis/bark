@@ -401,7 +401,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 					format!("address is not valid for configured network {}", net)
 				})?;
 
-				if let Err(e) = w.sync().await {
+				if let Err(e) = w.maintenance().await {
 					warn!("Failed to sync utxos. {}", e)
 				}
 
@@ -411,7 +411,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			},
 			OnchainCommand::Utxos { no_sync } => {
 				if !no_sync {
-					if let Err(e) = w.sync().await {
+					if let Err(e) = w.maintenance().await {
 						warn!("Failed to sync utxos. {}", e)
 					}
 				}
@@ -423,7 +423,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		Command::VtxoPubkey => println!("{}", w.oor_pubkey()),
 		Command::Balance { no_sync } => {
 			if !no_sync {
-				if let Err(e) = w.sync().await.context("sync error") {
+				if let Err(e) = w.maintenance().await.context("sync error") {
 					warn!("Failed to sync balance. {}", e)
 				}
 			}
@@ -436,7 +436,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		},
 		Command::Vtxos { no_sync } => {
 			if !no_sync {
-				if let Err(e) = w.sync().await.context("sync error") {
+				if let Err(e) = w.maintenance().await.context("sync error") {
 					warn!("Failed to sync balance. {}", e)
 				}
 			}
@@ -548,7 +548,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				})?;
 				debug!("Sending to on-chain address {}", addr);
 
-				if let Err(e) = w.sync().await.context("sync error") {
+				if let Err(e) = w.maintenance().await.context("sync error") {
 					warn!("Failed to sync before onchain send. {}", e)
 				}
 
