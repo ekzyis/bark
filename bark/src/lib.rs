@@ -573,6 +573,41 @@ impl <P>Wallet<P> where
 		).await
 	}
 
+	/// Registers an onboard for a given `VtxoId`
+	pub async fn reattempt_register_onboard(
+		&self,
+		vtxo_id: VtxoId,
+	) -> anyhow::Result<Onboard> {
+		let onboard_info = self.db.get_onboard_info(vtxo_id)
+			.context("Database error")?
+			.context("Failed to find onboard vtxo")?;
+
+		self.register_onboard(
+			onboard_info.vtxo,
+			&onboard_info.funding_tx,
+		).await.context("Failed to register onboard")
+	}
+
+	///
+	pub async fn reattempt_onboard_registrations(
+		&self
+	) -> anyhow::Result<Vec<Onboard>> {
+		let vtxos = self.db.get_vtxos_by_state(VtxoState::UnregisteredOnboard)?;
+
+		let mut onboards = Vec::with_capacity(vtxos.len());
+
+		for vtxo in vtxos.into_iter() {
+			match self.reattempt_register_onboard(vtxo.id()).await {
+				Ok(onboard) => onboards.push(onboard),
+				Err(err) => {
+					warn!("Failed to register onboard: {}", err);
+				}
+			}
+		}
+
+		Ok(onboards)
+	}
+
 	/// Registers the onboard to the Ark Server
 	///
 	/// If the onboard is registered successfully, it is captured
