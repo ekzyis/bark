@@ -130,7 +130,8 @@ async fn list_utxos() {
 	ctx.bitcoind().generate(1).await;
 
 	let addr = bark.get_onchain_address().await;
-	let _offb = bark.offboard_all(&addr).await;
+	let offb = bark.offboard_all(&addr).await;
+	ctx.sync_electrs_mempool([offb.round.as_round_txid()]).await;
 	ctx.bitcoind().generate(1).await;
 
 	let utxos = bark.utxos().await;

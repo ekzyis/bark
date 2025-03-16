@@ -147,9 +147,11 @@ impl Bitcoind {
 	pub async fn fund_addr(&self, address: impl fmt::Display, amount: Amount) -> Txid {
 		let addr = Address::<NetworkUnchecked>::from_str(&address.to_string()).unwrap().assume_checked();
 		let client = self.sync_client();
-		client.send_to_address(
+		let txid = client.send_to_address(
 			&addr, amount, None, None, None, None, None, None,
-		).unwrap()
+		).unwrap();
+		assert!(client.get_raw_mempool().unwrap().contains(&txid), "sent tx not in mempool");
+		txid
 	}
 
 	pub async fn get_block_count(&self) -> u64 {

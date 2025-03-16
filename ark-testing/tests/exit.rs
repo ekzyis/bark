@@ -17,8 +17,7 @@ use ark_testing::{TestContext, Bark, btc, sat};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 
 async fn complete_exit(ctx: &TestContext, bark: &Bark) {
-	let mut flip = false;
-	for _ in 0..20 {
+	for _ in 0..25 {
 		let res = bark.progress_exit().await;
 
 		if res.done {
@@ -28,12 +27,7 @@ async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 			let current = ctx.bitcoind().sync_client().get_block_count().unwrap() as u32;
 			ctx.bitcoind().generate(height - current).await;
 		} else {
-			flip = if flip {
-				ctx.bitcoind().generate(1).await;
-				false
-			} else {
-				true
-			};
+			ctx.bitcoind().generate(1).await;
 		}
 	}
 	panic!("failed to finish unilateral exit of bark {}", bark.name());

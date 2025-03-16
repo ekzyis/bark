@@ -4,7 +4,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 use bitcoin::{Amount, FeeRate, Network, Transaction, Txid};
 use bitcoincore_rpc::RpcApi;
-use log::info;
+use log::{info, trace};
 use tokio::fs;
 use tonic::transport::Uri;
 
@@ -12,7 +12,7 @@ use aspd::config::{self, Config};
 use aspd_rpc as rpc;
 
 use crate::daemon::aspd::postgresd::{self, Postgres};
-use crate::util::{should_use_electrs, test_data_directory};
+use crate::util::{should_use_electrs, test_data_directory, FutureExt};
 use crate::{
 	constants, Aspd, Bitcoind, BitcoindConfig, Bark, BarkConfig, Electrs, ElectrsConfig,
 	Lightningd, LightningdConfig,
@@ -368,6 +368,7 @@ impl TestContext {
 		info!("Fund {} {}", bark.name(), amount);
 		let address = bark.get_onchain_address().await;
 		let txid = self.bitcoind().fund_addr(address, amount).await;
+		self.sync_electrs_mempool([txid]).await;
 		self.bitcoind().generate(1).await;
 		txid
 	}
@@ -380,6 +381,34 @@ impl TestContext {
 		client.send_to_address(
 			&address, amount, None, None, None, None, None, None,
 		).unwrap()
+	}
+
+	pub async fn sync_electrs_mempool(
+		&self,
+		extra_txids: impl IntoIterator<Item = Txid> + Clone,
+	) {
+		async {
+			let electrs = match self.electrs {
+				Some(ref e) => e.async_client(),
+				None => return,
+			};
+			let bitcoind = self.bitcoind().sync_client();
+
+			let mempool = bitcoind.get_raw_mempool().expect("error getting bitcoind mempool");
+			assert!(!mempool.is_empty(), "sync_electrs mempool with empty mempool");
+			let txs = mempool.into_iter().chain(extra_txids).collect::<Vec<_>>();
+
+			'outer: loop {
+				for txid in &txs {
+					if electrs.get_tx(&txid).await.expect("electrs down").is_none() {
+						trace!("Tx {} not yet propagated to electrs...", txid);
+						tokio::time::sleep(Duration::from_millis(250)).await;
+						continue 'outer;
+					}
+				}
+				return;
+			}
+		}.try_wait(15_000).await.expect("syncing electrs mempool timed out");
 	}
 
 	pub async fn await_transaction(&self, txid: &Txid) -> Transaction {
