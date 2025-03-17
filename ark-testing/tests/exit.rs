@@ -1,8 +1,9 @@
 
+#[macro_use] extern crate anyhow;
 
 use std::str::FromStr;
+use std::time::Duration;
 
-use ark_testing::daemon::aspd::proxy::AspdRpcProxyServer;
 use bitcoin::Address;
 use bitcoin::params::Params;
 use bitcoin_ext::TaprootSpendInfoExt;
@@ -18,13 +19,14 @@ use bark_json::exit::error::ExitError;
 use ark_testing::{TestContext, Bark, btc, sat};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::aspd;
+use ark_testing::daemon::aspd::proxy::AspdRpcProxyServer;
 
-async fn complete_exit(ctx: &TestContext, bark: &Bark) {
+async fn try_complete_exit(ctx: &TestContext, bark: &Bark) -> anyhow::Result<()> {
 	let mut flip = false;
 	let mut did_generate_block = false;
 	let mut previous : Option<ExitProgressResponse> = None;
 	let mut attempts = 0;
-	while attempts < 20 {
+	while attempts < 50 {
 		attempts += 1;
 		let response = bark.progress_exit().await;
 		if !did_generate_block && previous.is_some() {
@@ -32,7 +34,7 @@ async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 			assert_eq!(response, *previous.as_ref().unwrap());
 		}
 		if response.done {
-			return;
+			return Ok(());
 		}
 
 		// Ideally, we would flip-flop between generating and not generating blocks unless we're
@@ -56,14 +58,14 @@ async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 		}
 
 		// Fast-forward if we're just waiting for confirmations
-		if let Some(height) = response.spendable_height {
-			let current = ctx.bitcoind().sync_client().get_block_count().unwrap() as u32;
-			ctx.generate_blocks(height - current).await;
-			did_generate_block = height - current > 0;
-		} else if generate_block {
-			ctx.generate_blocks(1).await;
+		let current = ctx.bitcoind().sync_client().get_block_count().unwrap() as u32;
+		let gen = response.spendable_height.unwrap_or(0)
+			.checked_sub(current).unwrap_or(generate_block as u32);
+		if gen > 0 {
+			ctx.generate_blocks(gen).await;
 			did_generate_block = true;
 		}
+		tokio::time::sleep(Duration::from_millis(rand::random_range(500..1000))).await;
 
 		// Used to allow for an extra iteration if the status has changed
 		if let Some(previous) = &previous {
@@ -73,7 +75,11 @@ async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 		}
 		previous = Some(response);
 	}
-	panic!("failed to finish unilateral exit of bark {}", bark.name());
+	Err(anyhow!("failed to finish unilateral exit of bark {}", bark.name()))
+}
+
+async fn complete_exit(ctx: &TestContext, bark: &Bark) {
+	try_complete_exit(ctx, bark).await.expect("complete_exit failed");
 }
 
 #[tokio::test]
@@ -168,79 +174,46 @@ async fn exit_round() {
 	ctx.fund_asp(&aspd, btc(10)).await;
 
 	// Create a few clients
-	let bark1 = ctx.new_bark("bark1".to_string(), &aspd).await;
-	let bark2 = ctx.new_bark("bark2".to_string(), &aspd).await;
-	let bark3 = ctx.new_bark("bark3".to_string(), &aspd).await;
-	let bark4 = ctx.new_bark("bark4".to_string(), &aspd).await;
-	let bark5 = ctx.new_bark("bark5".to_string(), &aspd).await;
-	let bark6 = ctx.new_bark("bark6".to_string(), &aspd).await;
-	let bark7 = ctx.new_bark("bark7".to_string(), &aspd).await;
-	let bark8 = ctx.new_bark("bark8".to_string(), &aspd).await;
+	let barks = futures::future::join_all(
+		(0..8).map(|i| ctx.new_bark(format!("bark{}", i), &aspd))
+	).await;
 
-	tokio::join!(
-		ctx.fund_bark(&bark1, sat(1_000_000)),
-		ctx.fund_bark(&bark2, sat(1_000_000)),
-		ctx.fund_bark(&bark3, sat(1_000_000)),
-		ctx.fund_bark(&bark4, sat(1_000_000)),
-		ctx.fund_bark(&bark5, sat(1_000_000)),
-		ctx.fund_bark(&bark6, sat(1_000_000)),
-		ctx.fund_bark(&bark7, sat(1_000_000)),
-		ctx.fund_bark(&bark8, sat(1_000_000)),
-	);
+	futures::future::join_all(barks.iter().map(|bark| {
+		ctx.fund_bark(bark, sat(1_000_000))
+	})).await;
 	ctx.generate_blocks(1).await;
 
-	tokio::join!(
-		bark1.board(sat(500_000)),
-		bark2.board(sat(500_000)),
-		bark3.board(sat(500_000)),
-		bark4.board(sat(500_000)),
-		bark5.board(sat(500_000)),
-		bark6.board(sat(500_000)),
-		bark7.board(sat(500_000)),
-		bark8.board(sat(500_000)),
-	);
+	futures::future::join_all(barks.iter().map(|bark| {
+		bark.board(sat(500_000))
+	})).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	tokio::join!(
-		bark1.refresh_all(),
-		bark2.refresh_all(),
-		bark3.refresh_all(),
-		bark4.refresh_all(),
-		bark5.refresh_all(),
-		bark6.refresh_all(),
-		bark7.refresh_all(),
-		bark8.refresh_all(),
-	);
+	futures::future::join_all(barks.iter().map(|bark| {
+		bark.refresh_all()
+	})).await;
 
-	let bark1_round_vtxo = &bark1.vtxos().await[0];
-	let bark2_round_vtxo = &bark2.vtxos().await[0];
-	let bark3_round_vtxo = &bark3.vtxos().await[0];
-	let bark4_round_vtxo = &bark4.vtxos().await[0];
-	let bark5_round_vtxo = &bark5.vtxos().await[0];
-	let bark6_round_vtxo = &bark6.vtxos().await[0];
-	let bark7_round_vtxo = &bark7.vtxos().await[0];
-	let bark8_round_vtxo = &bark8.vtxos().await[0];
+	let vtxos = futures::future::join_all(barks.iter().map(|bark| async {
+		bark.vtxos().await.into_iter().next().unwrap()
+	})).await;
 
 	// We don't need ASP for exits.
 	aspd.stop().await.unwrap();
 
-	bark1.start_exit_all().await;
-	bark2.start_exit_all().await;
-	bark3.start_exit_all().await;
-	bark4.start_exit_all().await;
-	bark5.start_exit_all().await;
-	bark6.start_exit_all().await;
-	bark7.start_exit_all().await;
-	bark8.start_exit_all().await;
-
-	complete_exit(&ctx, &bark1).await;
-	complete_exit(&ctx, &bark2).await;
-	complete_exit(&ctx, &bark3).await;
-	complete_exit(&ctx, &bark4).await;
-	complete_exit(&ctx, &bark5).await;
-	complete_exit(&ctx, &bark6).await;
-	complete_exit(&ctx, &bark7).await;
-	complete_exit(&ctx, &bark8).await;
+	//TODO(stevenroose) parallelize this central part as well
+	// let results = futures::future::join_all(barks.iter().map(|bark| async {
+	// 	bark.start_exit_all().await;
+	// 	tokio::time::sleep(Duration::from_millis(rand::random_range(3_000..10_000))).await;
+	// 	try_complete_exit(&ctx, bark).await
+	// })).await;
+	// let successes = results.iter().filter(|r| r.is_ok()).count();
+	// assert_eq!(successes, barks.len(), "error: {:?}",
+	// 	results.into_iter().filter_map(|r| r.err()).next().unwrap(),
+	// );
+	for bark in &barks {
+		bark.start_exit_all().await;
+		try_complete_exit(&ctx, bark).await
+			.expect(&format!("exit failed for bark {}", bark.name()));
+	}
 
 	// All wallets have 1_000_000 sats of funds minus fees
 	//
@@ -249,35 +222,21 @@ async fn exit_round() {
 	//
 	// We can't control the shape of the tree in the test.
 	// The order of the exit is also somewhat random
-	assert!(bark1.onchain_balance().await >= bark1_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark2.onchain_balance().await >= bark2_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark3.onchain_balance().await >= bark3_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark4.onchain_balance().await >= bark4_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark5.onchain_balance().await >= bark5_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark6.onchain_balance().await >= bark6_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark7.onchain_balance().await >= bark7_round_vtxo.amount + Amount::ONE_SAT);
-	assert!(bark8.onchain_balance().await >= bark8_round_vtxo.amount + Amount::ONE_SAT);
+	futures::future::join_all(barks.iter().zip(&vtxos).map(|(bark, vtxo)| async {
+		assert!(bark.onchain_balance().await >= vtxo.amount + Amount::ONE_SAT);
+	})).await;
 
 	// Verify exit outputs are considered as part of the wallets
-	assert!(bark1.utxos().await.iter().any(|u| u.outpoint == bark1_round_vtxo.utxo && u.amount == bark1_round_vtxo.amount));
-	assert!(bark2.utxos().await.iter().any(|u| u.outpoint == bark2_round_vtxo.utxo && u.amount == bark2_round_vtxo.amount));
-	assert!(bark3.utxos().await.iter().any(|u| u.outpoint == bark3_round_vtxo.utxo && u.amount == bark3_round_vtxo.amount));
-	assert!(bark4.utxos().await.iter().any(|u| u.outpoint == bark4_round_vtxo.utxo && u.amount == bark4_round_vtxo.amount));
-	assert!(bark5.utxos().await.iter().any(|u| u.outpoint == bark5_round_vtxo.utxo && u.amount == bark5_round_vtxo.amount));
-	assert!(bark6.utxos().await.iter().any(|u| u.outpoint == bark6_round_vtxo.utxo && u.amount == bark6_round_vtxo.amount));
-	assert!(bark7.utxos().await.iter().any(|u| u.outpoint == bark7_round_vtxo.utxo && u.amount == bark7_round_vtxo.amount));
-	assert!(bark8.utxos().await.iter().any(|u| u.outpoint == bark8_round_vtxo.utxo && u.amount == bark8_round_vtxo.amount));
+	futures::future::join_all(barks.iter().zip(&vtxos).map(|(bark, vtxo)| async {
+		assert!(bark.utxos().await.iter()
+			.any(|u| u.outpoint == vtxo.utxo && u.amount == vtxo.amount));
+	})).await;
 
 	// Verify we can send exited utxos
 	// Sending sats more than vtxo amount ensure we spend all available utxos (vtxo output and cpfp change)
-	bark1.onchain_send(&random_addr, bark1_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark2.onchain_send(&random_addr, bark2_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark3.onchain_send(&random_addr, bark3_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark4.onchain_send(&random_addr, bark4_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark5.onchain_send(&random_addr, bark5_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark6.onchain_send(&random_addr, bark6_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark7.onchain_send(&random_addr, bark7_round_vtxo.amount + Amount::ONE_SAT).await;
-	bark8.onchain_send(&random_addr, bark8_round_vtxo.amount + Amount::ONE_SAT).await;
+	futures::future::join_all(barks.iter().zip(&vtxos).map(|(bark, vtxo)| async {
+		bark.onchain_send(&random_addr, vtxo.amount + Amount::ONE_SAT).await;
+	})).await;
 }
 
 #[tokio::test]

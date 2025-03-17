@@ -367,8 +367,12 @@ impl Bark {
 		self.run(["drop-vtxos"]).await;
 	}
 
+	pub async fn try_progress_exit(&self) -> anyhow::Result<json::ExitProgressResponse> {
+		self.try_run_json(["exit", "progress"]).await
+	}
+
 	pub async fn progress_exit(&self) -> json::ExitProgressResponse {
-		self.run_json(["exit", "progress"]).await
+		self.try_progress_exit().await.expect("bark exit failed")
 	}
 
 	pub async fn start_exit_all(&self) {
@@ -380,7 +384,9 @@ impl Bark {
 	}
 
 	pub async fn try_run<I,S>(&self, args: I) -> anyhow::Result<String>
-		where I: IntoIterator<Item = S>, S : AsRef<str>
+	where
+		I: IntoIterator<Item = S>,
+		S : AsRef<str>,
 	{
 		let args: Vec<String> = args.into_iter().map(|x| x.as_ref().to_string()).collect();
 
