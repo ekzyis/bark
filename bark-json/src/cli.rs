@@ -1,7 +1,10 @@
 
 use std::time::Duration;
 
-use ark::rounds::RoundId;
+use ark::{
+	VtxoId,
+	rounds::RoundId
+};
 use bitcoin::{Amount, Txid};
 use crate::{primitives::{UtxoInfo, VtxoInfo}, serde_utils};
 
@@ -98,3 +101,41 @@ pub struct SendOnchain {
 }
 
 pub type Vtxos = Vec<VtxoInfo>;
+
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum OutputStatus {
+	/// Exit output is available and not been spent yet
+	#[default]
+	Available,
+	/// Output has been spent in tx, but not confirmed yet
+	SpentIn(Txid),
+	/// Transaction spending the output has been confirmed in block
+	ConfirmedIn(u32),
+	/// The tx hasn't been confirmed yet and is awaiting confirmation
+	Pending,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum TxStatus {
+	/// Tx has not been broadcast.
+	#[default]
+	Pending,
+	/// Has been been broadcast with
+	BroadcastWithCpfp(bitcoin::Transaction),
+	/// Has been confirmed.
+	ConfirmedIn(u32),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TxExitStatusReport {
+	pub txid: Txid,
+	pub status: TxStatus,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VtxoExitReport {
+	pub vtxo: VtxoId,
+	pub status: OutputStatus,
+	pub txs: Vec<TxExitStatusReport>,
+}

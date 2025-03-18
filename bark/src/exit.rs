@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use anyhow::Context;
 use bdk_wallet::WalletPersister;
 use bitcoin::consensus::encode::serialize_hex;
-use bitcoin::{Amount, FeeRate, OutPoint, Transaction, Txid, Weight};
+use bitcoin::{Amount, FeeRate, OutPoint, Txid, Weight};
 use bitcoin_ext::bdk::WalletExt;
 use serde::ser::StdError;
 
 use ark::{BlockHeight, Vtxo, VtxoId};
+use bark_json::cli::{
+	OutputStatus, TxStatus, TxExitStatusReport, VtxoExitReport
+};
 
 use crate::onchain::{self, ChainSource, ChainSourceClient};
 use crate::persist::BarkPersister;
@@ -29,43 +32,6 @@ struct VtxoPartition {
 	pub spendable: Vec<SpendableVtxo>,
 	pub pending: Vec<Vtxo>,
 	pub spent: Vec<Vtxo>
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-enum OutputStatus {
-	/// Exit output is available and not been spent yet
-	#[default]
-	Available,
-	/// Output has been spent in tx, but not confirmed yet
-	SpentIn(Txid),
-	/// Transaction spending the output has been confirmed in block
-	ConfirmedIn(u32),
-	/// The tx hasn't been confirmed yet and is awaiting confirmation
-	Pending,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-enum TxStatus {
-	/// Tx has not been broadcast.
-	#[default]
-	Pending,
-	/// Has been been broadcast with
-	BroadcastWithCpfp(Transaction),
-	/// Has been confirmed.
-	ConfirmedIn(u32),
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct TxExitStatusReport {
-	txid: Txid,
-	status: TxStatus,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct VtxoExitReport {
-	vtxo_id: VtxoId,
-	status: OutputStatus,
-	txs: Vec<TxExitStatusReport>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -462,7 +428,7 @@ impl <P>Exit<P> where
 
 		Ok(
 			VtxoExitReport {
-				vtxo_id: vtxo.id(),
+				vtxo: vtxo.id(),
 				status: outpoint_status,
 				txs: tx_status,
 			}
