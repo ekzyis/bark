@@ -40,6 +40,8 @@ enum OutputStatus {
 	SpentIn(Txid),
 	/// Transaction spending the output has been confirmed in block
 	ConfirmedIn(u32),
+	/// The tx hasn't been confirmed yet and is awaiting confirmation
+	Pending,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -51,6 +53,19 @@ enum TxStatus {
 	BroadcastWithCpfp(Transaction),
 	/// Has been confirmed.
 	ConfirmedIn(u32),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TxExitStatusReport {
+	txid: Txid,
+	status: TxStatus,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VtxoExitReport {
+	vtxo_id: VtxoId,
+	status: OutputStatus,
+	txs: Vec<TxExitStatusReport>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -105,7 +120,6 @@ impl ExitIndex {
 pub struct Exit<P: BarkPersister> {
 	/// The vtxos in process of exit
 	index: ExitIndex,
-
 	db: P,
 	chain_source: ChainSourceClient,
 }
@@ -402,5 +416,49 @@ impl <P>Exit<P> where
 		}
 
 		Ok(())
+	}
+
+	pub fn vtxo_exit_report(
+		&self,
+		vtxo: &Vtxo,
+	) -> anyhow::Result<VtxoExitReport>
+	{
+		if !self.index.vtxos.iter().any(|v| v == vtxo) {
+			bail!("No exit for vtxo {}", vtxo.id());
+		}
+
+		let outpoint_status = self.index
+			.exit_output_status
+			.get(&vtxo.point())
+			.cloned()
+			.unwrap_or(OutputStatus::Pending);
+
+		let tx_status = vtxo.exit_txs().iter()
+			.map(|tx| {
+				let txid = tx.compute_txid();
+				TxExitStatusReport {
+					txid: txid,
+					status: self.index.exit_tx_status
+						.get(&txid)
+						.cloned()
+						.unwrap_or(TxStatus::Pending),
+				}
+			}).collect();
+
+		Ok(
+			VtxoExitReport {
+				vtxo_id: vtxo.id(),
+				status: outpoint_status,
+				txs: tx_status,
+			}
+		)
+	}
+
+	pub fn exit_report(
+		&self
+	) -> anyhow::Result<Vec<VtxoExitReport>> {
+		self.index.vtxos.iter()
+			.map(|v| self.vtxo_exit_report(v))
+			.collect()
 	}
 }
