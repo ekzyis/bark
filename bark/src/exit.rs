@@ -11,7 +11,7 @@ use serde::ser::StdError;
 
 use ark::{BlockHeight, Vtxo, VtxoId};
 use bark_json::cli::{
-	OutputStatus, TxStatus, TxExitStatusReport, VtxoExitReport
+	VtxoExitStatus, TxExitStatus, TxExitStatusReport, VtxoExitReport
 };
 
 use crate::onchain::{self, ChainSource, ChainSourceClient};
@@ -39,10 +39,10 @@ pub struct ExitIndex {
 	/// The vtxos in process of exit
 	vtxos: Vec<Vtxo>,
 	/// The status of the exit outputs, kept to know when it's ok to remove vtxo from exit index
-	exit_output_status: HashMap<OutPoint, OutputStatus>,
+	exit_output_status: HashMap<OutPoint, VtxoExitStatus>,
 	/// The statuses of the various exit txs. Kept here because different
 	/// exits might have overlapping txs.
-	exit_tx_status: HashMap<Txid, TxStatus>,
+	exit_tx_status: HashMap<Txid, TxExitStatus>,
 
 	// nb for now this seems just a vec, but later we will have txs
 	// that cpfp multiple exits etc
@@ -76,7 +76,7 @@ impl ExitIndex {
 	pub (crate) fn spendable_at_height(&self, vtxo: &Vtxo) -> Option<u32> {
 		let txid = vtxo.point().txid;
 		match self.exit_tx_status.get(&txid) {
-			Some(TxStatus::ConfirmedIn(height)) => Some(height + vtxo.spec().exit_delta as u32),
+			Some(TxExitStatus::ConfirmedIn(height)) => Some(height + vtxo.spec().exit_delta as u32),
 			_ => None
 		}
 	}
@@ -201,18 +201,18 @@ impl <P>Exit<P> where
 
 				let txid = tx.compute_txid();
 				match self.index.exit_tx_status.entry(txid).or_default() {
-					TxStatus::ConfirmedIn(_) => {
+					TxExitStatus::ConfirmedIn(_) => {
 						if let Ok(None) = self.chain_source.tx_confirmed(txid).await {
 							debug!("Chain has been reorged, tx {} is back unconfirmed", txid);
-							self.index.exit_tx_status.insert(txid, TxStatus::Pending);
+							self.index.exit_tx_status.insert(txid, TxExitStatus::Pending);
 						}
 					},
-					TxStatus::BroadcastWithCpfp(cpfp) => {
+					TxExitStatus::BroadcastWithCpfp(cpfp) => {
 						// NB we don't care if our cpfp tx confirmed or
 						// if it confirmed through other means
 						if let Ok(Some(h)) = self.chain_source.tx_confirmed(txid).await {
 							debug!("Exit tx {} is confirmed after cpfp", txid);
-							self.index.exit_tx_status.insert(txid, TxStatus::ConfirmedIn(h));
+							self.index.exit_tx_status.insert(txid, TxExitStatus::ConfirmedIn(h));
 							continue 'tx;
 						}
 
@@ -224,11 +224,11 @@ impl <P>Exit<P> where
 							error!("Error broadcasting CPFP tx package: {}", e);
 						}
 					},
-					TxStatus::Pending => {
+					TxExitStatus::Pending => {
 						// First check if it's already confirmed.
 						if let Ok(Some(h)) = self.chain_source.tx_confirmed(txid).await {
 							debug!("Exit tx {} is confirmed before cpfp", txid);
-							self.index.exit_tx_status.insert(txid, TxStatus::ConfirmedIn(h));
+							self.index.exit_tx_status.insert(txid, TxExitStatus::ConfirmedIn(h));
 							continue 'tx;
 						}
 
@@ -256,7 +256,7 @@ impl <P>Exit<P> where
 							// various reasons why this can happen.
 							// Many of them are not hurtful.
 						}
-						self.index.exit_tx_status.insert(txid, TxStatus::BroadcastWithCpfp(cpfp));
+						self.index.exit_tx_status.insert(txid, TxExitStatus::BroadcastWithCpfp(cpfp));
 					},
 				}
 			}
@@ -282,7 +282,7 @@ impl <P>Exit<P> where
 		for vtxo in self.index.vtxos.iter() {
 			if let Some(spendable_at_height) = self.index.spendable_at_height(vtxo) {
 				if let Some(status) = self.index.exit_output_status.get(&vtxo.point()) {
-					if matches!(status, OutputStatus::ConfirmedIn(_) | OutputStatus::SpentIn(_)) {
+					if matches!(status, VtxoExitStatus::ConfirmedIn(_) | VtxoExitStatus::SpentIn(_)) {
 						spent.push(vtxo.clone());
 						continue;
 					}
@@ -362,13 +362,13 @@ impl <P>Exit<P> where
 
 				// Tracking output on chain
 				if let Some((height, _txid)) = tx_by_outpoint.get(&point) {
-					self.index.exit_output_status.insert(point, OutputStatus::ConfirmedIn(*height as u32));
+					self.index.exit_output_status.insert(point, VtxoExitStatus::ConfirmedIn(*height as u32));
 					continue
 				}
 
 				// Tracking output in mempool
 				if let Some(txid) = unconfirmed_tx_by_outpoint.get(&point) {
-					self.index.exit_output_status.insert(point, OutputStatus::SpentIn(*txid));
+					self.index.exit_output_status.insert(point, VtxoExitStatus::SpentIn(*txid));
 					continue
 				}
 
@@ -376,7 +376,7 @@ impl <P>Exit<P> where
 				// we can safely remove the VTXO from the index
 				if let Some(exit_output_status) = self.index.exit_output_status.get(&point) {
 					match exit_output_status {
-						OutputStatus::ConfirmedIn(height)
+						VtxoExitStatus::ConfirmedIn(height)
 							if current_height > (height + DEEPLY_CONFIRMED as u32) =>
 						{
 							self.index.remove_vtxo(vtxo.id());
@@ -387,7 +387,7 @@ impl <P>Exit<P> where
 				}
 
 				// Default to move back output to available status
-				self.index.exit_output_status.insert(point,  OutputStatus::Available);
+				self.index.exit_output_status.insert(point,  VtxoExitStatus::Available);
 			}
 
 			self.persist_exit()?;
@@ -412,7 +412,7 @@ impl <P>Exit<P> where
 			.exit_output_status
 			.get(&vtxo.point())
 			.cloned()
-			.unwrap_or(OutputStatus::Pending);
+			.unwrap_or(VtxoExitStatus::Pending);
 
 		let tx_status = vtxo.exit_txs().iter()
 			.map(|tx| {
@@ -422,7 +422,7 @@ impl <P>Exit<P> where
 					status: self.index.exit_tx_status
 						.get(&txid)
 						.cloned()
-						.unwrap_or(TxStatus::Pending),
+						.unwrap_or(TxExitStatus::Pending),
 				}
 			}).collect();
 

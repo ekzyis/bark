@@ -104,7 +104,7 @@ pub type Vtxos = Vec<VtxoInfo>;
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub enum OutputStatus {
+pub enum VtxoExitStatus {
 	/// Exit output is available and not been spent yet
 	#[default]
 	Available,
@@ -117,7 +117,7 @@ pub enum OutputStatus {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub enum TxStatus {
+pub enum TxExitStatus {
 	/// Tx has not been broadcast.
 	#[default]
 	Pending,
@@ -130,12 +130,12 @@ pub enum TxStatus {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TxExitStatusReport {
 	pub txid: Txid,
-	pub status: TxStatus,
+	pub status: TxExitStatus,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct VtxoExitReport {
 	pub vtxo: VtxoId,
-	pub status: OutputStatus,
+	pub status: VtxoExitStatus,
 	pub txs: Vec<TxExitStatusReport>,
 }
