@@ -406,7 +406,7 @@ impl App {
 
 		let mut wallet = self.wallet.lock().await;
 		let prev_tip = wallet.latest_checkpoint();
-		let prev_balance = wallet.balance();
+		// let prev_balance = wallet.balance();
 
 		slog!(WalletSyncStarting, block_height: prev_tip.height());
 		let mut emitter = bdk_bitcoind_rpc::Emitter::new(
@@ -441,11 +441,11 @@ impl App {
 		);
 
 		let balance = wallet.balance();
-		if balance != prev_balance {
+		// if balance != prev_balance {
 			slog!(WalletBalanceUpdated, balance: balance.clone(), block_height: checkpoint.height());
-		} else {
-			slog!(WalletBalanceUnchanged, balance: balance.clone(), block_height: checkpoint.height());
-		}
+		// } else {
+		//	slog!(WalletBalanceUnchanged, balance: balance.clone(), block_height: checkpoint.height());
+		//}
 		Ok(balance.total())
 	}
 
