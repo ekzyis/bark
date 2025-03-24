@@ -22,7 +22,7 @@ pub use aspd::config::{self, Config};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};
 use crate::constants::env::ASPD_EXEC;
-use crate::util::resolve_path;
+use crate::util::{resolve_path, FutureExt};
 
 pub type Aspd = Daemon<AspdHelper>;
 
@@ -127,7 +127,7 @@ impl Aspd {
 		let mut l1 = self.subscribe_log::<TipUpdated>().await;
 		let mut l2 = self.subscribe_log::<TxIndexUpdateFinished>().await;
 		self.bitcoind().generate(1).await;
-		let _ = tokio::join!(l1.recv(), l2.recv(), minimum_wait);
+		let _ = tokio::join!(l1.recv().wait(10_000), l2.recv().wait(10_000), minimum_wait);
 		trace!("Waited {} ms before starting round", start.elapsed().as_millis());
 		self.get_admin_client().await.trigger_round(rpc::Empty {}).await.unwrap();
 	}

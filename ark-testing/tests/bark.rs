@@ -624,8 +624,8 @@ async fn second_round_attempt() {
 	tokio::time::sleep(Duration::from_millis(500)).await;
 	let _ = aspd.get_admin_client().await.wallet_status(rpc::Empty {}).await.unwrap();
 	aspd.trigger_round().await;
-	aspd.wait_for_log::<RestartMissingForfeits>().await;
-	res1.await.unwrap();
+	aspd.wait_for_log::<RestartMissingForfeits>().wait(10_000).await;
+	res1.wait(30_000).await.unwrap();
 	// check that bark2 was kicked
 	assert_eq!(log_missing_forfeits.recv().fast().await.unwrap().input, bark2_vtxo);
 	assert_eq!(log_not_allowed.recv().fast().await.unwrap().vtxo, bark2_vtxo);
