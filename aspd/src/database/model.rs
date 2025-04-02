@@ -105,3 +105,9 @@ impl TryFrom<Row> for PendingSweep {
 		Ok(Self { txid, tx })
 	}
 }
+
+#[derive(Debug, Clone)]
+pub struct LightningIndexes {
+	pub created_index: u64,
+	pub updated_index: u64,
+}

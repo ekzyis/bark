@@ -377,12 +377,10 @@ impl App {
 			jhs.push(jh_rpc_admin)
 		}
 
-		let app = self.clone();
 		if self.config.lightningd.is_some() {
-			let cln_config = self.config.lightningd.clone().unwrap();
+			let app = self.clone();
 			let jh_sendpay = tokio::spawn(async move {
-				let shutdown = app.shutdown.clone();
-				let ret = crate::cln::run_process_sendpay_updates(shutdown, &cln_config, sendpay_tx)
+				let ret = crate::cln::run_process_sendpay_updates(app, sendpay_tx)
 					.await.context("error processing sendpays");
 				info!("Sendpay updater process exited with {:?}", ret);
 				ret

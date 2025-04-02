@@ -23,10 +23,12 @@ use tokio_postgres::{types::Type, Client, GenericClient, NoTls};
 use ark::{rounds::RoundId, tree::signed::CachedSignedVtxoTree, BlockHeight, BoardVtxo, Vtxo, VtxoId};
 
 use crate::Config;
+use crate::database::model::LightningIndexes;
 use self::model::{PendingSweep, StoredRound, VtxoState};
 
 const DEFAULT_DATABASE: &str = "postgres";
 
+#[derive(Clone)]
 pub struct Db {
 	pool: Pool<PostgresConnectionManager<NoTls>>
 }
@@ -504,5 +506,69 @@ impl Db {
 		}
 
 		Ok(ret)
+	}
+	
+	// *******************
+	// * lightning state *
+	// *******************
+	pub async fn get_lightning_payment_indexes(
+		&self,
+		lighting_node_pubkey: bitcoin::PublicKey,
+	) -> anyhow::Result<Option::<LightningIndexes>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT payment_created_index, payment_updated_index FROM lightning_state WHERE lighting_node_pubkey = $1
+		").await?;
+		let pubkey_bytes = lighting_node_pubkey.to_bytes();
+		let rows = conn.query(&statement, &[&pubkey_bytes]).await?;
+		
+		if rows.len() > 1 {
+			bail!("tried to get lightning_payment_indexes but there are more than 1 lightning state");
+		}
+
+		if let Some(row) = rows.get(0) {
+			let created_index: i64 = row.get("payment_created_index");
+			let updated_index: i64 = row.get("payment_updated_index");
+			
+			let created_index: u64 = u64::try_from(created_index)
+				.expect("Negative payment_created_index from DB");
+			let updated_index: u64 = u64::try_from(updated_index)
+				.expect("Negative payment_updated_index from DB");
+
+			return Ok(Some(LightningIndexes {created_index, updated_index}));
+		}
+		
+		Ok(None)	
+	}
+	
+	pub async fn set_lightning_payment_index(
+		&self,
+		lighting_node_pubkey: bitcoin::PublicKey,
+		created: bool,
+		index: u64,
+	) -> anyhow::Result<()> {
+		let conn = self.pool.get().await?;
+		let statement = if created {
+			conn.prepare("
+				INSERT INTO lightning_state (lighting_node_pubkey, payment_created_index, payment_updated_index)
+				VALUES ($1, $2, 0)
+				ON CONFLICT (lighting_node_pubkey)
+				DO UPDATE SET payment_created_index = EXCLUDED.payment_created_index;
+			").await?
+		} else {
+			conn.prepare("
+				INSERT INTO lightning_state (lighting_node_pubkey, payment_created_index, payment_updated_index)
+				VALUES ($1, 0, $2)
+				ON CONFLICT (lighting_node_pubkey)
+				DO UPDATE SET payment_updated_index = EXCLUDED.payment_updated_index;
+			").await?
+		};
+		
+		let index = index as i64;
+		let pubkey_bytes = lighting_node_pubkey.to_bytes();
+		
+		conn.execute(&statement, &[&pubkey_bytes, &index]).await?;
+		
+		Ok(())
 	}
 }

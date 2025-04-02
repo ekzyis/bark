@@ -1,9 +1,9 @@
-
 use std::{fmt, fs};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH, SystemTime};
 
 use anyhow::Context;
-use bitcoin::Amount;
+use bitcoin::{Amount, PublicKey};
 use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::hashes::{ripemd160, sha256, Hash};
 use lightning_invoice::Bolt11Invoice;
@@ -18,8 +18,9 @@ use ark::lightning::{SignedBolt11Payment, PaymentStatus};
 use cln_rpc::ClnGrpcClient;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 use cln_rpc::node_client::NodeClient;
-
+use crate::{database, App};
 use crate::config::Lightningd;
+use crate::database::model::LightningIndexes;
 
 type GrpcClient = NodeClient<Channel>;
 
@@ -46,43 +47,38 @@ impl Lightningd {
 	/// Verifies if the configuration is valid
 	pub async fn check_connection(&self) -> anyhow::Result<()> {
 		let mut grpc_client = self.grpc_client().await?;
-		let _ = grpc_client.getinfo(cln_rpc::GetinfoRequest{}).await?.into_inner();
+		let _ = grpc_client.getinfo(cln_rpc::GetinfoRequest {}).await?.into_inner();
 		Ok(())
 	}
 }
 
 pub async fn run_process_sendpay_updates(
-	shutdown: CancellationToken,
-	cln_config: &Lightningd,
-	tx: broadcast::Sender<SendpaySubscriptionItem>,
-) -> anyhow::Result<()> {
+	app: Arc<App>,
+	tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
 	// Get the grpc-client
+	let cln_config = app.config.lightningd.as_ref().unwrap();
 	let mut client = cln_config.grpc_client().await.context("Failed to connect to lightningd over grpc")?;
 
-	// TODO: I now request the latest start-index from cln
-	// However, it is nicer to store the start-indcies somewhere in the database
-	// This would allow us to replay all send-pays if aspd crashes and cln keeps running
-	let updated_index = client.wait(cln_rpc::WaitRequest {
-		subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-		indexname: cln_rpc::wait_request::WaitIndexname::Updated as i32,
-		nextvalue: 0
-	}).await?.into_inner().updated() + 1;
+	let lighting_node_pubkey = client.getinfo(cln_rpc::GetinfoRequest {}).await?.into_inner().id.to_vec();
+	let lighting_node_pubkey = PublicKey::from_slice(&lighting_node_pubkey)?;
 
-	let created_index = client.wait(cln_rpc::WaitRequest {
-		subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-		indexname: cln_rpc::wait_request::WaitIndexname::Created as i32,
-		nextvalue: 0
-	}).await?.into_inner().created() + 1;
+	let ln_payment_ixs = if let Some(ln_payment_ixs) = app.db.get_lightning_payment_indexes(lighting_node_pubkey).await? {
+		ln_payment_ixs
+	} else {
+		LightningIndexes { created_index: 0, updated_index: 0 }
+	};
 
 	info!("Start listening for sendpays for created_index={}, updated_index={}",
-		created_index, updated_index,
+		ln_payment_ixs.created_index, ln_payment_ixs.updated_index,
 	);
 
 	let subscribe_send_pay = SubscribeSendpay {
-		shutdown,
+		db: app.db.clone(),
+		lighting_node_pubkey,
+		shutdown: app.shutdown.clone(),
 		client: client.clone(),
-		created_index,
-		update_index: updated_index,
+		created_index: ln_payment_ixs.created_index,
+		updated_index: ln_payment_ixs.updated_index,
 	};
 
 	subscribe_send_pay.run(tx).await.context("sendpay processor shut ")?;
@@ -281,28 +277,34 @@ async fn invoice_pay_status(
 }
 
 pub struct SubscribeSendpay {
+	pub lighting_node_pubkey: PublicKey,
+	pub db: database::Db,
 	pub shutdown: CancellationToken,
 	pub client: NodeClient<Channel>,
-	pub update_index: u64,
+	pub updated_index: u64,
 	pub created_index: u64,
 }
 
 impl SubscribeSendpay {
 	pub async fn run(self, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
-		let (u_idx, u_grpc, u_rx) = (self.update_index, self.client.clone(), tx.clone());
+		let (u_idx, u_grpc, u_rx) = (self.updated_index, self.client.clone(), tx.clone());
+		let db = self.db.clone();
+		let lighting_node_pubkey = self.lighting_node_pubkey.clone();
 		let shutdown = self.shutdown.clone();
 		let jh1 = tokio::spawn(async move {
 			tokio::select! {
-				res = updated_loop(u_idx, u_grpc, u_rx) => res,
+				res = updated_loop(db, lighting_node_pubkey, u_idx, u_grpc, u_rx) => res,
 				_ = shutdown.cancelled() => Ok(()),
 			}
 		});
 
 		let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
+		let db = self.db.clone();
+		let lighting_node_pubkey = self.lighting_node_pubkey.clone();
 		let shutdown = self.shutdown.clone();
 		let jh2 = tokio::spawn(async move {
 			tokio::select! {
-				res = created_loop(c_idx, c_grpc, c_rx) => res,
+				res = created_loop(db, lighting_node_pubkey, c_idx, c_grpc, c_rx) => res,
 				_ = shutdown.cancelled() => Ok(()),
 			}
 		});
@@ -334,16 +336,23 @@ impl fmt::Display for SendpaySubscriptionItem {
 }
 
 async fn updated_loop(
+	db: database::Db,
+	lighting_node_pubkey: PublicKey,
 	mut updated_index: u64,
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
 	loop {
+		let next_updated_index = if updated_index == 0 {
+			0
+		} else {
+			updated_index+1
+		};
 		// Wait for sendpay updates
 		let request = cln_rpc::WaitRequest {
 			subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
 			indexname: cln_rpc::wait_request::WaitIndexname::Updated as i32,
-			nextvalue: updated_index,
+			nextvalue: next_updated_index,
 		};
 
 		match client.wait(request).await {
@@ -355,7 +364,9 @@ async fn updated_loop(
 					ListsendpaysIndex::Updated,
 					updated_index,
 					&sender
-				).await? + 1;
+				).await? ;
+
+				db.set_lightning_payment_index(lighting_node_pubkey, false, updated_index).await?;
 			}
 			Err(e) => {
 				trace!("Error in wait sendpay updated: {:?}", e)
@@ -365,16 +376,23 @@ async fn updated_loop(
 }
 
 async fn created_loop(
+	db: database::Db,
+	lighting_node_pubkey: PublicKey,
 	mut created_index: u64,
 	mut client: NodeClient<Channel>,
 	sender: broadcast::Sender<SendpaySubscriptionItem>,
 ) -> anyhow::Result<()> {
 	loop {
+		let next_created_index = if created_index == 0 {
+			0
+		} else {
+			created_index+1
+		};
 		// Wait for new sendpay creation
 		let request = cln_rpc::WaitRequest {
 			subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
 			indexname: cln_rpc::wait_request::WaitIndexname::Created as i32,
-			nextvalue: created_index,
+			nextvalue: next_created_index,
 		};
 
 		match client.wait(request).await {
@@ -386,7 +404,9 @@ async fn created_loop(
 					ListsendpaysIndex::Created,
 					created_index,
 					&sender
-				).await? + 1;
+				).await?;
+
+				db.set_lightning_payment_index(lighting_node_pubkey, true, created_index).await?;
 			}
 			Err(e) => trace!("Error in wait sendpay updated: {:?}", e)
 		}
