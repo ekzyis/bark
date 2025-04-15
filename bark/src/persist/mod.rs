@@ -1,19 +1,46 @@
 pub mod sqlite;
 
+use std::fmt::Debug;
+
+use ark::lightning::{PaymentHash, Preimage};
+use ark::musig::SecretNonce;
+use ark::rounds::{RoundId, RoundSeq};
 use bdk_wallet::ChangeSet;
-use bitcoin::{Transaction, Txid};
+use bitcoin::{Amount, Transaction, Txid};
 use bitcoin::secp256k1::PublicKey;
 
-use ark::{Vtxo, VtxoId};
+use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use bitcoin_ext::{BlockHeight, BlockRef};
 use lightning_invoice::Bolt11Invoice;
-use ark::lightning::{PaymentHash, Preimage};
-use crate::{
-	Config, Movement, MovementArgs, Pagination,
-	WalletProperties,
-};
-use crate::exit::vtxo::ExitEntry;
+
+use crate::{Config, Movement, MovementArgs, Pagination, RoundParticipation, WalletProperties};
+use crate::round::{AttemptStartedState, RoundState};
 use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredVtxoRequest {
+	#[serde(with = "ark::encode::serde::hex")]
+	pub request_policy: VtxoPolicy,
+	pub amount: Amount,
+	pub state: VtxoState
+}
+
+impl StoredVtxoRequest {
+	pub fn from_parts(req: VtxoRequest, state: VtxoState) -> Self {
+		Self {
+			request_policy: req.policy,
+			amount: req.amount,
+			state,
+		}
+	}
+
+	pub fn to_vtxo_request(&self) -> VtxoRequest {
+		VtxoRequest {
+			policy: self.request_policy.clone(),
+			amount: self.amount,
+		}
+	}
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceive {
@@ -22,6 +49,8 @@ pub struct LightningReceive {
 	pub invoice: Bolt11Invoice,
 	pub preimage_revealed_at: Option<u64>,
 }
+
+use crate::exit::vtxo::ExitEntry;
 
 pub trait BarkPersister: Send + Sync + 'static {
 	/// Initialise wallet in the database
@@ -51,6 +80,23 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// - create new VTXOs in `receives` in the database
 	/// - mark VTXOs in `spends` as spent
 	fn register_movement(&self, movement: MovementArgs) -> anyhow::Result<()>;
+
+	/// Store a new round with initial state `RoundStarted`
+	fn store_new_round_attempt(&self,
+	    round_seq: RoundSeq,
+		attempt_seq: usize,
+		round_participation: RoundParticipation,
+	) -> anyhow::Result<AttemptStartedState>;
+
+	fn store_round_state(&self, round_state: RoundState, prev_state: RoundState) -> anyhow::Result<RoundState>;
+
+	fn store_secret_nonces(&self, round_attempt_id: i64, secret_nonces: Vec<Vec<SecretNonce>>) -> anyhow::Result<()>;
+	fn take_secret_nonces(&self, round_attempt_id: i64) -> anyhow::Result<Option<Vec<Vec<SecretNonce>>>>;
+
+	/// Get round by its sequence number
+	fn get_round_attempt_by_id(&self, round_attempt_id: i64) -> anyhow::Result<Option<RoundState>>;
+	/// Get round by its id
+	fn get_round_attempt_by_round_txid(&self, round_id: RoundId) -> anyhow::Result<Option<RoundState>>;
 
 	/// Fetch a VTXO by id in the database
 	fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>>;

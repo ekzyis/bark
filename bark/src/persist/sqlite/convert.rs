@@ -1,12 +1,40 @@
+use std::borrow::Borrow;
+use std::fmt;
 use std::str::FromStr;
 
-use bitcoin::Amount;
+use ark::musig::{DangerousSecretNonce, SecretNonce};
+use ark::tree::signed::VtxoTreeSpec;
+use bitcoin::consensus::encode::deserialize_hex;
+use bitcoin::hex::FromHex;
+use bitcoin::{Amount, Transaction};
 use lightning_invoice::Bolt11Invoice;
-use rusqlite::Row;
+use rusqlite::types::FromSql;
+use rusqlite::{Row, RowIndex};
+
 use ark::lightning::{PaymentHash, Preimage};
+use ark::{ProtocolEncoding, Vtxo};
+use ark::rounds::{RoundId, RoundSeq};
 
 use crate::movement::{Movement, MovementKind, MovementRecipient, VtxoSubset};
 use crate::persist::LightningReceive;
+use crate::round::{AttemptStartedState, Forfeit, ForfeitSignedState, PaymentSubmittedState, PendingConfirmationState, RoundAbandonedState, RoundCancelledState, RoundConfirmedState, RoundState, RoundStateKind, VtxoTreeSignedState};
+use crate::RoundParticipation;
+
+pub trait RowExt<'a>: Borrow<Row<'a>> {
+	/// We need the value from a potentially optional column
+	fn need<I, T>(&self, idx: I) -> anyhow::Result<T>
+	where
+		I: RowIndex + Clone + fmt::Display,
+		T: FromSql,
+	{
+		match self.borrow().get::<I, Option<T>>(idx.clone())? {
+			Some(v) => Ok(v),
+			None => bail!("missing value for column '{}'", idx),
+		}
+	}
+}
+
+impl<'a> RowExt<'a> for Row<'a> {}
 
 pub (crate) fn row_to_movement(row: &Row<'_>) -> anyhow::Result<Movement> {
 	let fees: Amount = Amount::from_sat(row.get("fees_sat")?);
@@ -37,4 +65,157 @@ pub (crate) fn row_to_lightning_receive(row: &Row<'_>) -> anyhow::Result<Lightni
 		preimage_revealed_at: row.get::<_, Option<u64>>("preimage_revealed_at")?,
 		invoice: invoice,
 	})
+}
+
+fn row_to_participation(row: &Row<'_>) -> anyhow::Result<RoundParticipation> {
+	let inputs = serde_json::from_str::<Vec<String>>(&row.need::<_, String>("inputs")?)?
+		.iter()
+		.map(|v| {
+			let bytes = Vec::<u8>::from_hex(v).expect("corrupt db");
+			Vtxo::deserialize(&bytes)
+		})
+		.collect::<Result<Vec<Vtxo>, _>>()?;
+
+	let payment_requests = serde_json::from_slice(&row.need::<_, Vec<u8>>("payment_requests")?)?;
+	let offboard_requests = serde_json::from_slice(&row.need::<_, Vec<u8>>("offboard_requests")?)?;
+
+	Ok(RoundParticipation {
+		inputs: inputs,
+		outputs: payment_requests,
+		offboards: offboard_requests,
+	})
+}
+
+pub (crate) fn row_to_secret_nonces(row: &Row<'_>) -> anyhow::Result<Vec<Vec<SecretNonce>>> {
+	let secret_nonces_raw = row.need::<_, Vec<u8>>("secret_nonces")?;
+	let secret_nonces = serde_json::from_slice::<Vec<Vec<DangerousSecretNonce>>>(&secret_nonces_raw)?;
+
+	let secret_nonces = secret_nonces.into_iter()
+		.map(|sec_nonces| {
+			let sec_nonces = sec_nonces.into_iter()
+				.map(|dangerous_nonce| dangerous_nonce.to_sec_nonce())
+				.collect::<Vec<_>>();
+			sec_nonces
+		})
+		.collect::<Vec<_>>();
+
+	Ok(secret_nonces)
+}
+
+fn row_to_attempt_seq(row: &Row<'_>) -> anyhow::Result<usize> {
+	let attempt_seq = row.need::<_, i64>("attempt_seq")?;
+	Ok(attempt_seq as usize)
+}
+
+fn row_to_round_txid(row: &Row<'_>) -> anyhow::Result<(Transaction, RoundId)> {
+	let round_tx = deserialize_hex(&row.need::<_, String>("round_tx")?)?;
+	let round_txid = RoundId::from_str(&row.need::<_, String>("round_txid")?)?;
+
+	Ok((round_tx, round_txid))
+}
+
+pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
+	let round_attempt_id = row.need::<_, i64>("id")?;
+	let round_seq = RoundSeq::new(usize::try_from(row.need::<_, i64>("round_seq")?)?);
+	let status = RoundStateKind::from_str(&row.need::<_, String>("status")?)?;
+
+	match status {
+		RoundStateKind::AttemptStarted => {
+			Ok(RoundState::AttemptStarted(AttemptStartedState {
+				round_attempt_id,
+				round_seq,
+				attempt_seq: row_to_attempt_seq(row)?,
+				participation: row_to_participation(row)?,
+			}))
+		},
+		RoundStateKind::PaymentSubmitted => {
+			let participation = row_to_participation(row)?;
+			let cosign_keys = serde_json::from_slice(&row.need::<_, Vec<u8>>("cosign_keys")?)?;
+			Ok(RoundState::PaymentSubmitted(PaymentSubmittedState {
+				round_attempt_id,
+				round_seq,
+				participation,
+				attempt_seq: row_to_attempt_seq(row)?,
+				cosign_keys,
+			}))
+		},
+		RoundStateKind::VtxoTreeSigned => {
+			let participation = row_to_participation(row)?;
+			let (unsigned_round_tx, round_txid) = row_to_round_txid(row)?;
+			let vtxo_tree = VtxoTreeSpec::deserialize(&row.need::<_, Vec<u8>>("vtxo_tree")?)?;
+			Ok(RoundState::VtxoTreeSigned(VtxoTreeSignedState {
+				round_attempt_id,
+				round_seq,
+				participation,
+				round_txid,
+				attempt_seq: row_to_attempt_seq(row)?,
+				unsigned_round_tx,
+				vtxo_tree,
+			}))
+		},
+		RoundStateKind::ForfeitSigned => {
+			let forfeits = serde_json::from_str::<Vec<Forfeit>>(&row.need::<_, String>("forfeits")?)?;
+
+			let (unsigned_round_tx, round_txid) = row_to_round_txid(row)?;
+
+			let vtxos = serde_json::from_slice::<Vec<Vec<u8>>>(&row.need::<_, Vec<u8>>("vtxos")?)?
+				.iter().map(|v| Vtxo::deserialize(v))
+				.collect::<Result<Vec<Vtxo>, _>>()?;
+
+			Ok(RoundState::ForfeitSigned(ForfeitSignedState {
+				round_attempt_id,
+				round_seq,
+				participation: row_to_participation(row)?,
+				attempt_seq: row_to_attempt_seq(row)?,
+				vtxos,
+				round_txid,
+				unsigned_round_tx,
+				forfeits,
+			}))
+		},
+		RoundStateKind::RoundCancelled => {
+			let forfeits = serde_json::from_str::<Vec<Forfeit>>(&row.need::<_, String>("forfeits")?)?;
+
+			let (_, round_txid) = row_to_round_txid(row)?;
+			Ok(RoundState::RoundCancelled(RoundCancelledState {
+				round_attempt_id,
+				round_seq,
+				attempt_seq: row_to_attempt_seq(row)?,
+				round_txid,
+				forfeits,
+			}))
+		},
+		RoundStateKind::PendingConfirmation => {
+			let forfeits = serde_json::from_str::<Vec<Forfeit>>(&row.need::<_, String>("forfeits")?)?;
+			let participation = row_to_participation(row)?;
+			let vtxos = serde_json::from_slice::<Vec<Vec<u8>>>(&row.need::<_, Vec<u8>>("vtxos")?)?
+				.iter().map(|v| Vtxo::deserialize(v))
+				.collect::<Result<Vec<Vtxo>, _>>()?;
+
+			let (round_tx, round_txid) = row_to_round_txid(row)?;
+
+			Ok(RoundState::PendingConfirmation(PendingConfirmationState {
+				round_attempt_id,
+				round_seq,
+				attempt_seq: row_to_attempt_seq(row)?,
+				participation,
+				round_txid,
+				round_tx,
+				vtxos,
+				forfeits,
+			}))
+		},
+		RoundStateKind::RoundConfirmed => {
+			let (round_tx, round_txid) = row_to_round_txid(row)?;
+			Ok(RoundState::RoundConfirmed(RoundConfirmedState {
+				round_attempt_id,
+				round_seq,
+				attempt_seq: row_to_attempt_seq(row)?,
+				round_txid, round_tx,
+			}))
+		},
+		RoundStateKind::RoundAbandonned => {
+			Ok(RoundState::RoundAbandoned(RoundAbandonedState { round_attempt_id }))
+		},
+	}
 }
