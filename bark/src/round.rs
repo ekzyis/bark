@@ -6,16 +6,18 @@ use bitcoin_ext::BlockHeight;
 use ark::musig::{secpm::Keypair, PublicNonce, SecretNonce};
 use ark::rounds::{RoundSeq, VtxoOwnershipChallenge};
 use ark::tree::signed::{SignedVtxoTreeSpec, UnsignedVtxoTree};
-use ark::{OffboardRequest, SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest};
+use ark::{OffboardRequest, SignedVtxoRequest, Vtxo, VtxoId};
 
 use crate::RoundParticipation;
+
+use crate::persist::StoredVtxoRequest;
 
 
 #[derive(Debug)]
 pub struct RoundData {
 	pub seq: RoundSeq,
 	pub inputs: Vec<VtxoId>,
-	pub payment_requests: Vec<VtxoRequest>,
+	pub payment_requests: Vec<StoredVtxoRequest>,
 	pub offboard_requests: Vec<OffboardRequest>,
 }
 

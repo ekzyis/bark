@@ -9,23 +9,24 @@ use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
-use rusqlite::{self, named_params, Connection, ToSql};
+use rusqlite::{self, named_params, Connection, ToSql, Transaction};
+
+use ark::ProtocolEncoding;
 use ark::lightning::{PaymentHash, Preimage};
+use ark::rounds::{RoundId, RoundSeq};
 use bitcoin_ext::{BlockHeight, BlockRef};
 use json::exit::ExitState;
 
-use crate::persist::sqlite::convert::row_to_wallet_vtxo;
+use crate::{Config, Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties};
 use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
-use crate::{
-	Config, Pagination, Vtxo, VtxoId, VtxoState,
-	WalletProperties,
-};
 use crate::exit::vtxo::ExitEntry;
 use crate::movement::{Movement, MovementKind};
-use ark::ProtocolEncoding;
+use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, StatefulRound};
 
-use super::convert::{row_to_movement, row_to_lightning_receive};
+use super::convert::{row_to_lightning_receive, row_to_movement, row_to_round, row_to_wallet_vtxo};
+
+const INIT_ROUND_STATE: RoundState = RoundState::RoundStarted(RoundStartedState {});
 
 /// Set read-only properties for the wallet
 ///
@@ -49,7 +50,7 @@ pub (crate) fn set_properties(
 }
 
 pub (crate) fn set_config(conn: &Connection, config: &Config) -> anyhow::Result<()> {
-	// Store the ftxo
+	// Store the vtxo
 	let query =
 		"INSERT INTO bark_config
 			(id, asp_address, esplora_address, bitcoind_address,
@@ -238,6 +239,209 @@ pub fn store_vtxo_with_initial_state(
 	})?;
 
 	Ok(())
+}
+
+pub fn get_round_by_round_seq(
+	conn: &Connection,
+	round_seq: RoundSeq
+) -> anyhow::Result<Option<StatefulRound<RoundState>>> {
+	let query = "
+		SELECT seq, inputs, payment_requests, offboard_requests, state_id, state_content
+		FROM round_view
+		WHERE seq = ?1";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query([round_seq.inner()])?;
+
+	if let Some(row) = rows.next()? {
+		let round = row_to_round(row)?;
+		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
+		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+
+		Ok(Some(StatefulRound::from_parts(round, state_id, round_state)))
+	} else {
+		Ok(None)
+	}
+}
+
+pub fn get_round_by_round_id(
+	conn: &Connection,
+	round_id: RoundId
+) -> anyhow::Result<Option<StatefulRound<RoundState>>> {
+	let query = "
+		SELECT seq, round_id, inputs, payment_requests, offboard_requests, state_id, state_content
+		FROM round_view
+		WHERE round_id = ?1";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query([round_id.to_string()])?;
+
+	if let Some(row) = rows.next()? {
+		let round = row_to_round(row)?;
+		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
+		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+
+		Ok(Some(StatefulRound::from_parts(round, state_id, round_state)))
+	} else {
+		Ok(None)
+	}
+}
+
+
+pub fn store_new_round(
+	tx: &Transaction,
+	seq: RoundSeq,
+	participation: &RoundParticipation,
+) -> anyhow::Result<StatefulRound<RoundStartedState>> {
+	// Store the round
+	let mut statement = tx.prepare("
+		INSERT INTO bark_round (seq, payment_requests, offboard_requests)
+		VALUES (:seq, :payment_requests, :offboard_requests)
+		RETURNING *;"
+	)?;
+	let created_round = statement.query_row(named_params! {
+		":seq": seq.inner(),
+		":payment_requests": serde_json::to_vec(&participation.outputs)?,
+		":offboard_requests": serde_json::to_vec(&participation.offboards)?,
+	}, |row| Ok(row_to_round(row)))??;
+
+	// Lock vtxos
+	let mut statement = tx.prepare("
+		UPDATE bark_vtxo SET locked_in_round = :round_seq WHERE id = :id"
+	)?;
+	for vtxo in &participation.inputs {
+		statement.execute(named_params! {
+			":round_seq": seq.inner(),
+			":id": vtxo.id().to_string(),
+		})?;
+	}
+
+	// Store the initial state
+	let q2 =
+		"INSERT INTO bark_round_state (round_seq, kind, content)
+		VALUES (:round_seq, :kind, :content);
+		RETURNING id;";
+	let mut statement = tx.prepare(q2)?;
+	let state_id = statement.query_row(named_params! {
+		":round_seq": seq.inner(),
+		":kind": INIT_ROUND_STATE.kind().as_str(),
+		":content": serde_json::to_vec(&INIT_ROUND_STATE)?,
+	}, |row| row.get::<_, i64>(0))? as u64;
+
+	Ok(StatefulRound::from_parts(created_round, state_id, INIT_ROUND_STATE)
+		.into_round_started().unwrap())
+}
+
+pub fn set_round_id(
+	tx: &Transaction,
+	round_seq: RoundSeq,
+	round_id: RoundId,
+) -> anyhow::Result<()> {
+	let mut statement = tx.prepare("
+		UPDATE bark_round SET round_id = :round_id WHERE seq = :seq"
+	)?;
+
+	statement.execute(named_params! {
+		":round_id": round_id.to_string(),
+		":seq": round_seq.inner(),
+	})?;
+	Ok(())
+}
+
+pub fn store_pending_confirmation_round(
+	tx: &Transaction,
+	round_id: RoundId,
+	participation: &RoundParticipation,
+	state: PendingConfirmationState,
+) -> anyhow::Result<StatefulRound<PendingConfirmationState>> {
+	// Round is already pending confirmation, so we can use the current time as seq
+	let seq = RoundSeq::new(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as usize);
+
+	// Store the round
+	let mut statement = tx.prepare("
+		INSERT INTO bark_round (seq, round_id, payment_requests, offboard_requests)
+		VALUES (:seq, :round_id, :payment_requests, :offboard_requests);"
+	)?;
+	statement.execute(named_params! {
+		":seq": seq.inner(),
+		":round_id": round_id.to_string(),
+		":payment_requests": serde_json::to_vec(&participation.outputs)?,
+		":offboard_requests": serde_json::to_vec(&participation.offboards)?,
+	})?;
+
+	let mut statement = tx.prepare("
+		UPDATE bark_vtxo SET locked_in_round = :round_seq WHERE id = :id"
+	)?;
+	for vtxo in &participation.inputs {
+		statement.execute(named_params! {
+			":round_seq": seq.inner(),
+			":id": vtxo.id().to_string(),
+		})?;
+	}
+
+	// Store the initial state
+	let q2 =
+		"INSERT INTO bark_round_state (round_seq, kind, content)
+		VALUES (:round_seq, :kind, :content);";
+	let mut statement = tx.prepare(q2)?;
+
+	let state = RoundState::PendingConfirmation(state);
+	statement.execute(named_params! {
+		":round_seq": seq.inner(),
+		":kind": state.kind().as_str(),
+		":content": serde_json::to_vec(&state)?,
+	})?;
+
+	Ok(get_round_by_round_seq(tx, seq)?.expect("we just inserted round").into_pending_confirmation().unwrap())
+}
+
+pub fn unlink_vtxo_from_round(
+	tx: &Transaction,
+	round: &RoundData,
+) -> anyhow::Result<()> {
+	let mut statement = tx.prepare("
+		UPDATE bark_vtxo SET locked_in_round = NULL WHERE id = :id AND locked_in_round = :round_seq"
+	)?;
+	for vtxoid in &round.inputs {
+		let nb_updated = statement.execute(named_params! {
+			":round_seq": round.seq.inner(),
+			":id": vtxoid.to_string(),
+		})?;
+
+		match nb_updated {
+			0 => panic!("Corrupted database. No vtxo with id {} found in round {}", vtxoid, round.seq),
+			1 => {},
+			_ => panic!("Corrupted database. Found multiple vtxos with the same id"),
+		}
+	}
+
+	Ok(())
+}
+
+pub fn update_round_state_checked(
+	conn: &Connection,
+	round_seq: RoundSeq,
+	current_state_id: u64,
+	state: RoundState,
+) -> anyhow::Result<StatefulRound<RoundState>> {
+	let query = r"
+		INSERT INTO bark_round_state (round_seq, kind, content)
+		SELECT :round_seq, :state_kind, :state_content
+		FROM current_round_state
+		WHERE round_seq = :round_seq AND id = :current_state_id
+	";
+
+	let mut statement = conn.prepare(query)?;
+	let nb_inserted = statement.execute(named_params! {
+		":round_seq": round_seq.inner(),
+		":current_state_id": current_state_id,
+		":state_kind": state.kind().as_str(),
+		":state_content": serde_json::to_vec(&state)?,
+	})?;
+
+	match nb_inserted {
+		0 => bail!("No round with provided seq or current state"),
+		1 => Ok(get_round_by_round_seq(conn, round_seq)?.expect("vtxo was updated")),
+		_ => panic!("Corrupted database. A round can have only one state"),
+	}
 }
 
 pub fn get_wallet_vtxo_by_id(
@@ -636,9 +840,12 @@ pub fn get_exit_child_tx(
 #[cfg(test)]
 mod test {
 	use ark::vtxo::test::VTXO_VECTORS;
+use ark::vtxo::PubkeyVtxoPolicy;
+use ark::VtxoPolicy;
 	use crate::movement::{MovementRecipient, VtxoSubset};
 	use crate::persist::sqlite::test::in_memory;
 	use crate::persist::sqlite::migrations::MigrationContext;
+use crate::persist::StoredVtxoRequest;
 	use super::*;
 
 	#[test]
@@ -673,7 +880,6 @@ mod test {
 		let state_2 = get_vtxo_state(&tx, vtxo_3.id()).unwrap().unwrap();
 		assert_eq!(state_2, VtxoState::UnregisteredBoard);
 	}
-
 
 	#[test]
 	/// Each struct stored as JSON in the database should have test to check for backwards compatibility
@@ -712,5 +918,8 @@ mod test {
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
 		let serialised = r#"{"PendingLightningRecv":{"payment_hash":"0000000000000000000000000000000000000000000000000000000000000000"}}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
+
+		let serialised = r#"{"request_policy":"0003a4a6443868dbba406d03e43d7baf00d66809d57fba911616ccf90a4685de2bc1","amount":300000,"state":"Spendable"}"#;
+		serde_json::from_str::<StoredVtxoRequest>(serialised).unwrap();
 	}
 }

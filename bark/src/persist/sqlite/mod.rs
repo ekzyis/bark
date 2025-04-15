@@ -5,6 +5,7 @@ mod query;
 use std::path::PathBuf;
 
 use anyhow::Context;
+use ark::rounds::{RoundId, RoundSeq};
 use bdk_wallet::ChangeSet;
 use bitcoin::{Amount, Txid};
 use bitcoin::secp256k1::PublicKey;
@@ -15,13 +16,12 @@ use rusqlite::{Connection, Transaction};
 use ark::lightning::{PaymentHash, Preimage};
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
 use crate::{
-	Config, Pagination, Vtxo, VtxoId, VtxoState,
-	WalletProperties,
+	Config, Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties
 };
 use crate::exit::vtxo::ExitEntry;
+use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, StatefulRound};
 use crate::movement::{Movement, MovementArgs, MovementKind};
 use crate::persist::{BarkPersister, LightningReceive};
-
 
 #[derive(Clone)]
 pub struct SqliteClient {
@@ -72,6 +72,7 @@ impl SqliteClient {
 		Ok(())
 	}
 }
+
 
 impl BarkPersister for SqliteClient {
 	fn init_wallet(&self, config: &Config, properties: &WalletProperties) -> anyhow::Result<()> {
@@ -141,6 +142,66 @@ impl BarkPersister for SqliteClient {
 		}
 		tx.commit()?;
 		Ok(())
+	}
+
+	fn store_new_round(&self, seq: RoundSeq, round_participation: &RoundParticipation)
+		-> anyhow::Result<StatefulRound<RoundStartedState>>
+	{
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+		let round = query::store_new_round(
+			&tx, seq, round_participation)?;
+		tx.commit()?;
+		Ok(round)
+	}
+
+	fn store_pending_confirmation_round(
+		&self,
+		round_id: RoundId,
+		round_participation: &RoundParticipation,
+		state: PendingConfirmationState,
+	) -> anyhow::Result<StatefulRound<PendingConfirmationState>> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+		let round = query::store_pending_confirmation_round(
+			&tx,round_id, round_participation, state)?;
+		tx.commit()?;
+		Ok(round)
+	}
+
+	fn get_round_by_round_seq(&self, round_seq: RoundSeq) -> anyhow::Result<Option<StatefulRound<RoundState>>> {
+		let conn = self.connect()?;
+		query::get_round_by_round_seq(&conn, round_seq)
+	}
+
+	fn get_round_by_round_id(&self, round_id: RoundId) -> anyhow::Result<Option<StatefulRound<RoundState>>> {
+		let conn = self.connect()?;
+		query::get_round_by_round_id(&conn, round_id)
+	}
+
+	fn update_round_state_checked(
+		&self,
+		round: &RoundData,
+		current_state_id: u64,
+		state: RoundState
+	) -> anyhow::Result<StatefulRound<RoundState>> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+
+		match &state {
+			RoundState::ForfeitSigned(state) => {
+				let round_id = RoundId::new(state.unsigned_round_tx.compute_txid());
+				query::set_round_id(&tx, round.seq, round_id)?;
+			},
+			RoundState::RoundCancelled(_) | RoundState::RoundAbandoned(_) => {
+				query::unlink_vtxo_from_round(&tx, round)?;
+			},
+			_ => {}
+		}
+
+		let result = query::update_round_state_checked(&tx, round.seq, current_state_id, state)?;
+		tx.commit()?;
+		Ok(result)
 	}
 
 	fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>> {

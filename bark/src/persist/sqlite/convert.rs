@@ -4,11 +4,15 @@ use ark::{ProtocolEncoding, Vtxo};
 use bitcoin::Amount;
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::Row;
+
 use ark::lightning::{PaymentHash, Preimage};
+use ark::VtxoId;
+use ark::rounds::RoundSeq;
 
 use crate::movement::{Movement, MovementKind, MovementRecipient, VtxoSubset};
 use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoState, WalletVtxo};
+use crate::round::RoundData;
 
 pub (crate) fn row_to_movement(row: &Row<'_>) -> anyhow::Result<Movement> {
 	let fees: Amount = Amount::from_sat(row.get("fees_sat")?);
@@ -53,4 +57,18 @@ pub (crate) fn row_to_wallet_vtxo(row: &Row<'_>) -> anyhow::Result<WalletVtxo> {
 	};
 
 	Ok(WalletVtxo { vtxo, state })
+}
+
+pub (crate) fn row_to_round(row: &Row<'_>) -> anyhow::Result<RoundData> {
+	let inputs = serde_json::from_str::<Vec<VtxoId>>(&row.get::<_, String>("inputs")?)?;
+	let payment_requests = serde_json::from_slice(&row.get::<_, Vec<u8>>("payment_requests")?)?;
+	let offboard_requests = serde_json::from_slice(&row.get::<_, Vec<u8>>("offboard_requests")?)?;
+	let seq = RoundSeq::new(usize::try_from(row.get::<_, i64>("seq")?)?);
+
+	Ok(RoundData {
+		seq: seq,
+		inputs: inputs,
+		payment_requests: payment_requests,
+		offboard_requests: offboard_requests,
+	})
 }

@@ -1,19 +1,43 @@
 pub mod sqlite;
 
+use ark::lightning::{PaymentHash, Preimage};
+use ark::rounds::{RoundId, RoundSeq};
 use bdk_wallet::ChangeSet;
-use bitcoin::{Transaction, Txid};
+use bitcoin::{Amount, Transaction, Txid};
 use bitcoin::secp256k1::PublicKey;
 
-use ark::{Vtxo, VtxoId};
+use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use bitcoin_ext::{BlockHeight, BlockRef};
 use lightning_invoice::Bolt11Invoice;
-use ark::lightning::{PaymentHash, Preimage};
-use crate::{
-	Config, Movement, MovementArgs, Pagination,
-	WalletProperties,
-};
-use crate::exit::vtxo::ExitEntry;
+
+use crate::{Config, Movement, MovementArgs, Pagination, RoundParticipation, WalletProperties};
+use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, StatefulRound};
 use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredVtxoRequest {
+	#[serde(with = "ark::encode::serde::hex")]
+	pub request_policy: VtxoPolicy,
+	pub amount: Amount,
+	pub state: VtxoState
+}
+
+impl StoredVtxoRequest {
+	pub fn from_parts(req: VtxoRequest, state: VtxoState) -> Self {
+		Self {
+			request_policy: req.policy,
+			amount: req.amount,
+			state,
+		}
+	}
+
+	pub fn to_vtxo_request(&self) -> VtxoRequest {
+		VtxoRequest {
+			policy: self.request_policy.clone(),
+			amount: self.amount,
+		}
+	}
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceive {
@@ -22,6 +46,8 @@ pub struct LightningReceive {
 	pub invoice: Bolt11Invoice,
 	pub preimage_revealed_at: Option<u64>,
 }
+
+use crate::exit::vtxo::ExitEntry;
 
 pub trait BarkPersister: Send + Sync + 'static {
 	/// Initialise wallet in the database
@@ -51,6 +77,35 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// - create new VTXOs in `receives` in the database
 	/// - mark VTXOs in `spends` as spent
 	fn register_movement(&self, movement: MovementArgs) -> anyhow::Result<()>;
+
+	/// Store a new round with initial state `RoundStarted`
+	fn store_new_round(&self,
+	    seq: RoundSeq,
+		round_participation: &RoundParticipation,
+	) -> anyhow::Result<StatefulRound<RoundStartedState>>;
+
+	fn store_pending_confirmation_round(
+		&self,
+		round_id: RoundId,
+		round_participation: &RoundParticipation,
+		state: PendingConfirmationState,
+	) -> anyhow::Result<StatefulRound<PendingConfirmationState>>;
+
+	/// Get round by its sequence number
+	fn get_round_by_round_seq(&self, round_seq: RoundSeq) -> anyhow::Result<Option<StatefulRound<RoundState>>>;
+	/// Get round by its id
+	fn get_round_by_round_id(&self, round_id: RoundId) -> anyhow::Result<Option<StatefulRound<RoundState>>>;
+
+	/// Atomically update round state with new state
+	///
+	/// If the provided state id is not the current one anymore, the
+	/// update will fail.
+	fn update_round_state_checked(
+		&self,
+		round: &RoundData,
+		current_state_id: u64,
+		state: RoundState,
+	) -> anyhow::Result<StatefulRound<RoundState>>;
 
 	/// Fetch a VTXO by id in the database
 	fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>>;
