@@ -1,5 +1,5 @@
 
-use std::fmt;
+use std::{fmt, io};
 use std::collections::HashMap;
 use std::io::Write;
 use std::str::FromStr;
@@ -10,7 +10,8 @@ use bitcoin::secp256k1::PublicKey;
 use bitcoin::{key::Keypair, FeeRate, Transaction, Txid};
 use bitcoin::secp256k1::{self, schnorr, Message};
 
-use crate::{musig, OffboardRequest, ProtocolEncoding, SECP, SignedVtxoRequest, Vtxo, VtxoId};
+use crate::{musig, OffboardRequest, SECP, SignedVtxoRequest, Vtxo, VtxoId};
+use crate::encode::{ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt};
 use crate::tree::signed::VtxoTreeSpec;
 
 /// A round tx must have at least vtxo tree and connector chain outputs.
@@ -80,6 +81,18 @@ impl VtxoOwnershipChallenge {
 			&self.as_signable_message(vtxo.id(), vtxo_reqs, offboard_reqs),
 			&vtxo.user_pubkey().x_only_public_key().0,
 		)
+	}
+}
+
+impl ProtocolEncoding for VtxoOwnershipChallenge {
+	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
+	    w.emit_slice(&self.0)
+	}
+
+	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let mut buf = [0; 32];
+		r.read_slice(&mut buf[..])?;
+		Ok(Self(buf))
 	}
 }
 
