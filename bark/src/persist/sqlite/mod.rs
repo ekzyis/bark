@@ -179,6 +179,11 @@ impl BarkPersister for SqliteClient {
 		query::get_round_by_round_id(&conn, round_id)
 	}
 
+	fn list_pending_rounds(&self) -> anyhow::Result<Vec<StatefulRound<RoundState>>> {
+		let conn = self.connect()?;
+		query::list_pending_rounds(&conn)
+	}
+
 	fn update_round_state_checked(
 		&self,
 		round: &RoundData,

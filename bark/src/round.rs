@@ -1,8 +1,12 @@
+use std::borrow::Borrow;
 use std::iter;
 use std::{collections::HashMap, fmt::{self, Debug}, str::FromStr, sync::Arc};
 
+use anyhow::Context;
 use aspd_rpc::protos;
+use bdk_esplora::esplora_client::TxStatus;
 use bip39::rand;
+use bitcoin::params::Params;
 use bitcoin::{OutPoint, Transaction, Txid};
 use bitcoin_ext::BlockHeight;
 use log::{debug, error, info, warn};
@@ -11,15 +15,18 @@ use tonic::Code;
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce, AggregatedNonce};
 use ark::musig::secpm::{ecdsa::Signature, PublicKey, Keypair};
-use ark::rounds::{RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
+use ark::rounds::{RoundAttempt, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
 use ark::tree::signed::{SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
-use ark::{OffboardRequest, SignedVtxoRequest, Vtxo, VtxoId};
+use ark::{util, Address, OffboardRequest, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy};
 
+use crate::{persist::StoredVtxoRequest, vtxo_state::{VtxoIterExt, WalletVtxo}, RoundParticipation};
+use crate::movement::{MovementArgs, MovementKind};
 use crate::onchain::ChainSourceClient;
-use crate::persist::{BarkPersister, StoredVtxoRequest};
-use crate::{ServerConnection, AttemptError, RoundParticipation, VtxoSeed, SECP};
+use crate::persist::BarkPersister;
+use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
+use crate::{ServerConnection, AttemptError, VtxoSeed, Wallet, ROUND_DEEPLY_CONFIRMED};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RoundData {
 	pub seq: RoundSeq,
 	pub inputs: Vec<VtxoId>,
@@ -142,7 +149,7 @@ impl RoundState {
 ///
 /// It is used to perform transition from one inner state
 /// to another when eligible
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[allow(private_bounds)]
 pub struct StatefulRound<T> {
 	round: RoundData,
@@ -243,7 +250,120 @@ impl<T> GetStatefulRoundParts for StatefulRound<T> {
 	fn state_id(&self) -> u64 { self.state_id }
 }
 
-// StatefulRound variants
+pub trait ToAttemptStarted: Sized + GetStatefulRoundParts {
+	/// Transition to `AttemptStartedState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_attempt_started(self, db: &Arc<dyn BarkPersister>, attempt: RoundAttempt)
+		-> anyhow::Result<StatefulRound<AttemptStartedState>>
+	{
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+			RoundState::AttemptStarted(AttemptStartedState {
+				attempt_seq: attempt.attempt_seq,
+				challenge: attempt.challenge,
+			})
+		)?.into_attempt_started().unwrap())
+	}
+}
+
+/// Trait to enable transition to `ForfeitSignedState` state for a given round state
+pub trait ToForfeitSigned: Sized + GetStatefulRoundParts {
+	/// Transition to `ForfeitSignedState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_forfeit_signed(
+		self,
+		db: &Arc<dyn BarkPersister>,
+		tip: BlockHeight,
+		unsigned_round_tx: Transaction,
+		signed_vtxos: SignedVtxoTreeSpec) -> anyhow::Result<StatefulRound<ForfeitSignedState>>
+	{
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+			RoundState::ForfeitSigned(ForfeitSignedState {
+				tip,
+				unsigned_round_tx,
+				signed_vtxos,
+			})
+		)?.into_forfeit_signed().unwrap())
+	}
+}
+
+/// Trait to enable transition to `PendingConfirmationState` state for a given round state
+pub trait ToPendingConfirmation: Sized + GetStatefulRoundParts {
+	/// Transition to `PendingConfirmationState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_pending_confirmation(
+		self,
+		db: &Arc<dyn BarkPersister>,
+		round_tx: Transaction,
+		vtxos: Vec<Vtxo>,
+	) -> anyhow::Result<StatefulRound<PendingConfirmationState>> {
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+			RoundState::PendingConfirmation(PendingConfirmationState { round_tx, vtxos })
+		)?.into_pending_confirmation().unwrap())
+	}
+}
+
+/// Trait to enable transition to `RoundConfirmedState` state for a given round state
+pub trait ToConfirmed: Sized + GetStatefulRoundParts {
+	/// Transition to `RoundConfirmedState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_confirmed(self, db: &Arc<dyn BarkPersister>, round_tx: Transaction)
+		-> anyhow::Result<StatefulRound<RoundConfirmedState>>
+	{
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+	RoundState::RoundConfirmed(RoundConfirmedState { round_tx })
+		)?.into_round_confirmed().unwrap())
+	}
+}
+
+/// Trait to enable transition to `RoundAbandonedState` state for a given round state
+pub trait ToAbandoned: Sized + GetStatefulRoundParts {
+	/// Transition to `RoundAbandonedState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_abandoned(self, db: &Arc<dyn BarkPersister>)
+		-> anyhow::Result<StatefulRound<RoundAbandonedState>>
+	{
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+			RoundState::RoundAbandoned(RoundAbandonedState {})
+		)?.into_round_abandoned().unwrap())
+	}
+}
+
+/// Trait to enable transition to `RoundCancelledState` state for a given round state
+pub trait ToCancelled: Sized + GetStatefulRoundParts {
+	/// Transition to `RoundCancelledState` state
+	///
+	/// Note: this consumes the previous `StatefulRound` to make sure we always
+	/// deal with latest stored data
+	fn to_cancelled(self, db: &Arc<dyn BarkPersister>, double_spent_tx: Txid)
+		-> anyhow::Result<StatefulRound<RoundCancelledState>>
+	{
+		Ok(db.update_round_state_checked(
+			self.round(),
+			self.state_id(),
+			RoundState::RoundCancelled(RoundCancelledState { double_spent_tx })
+		)?.into_round_cancelled().unwrap())
+	}
+}
 
 /// When Bark suscribe participate to a new round, the round data
 /// is stored, along with the initial `RoundStartedState` state
@@ -296,7 +416,7 @@ impl StatefulRound<AttemptStartedState> {
 		-> anyhow::Result<AttemptStartedProgressResult, AttemptError>
 	{
 		// Assign cosign pubkeys to the payment requests.
-		let cosign_keys = iter::repeat_with(|| Keypair::new(&SECP, &mut rand::thread_rng()))
+		let cosign_keys = iter::repeat_with(|| Keypair::new(&util::SECP, &mut rand::thread_rng()))
 			.take(args.participation.outputs.len())
 			.collect::<Vec<_>>();
 		let vtxo_reqs = args.participation.outputs.iter().zip(cosign_keys.iter()).map(|(p, ck)| {
@@ -731,3 +851,195 @@ pub struct RoundAbandonedState {}
 pub struct RoundCancelledState {
 	pub double_spent_tx: Txid,
 }
+
+/// Extension trait for Wallet to sync round states
+pub (crate) trait PendingRoundSync: Borrow<Wallet> {
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_round_started(&self, round: StatefulRound<RoundStartedState>) -> anyhow::Result<()> {
+		round.to_abandoned(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_attempt_started(&self, round: StatefulRound<AttemptStartedState>) -> anyhow::Result<()> {
+		round.to_abandoned(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_payment_submitted(&self, round: StatefulRound<PaymentSubmittedState>) -> anyhow::Result<()> {
+		// TODO: implement logic to catch up a round if not finished
+		round.to_abandoned(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_vtxo_signed(&self, round: StatefulRound<VtxoTreeSignedState>) -> anyhow::Result<()> {
+		// TODO: implement logic to catch up a round if not finished
+		round.to_abandoned(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Check if the round forfeit signed state is seen onchain
+	/// If so, transition to pending confirmation state
+	/// If not, check if any of the round inputs were spent deeply enough, the
+	/// round tx is then not valid anymore and we can safely consider the round
+	/// cancelled
+	async fn sync_forfeit_signed(&self, round: StatefulRound<ForfeitSignedState>, tip: u32) -> anyhow::Result<()> {
+		let wallet = self.borrow();
+		let txid = round.state().unsigned_round_tx.compute_txid();
+
+		// If the tx is seen onchain or in the mempool, we can transition to pending confirmation
+		if let Some(tx) = wallet.chain.get_tx(&txid).await? {
+			let signed_vtxos = round.state().signed_vtxos.clone();
+			round.to_pending_confirmation(&wallet.db, tx, signed_vtxos)?;
+		} else {
+			// If any of the round inputs were spent deeply enough, the round tx is not
+			// valid anymore and we can safely consider the round cancelled
+			let outpoints = round.state().unsigned_round_tx.input
+				.iter().map(|o| o.previous_output).collect::<Vec<_>>();
+			let spent_outpoints = wallet.chain
+				.txs_spending_inputs(outpoints, round.state().tip).await?;
+
+			if spent_outpoints.map.values().any(|(_, status)| {
+				if let TxStatus::Confirmed(block_ref) = status {
+					tip - block_ref.height - 1 > ROUND_DEEPLY_CONFIRMED
+				} else {
+					false
+				}
+			}) {
+				round.to_cancelled(&wallet.db)?;
+			} else {
+				warn!("Round {} for which forfeit were signed is still not confirmed nor cancelled.", round.round.seq);
+			}
+		}
+
+		Ok(())
+	}
+
+	/// Check if the round pending confirmation state is confirmed
+	/// If so, register the movement and transition to confirmed state
+	/// If not, rebroadcast the tx and wait for confirmation
+	async fn sync_pending_confirmation(&self, round_with_state: StatefulRound<PendingConfirmationState>, tip: u32) -> anyhow::Result<()> {
+		let wallet = self.borrow();
+		let state = round_with_state.state();
+		let stored_round = round_with_state.round();
+
+		let params = Params::new(wallet.properties().unwrap().network);
+		let signed_vtxos = state.signed_vtxos.clone().into_cached_tree();
+
+		let confirmed_in = wallet.chain.tx_confirmed(&state.round_tx.compute_txid()).await?;
+
+		if let Some(confirmed_in) = confirmed_in {
+			let confs = tip - (confirmed_in - 1);
+			if confs >= ROUND_DEEPLY_CONFIRMED {
+				let filter = VtxoFilter::new(wallet).include_many(stored_round.inputs.clone());
+				let inputs = filter.filter(wallet.db.get_in_round_vtxos()?)?;
+
+				debug_assert_eq!(inputs.len(), stored_round.inputs.len());
+
+				// Finally we save state after refresh
+				let mut new_vtxos = vec![];
+				for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
+					let req = stored_round.payment_requests.iter().find(|p| p.to_vtxo_request() == req.vtxo);
+					if let Some(s) = req {
+						let vtxo = wallet.build_vtxo(&signed_vtxos, idx)?.expect("must be in tree");
+
+						// validate the received vtxos
+						// This is more like a sanity check since we crafted them ourselves.
+						vtxo.validate(&state.round_tx).context("built invalid vtxo")?;
+
+						info!("New VTXO from round: {} ({}, {})", vtxo.id(), vtxo.amount(), vtxo.policy_type());
+
+						new_vtxos.push(WalletVtxo { vtxo, state: s.state.clone() });
+					}
+				}
+
+				let sent = stored_round.offboard_requests.iter().map(|o| {
+					let address = Address::from_script(&o.script_pubkey, &params)?;
+					Ok((address.to_string(), o.amount))
+				}).collect::<anyhow::Result<Vec<_>>>()?;
+
+				round_with_state.to_confirmed(&wallet.db, signed_vtxos.spec)?;
+
+				let register_res = wallet.db.register_movement(MovementArgs {
+					kind: MovementKind::Round,
+					spends: &inputs.iter().all_spent(),
+					receives: &new_vtxos.iter().map(|v| (&v.vtxo, v.state.clone())).collect::<Vec<_>>(),
+					recipients: &sent.iter().map(|(addr, amount)| (addr.as_str(), *amount)).collect::<Vec<_>>(),
+					fees: None
+				}).context("failed to store OOR vtxo");
+
+				if let Err(e) = register_res {
+					warn!("Failed to store VTXOs received in round: {}", e);
+				}
+
+				for vtxo in new_vtxos {
+					match vtxo.vtxo.policy() {
+						VtxoPolicy::ServerHtlcRecv { .. } => {
+							if let Err(e) = wallet.claim_htlc_vtxo(&vtxo).await {
+								warn!("Failed to claim offchain onboard: {}", e);
+							}
+						},
+						_ => {}
+					}
+				}
+
+				return Ok(())
+			}
+		}
+
+		// Rebroadcast the tx to help confirm
+		if let Err(e) = wallet.chain.broadcast_tx(&state.round_tx).await {
+			warn!("Couldn't re-broadcast round tx: {}", e);
+		};
+
+		// TODO: after some point, if the round tx is still not confirmed, we might want to ask
+		// ASP to cancel the round
+
+		Ok(())
+	}
+
+	async fn sync_pending_rounds(&self, tip: u32) -> anyhow::Result<()> {
+		info!("Syncing pending rounds at tip: {}", tip);
+		let rounds = self.borrow().db.list_pending_rounds()?;
+
+		for round in rounds {
+			match round.state().kind() {
+				RoundStateKind::RoundStarted => {
+					self.sync_round_started(
+						round.into_round_started().unwrap()).await?;
+				},
+				RoundStateKind::AttemptStarted => {
+					self.sync_attempt_started(
+						round.into_attempt_started().unwrap()).await?;
+				},
+				RoundStateKind::PaymentSubmitted => {
+					self.sync_payment_submitted(
+						round.into_payment_submitted().unwrap()).await?;
+				},
+				RoundStateKind::VtxoTreeSigned => {
+					self.sync_vtxo_signed(
+						round.into_vtxo_tree_signed().unwrap()).await?;
+				},
+				RoundStateKind::ForfeitSigned => {
+					self.sync_forfeit_signed(
+						round.into_forfeit_signed().unwrap(), tip).await?;
+				},
+				RoundStateKind::PendingConfirmation => {
+					self.sync_pending_confirmation(
+						round.into_pending_confirmation().unwrap(), tip).await?;
+				},
+				RoundStateKind::RoundConfirmed |
+				RoundStateKind::RoundAbandonned |
+				RoundStateKind::RoundCancelled => {
+					continue;
+				},
+			}
+		}
+
+		Ok(())
+	}
+}
+
+impl PendingRoundSync for Wallet {}

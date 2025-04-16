@@ -22,7 +22,7 @@ use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
 use crate::exit::vtxo::ExitEntry;
 use crate::movement::{Movement, MovementKind};
-use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, StatefulRound};
+use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, RoundStateKind, StatefulRound};
 
 use super::convert::{row_to_lightning_receive, row_to_movement, row_to_round, row_to_wallet_vtxo};
 
@@ -285,6 +285,37 @@ pub fn get_round_by_round_id(
 	}
 }
 
+pub fn list_pending_rounds(conn: &Connection)
+	-> anyhow::Result<Vec<StatefulRound<RoundState>>>
+{
+	let pending_rounds = [
+		RoundStateKind::RoundStarted,
+		RoundStateKind::AttemptStarted,
+		RoundStateKind::PaymentSubmitted,
+		RoundStateKind::VtxoTreeSigned,
+		RoundStateKind::ForfeitSigned,
+		RoundStateKind::PendingConfirmation,
+	];
+
+	let query = "
+		SELECT seq, inputs, payment_requests, offboard_requests, state_id, state_content
+		FROM round_view
+		WHERE state_kind IN (SELECT atom FROM json_each(?))";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query(&[&serde_json::to_string(&pending_rounds)?])?;
+
+	let mut result = Vec::new();
+	while let Some(row) = rows.next()? {
+		let round = row_to_round(row)?;
+
+		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
+
+		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+		result.push(StatefulRound::from_parts(round, state_id, round_state));
+	}
+
+	Ok(result)
+}
 
 pub fn store_new_round(
 	tx: &Transaction,

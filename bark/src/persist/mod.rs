@@ -96,6 +96,9 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// Get round by its id
 	fn get_round_by_round_id(&self, round_id: RoundId) -> anyhow::Result<Option<StatefulRound<RoundState>>>;
 
+	/// List all pending rounds
+	fn list_pending_rounds(&self) -> anyhow::Result<Vec<StatefulRound<RoundState>>>;
+
 	/// Atomically update round state with new state
 	///
 	/// If the provided state id is not the current one anymore, the
