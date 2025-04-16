@@ -95,7 +95,7 @@ CREATE TABLE bark_lightning_receive (
 			preimage_revealed_at TIMESTAMP,
 			invoice TEXT NOT NULL,
 			created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
-		);
+		, round_seq INTEGER NULLABLE REFERENCES bark_round(seq));
 CREATE TABLE bark_exit_states (
 				vtxo_id TEXT PRIMARY KEY,
 				state TEXT NOT NULL,
