@@ -13,6 +13,7 @@ mod config;
 pub use self::config::Config;
 mod exit;
 mod lnurl;
+mod round;
 pub mod movement;
 pub mod onchain;
 pub mod persist;
@@ -116,6 +117,7 @@ impl From<Utxo> for UtxoInfo {
 	}
 }
 
+#[derive(Debug)]
 /// Struct to communicate your specific participation requests for an Ark round.
 struct RoundParticipation {
 	inputs: Vec<Vtxo>,

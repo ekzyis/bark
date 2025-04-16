@@ -1,5 +1,5 @@
 
-use std::fmt;
+use std::{fmt, io};
 use std::collections::HashMap;
 use std::io::Write;
 use std::str::FromStr;
@@ -11,6 +11,7 @@ use bitcoin::{key::Keypair, FeeRate, Transaction, Txid};
 use bitcoin::secp256k1::{self, schnorr, Message};
 
 use crate::{musig, util, Vtxo, VtxoId};
+use crate::encode::{ProtocolDecodingError, ProtocolEncoding,ReadExt, WriteExt};
 use crate::tree::signed::VtxoTreeSpec;
 
 /// A round tx must have at least vtxo tree and connector chain outputs.
@@ -70,6 +71,17 @@ impl VtxoOwnershipChallenge {
 	}
 }
 
+impl ProtocolEncoding for VtxoOwnershipChallenge {
+	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
+	    w.emit_slice(&self.0)
+	}
+
+	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let mut buf = [0; 32];
+		r.read_slice(&mut buf[..])?;
+		Ok(Self(buf))
+	}
+}
 /// Unique identifier for a round.
 ///
 /// It is a simple sequence number.
@@ -104,7 +116,6 @@ impl From<u64> for RoundSeq {
 impl fmt::Display for RoundSeq {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.0) }
 }
-
 /// Identifier for a past round.
 ///
 /// It is the txid of the round tx.
