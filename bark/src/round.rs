@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::iter;
 use std::{collections::HashMap, fmt::{self, Debug}, str::FromStr, sync::Arc};
 
@@ -5,8 +6,10 @@ use anyhow::Context;
 use ark::tree::signed::VtxoTreeSpec;
 use bip39::rand;
 use bitcoin::key::Keypair;
-use bitcoin::{OutPoint, Transaction, Txid};
+use bitcoin::params::Params;
+use bitcoin::{Address, OutPoint, Transaction, Txid};
 use bitcoin::hashes::Hash;
+use bitcoin_ext::rpc::TxStatus;
 use log::{debug, error, info, warn};
 use tonic::Code;
 
@@ -14,9 +17,12 @@ use server_rpc::protos;
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{RoundEvent, RoundId, RoundInfo, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
-use ark::{ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest};
+use ark::{ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 
-use crate::{RoundParticipation, SECP};
+use crate::movement::{MovementArgs, MovementKind};
+use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
+use crate::vtxo_state::{VtxoState, WalletVtxo};
+use crate::{RoundParticipation, ROUND_DEEPLY_CONFIRMED, SECP};
 use crate::onchain::ChainSourceClient;
 use crate::persist::BarkPersister;
 use crate::{AttemptError, ServerConnection, VtxoSeed, Wallet};
@@ -1133,3 +1139,202 @@ pub struct RoundCancelledState {
 	pub round_txid: RoundId,
 	pub forfeits: Vec<Forfeit>,
 }
+
+/// Extension trait for Wallet to sync round states
+pub (crate) trait PendingRoundSync: Borrow<Wallet> {
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_attempt_started(&self, round: AttemptStartedState) -> anyhow::Result<()> {
+		// TODO: implement logic to catch up a round if not finished
+		round.to_abandoned_state(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_payment_submitted(&self, round: PaymentSubmittedState) -> anyhow::Result<()> {
+		// TODO: implement logic to catch up a round if not finished
+		round.to_abandoned_state(&self.borrow().db)?;
+		Ok(())
+	}
+
+	/// Try to catch up the round if not moved on yet (either finished or new attempt started)
+	async fn sync_vtxo_signed(&self, round: VtxoTreeSignedState) -> anyhow::Result<()> {
+		// TODO: implement logic to catch up a round if not finished
+		round.to_abandoned_state(&self.borrow().db)?;
+		Ok(())
+	}
+
+	async fn check_round_cancelled<T: ToCancelled>(&self, round: T, tip: u32) -> anyhow::Result<Option<RoundCancelledState>> {
+		// If any of the round inputs were spent deeply enough, the round tx is not
+		// valid anymore and we can safely consider the round cancelled
+		let outpoints = round.round_tx().input
+			.iter().map(|o| o.previous_output).collect::<Vec<_>>();
+		let spent_outpoints = self.borrow().chain
+			.txs_spending_inputs(outpoints, tip).await?;
+
+		let confirmed_round_double_spend = spent_outpoints.map.values().find(|(_, status)| {
+			if let TxStatus::Confirmed(block_ref) = status {
+				tip - block_ref.height - 1 > ROUND_DEEPLY_CONFIRMED
+			} else {
+				false
+			}
+		});
+
+		if let Some((txid, _)) = confirmed_round_double_spend {
+			return Ok(Some(round.to_cancelled_state(&self.borrow().db, *txid)?));
+		}
+
+		Ok(None)
+	}
+
+	/// Check if the round forfeit signed state is seen onchain
+	/// If so, transition to pending confirmation state
+	/// If not, check if any of the round inputs were spent deeply enough, the
+	/// round tx is then not valid anymore and we can safely consider the round
+	/// cancelled
+	async fn sync_forfeit_signed(&self, round: ForfeitSignedState, tip: u32) -> anyhow::Result<()> {
+		let wallet = self.borrow();
+		let txid = round.unsigned_round_tx.compute_txid();
+		let vtxos = round.vtxos.clone();
+
+		// If the tx is seen onchain or in the mempool, we can transition to pending confirmation
+		if let Some(tx) = wallet.chain.get_tx(&txid).await? {
+			round.to_pending_confirmation(&wallet.db, tx, vtxos)?;
+		} else {
+			let round_context = round.round_context();
+			if let Some(state) = self.check_round_cancelled(round, tip).await? {
+				info!("Round {} has been cancelled before broadcast", state.round_seq);
+			} else {
+				warn!("Round {} for which forfeit were signed is still not confirmed nor cancelled.", round_context.round_seq);
+			}
+		}
+
+		Ok(())
+	}
+
+	/// Check if the round pending confirmation state is confirmed
+	/// If so, register the movement and transition to confirmed state
+	/// If not, rebroadcast the tx and wait for confirmation
+	async fn sync_pending_confirmation(&self, round_with_state: PendingConfirmationState, tip: u32) -> anyhow::Result<()> {
+		let wallet = self.borrow();
+
+		let params = Params::new(wallet.properties().unwrap().network);
+		let round_tx = round_with_state.round_tx.clone();
+
+		let confirmed_in = wallet.chain.tx_confirmed(&round_tx.compute_txid()).await?;
+
+		if let Some(confirmed_in) = confirmed_in {
+			let confs = tip - (confirmed_in - 1);
+			if confs >= ROUND_DEEPLY_CONFIRMED {
+				let input_ids = round_with_state.participation.inputs
+					.iter().map(|v| v.id()).collect::<Vec<_>>();
+				let filter = VtxoFilter::new(wallet).include_many(input_ids);
+				let inputs = filter.filter(wallet.db.get_in_round_vtxos()?)?;
+
+				debug_assert_eq!(inputs.len(), round_with_state.participation.inputs.len());
+
+				// Finally we save state after refresh
+				let vtxos = round_with_state.vtxos.clone().into_iter().map(|vtxo| {
+					let req = round_with_state.participation.outputs.iter()
+						.find(|p| &p.request_policy == vtxo.policy() && p.amount == vtxo.amount());
+					// If the vtxo is not in the payment requests, we default to spendable
+					let state = req.map(|r| r.state.clone()).unwrap_or(VtxoState::Spendable);
+					Ok(WalletVtxo { vtxo, state })
+				}).collect::<anyhow::Result<Vec<_>>>()?;
+
+				let sent = round_with_state.participation.offboards.iter().map(|o| {
+					let address = Address::from_script(&o.script_pubkey, &params)?;
+					Ok((address.to_string(), o.amount))
+				}).collect::<anyhow::Result<Vec<_>>>()?;
+
+				debug_assert_eq!(round_with_state.round_txid, RoundId::from(round_tx.compute_txid()));
+				let state = RoundConfirmedState {
+					round_attempt_id: round_with_state.round_attempt_id,
+					round_tx,
+					attempt_seq: round_with_state.attempt_seq,
+					round_seq: round_with_state.round_seq,
+					round_txid: round_with_state.round_txid,
+				};
+				self.borrow().db.store_round_state(RoundState::RoundConfirmed(state), round_with_state.into())?;
+
+				let register_res = wallet.db.register_movement(MovementArgs {
+					kind: MovementKind::Round,
+					spends: &inputs.iter().collect::<Vec<_>>(),
+					receives: &vtxos.iter().map(|v| (&v.vtxo, v.state.clone())).collect::<Vec<_>>(),
+					recipients: &sent.iter().map(|(addr, amount)| (addr.as_str(), *amount)).collect::<Vec<_>>(),
+					fees: None
+				}).context("failed to store OOR vtxo");
+
+				if let Err(e) = register_res {
+					warn!("Failed to store VTXOs received in round: {}", e);
+				}
+
+				for vtxo in vtxos {
+					match vtxo.vtxo.policy() {
+						VtxoPolicy::ServerHtlcRecv { .. } => {
+							if let Err(e) = wallet.claim_htlc_vtxo(&vtxo).await {
+								warn!("Failed to claim offchain onboard: {}", e);
+							}
+						},
+						_ => {}
+					}
+				}
+
+				return Ok(())
+			}
+		}
+
+		if let Some(state) = self.check_round_cancelled(round_with_state, tip).await? {
+			warn!("Round {} has been cancelled after broadcast", state.round_seq);
+			return Ok(());
+		}
+
+		// Rebroadcast the tx to help confirm
+		if let Err(e) = wallet.chain.broadcast_tx(&round_tx).await {
+			warn!("Couldn't re-broadcast round tx: {}", e);
+		};
+
+		// TODO: after some point, if the round tx is still not confirmed, we might want to ask
+		// srv to cancel the round
+
+		Ok(())
+	}
+
+	async fn sync_pending_rounds(&self, tip: u32) -> anyhow::Result<()> {
+		info!("Syncing pending rounds at tip: {}", tip);
+		let rounds = self.borrow().db.list_pending_rounds()?;
+
+		for round in rounds {
+			match round.kind() {
+				RoundStateKind::AttemptStarted => {
+					self.sync_attempt_started(
+						round.into_attempt_started().unwrap()).await?;
+				},
+				RoundStateKind::PaymentSubmitted => {
+					self.sync_payment_submitted(
+						round.into_payment_submitted().unwrap()).await?;
+				},
+				RoundStateKind::VtxoTreeSigned => {
+					self.sync_vtxo_signed(
+						round.into_vtxo_tree_signed().unwrap()).await?;
+				},
+				RoundStateKind::ForfeitSigned => {
+					self.sync_forfeit_signed(
+						round.into_forfeit_signed().unwrap(), tip).await?;
+				},
+				RoundStateKind::PendingConfirmation => {
+					self.sync_pending_confirmation(
+						round.into_pending_confirmation().unwrap(), tip).await?;
+				},
+				RoundStateKind::RoundConfirmed |
+				RoundStateKind::RoundAbandonned |
+				RoundStateKind::RoundCancelled => {
+					continue;
+				},
+			}
+		}
+
+		Ok(())
+	}
+}
+
+impl PendingRoundSync for Wallet {}
