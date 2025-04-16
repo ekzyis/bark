@@ -102,6 +102,8 @@ pub trait BarkPersister: Send + Sync + 'static {
 	fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>>;
 	/// Fetch all VTXO's that are in a given state
 	fn get_vtxos_by_state(&self, state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>>;
+	/// Fetch all VTXO's that are currently used in a round
+	fn get_in_round_vtxos(&self) -> anyhow::Result<Vec<Vtxo>>;
 	/// Remove a VTXO from the database
 	fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo>>;
 	/// Check whether a VTXO has been spent already or not

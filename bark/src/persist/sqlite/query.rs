@@ -580,6 +580,21 @@ pub fn get_vtxos_by_state(
 	Ok(result)
 }
 
+pub fn get_in_round_vtxos(conn: &Connection) -> anyhow::Result<Vec<Vtxo>> {
+	let query = "SELECT raw_vtxo FROM vtxo_view WHERE locked_in_round IS NOT NULL";
+	let mut statement = conn.prepare(query)?;
+
+	let mut rows = statement.query([])?;
+
+	let mut result = Vec::new();
+	while let Some(row) = rows.next()? {
+		let raw_vtxo= row.get::<_, Vec<u8>>("raw_vtxo")?;
+		let vtxo = Vtxo::deserialize(&raw_vtxo)?;
+		result.push(vtxo);
+	}
+	Ok(result)
+}
+
 pub fn delete_vtxo(
 	tx: &rusqlite::Transaction,
 	id: VtxoId
