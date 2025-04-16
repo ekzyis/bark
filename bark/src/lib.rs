@@ -1539,8 +1539,7 @@ impl Wallet {
 
 		info!("Claiming arkoor against payment preimage");
 		self.db.set_preimage_revealed(&lightning_receive.payment_hash)?;
-		let cosign_resp = asp.client.claim_lightning_receive(req).await
-			.context("failed to claim bolt11 board")?
+		let cosign_resp = asp.client.claim_lightning_receive(req).await?
 			.into_inner().try_into().context("invalid server cosign response")?;
 
 		ensure!(builder.verify_cosign_response(&[&cosign_resp]),
