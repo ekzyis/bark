@@ -1,8 +1,13 @@
+use std::fmt;
+use postgres_types::{FromSql, ToSql};
 use std::str::FromStr;
 
 use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::deserialize;
+use bitcoin::hashes::sha256;
 use bitcoin::secp256k1::SecretKey;
+use chrono::{DateTime, Utc};
+use lightning_invoice::Bolt11Invoice;
 use tokio_postgres::Row;
 
 use ark::{Vtxo, VtxoId};
@@ -104,4 +109,73 @@ impl TryFrom<Row> for PendingSweep {
 
 		Ok(Self { txid, tx })
 	}
+}
+
+#[derive(Debug, Clone)]
+pub struct LightningIndexes {
+	pub created_index: u64,
+	pub updated_index: u64,
+}
+
+/// The status of a lightning invoice payment.
+/// Once the aspd receives a payment request, its status is `Requested`.
+/// The aspd will pass on the payment to a lightning node which changes the status to `Submitted`.
+/// The lightning node payment will either fail or succeed,
+/// updating the status to `Failed` or `Succeeded` respectively.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSql, FromSql, PartialEq, Eq)]
+#[postgres(name = "lightning_invoice_payment_status")]
+pub enum LightningInvoicePaymentStatus {
+	#[postgres(name = "requested")]
+	Requested,
+	#[postgres(name = "submitted")]
+	Submitted,
+	#[postgres(name = "succeeded")]
+	Succeeded,
+	#[postgres(name = "failed")]
+	Failed,
+}
+
+impl LightningInvoicePaymentStatus {
+	pub(crate) fn is_final(&self) -> bool {
+		match self {
+			LightningInvoicePaymentStatus::Requested => { false }
+			LightningInvoicePaymentStatus::Submitted => { false }
+			LightningInvoicePaymentStatus::Succeeded => { true }
+			LightningInvoicePaymentStatus::Failed => { true }
+		}
+	}
+}
+
+impl fmt::Display for LightningInvoicePaymentStatus {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		let s = match self {
+			LightningInvoicePaymentStatus::Requested => "requested",
+			LightningInvoicePaymentStatus::Submitted => "submitted",
+			LightningInvoicePaymentStatus::Succeeded => "succeeded",
+			LightningInvoicePaymentStatus::Failed => "failed",
+		};
+		write!(f, "{}", s)
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct LightningInvoice {
+	pub lightning_invoice_id: i64,
+	pub invoice: Bolt11Invoice,
+	pub payment_hash: sha256::Hash,
+	pub preimage: Option<Vec<u8>>,
+	pub payment_status: LightningInvoicePaymentStatus,
+	pub created_at: DateTime<Utc>,
+	pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LightningInvoicePaymentAttempt {
+	pub lightning_invoice_payment_attempt_id: i64,
+	pub lightning_invoice_id: i64,
+	pub lightning_node_id: i64,
+	pub status: LightningInvoicePaymentStatus,
+	pub error: Option<String>,
+	pub created_at: DateTime<Utc>,
+	pub updated_at: DateTime<Utc>,
 }

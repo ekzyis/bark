@@ -1,446 +1,405 @@
 
-use std::{fmt, fs};
-use std::time::{Duration, UNIX_EPOCH, SystemTime};
-use std::convert::TryInto;
+pub(crate) mod pay;
 
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::Arc;
 use anyhow::Context;
-use bitcoin::Amount;
-use bitcoin::hashes::hex::DisplayHex;
-use bitcoin::hashes::{sha256, Hash};
-use lightning_invoice::Bolt11Invoice;
-use tokio::time::MissedTickBehavior;
-use tokio::sync::broadcast;
-use tokio_stream::StreamExt;
-use tokio_stream::wrappers::{IntervalStream, BroadcastStream};
-use tonic::transport::{Channel, ClientTlsConfig, Certificate, Identity};
+use bitcoin::secp256k1::PublicKey;
+use chrono::{DateTime, Utc};
+use tonic::transport::Channel;
 
-use ark::lightning::{SignedBolt11Payment, PaymentStatus};
-use cln_rpc::ClnGrpcClient;
-use cln_rpc::listsendpays_request::ListsendpaysIndex;
 use cln_rpc::node_client::NodeClient;
 
+use crate::{database, App, Config};
+use crate::cln::pay::payment_integration;
 use crate::config::Lightningd;
-use crate::system::RuntimeManager;
 
-type GrpcClient = NodeClient<Channel>;
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub enum LightningNodeState {
+	Bootstrapping(DateTime<Utc>),
+	Online(DateTime<Utc>),
+	Offline(DateTime<Utc>),
+	Invalid(DateTime<Utc>, String),
+	Failure(DateTime<Utc>, String),
+}
 
-impl Lightningd {
-	pub async fn grpc_client(&self) ->  anyhow::Result<NodeClient<tonic::transport::Channel>> {
-		// Client doesn't support grpc over http
-		// We need to use https using m-TLS authentication
-		let ca_pem = fs::read_to_string(&self.server_cert_path)?;
-		let id_pem = fs::read_to_string(&self.client_cert_path)?;
-		let id_key = fs::read_to_string(&self.client_key_path)?;
+#[derive(Debug, Clone, Copy)]
+enum LightningNodeEvent {
+	Booting,
+	Booted,
+	Crashed,
+	NonRecoverableError,
+}
 
-		let channel = Channel::builder(self.uri.clone().into())
-			.tls_config(ClientTlsConfig::new()
-				.ca_certificate(Certificate::from_pem(ca_pem))
-				.identity(Identity::from_pem(&id_pem, &id_key))
-				)?
-			.connect()
-			.await?;
-
-		let client = NodeClient::new(channel);
-		Ok(client)
-	}
-
-	/// Verifies if the configuration is valid
-	pub async fn check_connection(&self) -> anyhow::Result<()> {
-		let mut grpc_client = self.grpc_client().await?;
-		let _ = grpc_client.getinfo(cln_rpc::GetinfoRequest{}).await?.into_inner();
-		Ok(())
+impl LightningNodeState {
+	fn next(self, event: LightningNodeEvent, note: Option<String>) -> LightningNodeState {
+		match (self, event) {
+			(LightningNodeState::Bootstrapping(_), LightningNodeEvent::Booted) => {
+				LightningNodeState::Online(Utc::now())
+			},
+			(LightningNodeState::Offline(_), LightningNodeEvent::Booting) => {
+				LightningNodeState::Bootstrapping(Utc::now())
+			}
+			(LightningNodeState::Bootstrapping(_), LightningNodeEvent::Crashed) |
+			(LightningNodeState::Online(_), LightningNodeEvent::Crashed) => {
+				LightningNodeState::Offline(Utc::now())
+			}
+			(LightningNodeState::Bootstrapping(_), LightningNodeEvent::NonRecoverableError) |
+			(LightningNodeState::Online(_), LightningNodeEvent::NonRecoverableError) |
+			(LightningNodeState::Offline(_), LightningNodeEvent::NonRecoverableError) => {
+				LightningNodeState::Invalid(Utc::now(), note.unwrap_or_else(|| "Non Recoverable Error".to_string()))
+			}
+			(s, e) => {
+				LightningNodeState::Failure(
+					Utc::now(),
+					format!("Wrong lightning node state, event combination: {:#?} {:#?}",
+							s, e).to_string(),
+				)
+			}
+		}
 	}
 }
 
-pub async fn run_process_sendpay_updates(
-	rtmgr: RuntimeManager,
-	cln_config: &Lightningd,
-	tx: broadcast::Sender<SendpaySubscriptionItem>,
+type ClnGrpcClient = NodeClient<Channel>;
+
+#[derive(Clone)]
+pub struct ClnInstance {
+	pub id: i64,
+	pub public_key: PublicKey,
+	// Lowest number has the highest priority.
+	pub priority: u8,
+	pub state: LightningNodeState,
+	pub client: Option<ClnGrpcClient>,
+}
+
+pub struct ClnApp {
+	db: database::Db,
+	network: bitcoin::Network,
+	configs: HashMap<tonic::transport::Uri, Lightningd>,
+	ids: HashMap<tonic::transport::Uri, i64>,
+	instances: HashMap<i64, ClnInstance>,
+}
+
+impl ClnApp {
+	pub fn new(db: database::Db, config: Config) -> ClnApp {
+		ClnApp {
+			db,
+			network: config.network,
+			configs: config.cln_array.iter().map(|c| (c.uri.clone(), c.clone())).collect(),
+			ids: HashMap::new(),
+			instances: HashMap::new(),
+		}
+	}
+
+	pub async fn connect(
+		&mut self,
+		uri: tonic::transport::Uri,
+	) -> anyhow::Result<()> {
+		let mut client = match self.get_or_create_node_client(uri.clone()).await
+			.context("Failed to connect to lightningd over grpc") {
+			Ok(client) => client,
+			Err(e) => {
+				error!("Failed to connect to lightningd at {}: {}", uri, e);
+				self.node_down(uri.clone(), LightningNodeEvent::Crashed,
+					"gRPC: client".to_string(),
+				);
+
+				return Err(e);
+			}
+		};
+
+		let info = match client.getinfo(cln_rpc::GetinfoRequest {}).await {
+			Ok(info) => info,
+			Err(e) => {
+				error!("Failed to fetch info from lightningd at {}: {}", uri, e);
+				self.node_down(uri.clone(), LightningNodeEvent::Crashed,
+					"gRPC: get info".to_string(),
+				);
+
+				bail!("Lightningd node could not fetch info")
+			}
+		};
+
+		let info = info.into_inner();
+
+		let network = match bitcoin::Network::from_str(info.network.as_str()) {
+			Ok(n) => n,
+			Err(e) => {
+				error!("Invalid network string from lightningd at {}: {} => permanently ignored",
+					uri, e
+				);
+				self.node_down(uri.clone(), LightningNodeEvent::NonRecoverableError,
+					"gRPC: network invalid".to_string(),
+				);
+
+				bail!("Lightningd node's network is invalid");
+			}
+		};
+
+		if network != self.network {
+			error!("CLN (with uri {}) is on network {} instead of {} => permanently ignored",
+				uri, network, self.network,
+			);
+			self.node_down(uri.clone(), LightningNodeEvent::NonRecoverableError,
+				"gRPC: network mismatch".to_string(),
+			);
+
+			bail!("Lightningd node's network doesn't match configuration")
+		}
+
+		let public_key = match PublicKey::from_slice(&info.id.to_vec()) {
+			Ok(pk) => pk,
+			Err(e) => {
+				error!("Invalid public key from lightningd at {}: {} => permanently ignored",
+					uri, e,
+				);
+				self.node_down(uri.clone(), LightningNodeEvent::NonRecoverableError,
+					"gRPC: invalid public key".to_string(),
+				);
+
+				bail!("Lightningd node's public key is invalid")
+			}
+		};
+
+		let (lightning_node_id, _) = self.db.store_lightning_node(public_key).await?;
+		self.node_event_booting(uri, lightning_node_id, public_key, client);
+
+		Ok(())
+	}
+
+	pub fn get_highest_priority(&self) -> Option<ClnInstance> {
+		let highest_priority_id = self
+			.instances
+			.iter()
+			.filter_map(|(id, cln_instance)| {
+				if let LightningNodeState::Online(_) = cln_instance.state {
+					Some((id, cln_instance.priority))
+				} else {
+					None
+				}
+			})
+			.min_by_key(|&(_, priority)| priority)
+			.map(|(id, _)| id.clone());
+		if let Some(highest_priority_id) = highest_priority_id {
+			self.instances.get(&highest_priority_id).cloned()
+		} else {
+			None
+		}
+	}
+
+	pub fn get_details(&self, lightning_node_uri: tonic::transport::Uri) -> Option<ClnInstance> {
+		let lightning_node_id = self.ids.get(&lightning_node_uri);
+		if let Some(lightning_node_id) = lightning_node_id {
+			self.instances.get(lightning_node_id).cloned()
+		} else {
+			None
+		}
+	}
+
+	fn node_event_booting(
+		&mut self,
+		lightning_node_uri: tonic::transport::Uri,
+		lightning_node_id: i64,
+		public_key: PublicKey,
+		client: ClnGrpcClient,
+	) {
+		info!("Marking lightning node with uri {}: {:#?}.",
+			lightning_node_uri, LightningNodeEvent::Booting,
+		);
+
+		let config = self.configs.get(&lightning_node_uri);
+		self.ids.insert(lightning_node_uri.clone(), lightning_node_id);
+		self.instances.insert(lightning_node_id, ClnInstance {
+			id: lightning_node_id,
+			public_key,
+			priority: config.unwrap().priority,
+			state: LightningNodeState::Bootstrapping(Utc::now()),
+			client: Some(client),
+		});
+	}
+
+	fn node_event_booted(&mut self, lightning_node_uri: tonic::transport::Uri) {
+		error!("Marking lightning node with uri {}: {:#?}.",
+			lightning_node_uri, LightningNodeEvent::Booted,
+		);
+
+		let lightning_node_id = *self.ids.get(&lightning_node_uri)
+			.expect("Lightning node cannot transition to online for anything other then bootstrapping");
+
+		let cln_instance = self.instances.get(&lightning_node_id.clone())
+			.expect("Lightning node instance must exist for known ID");
+
+		let mut state = cln_instance.state.clone();
+		state = state.next(LightningNodeEvent::Booted, None);
+		if let LightningNodeState::Online(bootstrapping_since) = state {
+			trace!("Marking lightning node {} as online, it was bootstrapping since {}",
+				lightning_node_id, bootstrapping_since,
+			);
+		} else {
+			panic!("Lightning node cannot transition to online for anything other then bootstrapping");
+		}
+
+		self.instances.insert(lightning_node_id, ClnInstance {
+			id: lightning_node_id,
+			public_key: cln_instance.public_key,
+			priority: cln_instance.priority,
+			state,
+			client: cln_instance.client.clone(),
+		});
+	}
+
+	/// Only use this for Offline and Invalid otherwise it will panic.
+	fn node_down(
+		&mut self,
+		lightning_node_uri: tonic::transport::Uri,
+		event: LightningNodeEvent,
+		note: String,
+	) {
+		let lightning_node_id = self.ids.remove(&lightning_node_uri);
+		if let Some(lightning_node_id) = lightning_node_id {
+			let cln_instance = self.instances.remove(&lightning_node_id);
+			if let Some(cln_instance) = cln_instance {
+				let mut state = cln_instance.state.clone();
+				state = state.next(event, Some(note.to_string()));
+
+				self.instances.insert(lightning_node_id, ClnInstance {
+					id: lightning_node_id,
+					public_key: cln_instance.public_key,
+					priority: cln_instance.priority,
+					state,
+					client: None,
+				});
+			}
+		}
+
+		error!("Marking lightning node with uri {}: {:#?} ({}).", lightning_node_uri, event, note);
+	}
+
+	pub async fn get_or_create_node_client(
+		&self,
+		uri: tonic::transport::Uri,
+	) -> anyhow::Result<NodeClient<Channel>> {
+		let lightning_node_id = self.ids.get(&uri);
+		if let Some(lightning_node_id) = lightning_node_id {
+			let cln_instance = self.instances.get(lightning_node_id);
+			if let Some(cln_instance) = cln_instance {
+				if let Some(cln_client) = cln_instance.client.clone() {
+					return Ok(cln_client.clone());
+				}
+			}
+		}
+
+		let config = self.configs.get(&uri);
+		if let Some(config) = config {
+			// Build new client
+			let new_client = Lightningd::build_grpc_client(
+				config.uri.clone(),
+				config.server_cert_path.clone(),
+				config.client_cert_path.clone(),
+				config.client_key_path.clone(),
+			).await?;
+
+			return Ok(new_client);
+		}
+
+		bail!("Lightning node client not found")
+	}
+}
+
+pub async fn run_cln_integration(
+	app: Arc<App>,
+	lightning_node_uri: tonic::transport::Uri,
 ) -> anyhow::Result<()> {
-	// Get the grpc-client
-	let mut client = cln_config.grpc_client().await.context("Failed to connect to lightningd over grpc")?;
+	let name = format!("run_cln_integration_{}", lightning_node_uri);
+	let _worker = app.rtmgr.spawn(name);
 
-	// TODO: I now request the latest start-index from cln
-	// However, it is nicer to store the start-indcies somewhere in the database
-	// This would allow us to replay all send-pays if aspd crashes and cln keeps running
-	let updated_index = client.wait(cln_rpc::WaitRequest {
-		subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-		indexname: cln_rpc::wait_request::WaitIndexname::Updated as i32,
-		nextvalue: 0
-	}).await?.into_inner().updated() + 1;
-
-	let created_index = client.wait(cln_rpc::WaitRequest {
-		subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-		indexname: cln_rpc::wait_request::WaitIndexname::Created as i32,
-		nextvalue: 0
-	}).await?.into_inner().created() + 1;
-
-	info!("Start listening for sendpays for created_index={}, updated_index={}",
-		created_index, updated_index,
-	);
-
-	let subscribe_send_pay = SubscribeSendpay {
-		rtmgr,
-		client: client.clone(),
-		created_index,
-		update_index: updated_index,
+	let mut retry_interval = tokio::time::interval(app.config.cln_check_interval);
+	// Initially there will be nothing yet, so initiating an attempt to connect.
+	trace!("Lightning node with uri {}: Constructing the details.", lightning_node_uri);
+	let registration_result = {
+		info!("Attempting to connect to lightningd for uri {}", lightning_node_uri);
+		let mut cln_app = app.cln.write().await;
+		cln_app.connect(lightning_node_uri.clone()).await
 	};
+	if let Err(e) = registration_result {
+		error!("Failed to check lightning node with uri {}: {}", lightning_node_uri, e);
+	}
 
-	subscribe_send_pay.run(tx).await.context("sendpay processor shut ")?;
+	loop {
+		tokio::select! {
+			_ = app.rtmgr.shutdown_signal() => {
+				info!("Run CLN integration received shutdown signal. Exiting.");
+				break;
+			}
+			_ = retry_interval.tick() => {}
+		}
+
+		let lightning_node_uri = lightning_node_uri.clone();
+		let cln_instance = {
+			trace!("Lightning node with uri {}: Obtaining the details.", lightning_node_uri);
+			let cln_app = app.cln.read().await;
+			cln_app.get_details(lightning_node_uri.clone())
+		};
+		if cln_instance.is_none() {
+			bail!("Lightning node with uri {}: Is invalid.", lightning_node_uri);
+		}
+		
+		let cln_instance = cln_instance.unwrap();
+		let state = cln_instance.clone().state;
+
+		match state {
+			LightningNodeState::Bootstrapping(_since) => {
+				if  cln_instance.client.is_none() {
+					bail!("Lightning node with uri {} has no client", lightning_node_uri);
+				}
+			}
+			LightningNodeState::Online(_since) => {
+				bail!("Lightning node process is already online");
+			}
+			LightningNodeState::Offline(_since) => {
+				let registration_result = {
+					info!("Attempting to connect to lightningd for uri {}", lightning_node_uri);
+					let mut cln_app = app.cln.write().await;
+					cln_app.connect(lightning_node_uri.clone()).await
+				};
+				if let Err(e) = registration_result {
+					error!("Failed to check lightning node with uri {}: {}", lightning_node_uri, e);
+
+					continue;
+				}
+			}
+			LightningNodeState::Invalid(_since, _error_msg) => {
+				bail!("Lightning node is not valid");
+			}
+			LightningNodeState::Failure(_since, _error_msg) => {
+				bail!("Lightning node transitioned into a failure state");
+			}
+		}
+
+		{
+			info!("Booting payment integration so marking CLN node online for uri {}.",
+				lightning_node_uri,
+			);
+			let mut cln_app = app.cln.write().await;
+			cln_app.node_event_booted(lightning_node_uri.clone());
+		}
+
+		let mut error_msg = "".to_string();
+		let pir = payment_integration(app.clone(), &lightning_node_uri, cln_instance).await;
+		if pir.is_err() {
+			error_msg = pir.err().unwrap().to_string();
+			error!("Payment integration failed: {:#?}", error_msg);
+		}
+
+		{
+			info!("Payment integration ended so marking CLN node offline for uri {}",
+				lightning_node_uri,
+			);
+			let mut cln_app = app.cln.write().await;
+			cln_app.node_down(lightning_node_uri, LightningNodeEvent::Crashed, error_msg);
+		}
+	}
 
 	Ok(())
-}
-
-
-/// Calls the pay-command over gRPC.
-/// If the payment completes successfully it will return the pre-image
-/// Otherwise, an error will be returned
-async fn call_pay_bolt11(
-	grpc_client: &mut ClnGrpcClient,
-	invoice: &Bolt11Invoice,
-	amount: Option<Amount>,
-) -> anyhow::Result<Vec<u8>> {
-	if invoice.amount_milli_satoshis().is_some() && amount.is_some() {
-		bail!("The invoice has an amount encoced. Drop the user-amount");
-	}
-	if invoice.amount_milli_satoshis().is_none() && amount.is_none() {
-		bail!("Amount not encoded in invoice nor provided by user. Try providing a user-amount")
-	}
-
-	// Call the pay command
-	let pay_response = grpc_client.pay(cln_rpc::PayRequest {
-		bolt11: invoice.to_string(),
-		label: None,
-		maxfee: None,
-		maxfeepercent: None,
-		retry_for: None,
-		maxdelay: None,
-		amount_msat: {
-			if invoice.amount_milli_satoshis().is_none() {
-				Some(amount.unwrap().into())
-			} else {
-				None
-			}
-		},
-		description: None,
-		exemptfee: None,
-		riskfactor: None,
-		exclude: vec![],
-		localinvreqid: None,
-		partial_msat: None,
-	}).await?.into_inner();
-
-
-	let status_name = pay_response.status().as_str_name();
-	let payment_preimage = pay_response.payment_preimage;
-	if payment_preimage.len() > 0 {
-		Ok(payment_preimage)
-	} else {
-		bail!("Pay returned with status {}", status_name)
-	}
-}
-
-
-/// Pays a bolt-11 invoice and returns the pre-image
-///
-/// This method is also more clever than calling the grpc-method.
-/// We might be able to recover from a short connection-break or time-outs
-/// from Core Lightning.
-pub async fn pay_bolt11(
-	mut cln_client: ClnGrpcClient,
-	payment: SignedBolt11Payment,
-	sendpay_rx: broadcast::Receiver<SendpaySubscriptionItem>,
-) -> anyhow::Result<Vec<u8>> {
-	// TODO: Store the payment state somewhere and handle stuck payments properly
-	// If your funds get stuck paying a lightning-invoice might take a very long-time.
-	let invoice = payment.payment.invoice;
-	if invoice.check_signature().is_err() {
-		bail!("Invalid signature in Bolt-11 invoice");
-	}
-
-	// Set variables related to payment
-	let payment_hash = invoice.payment_hash();
-	let amount = if invoice.amount_milli_satoshis().is_none() {
-		Some(payment.payment.payment_amount)
-	} else {
-		None
-	};
-	let payment_start_time = SystemTime::now();
-
-
-	// Call pay over GRPC
-	// If it returns a pre-image we know the call succeeded
-	// This method might fail even if the payment will succeed
-	// (grpc-connection problems or time-outs).
-	// We keep the error-around but will verify if the payment actually failed.
-	info!("Forwarding bolt11 invoice of {:?}: {}", amount, invoice);
-	let pay_bolt11_err = match call_pay_bolt11(&mut cln_client, &invoice, amount).await {
-		Ok(preimage) => {
-			debug!("Done, preimage: {} for invoice {}", preimage.as_hex(), invoice);
-			return Ok(preimage);
-		},
-		Err(err) => {
-			warn!("Pay returned with erro: {:?}", err);
-			err
-		}
-	};
-	debug!("Forward rpc returned without success, polling lightningd for status updates...");
-
-	// I am not sure if we need this
-	// IF there is no entry in `listpays` we assume one of the prechecks failed
-	// This avoids a possible race-condition where the listpays didn't appear yet
-	// TODO: investigate
-	tokio::time::sleep(Duration::from_millis(100)).await;
-
-	// TODO: Something bad happened if we trigger the `?`.
-	// We should handle it better?
-	// This probably means cln went unavailable
-	// We don't know the payment status and just give up
-	let listpays_response = cln_client.list_pays(cln_rpc::ListpaysRequest {
-		bolt11: Some(invoice.to_string()),
-		payment_hash: None,
-		status: None,
-		start: None,
-		index: None,
-		limit: None,
-	}).await.context("internal error occured: Payment status is unknown")?.into_inner();
-
-	if listpays_response.pays.len() == 0 {
-		// Pay faield but didn't attempt to make a payment.
-		// This means one of the pre-flight checks failed.
-		// We return the error message to the user
-		warn!("Failed to execute payment: {}", pay_bolt11_err);
-		return Err(pay_bolt11_err)
-	}
-
-
-	// We will now start polling `sendpay` to see if the payment succeeded.
-	//
-	// We will create a stream that indicates when we should poll `sendpay`.
-	// The stream doesn't contain any data. All items are `()`. But whenever
-	// a new item appears we will poll `sendpay`.
-
-	// The heart-beat ensures we triggers every 10 seconds
-	let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
-	interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-	let heartbeat_stream = IntervalStream::new(interval).map(|_| ());
-
-	// whenever we receive an update that is relevant to the current payment
-	// we will poll again. We just ignnore errors in this stream.
-	// We only provide the updates at a best-effort basis. The heart-beat
-	// will ensure we never starve the loop.
-	let sendpay_stream = BroadcastStream::new(sendpay_rx.resubscribe())
-		.filter_map(Result::ok)
-		.filter(|item| item.payment_hash == *payment_hash)
-		.map(|_| ());
-
-	// Do the polling
-	let mut stream = sendpay_stream.merge(heartbeat_stream);
-	while let Some(_) = stream.next().await {
-		let (status, preimage) = invoice_pay_status(&mut cln_client, &invoice, payment_start_time).await?;
-		trace!("Bolt11 status {} for invoice {}", status, invoice);
-		match status {
-			PaymentStatus::Complete => {
-				let preimage = preimage.expect("preimage on succeed");
-				debug!("Done, preimage: {} for invoice {}", preimage.as_hex(), invoice);
-				return Ok(preimage);
-			},
-			PaymentStatus::Failed => bail!("Payment failed"),
-			PaymentStatus::Pending => {},
-		}
-	};
-
-	panic!("Error making payment. We should never get here as the stream above should never close");
-}
-
-async fn invoice_pay_status(
-	cln_client: &mut ClnGrpcClient,
-	bolt11_invoice: &Bolt11Invoice,
-	since: SystemTime,
-) -> anyhow::Result<(PaymentStatus, Option<Vec<u8>>)> {
-	let listpays_response = cln_client.list_pays(cln_rpc::ListpaysRequest {
-		bolt11: Some(bolt11_invoice.to_string()),
-		payment_hash: None,
-		status: None,
-		limit: None,
-		index: None,
-		start: None,
-	}).await.context("Internal error occured: Payment status is unknown")?.into_inner();
-
-	for pay in listpays_response.pays.iter() {
-		if pay.created_at > since.duration_since(UNIX_EPOCH).unwrap().as_secs() {
-			let ret = match pay.status().into() {
-				PaymentStatus::Complete => (PaymentStatus::Complete, Some(pay.preimage().to_vec())),
-				PaymentStatus::Pending => (PaymentStatus::Pending, None),
-				PaymentStatus::Failed => (PaymentStatus::Failed, None),
-			};
-			return Ok(ret);
-		}
-	}
-
-	return Ok((PaymentStatus::Failed, None))
-}
-
-pub struct SubscribeSendpay {
-	rtmgr: RuntimeManager,
-	pub client: NodeClient<Channel>,
-	pub update_index: u64,
-	pub created_index: u64,
-}
-
-impl SubscribeSendpay {
-	pub async fn run(self, tx: broadcast::Sender<SendpaySubscriptionItem>) -> anyhow::Result<()> {
-		let (u_idx, u_grpc, u_rx) = (self.update_index, self.client.clone(), tx.clone());
-		let rtmgr = self.rtmgr.clone();
-		let jh1 = tokio::spawn(async move {
-			let _worker = rtmgr.spawn_critical("SubscribeSendpayUpdated");
-			tokio::select! {
-				res = updated_loop(u_idx, u_grpc, u_rx) => res,
-				_ = rtmgr.shutdown_signal() => Ok(()),
-			}
-		});
-
-		let (c_idx, c_grpc, c_rx) = (self.created_index, self.client.clone(), tx.clone());
-		let rtmgr = self.rtmgr.clone();
-		let jh2 = tokio::spawn(async move {
-			let _worker = rtmgr.spawn_critical("SubscribeSendpayCreated");
-			tokio::select! {
-				res = created_loop(c_idx, c_grpc, c_rx) => res,
-				_ = rtmgr.shutdown_signal() => Ok(()),
-			}
-		});
-
-		let (created_output, updated_output) = futures::future::try_join(jh1, jh2).await
-			.context("The task that processes sendpay-updates stopped unexpectedly")?;
-
-		created_output.context("created")?;
-		updated_output.context("updated")?;
-
-		Ok(())
-	}
-}
-
-#[derive(Debug, Clone)]
-pub struct  SendpaySubscriptionItem {
-	pub kind: ListsendpaysIndex,
-	pub status: PaymentStatus,
-	pub part_id: u64,
-	pub group_id: u64,
-	pub payment_hash: sha256::Hash,
-	pub payment_preimage: Option<[u8; 32]>,
-}
-
-impl fmt::Display for SendpaySubscriptionItem {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(f, "{:?} sendpay with status {:?}. Attempt {} part {} of payment {}",
-			self.kind, self.status, self.group_id, self.part_id,
-			self.payment_hash.to_byte_array().as_hex(),
-		)
-	}
-}
-
-async fn updated_loop(
-	mut updated_index: u64,
-	mut client: NodeClient<Channel>,
-	sender: broadcast::Sender<SendpaySubscriptionItem>,
-) -> anyhow::Result<()> {
-	loop {
-		// Wait for sendpay updates
-		let request = cln_rpc::WaitRequest {
-			subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-			indexname: cln_rpc::wait_request::WaitIndexname::Updated as i32,
-			nextvalue: updated_index,
-		};
-
-		match client.wait(request).await {
-			Ok(_) => {
-				// We know that an update exist
-				// We retreive all the updates and process them
-				updated_index = process_sendpay(
-					&mut client,
-					ListsendpaysIndex::Updated,
-					updated_index,
-					&sender
-				).await? + 1;
-			}
-			Err(e) => {
-				trace!("Error in wait sendpay updated: {:?}", e)
-			}
-		}
-	}
-}
-
-async fn created_loop(
-	mut created_index: u64,
-	mut client: NodeClient<Channel>,
-	sender: broadcast::Sender<SendpaySubscriptionItem>,
-) -> anyhow::Result<()> {
-	loop {
-		// Wait for new sendpay creation
-		let request = cln_rpc::WaitRequest {
-			subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
-			indexname: cln_rpc::wait_request::WaitIndexname::Created as i32,
-			nextvalue: created_index,
-		};
-
-		match client.wait(request).await {
-			Ok(_) => {
-				// We know that at least one item was created
-				// We query them all and update them
-				created_index = process_sendpay(
-					&mut client,
-					ListsendpaysIndex::Created,
-					created_index,
-					&sender
-				).await? + 1;
-			}
-			Err(e) => trace!("Error in wait sendpay updated: {:?}", e)
-		}
-	}
-}
-
-async fn process_sendpay(
-	client: &mut GrpcClient,
-	kind: ListsendpaysIndex,
-	start_index: u64,
-	tx: &broadcast::Sender<SendpaySubscriptionItem>
-)-> anyhow::Result<u64> {
-	let listsendpaysrequest = cln_rpc::ListsendpaysRequest {
-		bolt11: None,
-		payment_hash: None,
-		status: None,
-		index: Some(kind as i32),
-		start: Some(start_index),
-		limit: None
-	};
-
-	let mut max_index = start_index;
-
-	let updates = client.list_send_pays(listsendpaysrequest).await?.into_inner();
-	for update in updates.payments {
-		let updated_index = update.updated_index();
-
-		let item = SendpaySubscriptionItem {
-			kind: kind,
-			status: update.status().into(),
-			part_id: update.partid(),
-			group_id: update.groupid,
-			payment_hash: sha256::Hash::from_slice(&update.payment_hash)?,
-			payment_preimage: update.payment_preimage.map(|p| p[..].try_into()).transpose()?,
-		};
-
-		if max_index < updated_index {
-			max_index = updated_index;
-		}
-
-		match kind {
-			ListsendpaysIndex::Created => trace!("Created {:?}", item),
-			ListsendpaysIndex::Updated =>
-				trace!("Updated idx={} {:?}", updated_index, item),
-		}
-
-		tx.send(item)?;
-	}
-
-	Ok(max_index)
 }

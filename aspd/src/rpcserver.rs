@@ -978,7 +978,7 @@ fn extract_service_method(url: &http::uri::Uri) -> Option<(&'static str, &'stati
 pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	RPC_RICH_ERRORS.store(app.config.rpc_rich_errors, atomic::Ordering::Relaxed);
 
-	let _worker = app.rtmgr.spawn_critical("PublicRpcServer");
+	let _worker = app.rtmgr.spawn_critical("PublicRpcServer".to_string());
 
 	let addr = app.config.rpc.public_address;
 	info!("Starting public gRPC service on address {}", addr);
@@ -1012,7 +1012,7 @@ pub async fn run_public_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 pub async fn run_admin_rpc_server(app: Arc<App>) -> anyhow::Result<()> {
 	RPC_RICH_ERRORS.store(app.config.rpc_rich_errors, atomic::Ordering::Relaxed);
 
-	let _worker = app.rtmgr.spawn_critical("AdminRpcServer");
+	let _worker = app.rtmgr.spawn_critical("AdminRpcServer".to_string());
 
 	let addr = app.config.rpc.admin_address.expect("shouldn't call this method otherwise");
 	info!("Starting admin gRPC service on address {}", addr);

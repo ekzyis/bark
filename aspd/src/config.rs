@@ -1,12 +1,15 @@
-
+use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::{Amount, FeeRate};
-use config::{Environment, File};
+use config::{ConfigError, Environment, File, Source, Value};
+use http::Uri;
 use serde::Deserialize;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use cln_rpc::node_client::NodeClient;
 
 use crate::{serde_util, sweeps};
 
@@ -40,9 +43,37 @@ pub struct Rpc {
 pub struct Lightningd {
 	#[serde(with = "serde_util::uri")]
 	pub uri: tonic::transport::Uri,
+	/// Lowest number has the highest priority.
+	pub priority: u8,
 	pub server_cert_path: PathBuf,
 	pub client_cert_path: PathBuf,
 	pub client_key_path: PathBuf,
+}
+
+impl Lightningd {
+	pub async fn build_grpc_client(
+		uri: Uri,
+		server_cert_path: PathBuf,
+		client_cert_path: PathBuf,
+		client_key_path: PathBuf
+	) -> anyhow::Result<NodeClient<Channel>> {
+		// Client doesn't support grpc over http
+		// We need to use https using m-TLS authentication
+		let ca_pem = fs::read_to_string(&server_cert_path)?;
+		let id_pem = fs::read_to_string(&client_cert_path)?;
+		let id_key = fs::read_to_string(&client_key_path)?;
+
+		let channel = Channel::builder(uri.clone().into())
+			.tls_config(ClientTlsConfig::new()
+				.ca_certificate(Certificate::from_pem(ca_pem))
+				.identity(Identity::from_pem(&id_pem, &id_key))
+			)?
+			.connect()
+			.await?;
+
+		let client = NodeClient::new(channel);
+		Ok(client)
+	}
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -102,9 +133,16 @@ pub struct Config {
 	pub postgres: Postgres,
 
 	pub bitcoind: Bitcoind,
-
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub lightningd: Option<Lightningd>,
+	#[serde(default)]
+	pub cln_array: Vec<Lightningd>,
+	#[serde(with = "serde_util::duration")]
+	pub cln_check_interval: Duration,
+	#[serde(with = "serde_util::duration")]
+	pub invoice_check_interval: Duration,
+	#[serde(with = "serde_util::duration")]
+	pub invoice_check_base_delay: Duration,
+	#[serde(with = "serde_util::duration")]
+	pub invoice_check_max_delay: Duration,
 
 	// compatibility flags
 
@@ -157,7 +195,11 @@ impl Default for Config {
 				user: None,
 				password: None
 			},
-			lightningd : None,
+			cln_array: Vec::new(),
+			cln_check_interval: Duration::from_secs(10),
+			invoice_check_interval: Duration::from_secs(3),
+			invoice_check_base_delay: Duration::from_secs(10),
+			invoice_check_max_delay: Duration::from_secs(10*60),
 
 			legacy_wallet: false,
 		}
@@ -183,14 +225,40 @@ impl Config {
 		if let Some(file) = config_file {
 			builder = builder.add_source(File::from(file));
 		}
-		let env = Environment::with_prefix("ASPD")
-			.separator("__");
+		let env = Environment::with_prefix("ASPD").separator("__");
 		#[cfg(test)]
 		let env = env.source(custom_env);
+
+		// Load env config manual to parse cln_array since Vec<Lightningd> is not supported
+		let mut cln_array: Vec<Lightningd> = Vec::new();
+		let env_config = config::Config::builder()
+			.add_source(env.clone())
+			.build()?;
+		let raw_array: Result<String, ConfigError> = env_config.get_string("cln_array");
+		if raw_array.is_ok() {
+			cln_array = serde_json::from_str(&raw_array.unwrap()).unwrap();
+		}
+		// Drop cln_array from the environment variables
+		let mut env_map: std::collections::HashMap<String, Value> = env.collect()?;
+		env_map.remove("cln_array");
+		let string_map: std::collections::HashMap<String, String> = env_map.into_iter()
+			.filter_map(|(k, v)| v.into_string().ok().map(|s| {
+				let key = format!("ASPD__{}", k.replace('.', "__").to_uppercase());
+				(key, s)
+			}))
+			.collect();
+		// Load environment variables again now that cln_array is gone
+		let env = Environment::with_prefix("ASPD").separator("__");
+		let env = env.source(Some(string_map));
+
 		builder = builder.add_source(env);
 
 		let cfg = builder.build().context("error building config")?;
-		Ok(cfg.try_deserialize().context("error parsing config")?)
+		let mut cfg: Config = cfg.try_deserialize().context("error parsing config")?;
+		// merge the json parsed cln_array
+		cfg.cln_array.extend(cln_array);
+
+		Ok(cfg)
 	}
 
 	pub fn load(config_file: Option<&Path>) -> anyhow::Result<Self> {
@@ -300,17 +368,20 @@ mod test {
 
 		let cln = Lightningd {
 			uri: Uri::from_str(uri.clone().as_str()).unwrap(),
+			priority: 1,
 			server_cert_path: PathBuf::from(server_cert_path.clone()),
 			client_cert_path: PathBuf::from(client_cert_path.clone()),
 			client_key_path: PathBuf::from(client_key_path.clone()),
 		};
+		let mut cln_array = Vec::new();
+		cln_array.push(cln);
 
 		cfg.bitcoind.cookie = bitcoind_cookie.clone();
-		cfg.lightningd = Some(cln);
+		cfg.cln_array = cln_array;
 
 		cfg.validate().expect("invalid configuration");
 
-		let lncfg = cfg.lightningd.as_ref().unwrap();
+		let lncfg = cfg.cln_array.get(0).unwrap();
 		assert_eq!(lncfg.uri, Uri::from_str(uri.clone().as_str()).unwrap());
 		assert_eq!(lncfg.server_cert_path, PathBuf::from(server_cert_path));
 		assert_eq!(lncfg.client_cert_path, PathBuf::from(client_cert_path));
@@ -328,10 +399,15 @@ mod test {
 		let env = [
 			("ASPD__VTXO_EXPIRY_DELTA", "42"),
 			("ASPD__BITCOIND__COOKIE", "/not/hot/dog/but/cookie"),
-			("ASPD__LIGHTNINGD__URI", uri),
-			("ASPD__LIGHTNINGD__SERVER_CERT_PATH", server_cert_path),
-			("ASPD__LIGHTNINGD__CLIENT_CERT_PATH", client_cert_path),
-			("ASPD__LIGHTNINGD__CLIENT_KEY_PATH", client_key_path),
+			("ASPD__CLN_ARRAY",
+				r#"[{
+					"uri": "http://belson.labs:12345",
+					"priority": 1,
+					"server_cert_path": "/hooli/http_public/certs/server.crt",
+					"client_cert_path": "/hooli/http_public/certs/client.crt",
+					"client_key_path": "/hooli/http_public/certs/client.key"
+				}]"#
+			),
 		].into_iter().map(|(k, v)| (k.into(), v.into())).collect::<HashMap<String, String>>();
 
 		let cfg = Config::load_with_custom_env(None, Some(env)).unwrap();
@@ -339,7 +415,7 @@ mod test {
 
 		assert_eq!(cfg.vtxo_expiry_delta, 42);
 		assert_eq!(cfg.bitcoind.cookie, Some("/not/hot/dog/but/cookie".into()));
-		let lncfg = cfg.lightningd.as_ref().unwrap();
+		let lncfg = cfg.cln_array.get(0).unwrap();
 		assert_eq!(lncfg.uri, Uri::from_str(uri).unwrap());
 		assert_eq!(lncfg.server_cert_path, PathBuf::from(server_cert_path));
 		assert_eq!(lncfg.client_cert_path, PathBuf::from(client_cert_path));

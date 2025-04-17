@@ -10,13 +10,13 @@ use tokio_util::sync::CancellationToken;
 /// A struct to be held in scope while a process is working.
 pub struct RuntimeWorker {
 	mgr: RuntimeManager,
-	name: &'static str,
+	name: String,
 	critical: bool,
 }
 
 impl std::ops::Drop for RuntimeWorker {
 	fn drop(&mut self) {
-		self.mgr.drop_worker(self.name, self.critical);
+		self.mgr.drop_worker(self.name.clone(), self.critical);
 	}
 }
 
@@ -75,12 +75,12 @@ impl RuntimeManager {
 	}
 
 	/// Create a worker that will inform the [RuntimeManager] when it goes out of scope.
-	pub fn spawn(&self, name: &'static str) -> RuntimeWorker {
+	pub fn spawn(&self, name: String) -> RuntimeWorker {
 		self.add_worker();
-		slog!(WorkerStarted, name: name.into());
+		slog!(WorkerStarted, name: name.clone().into());
 		RuntimeWorker {
 			mgr: self.clone(),
-			name: name,
+			name,
 			critical: false,
 		}
 	}
@@ -88,17 +88,17 @@ impl RuntimeManager {
 	/// Create a worker that will inform the [RuntimeManager] when it goes out of scope.
 	///
 	/// When a critical worker ends, shutdown will be triggered.
-	pub fn spawn_critical(&self, name: &'static str) -> RuntimeWorker {
+	pub fn spawn_critical(&self, name: String) -> RuntimeWorker {
 		self.add_worker();
-		slog!(WorkerStarted, name: name.into());
+		slog!(WorkerStarted, name: name.clone().into());
 		RuntimeWorker {
 			mgr: self.clone(),
-			name: name,
+			name,
 			critical: true,
 		}
 	}
 
-	fn drop_worker(&self, name: &'static str, critical: bool) {
+	fn drop_worker(&self, name: String, critical: bool) {
 		self.sub_worker();
 		if critical && !self.inner.shutdown.is_cancelled() {
 			slog!(CriticalWorkerStopped, name: name.into());

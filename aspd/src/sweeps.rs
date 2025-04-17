@@ -726,7 +726,7 @@ impl Process {
 		rtmgr: RuntimeManager,
 	) {
 		info!("Starting VtxoSweeper...");
-		let _worker = rtmgr.spawn_critical("VtxoSweeper");
+		let _worker = rtmgr.spawn_critical("VtxoSweeper".to_string());
 
 		let mut timer = tokio::time::interval(self.config.round_sweep_interval);
 		timer.reset();

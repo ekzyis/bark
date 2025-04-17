@@ -532,7 +532,7 @@ impl TxIndexProcess {
 	/// This method will only return once the txindex stops, so it should be called
 	/// in a context that allows it to keep running.
 	async fn run(mut self) -> anyhow::Result<()> {
-		let _worker = self.rtmgr.spawn_critical("TxIndex");
+		let _worker = self.rtmgr.spawn_critical("TxIndex".to_string());
 
 		// Sleep just a little for our txindex to be filled by processes.
 		// TODO(stevenroose) this can be removed when we persist the txindex

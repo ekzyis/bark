@@ -1365,7 +1365,7 @@ pub async fn run_round_coordinator(
 	mut round_input_rx: mpsc::UnboundedReceiver<(RoundInput, oneshot::Sender<anyhow::Error>)>,
 	mut round_trigger_rx: mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
-	let _worker = app.rtmgr.spawn_critical("RoundCoordinator");
+	let _worker = app.rtmgr.spawn_critical("RoundCoordinator".to_string());
 
 	loop {
 		let round_seq = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() /

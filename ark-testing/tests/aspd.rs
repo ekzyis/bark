@@ -685,13 +685,18 @@ async fn reject_revocation_on_successful_ln_payment() {
 		async fn finish_bolt11_payment(&mut self, req: protos::SignedBolt11PaymentDetails) -> Result<Box<
 			dyn Stream<Item = Result<protos::Bolt11PaymentUpdate, tonic::Status>> + Unpin + Send + 'static
 		>, tonic::Status> {
+			trace!("AspdRpcProxy: Calling finish_bolt11_payment.");
 			// Wait until payment is successful then we drop update so client asks for revocation
 			let mut stream = self.upstream().finish_bolt11_payment(req).await?.into_inner();
 			while let Some(msg) = stream.next().await {
-				if msg.unwrap().payment_preimage().len() > 0 {
-					break;
+				if msg.clone().unwrap().payment_preimage().len() > 0 {
+					trace!("AspdRpcProxy: Received preimage which we are 'dropping' for this test.");
+				} else {
+					trace!("AspdRpcProxy: Received message but no preimage yet.");
 				}
 			}
+
+			trace!("AspdRpcProxy: Stream terminated.");
 			Ok(Box::new(futures::stream::empty()))
 		}
 	}
