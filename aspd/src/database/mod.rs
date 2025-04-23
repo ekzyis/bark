@@ -631,7 +631,8 @@ impl Db {
 
 		let stmt = conn.prepare("
 			SELECT lightning_invoice_payment_attempt_id,
-				lightning_invoice_id, lightning_node_id, status, error,
+				lightning_invoice_id, lightning_node_id,
+				amount_msat, status, error,
 				created_at, updated_at
 			FROM lightning_invoice_payment_attempt
 			WHERE status != $1 AND status != $2 AND lightning_node_id = $3
@@ -646,6 +647,7 @@ impl Db {
 			lightning_invoice_payment_attempt_id: row.get("lightning_invoice_payment_attempt_id"),
 			lightning_invoice_id: row.get("lightning_invoice_id"),
 			lightning_node_id: row.get("lightning_node_id"),
+			amount_msat: row.get("amount_msat"),
 			status: row.get("status"),
 			error: row.get("error"),
 			created_at: row.get("created_at"),
@@ -663,7 +665,8 @@ impl Db {
 
 		let stmt = conn.prepare("
 			SELECT lipa.lightning_invoice_payment_attempt_id,
-				lipa.lightning_invoice_id, lipa.lightning_node_id, lipa.status, lipa.error,
+				lipa.lightning_invoice_id, lipa.lightning_node_id,
+				lipa.amount_msat, lipa.status, lipa.error,
 				lipa.created_at, lipa.updated_at
 			FROM lightning_invoice li
 			JOIN LATERAL (
@@ -683,6 +686,7 @@ impl Db {
 			lightning_invoice_payment_attempt_id: row.get("lightning_invoice_payment_attempt_id"),
 			lightning_invoice_id: row.get("lightning_invoice_id"),
 			lightning_node_id: row.get("lightning_node_id"),
+			amount_msat: row.get("amount_msat"),
 			status: row.get("status"),
 			error: row.get("error"),
 			created_at: row.get("created_at"),
@@ -702,7 +706,8 @@ impl Db {
 
 		let stmt = conn.prepare("
 			SELECT lipa.lightning_invoice_payment_attempt_id,
-				lipa.lightning_invoice_id, lipa.lightning_node_id, lipa.status, lipa.error,
+				lipa.lightning_invoice_id, lipa.lightning_node_id,
+				lipa.amount_msat, lipa.status, lipa.error,
 				lipa.created_at, lipa.updated_at
 			FROM lightning_invoice li
 			JOIN lightning_invoice_payment_attempt lipa ON
@@ -728,6 +733,7 @@ impl Db {
 				lightning_invoice_payment_attempt_id: row.get("lightning_invoice_payment_attempt_id"),
 				lightning_invoice_id: row.get("lightning_invoice_id"),
 				lightning_node_id: row.get("lightning_node_id"),
+				amount_msat: row.get("amount_msat"),
 				status: row.get("status"),
 				error: row.get("error"),
 				created_at: row.get("created_at"),
@@ -742,6 +748,7 @@ impl Db {
 		&self,
 		lightning_node_id: i64,
 		invoice: Bolt11Invoice,
+		amount_msat: i64,
 	) -> anyhow::Result<()> {
 		let mut conn = self.pool.get().await?;
 		let tx = conn.transaction().await?;
@@ -815,6 +822,7 @@ impl Db {
 			&tx,
 			lightning_invoice_id,
 			lightning_node_id,
+			amount_msat,
 		).await?;
 
 		tx.commit().await?;
@@ -827,6 +835,7 @@ impl Db {
 		tx: &tokio_postgres::Transaction<'_>,
 		lightning_invoice_id: i64,
 		lightning_node_id: i64,
+		amount_msat: i64,
 	) -> anyhow::Result<(i64, DateTime<Utc>)> {
 		let requested_status = LightningInvoicePaymentStatus::Requested;
 
@@ -834,17 +843,18 @@ impl Db {
 			INSERT INTO lightning_invoice_payment_attempt (
 				lightning_invoice_id,
 				lightning_node_id,
+				amount_msat,
 				status,
 				created_at,
 				updated_at
-			) VALUES ($1, $2, $3, NOW(), NOW())
+			) VALUES ($1, $2, $3, $4, NOW(), NOW())
 			RETURNING lightning_invoice_payment_attempt_id, updated_at;
 		").await?;
 
 		let row = tx
 			.query_one(
 				&statement,
-				&[&lightning_invoice_id, &lightning_node_id, &requested_status],
+				&[&lightning_invoice_id, &lightning_node_id, &amount_msat, &requested_status],
 			).await?;
 
 		let payment_attempt_id = row.get("lightning_invoice_payment_attempt_id");
@@ -889,6 +899,7 @@ impl Db {
 		lightning_invoice_id: i64,
 		status: LightningInvoicePaymentStatus,
 		preimage: Option<Vec<u8>>,
+		payment_amount_msat: Option<i64>,
 		updated_at: DateTime<Utc>,
 	) -> anyhow::Result<DateTime<Utc>> {
 		let conn = self.pool.get().await.unwrap();
@@ -897,13 +908,14 @@ impl Db {
 			UPDATE lightning_invoice
 			SET payment_status = $3,
 				preimage = $4,
+				payment_amount_msat = $5,
 				updated_at = NOW()
 			WHERE lightning_invoice_id = $1 AND updated_at = $2
 			RETURNING updated_at;
 		").await?;
 
 		let row = conn.query_one(&update_invoice_stmt,
-			 &[&lightning_invoice_id, &updated_at, &status, &preimage]).await?;
+			 &[&lightning_invoice_id, &updated_at, &status, &preimage, &payment_amount_msat]).await?;
 		let updated_at: DateTime<Utc> = row.get("updated_at");
 
 		Ok(updated_at)
@@ -913,7 +925,7 @@ impl Db {
 		let conn = self.pool.get().await?;
 
 		let row = conn.query_one(
-			"SELECT lightning_invoice_id, invoice, preimage, payment_hash, payment_status,
+			"SELECT lightning_invoice_id, invoice, preimage, payment_hash, payment_status, payment_amount_msat,
 				created_at, updated_at
 			FROM lightning_invoice
 			WHERE lightning_invoice_id = $1;",
@@ -930,6 +942,7 @@ impl Db {
 			payment_hash: sha256::Hash::from_slice(payment_hash.as_slice())?,
 			preimage: row.get("preimage"),
 			payment_status: row.get("payment_status"),
+			payment_amount_msat: row.get("payment_amount_msat"),
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -939,7 +952,7 @@ impl Db {
 		let conn = self.pool.get().await?;
 
 		let row = conn.query_one(
-			"SELECT lightning_invoice_id, invoice, preimage, payment_status,
+			"SELECT lightning_invoice_id, invoice, preimage, payment_status, payment_amount_msat,
 				created_at, updated_at
 			FROM lightning_invoice
 			WHERE payment_hash = $1",
@@ -955,6 +968,7 @@ impl Db {
 			payment_hash,
 			preimage: row.get("preimage"),
 			payment_status: row.get("payment_status"),
+			payment_amount_msat: row.get("payment_amount_msat"),
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})

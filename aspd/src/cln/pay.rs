@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tonic::transport::Channel;
 
 use ark::lightning::SignedBolt11Payment;
+use bitcoin_ext::AmountExt;
 use cln_rpc::listpays_pays::ListpaysPaysStatus;
 use cln_rpc::listsendpays_payments::ListsendpaysPaymentsStatus;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
@@ -169,7 +170,12 @@ pub async fn pay_bolt11(
 		amount,
 	);
 
-	db.store_lightning_invoice_requested(cln_instance.id, invoice.clone()).await?;
+	let requested_amount_msat = if invoice.amount_milli_satoshis().is_none() {
+		payment.payment.payment_amount.to_msat() as i64
+	} else {
+		invoice.amount_milli_satoshis().unwrap() as i64
+	};
+	db.store_lightning_invoice_requested(cln_instance.id, invoice.clone(), requested_amount_msat).await?;
 
 	// Call pay over GRPC
 	// If it returns a pre-image we know the call succeeded,
@@ -520,6 +526,7 @@ async fn invoice_verification(
 							li.lightning_invoice_id,
 							LightningInvoicePaymentStatus::Failed,
 							None,
+							None,
 							li.updated_at,
 						).await?;
 
@@ -584,10 +591,16 @@ async fn invoice_verification(
 							li.lightning_invoice_id, li.payment_status, desired_status, li.payment_hash,
 						);
 					} else {
+						let payment_amount_msat = if pay.amount_sent_msat.is_some() {
+							Some(pay.amount_sent_msat.unwrap().msat as i64)
+						} else {
+							None
+						};
 						db.store_lightning_invoice_status(
 							li.lightning_invoice_id,
 							desired_status,
 							pay.preimage,
+							payment_amount_msat,
 							li.updated_at,
 						).await?;
 
@@ -695,7 +708,7 @@ async fn process_sendpay(
 					);
 
 					let ok = verify_and_update_invoice(
-						&db, updated_index, payment_hash, None, None, &olipa,
+						&db, updated_index, payment_hash, None, None, None, &olipa,
 						LightningInvoicePaymentStatus::Submitted,
 					).await?;
 					if !ok {
@@ -722,7 +735,7 @@ async fn process_sendpay(
 				};
 
 				let ok = verify_and_update_invoice(
-					&db, updated_index, payment_hash, error_string, None, &olipa,
+					&db, updated_index, payment_hash, error_string, None, None, &olipa,
 					LightningInvoicePaymentStatus::Failed,
 				).await?;
 				if !ok {
@@ -736,8 +749,13 @@ async fn process_sendpay(
 					payment_hash,
 				);
 
+				let payment_amount_msat = if update.amount_sent_msat.is_some() {
+					Some(update.amount_sent_msat.unwrap().msat as i64)
+				} else {
+					None
+				};
 				let ok = verify_and_update_invoice(
-					&db, updated_index, payment_hash, None, update.payment_preimage, &olipa,
+					&db, updated_index, payment_hash, None, update.payment_preimage, payment_amount_msat, &olipa,
 					LightningInvoicePaymentStatus::Succeeded,
 				).await?;
 				if !ok {
@@ -772,6 +790,7 @@ async fn verify_and_update_invoice(
 	payment_hash: sha256::Hash,
 	payment_error: Option<String>,
 	preimage: Option<Vec<u8>>,
+	payment_amount_msat: Option<i64>,
 	olipa: &LightningInvoicePaymentAttempt,
 	status: LightningInvoicePaymentStatus,
 ) -> anyhow::Result<bool> {
@@ -808,6 +827,7 @@ async fn verify_and_update_invoice(
 		li.lightning_invoice_id,
 		status,
 		preimage,
+		payment_amount_msat,
 		li.updated_at,
 	).await?;
 

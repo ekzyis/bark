@@ -165,6 +165,7 @@ pub struct LightningInvoice {
 	pub payment_hash: sha256::Hash,
 	pub preimage: Option<Vec<u8>>,
 	pub payment_status: LightningInvoicePaymentStatus,
+	pub payment_amount_msat: Option<i64>,
 	pub created_at: DateTime<Utc>,
 	pub updated_at: DateTime<Utc>,
 }
@@ -174,6 +175,7 @@ pub struct LightningInvoicePaymentAttempt {
 	pub lightning_invoice_payment_attempt_id: i64,
 	pub lightning_invoice_id: i64,
 	pub lightning_node_id: i64,
+	pub amount_msat: i64,
 	pub status: LightningInvoicePaymentStatus,
 	pub error: Option<String>,
 	pub created_at: DateTime<Utc>,

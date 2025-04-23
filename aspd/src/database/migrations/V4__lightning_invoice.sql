@@ -57,6 +57,7 @@ CREATE TABLE lightning_invoice (
   payment_hash BYTEA NOT NULL,
   preimage BYTEA,
   payment_status lightning_invoice_payment_status NOT NULL,
+  payment_amount_msat BIGINT,
   created_at TIMESTAMP WITH TIME ZONE NOT NULL,
   updated_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
@@ -71,6 +72,7 @@ CREATE TABLE lightning_invoice_history (
   payment_hash BYTEA NOT NULL,
   preimage BYTEA,
   payment_status lightning_invoice_payment_status NOT NULL,
+  payment_amount_msat BIGINT,
   created_at TIMESTAMP WITH TIME ZONE NOT NULL,
   updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
   history_created_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') NOT NULL
@@ -80,10 +82,10 @@ CREATE OR REPLACE FUNCTION lightning_invoice_update_trigger()
     RETURNS TRIGGER AS $$
 BEGIN
   INSERT INTO lightning_invoice_history (
-    lightning_invoice_id, invoice, payment_hash, preimage, payment_status,
+    lightning_invoice_id, invoice, payment_hash, preimage, payment_status, payment_amount_msat,
     created_at, updated_at
   ) VALUES (
-    OLD.lightning_invoice_id, OLD.invoice, OLD.payment_hash, OLD.preimage, OLD.payment_status,
+    OLD.lightning_invoice_id, OLD.invoice, OLD.payment_hash, OLD.preimage, OLD.payment_status, OLD.payment_amount_msat,
     OLD.created_at, OLD.updated_at
   );
 
@@ -109,6 +111,7 @@ CREATE TABLE lightning_invoice_payment_attempt (
   lightning_invoice_payment_attempt_id BIGSERIAL NOT NULL PRIMARY KEY,
   lightning_invoice_id BIGINT NOT NULL REFERENCES lightning_invoice(lightning_invoice_id),
   lightning_node_id BIGINT NOT NULL REFERENCES lightning_node(lightning_node_id),
+  amount_msat BIGINT NOT NULL,
   status lightning_invoice_payment_status NOT NULL,
   error TEXT,
   created_at TIMESTAMP WITH TIME ZONE NOT NULL,
@@ -122,6 +125,7 @@ CREATE TABLE lightning_invoice_payment_attempt_history (
   lightning_invoice_payment_attempt_id BIGINT NOT NULL,
   lightning_invoice_id BIGINT NOT NULL,
   lightning_node_id BIGINT NOT NULL,
+  amount_msat BIGINT NOT NULL,
   status lightning_invoice_payment_status NOT NULL,
   error TEXT,
   created_at TIMESTAMP WITH TIME ZONE NOT NULL,
@@ -133,10 +137,12 @@ CREATE OR REPLACE FUNCTION lightning_invoice_payment_attempt_update_trigger()
     RETURNS TRIGGER AS $$
 BEGIN
   INSERT INTO lightning_invoice_payment_attempt_history (
-    lightning_invoice_payment_attempt_id, lightning_invoice_id, lightning_node_id, status, error,
+    lightning_invoice_payment_attempt_id, lightning_invoice_id, lightning_node_id,
+    amount_msat, status, error,
     created_at, updated_at
   ) VALUES (
-    OLD.lightning_invoice_payment_attempt_id, OLD.lightning_invoice_id, OLD.lightning_node_id, OLD.status, OLD.error,
+    OLD.lightning_invoice_payment_attempt_id, OLD.lightning_invoice_id, OLD.lightning_node_id,
+    OLD.amount_msat, OLD.status, OLD.error,
     OLD.created_at, OLD.updated_at
   );
 
