@@ -13,7 +13,7 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler};
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::Registry;
+use tracing_subscriber::{EnvFilter, Registry};
 
 use crate::Config;
 
@@ -128,7 +128,9 @@ pub fn init_telemetry(config: &Config, public_key: PublicKey) -> TelemetryMetric
 
 	// Set up the tracing subscriber
 	let aspd_telemetry = OpenTelemetryLayer::new(aspd_tracer);
-	let subscriber = Registry::default().with(aspd_telemetry);
+	let filter_layer = EnvFilter::try_from_default_env()
+		.unwrap_or_else(|_| EnvFilter::new("tokio=off"));
+	let subscriber = Registry::default().with(filter_layer).with(aspd_telemetry);
 	tracing::subscriber::set_global_default(subscriber)
 		.map_err(|err| anyhow::anyhow!("Failed to set tracing subscriber: {:?}", err)).unwrap();
 
