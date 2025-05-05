@@ -333,7 +333,10 @@ impl ChainSourceClient {
 				}
 			},
 			ChainSourceClient::Esplora(ref client) => {
-				client.get_tx_status(&txid).await?.block_height
+				match client.get_tx_info(&txid).await? {
+					Some(info) => info.status.block_height,
+					None => return Err(format_err!("tx {} unknown", txid)),
+				}
 			},
 		};
 		Ok(ret)
