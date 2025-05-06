@@ -66,9 +66,9 @@ bdk_wallet = { package = "bdk_wallet", version = "1.1.0" }
 bdk_esplora = { package = "bdk_esplora", version = "0.20.1", features = [ "std", "async-https-rustls", "tokio" ], default-features = false }
 bdk_bitcoind_rpc = { package = "bdk_bitcoind_rpc", version = "0.17.1" }
 # tracing and monitoring
-opentelemetry = "0.29.0"
-opentelemetry_sdk = { version = "0.29.0", features = [ "trace", "rt-tokio" ] }
-opentelemetry-otlp = { version = "0.29.0", features = [ "trace", "grpc-tonic" ] }
+opentelemetry = { version = "0.29.0", features = [ "spec_unstable_logs_enabled" ] }
+opentelemetry_sdk = { version = "0.29.0", features = [ "trace", "rt-tokio", "spec_unstable_logs_enabled" ] }
+opentelemetry-otlp = { version = "0.29.0", features = [ "logs", "trace", "grpc-tonic" ] }
 opentelemetry-semantic-conventions = { version = "0.29.0", features = [ "semconv_experimental" ] }
 tracing = { version = "0.1.41", features = [ "std", "attributes" ] }
 tracing-opentelemetry = "0.30.0"

@@ -10,7 +10,13 @@ pub use crate::msgs::*;
 pub use opentelemetry::trace::TraceId;
 
 use std::fmt;
+
+use opentelemetry as otel;
+use opentelemetry::logs as otlogs;
+use opentelemetry_sdk as otsdk;
+
 use opentelemetry::trace::TraceContextExt;
+use opentelemetry_otlp::WithExportConfig;
 use serde::de::{Deserialize, DeserializeOwned};
 use serde::ser::{Serialize, Serializer, SerializeMap};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -40,17 +46,69 @@ pub trait LogMsg: Sized + Send + fmt::Debug + Serialize + DeserializeOwned + 'st
 }
 
 
-pub fn log<T: LogMsg>(
+/// The global log context used to dispatch log messages.
+struct GlobalContext {
+	log_crate: bool,
+	ot_logger: Option<otsdk::logs::SdkLogger>,
+}
+
+/// The global instance of the logging context.
+static mut GLOBAL_CONTEXT: Option<GlobalContext> = None;
+
+/// Get access to the global log context.
+fn global_context() -> Option<&'static GlobalContext> {
+	unsafe {
+		GLOBAL_CONTEXT.as_ref()
+	}
+}
+
+/// Initialize structured logging.
+///
+/// MUST be called before any log is emited.
+pub fn init_logging(log_crate: bool, otel_endpoint: Option<impl AsRef<str>>) {
+	let ot_logger = if let Some(endpoint) = otel_endpoint {
+		let exp = opentelemetry_otlp::LogExporter::builder()
+			.with_tonic()
+			.with_endpoint(endpoint.as_ref())
+			.build()
+			.expect("error building otlp LogExporter");
+		let provider = otsdk::logs::SdkLoggerProvider::builder()
+			.with_log_processor(otsdk::logs::BatchLogProcessor::builder(exp).build())
+			.build();
+		Some(otlogs::LoggerProvider::logger(&provider, ""))
+	} else {
+		None
+	};
+	let ctx = GlobalContext {
+		log_crate, ot_logger,
+	};
+	unsafe {
+		GLOBAL_CONTEXT = Some(ctx);
+	}
+}
+
+#[inline]
+fn log_log_crate<T: LogMsg>(
 	obj: &T,
 	module: &str,
 	file: &str,
 	line: u32,
 	trace_id: Option<TraceId>,
 ) {
-	log::logger().log(&log::Record::builder()
-		.args(format_args!("{}", T::MSG))
+	let logger = log::logger();
+
+	let metadata = log::Metadata::builder()
 		.target(SLOG_TARGET)
 		.level(T::LEVEL)
+		.build();
+
+	if !logger.enabled(&metadata) {
+		return;
+	}
+
+	logger.log(&log::Record::builder()
+		.args(format_args!("{}", T::MSG))
+		.metadata(metadata)
 		.module_path(Some(module))
 		.file(Some(file))
 		.line(Some(line))
@@ -59,6 +117,52 @@ pub fn log<T: LogMsg>(
 			trace_id: trace_id,
 		})
 		.build());
+}
+
+#[inline]
+fn log_otel<T: LogMsg, L: otlogs::Logger>(
+	logger: &L,
+	obj: &T,
+	_module: &str,
+	_file: &str,
+	_line: u32,
+	trace_id: Option<TraceId>,
+) {
+	use otlogs::LogRecord;
+
+	if !logger.event_enabled(otel_severity_of_level(T::LEVEL), SLOG_TARGET, None) {
+		return;
+	}
+
+	let mut rec = logger.create_log_record();
+	rec.set_severity_number(otel_severity_of_level(T::LEVEL));
+	rec.set_severity_text(T::LEVEL.as_str());
+	rec.set_body(otlogs::AnyValue::from(T::MSG));
+
+	rec.add_attributes(otel_log_attributes(&LogMsgSourceWrapper {
+		log_msg: obj,
+		trace_id: trace_id,
+	}));
+	// rec.set_target(record.metadata().target().to_string());
+
+	logger.emit(rec);
+}
+
+pub fn log<T: LogMsg>(
+	obj: &T,
+	module: &str,
+	file: &str,
+	line: u32,
+	trace_id: Option<TraceId>,
+) {
+	if let Some(ctx) = global_context() {
+		if ctx.log_crate {
+			log_log_crate(obj, module, file, line, trace_id);
+		}
+		if let Some(ref logger) = ctx.ot_logger {
+			log_otel(logger, obj, module, file, line, trace_id);
+		}
+	}
 }
 
 
@@ -208,6 +312,509 @@ impl<'a> Serialize for RecordSerializeWrapper<'a> {
 			m.serialize_entry("kv", &SourceSerializeWrapper(kv))?;
 		}
 		m.end()
+	}
+}
+
+/// Convert a [log::Level] to an [opentelemetry::logs::Severity].
+const fn otel_severity_of_level(level: log::Level) -> otlogs::Severity {
+	match level {
+		log::Level::Error => otlogs::Severity::Error,
+		log::Level::Warn => otlogs::Severity::Warn,
+		log::Level::Info => otlogs::Severity::Info,
+		log::Level::Debug => otlogs::Severity::Debug,
+		log::Level::Trace => otlogs::Severity::Trace,
+	}
+}
+
+fn otel_log_attributes(kvs: impl log::kv::Source) -> Vec<(otel::Key, otlogs::AnyValue)> {
+	struct AttributeVisitor(Vec<(otel::Key, otlogs::AnyValue)>);
+
+	impl<'kvs> log::kv::VisitSource<'kvs> for AttributeVisitor {
+		fn visit_pair(
+			&mut self,
+			key: log::kv::Key<'kvs>,
+			value: log::kv::Value<'kvs>,
+		) -> Result<(), log::kv::Error> {
+			let key = otel::Key::from(String::from(key.as_str()));
+
+			if let Some(value) = otel_any_value::serialize(value) {
+				self.0.push((key, value));
+			}
+
+			Ok(())
+		}
+	}
+
+	let mut visitor = AttributeVisitor(Vec::new());
+
+	let _ = kvs.visit(&mut visitor);
+
+	visitor.0
+}
+
+mod otel_any_value {
+	//! Copied from example code in the otel repo:
+	//! https://github.com/open-telemetry/opentelemetry-rust/blob/1d9bd25ec8974296b86770a016725ccce64a39b2/opentelemetry-appender-log/src/lib.rs#L311
+	//!
+	//! See docs on [serialize] method for more info.
+
+	use std::{collections::HashMap, fmt};
+
+	use opentelemetry::{logs::AnyValue, Key, StringValue};
+	use serde::ser::{
+		Error, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
+		SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer, StdError,
+	};
+
+	/// Serialize an arbitrary `serde::Serialize` into an `AnyValue`.
+	///
+	/// This method performs the following translations when converting between `serde`'s data model and OpenTelemetry's:
+	///
+	/// - Integers that don't fit in a `i64` are converted into strings.
+	/// - Unit types and nones are discarded (effectively treated as undefined).
+	/// - Struct and tuple variants are converted into an internally tagged map.
+	/// - Unit variants are converted into strings.
+	pub(crate) fn serialize(value: impl serde::Serialize) -> Option<AnyValue> {
+		value.serialize(ValueSerializer).ok()?
+	}
+
+	struct ValueSerializer;
+
+	struct ValueSerializeSeq {
+		value: Vec<AnyValue>,
+	}
+
+	struct ValueSerializeTuple {
+		value: Vec<AnyValue>,
+	}
+
+	struct ValueSerializeTupleStruct {
+		value: Vec<AnyValue>,
+	}
+
+	struct ValueSerializeMap {
+		key: Option<Key>,
+		value: HashMap<Key, AnyValue>,
+	}
+
+	struct ValueSerializeStruct {
+		value: HashMap<Key, AnyValue>,
+	}
+
+	struct ValueSerializeTupleVariant {
+		variant: &'static str,
+		value: Vec<AnyValue>,
+	}
+
+	struct ValueSerializeStructVariant {
+		variant: &'static str,
+		value: HashMap<Key, AnyValue>,
+	}
+
+	#[derive(Debug)]
+	struct ValueError(String);
+
+	impl fmt::Display for ValueError {
+		fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+			fmt::Display::fmt(&self.0, f)
+		}
+	}
+
+	impl Error for ValueError {
+		fn custom<T>(msg: T) -> Self
+		where
+			T: fmt::Display,
+		{
+			ValueError(msg.to_string())
+		}
+	}
+
+	impl StdError for ValueError {}
+
+	impl Serializer for ValueSerializer {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		type SerializeSeq = ValueSerializeSeq;
+
+		type SerializeTuple = ValueSerializeTuple;
+
+		type SerializeTupleStruct = ValueSerializeTupleStruct;
+
+		type SerializeTupleVariant = ValueSerializeTupleVariant;
+
+		type SerializeMap = ValueSerializeMap;
+
+		type SerializeStruct = ValueSerializeStruct;
+
+		type SerializeStructVariant = ValueSerializeStructVariant;
+
+		fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Boolean(v)))
+		}
+
+		fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Int(v)))
+		}
+
+		fn serialize_i128(self, v: i128) -> Result<Self::Ok, Self::Error> {
+			if let Ok(v) = v.try_into() {
+				self.serialize_i64(v)
+			} else {
+				self.collect_str(&v)
+			}
+		}
+
+		fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+			self.serialize_i64(v as i64)
+		}
+
+		fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+			if let Ok(v) = v.try_into() {
+				self.serialize_i64(v)
+			} else {
+				self.collect_str(&v)
+			}
+		}
+
+		fn serialize_u128(self, v: u128) -> Result<Self::Ok, Self::Error> {
+			if let Ok(v) = v.try_into() {
+				self.serialize_i64(v)
+			} else {
+				self.collect_str(&v)
+			}
+		}
+
+		fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+			self.serialize_f64(v as f64)
+		}
+
+		fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Double(v)))
+		}
+
+		fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+			self.collect_str(&v)
+		}
+
+		fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::String(StringValue::from(v.to_owned()))))
+		}
+
+		fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Bytes(Box::new(v.to_owned()))))
+		}
+
+		fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+			Ok(None)
+		}
+
+		fn serialize_some<T: serde::Serialize + ?Sized>(
+			self,
+			value: &T,
+		) -> Result<Self::Ok, Self::Error> {
+			value.serialize(self)
+		}
+
+		fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+			Ok(None)
+		}
+
+		fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error> {
+			name.serialize(self)
+		}
+
+		fn serialize_unit_variant(
+			self,
+			_: &'static str,
+			_: u32,
+			variant: &'static str,
+		) -> Result<Self::Ok, Self::Error> {
+			variant.serialize(self)
+		}
+
+		fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(
+			self,
+			_: &'static str,
+			value: &T,
+		) -> Result<Self::Ok, Self::Error> {
+			value.serialize(self)
+		}
+
+		fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+			self,
+			_: &'static str,
+			_: u32,
+			variant: &'static str,
+			value: &T,
+		) -> Result<Self::Ok, Self::Error> {
+			let mut map = self.serialize_map(Some(1))?;
+			map.serialize_entry(variant, value)?;
+			map.end()
+		}
+
+		fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+			Ok(ValueSerializeSeq { value: Vec::new() })
+		}
+
+		fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> {
+			Ok(ValueSerializeTuple { value: Vec::new() })
+		}
+
+		fn serialize_tuple_struct(
+			self,
+			_: &'static str,
+			_: usize,
+		) -> Result<Self::SerializeTupleStruct, Self::Error> {
+			Ok(ValueSerializeTupleStruct { value: Vec::new() })
+		}
+
+		fn serialize_tuple_variant(
+			self,
+			_: &'static str,
+			_: u32,
+			variant: &'static str,
+			_: usize,
+		) -> Result<Self::SerializeTupleVariant, Self::Error> {
+			Ok(ValueSerializeTupleVariant {
+				variant,
+				value: Vec::new(),
+			})
+		}
+
+		fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+			Ok(ValueSerializeMap {
+				key: None,
+				value: HashMap::new(),
+			})
+		}
+
+		fn serialize_struct(
+			self,
+			_: &'static str,
+			_: usize,
+		) -> Result<Self::SerializeStruct, Self::Error> {
+			Ok(ValueSerializeStruct {
+				value: HashMap::new(),
+			})
+		}
+
+		fn serialize_struct_variant(
+			self,
+			_: &'static str,
+			_: u32,
+			variant: &'static str,
+			_: usize,
+		) -> Result<Self::SerializeStructVariant, Self::Error> {
+			Ok(ValueSerializeStructVariant {
+				variant,
+				value: HashMap::new(),
+			})
+		}
+	}
+
+	impl SerializeSeq for ValueSerializeSeq {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_element<T: serde::Serialize + ?Sized>(
+			&mut self,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.push(value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::ListAny(Box::new(self.value))))
+		}
+	}
+
+	impl SerializeTuple for ValueSerializeTuple {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_element<T: serde::Serialize + ?Sized>(
+			&mut self,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.push(value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::ListAny(Box::new(self.value))))
+		}
+	}
+
+	impl SerializeTupleStruct for ValueSerializeTupleStruct {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_field<T: serde::Serialize + ?Sized>(
+			&mut self,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.push(value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::ListAny(Box::new(self.value))))
+		}
+	}
+
+	impl SerializeTupleVariant for ValueSerializeTupleVariant {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_field<T: serde::Serialize + ?Sized>(
+			&mut self,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.push(value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Map({
+				let mut variant = Box::<HashMap<Key, AnyValue>>::default();
+				variant.insert(
+					Key::from(self.variant),
+					AnyValue::ListAny(Box::new(self.value)),
+				);
+				variant
+			})))
+		}
+	}
+
+	impl SerializeMap for ValueSerializeMap {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_key<T: serde::Serialize + ?Sized>(
+			&mut self,
+			key: &T,
+		) -> Result<(), Self::Error> {
+			let key = match key.serialize(ValueSerializer)? {
+				Some(AnyValue::String(key)) => Key::from(String::from(key)),
+				key => Key::from(format!("{:?}", key)),
+			};
+
+			self.key = Some(key);
+
+			Ok(())
+		}
+
+		fn serialize_value<T: serde::Serialize + ?Sized>(
+			&mut self,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			let key = self
+				.key
+				.take()
+				.ok_or_else(|| Self::Error::custom("missing key"))?;
+
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.insert(key, value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Map(Box::new(self.value))))
+		}
+	}
+
+	impl SerializeStruct for ValueSerializeStruct {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_field<T: serde::Serialize + ?Sized>(
+			&mut self,
+			key: &'static str,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			let key = Key::from(key);
+
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.insert(key, value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Map(Box::new(self.value))))
+		}
+	}
+
+	impl SerializeStructVariant for ValueSerializeStructVariant {
+		type Ok = Option<AnyValue>;
+
+		type Error = ValueError;
+
+		fn serialize_field<T: serde::Serialize + ?Sized>(
+			&mut self,
+			key: &'static str,
+			value: &T,
+		) -> Result<(), Self::Error> {
+			let key = Key::from(key);
+
+			if let Some(value) = value.serialize(ValueSerializer)? {
+				self.value.insert(key, value);
+			}
+
+			Ok(())
+		}
+
+		fn end(self) -> Result<Self::Ok, Self::Error> {
+			Ok(Some(AnyValue::Map({
+				let mut variant = Box::<HashMap<Key, AnyValue>>::default();
+				variant.insert(Key::from(self.variant), AnyValue::Map(Box::new(self.value)));
+				variant
+			})))
+		}
 	}
 }
 

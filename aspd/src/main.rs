@@ -161,6 +161,8 @@ async fn inner_main() -> anyhow::Result<()> {
 	cfg.validate().expect("invalid configuration");
 
 	init_logging(cfg.log_dir.as_ref().map(|p| p.as_path()));
+	aspd_log::init_logging(true, cfg.otel_collector_endpoint.as_ref());
+
 	info!("Running with config: {:#?}", cfg);
 
 	match cli.command {

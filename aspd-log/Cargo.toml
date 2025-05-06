@@ -21,4 +21,6 @@ bitcoin.workspace = true
 
 tracing.workspace = true
 opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
 tracing-opentelemetry.workspace = true
