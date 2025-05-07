@@ -258,15 +258,6 @@ impl TxIndex {
 		}
 	}
 
-	/// Register a batch of transactions at once.
-	pub async fn register_batch(&self, txs: impl IntoIterator<Item = Transaction>) {
-		let mut tx_map = self.tx_map.write().await;
-		for tx in txs {
-			let txid = tx.compute_txid();
-			tx_map.entry(txid).or_insert_with(|| IndexedTx::new(txid, tx));
-		}
-	}
-
 	/// Unregister a transaction
 	pub async fn unregister(&self, tx: impl TxOrTxid) {
 		let mut tx_map = self.tx_map.write().await;
