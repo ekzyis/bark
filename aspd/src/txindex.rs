@@ -199,20 +199,6 @@ impl TxIndex {
 		self.tx_map.read().await.get(txid).cloned()
 	}
 
-	/// Quick getter for the status of a tx by txid.
-	///
-	/// Returns [None] for a tx not in the index.
-	pub async fn status_of(&self, txid: &Txid) -> Option<TxStatus> {
-		let tx_map = self.tx_map.read().await;
-		let tx = tx_map.get(txid).cloned();
-		drop(tx_map);
-		if let Some(tx) = tx {
-			Some(tx.status().await)
-		} else {
-			None
-		}
-	}
-
 	/// Get a tx from the index or insert when not present.
 	pub async fn get_or_insert(&self, txid: &Txid, register: impl FnOnce() -> Transaction) -> Tx {
 		let tx_map_read_lock = self.tx_map.read().await;
