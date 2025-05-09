@@ -14,20 +14,13 @@ clone:
       lfs: false
 
 steps:
-  - name: check-commits
-    image: registry.2nd.dev/build:17
-    commands:
-      - just check-commits
-
   - name: test-unit
-    depends_on: check-commits
     image: registry.2nd.dev/build:17
     commands:
       - git log --oneline | head -n 1
       - just test-unit-all
 
   - name: build
-    depends_on: check-commits
     image: registry.2nd.dev/build:17
     volumes:
       - /data:/host/data

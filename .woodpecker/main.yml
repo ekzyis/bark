@@ -36,3 +36,11 @@ steps:
       - rm -rf "/host/data/test/${CI_COMMIT_SHA}/" || true
       - rm -rf "/host/data/codecov/${CI_COMMIT_SHA}/" || true
       - just prechecks
+
+  - name: check-commits
+    image: registry.2nd.dev/build:17
+    commands:
+      - git log --oneline | head -n 1
+      - just check-commits
+      - git log --oneline | head -n 1
+
