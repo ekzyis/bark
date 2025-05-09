@@ -40,11 +40,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::consensus::encode::serialize_hex;
-use bitcoin::secp256k1::{XOnlyPublicKey, Keypair};
 use bitcoin::{
 	psbt, sighash, Amount, FeeRate, OutPoint, Sequence, Transaction, TxOut, Txid, Weight, Network, Address,
 };
+use bitcoin::consensus::encode::serialize_hex;
+use bitcoin::secp256k1::{XOnlyPublicKey, Keypair};
 use bitcoin_ext::rpc::BitcoinRpcExt;
 use bitcoin_ext::{BlockHeight, TaprootSpendInfoExt, DEEPLY_CONFIRMED};
 use futures::StreamExt;
@@ -696,14 +696,10 @@ impl Process {
 				if tip.height - h >= 2 * DEEPLY_CONFIRMED {
 					slog!(SweepTxFullyConfirmed, txid: *txid);
 				} else {
-					slog!(SweepTxAbandoned, txid: *txid,
-						tx: bitcoin::consensus::encode::serialize_hex(&tx.tx),
-					);
+					slog!(SweepTxAbandoned, txid: *txid, tx: serialize_hex(&tx.tx));
 				}
 			} else {
-				slog!(SweepTxAbandoned, txid: *txid,
-					tx: bitcoin::consensus::encode::serialize_hex(&tx.tx),
-				);
+				slog!(SweepTxAbandoned, txid: *txid, tx: serialize_hex(&tx.tx));
 			}
 
 			self.db.drop_pending_sweep(txid).await?;

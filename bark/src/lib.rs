@@ -9,13 +9,6 @@ pub extern crate lnurl as lnurllib;
 #[macro_use] extern crate serde;
 
 pub mod persist;
-use ark::board::BOARD_TX_VTXO_VOUT;
-use ark::oor::unsigned_oor_tx;
-use ark::util::{Decodable, Encodable};
-use ark::vtxo::VtxoSpkSpec;
-use bitcoin::params::Params;
-use bitcoin_ext::bdk::WalletExt;
-use movement::{Movement, MovementArgs};
 pub use persist::sqlite::SqliteClient;
 pub mod vtxo_selection;
 mod exit;
@@ -43,12 +36,15 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use bdk_wallet::WalletPersister;
 use bip39::Mnemonic;
-use bitcoin::{secp256k1, Address, Amount, FeeRate, Network, OutPoint, Psbt, Txid};
+use bitcoin::{Address, Amount, FeeRate, Network, OutPoint, Psbt, Txid};
 use bitcoin::bip32::{self, Fingerprint};
+use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
-use bitcoin::secp256k1::{rand, Keypair, PublicKey};
+use bitcoin::params::Params;
+use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
 use bitcoin_ext::{BlockHeight, P2TR_DUST, DEEPLY_CONFIRMED};
+use bitcoin_ext::bdk::WalletExt;
 use lnurllib::lightning_address::LightningAddress;
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, debug, info, warn, error};
@@ -58,13 +54,17 @@ use ark::{
 	oor, ArkInfo, ArkoorVtxo, OffboardRequest, PaymentRequest, RoundVtxo, Vtxo,
 	VtxoId, VtxoRequest, VtxoSpec,
 };
+use ark::board::BOARD_TX_VTXO_VOUT;
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
 use ark::rounds::{RoundAttempt, RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge, ROUND_TX_CONNECTOR_VOUT, MIN_ROUND_TX_OUTPUTS, ROUND_TX_VTXO_TREE_VOUT};
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
+use ark::util::{Decodable, Encodable};
+use ark::vtxo::VtxoSpkSpec;
 use aspd_rpc::{self as rpc, protos};
 
 use crate::exit::Exit;
+use crate::movement::{Movement, MovementArgs};
 use crate::onchain::Utxo;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
@@ -628,7 +628,7 @@ impl <P>Wallet<P> where
 
 		let tx = self.onchain.finish_tx(board_tx)?;
 
-		trace!("Broadcasting board tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
+		trace!("Broadcasting board tx: {}", serialize_hex(&tx));
 		self.onchain.broadcast_tx(&tx).await?;
 
 		let res = self.register_board(vtxo.id()).await;
@@ -962,7 +962,7 @@ impl <P>Wallet<P> where
 			&asp_pub_nonces,
 			&asp_part_sigs,
 		);
-		trace!("OOR tx: {}", bitcoin::consensus::encode::serialize_hex(&signed.signed_transaction()));
+		trace!("OOR tx: {}", serialize_hex(&signed.signed_transaction()));
 		let vtxos = signed.output_vtxos().into_iter().map(|v| Vtxo::from(v)).collect::<Vec<_>>();
 
 		// The first one is of the recipient, we will post it to their mailbox.
@@ -1107,7 +1107,9 @@ impl <P>Wallet<P> where
 		// The client will receive the change VTXO if it exists
 		let change_vtxo = if let Some(change_vtxo) = signed.change_vtxo() {
 			info!("Adding change VTXO of {}", change_vtxo.spec().amount);
-			trace!("htlc tx: {}", bitcoin::consensus::encode::serialize_hex(&unsigned_oor_tx(&change_vtxo.inputs, &change_vtxo.output_specs)));
+			trace!("htlc tx: {}", serialize_hex(
+				&oor::unsigned_oor_tx(&change_vtxo.inputs, &change_vtxo.output_specs),
+			));
 			Some(change_vtxo.into())
 		} else {
 			None
@@ -1158,7 +1160,7 @@ impl <P>Wallet<P> where
 				&asp_part_sigs,
 			);
 
-			trace!("OOR tx: {}", bitcoin::consensus::encode::serialize_hex(&signed_revocation.signed_transaction()));
+			trace!("OOR tx: {}", serialize_hex(&signed_revocation.signed_transaction()));
 
 			let vtxo = Vtxo::from(signed_revocation
 				.output_vtxos()
@@ -1434,7 +1436,7 @@ impl <P>Wallet<P> where
 
 				if unsigned_round_tx.output.len() < MIN_ROUND_TX_OUTPUTS {
 					bail!("asp sent round tx with less than 2 outputs: {}",
-						bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx),
+						serialize_hex(&unsigned_round_tx),
 					);
 				}
 				let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
@@ -1613,8 +1615,8 @@ impl <P>Wallet<P> where
 
 				if signed_round_tx.compute_txid() != unsigned_round_tx.compute_txid() {
 					warn!("ASP changed the round transaction during the round!");
-					warn!("unsigned tx: {}", bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx));
-					warn!("signed tx: {}", bitcoin::consensus::encode::serialize_hex(&signed_round_tx));
+					warn!("unsigned tx: {}", serialize_hex(&unsigned_round_tx));
+					warn!("signed tx: {}", serialize_hex(&signed_round_tx));
 					//TODO(stevenroose) keep the unsigned tx because it might get broadcast
 					// we have vtxos in it
 					bail!("unsigned and signed round txids don't match");
