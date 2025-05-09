@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::consensus::encode::serialize_hex;
+use bitcoin::hex::DisplayHex;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
@@ -657,7 +657,8 @@ impl Server {
 		match invoice.payment_status {
 			LightningPaymentStatus::Succeeded => {
 				return badarg!("This lightning payment has completed. preimage: {}",
-						serialize_hex(&invoice.clone().preimage.unwrap()))
+					invoice.preimage.unwrap().as_hex(),
+				);
 			}
 			LightningPaymentStatus::Failed => {}
 			LightningPaymentStatus::Submitted => {
