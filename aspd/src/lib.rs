@@ -57,7 +57,7 @@ use crate::forfeits::ForfeitWatcher;
 use crate::round::RoundInput;
 use crate::system::RuntimeManager;
 use crate::telemetry::init_telemetry;
-use crate::txindex::TxIndex;
+use crate::txindex::{TxIndex, TxIndexProcess};
 use crate::txindex::broadcast::{TxNursery, TxBroadcastHandle};
 use crate::sweeps::VtxoSweeper;
 use crate::wallet::{PersistedWallet, WalletKind, MNEMONIC_FILE};
@@ -207,12 +207,14 @@ impl Server {
 		let _startup_worker = rtmgr.spawn("Bootstrapping");
 		rtmgr.run_shutdown_signal_listener(Duration::from_secs(60));
 
-		let mut txindex = TxIndex::new(deep_tip);
-		txindex.start(
+		// Create the TxIndexProcess
+		let txindex_process = TxIndexProcess::new(
 			rtmgr.clone(),
+			deep_tip,
 			bitcoind.clone(),
 			cfg.txindex_check_interval,
 		);
+		let txindex = txindex_process.get_index();
 
 		let tx_nursery = TxNursery::new(
 			rtmgr.clone(),
@@ -278,6 +280,13 @@ impl Server {
 		let srv = Arc::new(srv);
 
 		tokio::spawn(run_tip_fetcher(srv.clone()));
+
+		// Start the Transaction indexer
+		tokio::spawn(async move {
+			let res = txindex_process.run()
+				.await.context("Error from txindex process");
+			info!("The TxIndex process exited with {:?}", res);
+		});
 
 		let srv2 = srv.clone();
 		tokio::spawn(async move {
