@@ -159,25 +159,34 @@ pub struct RoundAttempt {
 }
 
 #[derive(Debug, Clone)]
+pub struct VtxoProposal {
+	pub round_seq: usize,
+	pub unsigned_round_tx: Transaction,
+	pub vtxos_spec: VtxoTreeSpec,
+	pub cosign_agg_nonces: Vec<musig::MusigAggNonce>,
+	pub connector_pubkey: PublicKey,
+}
+
+#[derive(Debug, Clone)]
+pub struct Finished {
+	pub round_seq: usize,
+	pub signed_round_tx: Transaction,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoundProposal {
+	pub round_seq: usize,
+	pub cosign_sigs: Vec<schnorr::Signature>,
+	pub forfeit_nonces: HashMap<VtxoId, Vec<musig::MusigPubNonce>>,
+}
+
+#[derive(Debug, Clone)]
 pub enum RoundEvent {
 	Start(RoundInfo),
 	Attempt(RoundAttempt),
-	VtxoProposal {
-		round_seq: usize,
-		unsigned_round_tx: Transaction,
-		vtxos_spec: VtxoTreeSpec,
-		cosign_agg_nonces: Vec<musig::MusigAggNonce>,
-		connector_pubkey: PublicKey,
-	},
-	RoundProposal {
-		round_seq: usize,
-		cosign_sigs: Vec<schnorr::Signature>,
-		forfeit_nonces: HashMap<VtxoId, Vec<musig::MusigPubNonce>>,
-	},
-	Finished {
-		round_seq: usize,
-		signed_round_tx: Transaction,
-	},
+	VtxoProposal(VtxoProposal),
+	RoundProposal(RoundProposal),
+	Finished(Finished),
 }
 
 /// A more concise way to display [RoundEvent].
@@ -197,22 +206,22 @@ impl fmt::Display for RoundEvent {
 					.field("challenge", &challenge.inner().as_hex())
 					.finish()
 			},
-			Self::VtxoProposal { round_seq, unsigned_round_tx, connector_pubkey, .. } => {
+			Self::VtxoProposal(vtxo_proposal) => {
 				f.debug_struct("VtxoProposal")
-					.field("round_seq", round_seq)
-					.field("unsigned_round_txid", &unsigned_round_tx.compute_txid())
-					.field("connector_pubkey", connector_pubkey)
+					.field("round_seq", &vtxo_proposal.round_seq)
+					.field("unsigned_round_txid", &vtxo_proposal.unsigned_round_tx.compute_txid())
+					.field("connector_pubkey", &vtxo_proposal.connector_pubkey)
 					.finish()
 			},
-			Self::RoundProposal { round_seq, .. } => {
+			Self::RoundProposal(round_proposal) => {
 				f.debug_struct("RoundProposal")
-					.field("round_seq", round_seq)
+					.field("round_seq", &round_proposal.round_seq)
 					.finish()
 			},
-			Self::Finished { round_seq, signed_round_tx } => {
+			Self::Finished(finished) => {
 				f.debug_struct("Finished")
-					.field("round_seq", round_seq)
-					.field("signed_round_txid", &signed_round_tx.compute_txid())
+					.field("round_seq", &finished.round_seq)
+					.field("signed_round_txid", &finished.signed_round_tx.compute_txid())
 					.finish()
 			},
 		}

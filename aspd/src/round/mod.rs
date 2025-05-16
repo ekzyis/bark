@@ -22,7 +22,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use ark::{OffboardRequest, Vtxo, VtxoId, VtxoIdInput, VtxoRequest};
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
-use ark::rounds::{RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
+use ark::rounds::{Finished, RoundAttempt, RoundEvent, RoundInfo, RoundProposal, VtxoOwnershipChallenge, VtxoProposal, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
 use ark::util::Encodable;
 
@@ -521,13 +521,13 @@ impl CollectingPayments {
 		);
 
 		// Send out vtxo proposal to signers.
-		let _ = server.rounds.round_event_tx.send(RoundEvent::VtxoProposal {
+		let _ = server.rounds.round_event_tx.send(RoundEvent::VtxoProposal(VtxoProposal {
 			round_seq: self.round_seq,
 			unsigned_round_tx: unsigned_round_tx.clone(),
 			vtxos_spec: vtxos_spec.clone(),
 			cosign_agg_nonces: cosign_agg_nonces.clone(),
 			connector_pubkey: connector_key.public_key(),
-		});
+		}));
 
 		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
 		let mut cosign_part_sigs = HashMap::with_capacity(unsigned_vtxo_tree.nb_leaves());
@@ -724,11 +724,11 @@ impl SigningVtxoTree {
 		}
 
 		// Send out round proposal to signers.
-		let _ = server.rounds.round_event_tx.send(RoundEvent::RoundProposal {
+		let _ = server.rounds.round_event_tx.send(RoundEvent::RoundProposal(RoundProposal {
 			round_seq: self.round_seq,
 			cosign_sigs: signed_vtxos.spec.cosign_sigs.clone(),
 			forfeit_nonces: forfeit_pub_nonces.clone(),
-		});
+		}));
 
 		let conns_utxo = OutPoint::new(self.round_txid, ROUND_TX_CONNECTOR_VOUT);
 		let connectors = ConnectorChain::new(
@@ -896,10 +896,10 @@ impl SigningForfeits {
 
 		// Send out the finished round to users.
 		trace!("Sending out finish event.");
-		let _ = server.rounds.round_event_tx.send(RoundEvent::Finished {
+		let _ = server.rounds.round_event_tx.send(RoundEvent::Finished(Finished {
 			round_seq: self.round_seq,
 			signed_round_tx: signed_round_tx.tx.clone(),
-		});
+		}));
 
 		let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_ASPD);
 		let parent_context = opentelemetry::Context::current();

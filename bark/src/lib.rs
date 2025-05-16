@@ -59,7 +59,7 @@ use ark::{
 };
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
-use ark::rounds::{RoundAttempt, RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge, ROUND_TX_CONNECTOR_VOUT, MIN_ROUND_TX_OUTPUTS, ROUND_TX_VTXO_TREE_VOUT};
+use ark::rounds::{Finished, RoundAttempt, RoundEvent, RoundId, RoundInfo, RoundProposal, VtxoOwnershipChallenge, VtxoProposal, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use aspd_rpc::{self as rpc, protos};
 
@@ -1477,13 +1477,13 @@ impl Wallet {
 				debug!("Waiting for vtxo proposal from asp...");
 				let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces, connector_pubkey) = {
 					match events.next().await.context("events stream broke")?? {
-						RoundEvent::VtxoProposal {
+						RoundEvent::VtxoProposal(VtxoProposal {
 							round_seq,
 							unsigned_round_tx,
 							vtxos_spec,
 							cosign_agg_nonces,
 							connector_pubkey,
-						} => {
+						}) => {
 							if round_seq != round_state.info.round_seq {
 								warn!("Unexpected different round id");
 								continue 'round;
@@ -1570,7 +1570,11 @@ impl Wallet {
 				debug!("Wait for round proposal from asp...");
 				let (vtxo_cosign_sigs, forfeit_nonces) = {
 					match events.next().await.context("events stream broke")?? {
-						RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
+						RoundEvent::RoundProposal(RoundProposal {
+							round_seq,
+							cosign_sigs,
+							forfeit_nonces,
+						}) => {
 							if round_seq != round_state.info.round_seq {
 								warn!("Unexpected different round id");
 								continue 'round;
@@ -1663,7 +1667,7 @@ impl Wallet {
 
 				debug!("Waiting for round to finish...");
 				let signed_round_tx = match events.next().await.context("events stream broke")?? {
-					RoundEvent::Finished { round_seq, signed_round_tx } => {
+					RoundEvent::Finished(Finished { round_seq, signed_round_tx }) => {
 						if round_seq != round_state.info.round_seq {
 							bail!("Unexpected round ID from round finished event: {} != {}",
 								round_seq, round_state.info.round_seq);
