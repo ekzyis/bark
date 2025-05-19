@@ -51,7 +51,7 @@ use bitcoin_ext::{BlockHeight, P2TR_DUST, DEEPLY_CONFIRMED};
 use lnurllib::lightning_address::LightningAddress;
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, debug, info, warn, error};
-use tokio_stream::StreamExt;
+use tokio_stream::{Stream, StreamExt};
 
 use ark::{
 	oor, ArkInfo, ArkoorVtxo, OffboardRequest, PaymentRequest, RoundVtxo, Vtxo,
@@ -59,7 +59,16 @@ use ark::{
 };
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
-use ark::rounds::{Finished, RoundAttempt, RoundEvent, RoundId, RoundInfo, RoundProposal, VtxoOwnershipChallenge, VtxoProposal, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
+use ark::rounds::{
+	RoundAttempt,
+	RoundEvent,
+	RoundId,
+	RoundInfo,
+	VtxoOwnershipChallenge,
+	MIN_ROUND_TX_OUTPUTS,
+	ROUND_TX_CONNECTOR_VOUT,
+	ROUND_TX_VTXO_TREE_VOUT
+};
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use aspd_rpc::{self as rpc, protos};
 
@@ -146,6 +155,79 @@ impl From<Utxo> for UtxoInfo {
 					},
 				}
 		}
+	}
+}
+
+/// Result of waiting for next event.
+///
+/// The `R` type is the data returned by the event handler.
+#[derive(Debug)]
+enum EventWaitResult<R> {
+	NewRoundStarted(RoundInfo),
+	NewAttemptStarted(RoundAttempt),
+	WaitNewRound,
+	Progress(R),
+}
+
+struct RoundEventSubscriber {
+	events: Box<dyn Stream<Item = anyhow::Result<RoundEvent>> + Unpin>,
+	round_seq: Option<usize>,
+}
+
+impl RoundEventSubscriber {
+	pub async fn new<'a>(bark: &'a Wallet) -> anyhow::Result<Self> {
+		let mut asp = bark.require_asp()?;
+		let events = asp.client.subscribe_rounds(protos::Empty {}).await?
+			.into_inner()
+			.map(|m| {
+				let m = m.context("received error on event stream")?;
+				let e = RoundEvent::try_from(m).context("error converting rpc round event")?;
+				trace!("Received round event: {}", e);
+				Ok::<_, anyhow::Error>(e)
+			});
+
+		Ok(Self { events: Box::new(events), round_seq: None })
+	}
+
+	async fn wait_round_start(&mut self) -> anyhow::Result<RoundInfo> {
+		let round_info = loop {
+			match self.events.next().await.context("events stream broke") {
+				Ok(Ok(RoundEvent::Start(round_info))) => break round_info,
+				_ => trace!("ignoring irrelevant message"),
+			}
+		};
+
+		self.round_seq = Some(round_info.round_seq);
+		Ok(round_info)
+	}
+
+	async fn wait_next_event<R>(
+		&mut self,
+		select_event: impl Fn(RoundEvent) -> Option<R>,
+	) -> anyhow::Result<EventWaitResult<R>> {
+		let event = self.events.next().await.context("events stream broke");
+
+		if let Ok(Ok(round_event)) = &event {
+			if let Some(result) = select_event(round_event.clone()) {
+				return Ok(EventWaitResult::Progress(result));
+			}
+		}
+
+		let unexpected_event = match event {
+			Ok(Ok(RoundEvent::Start(round_info))) => {
+				return Ok(EventWaitResult::NewRoundStarted(round_info));
+			},
+			Ok(Ok(RoundEvent::Attempt(attempt))) => {
+				if attempt.round_seq == self.round_seq.expect("should have round seq") {
+					return Ok(EventWaitResult::NewAttemptStarted(attempt));
+				} else {
+					return Ok(EventWaitResult::WaitNewRound);
+				}
+			},
+			other => other
+		};
+
+		bail!("Unexpected event, leaving round: {:?}", unexpected_event);
 	}
 }
 
@@ -1333,15 +1415,7 @@ impl Wallet {
 		>,
 	) -> anyhow::Result<RoundResult> {
 		let mut asp = self.require_asp()?;
-
-		info!("Waiting for a round start...");
-		let mut events = asp.client.subscribe_rounds(protos::Empty {}).await?.into_inner()
-			.map(|m| {
-				let m = m.context("received error on event stream")?;
-				let e = RoundEvent::try_from(m).context("error converting rpc round event")?;
-				trace!("Received round event: {}", e);
-				Ok::<_, anyhow::Error>(e)
-			});
+		let mut event_subscriber = RoundEventSubscriber::new(self).await?;
 
 		// We keep this Option with the latest round info.
 		// It allows us to conveniently restart when something unexpected happens:
@@ -1352,33 +1426,36 @@ impl Wallet {
 
 		'round: loop {
 			// If we don't have a round info yet, wait for round start.
-			let mut round_state = if let Some(info) = next_round_info.take() {
+			let round_info = if let Some(info) = next_round_info.take() {
 				warn!("Unexpected new round started...");
-				RoundState::new(info)
+				info
 			} else {
-				debug!("Waiting for a new round to start...");
-				loop {
-					match events.next().await.context("events stream broke")?? {
-						RoundEvent::Start(e) => {
-							break RoundState::new(e);
-						},
-						_ => trace!("ignoring irrelevant message"),
-					}
-				}
+				event_subscriber.wait_round_start().await?
 			};
 
-			// then we expect the first attempt message
-			match events.next().await.context("events stream broke")?? {
-				RoundEvent::Attempt(attempt) => {
-					round_state.process_attempt(attempt);
+			let mut round_state = RoundState::new(round_info);
+
+			let wait_event_res = event_subscriber.wait_next_event(|event| {
+				match event {
+					RoundEvent::Attempt(attempt) => Some(attempt),
+					_ => None,
+				}
+			}).await?;
+
+			match wait_event_res {
+				EventWaitResult::Progress(attempt) => {
+					if !round_state.process_attempt(attempt) {
+						continue 'round;
+					}
 				},
-				RoundEvent::Start(e) => {
+				EventWaitResult::NewRoundStarted(e) => {
 					next_round_info = Some(e);
 					continue 'round;
 				},
-				//TODO(stevenroose) make this robust
-				other => panic!("Unexpected message: {:?}", other),
-			};
+				EventWaitResult::WaitNewRound => continue 'round,
+				// TODO(stevenroose) make this robust
+				other => panic!("Unexpected event: {:?}", other),
+			}
 
 			info!("Round started");
 
@@ -1475,49 +1552,45 @@ impl Wallet {
 				// ****************************************************************
 
 				debug!("Waiting for vtxo proposal from asp...");
-				let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces, connector_pubkey) = {
-					match events.next().await.context("events stream broke")?? {
-						RoundEvent::VtxoProposal(VtxoProposal {
-							round_seq,
-							unsigned_round_tx,
-							vtxos_spec,
-							cosign_agg_nonces,
-							connector_pubkey,
-						}) => {
-							if round_seq != round_state.info.round_seq {
-								warn!("Unexpected different round id");
-								continue 'round;
-							}
-							(vtxos_spec, unsigned_round_tx, cosign_agg_nonces, connector_pubkey)
-						},
-						RoundEvent::Start(e) => {
-							next_round_info = Some(e);
+				let wait_res = event_subscriber.wait_next_event(
+					|event| {
+						match event {
+							RoundEvent::VtxoProposal(vtxo_proposal) => Some(vtxo_proposal),
+							_ => None
+						}
+					},
+				).await?;
+
+				let vtxo_proposal = match wait_res {
+					EventWaitResult::Progress(vtxo_proposal) => vtxo_proposal,
+					EventWaitResult::NewRoundStarted(e) => {
+						next_round_info = Some(e);
+						continue 'round;
+					},
+					EventWaitResult::WaitNewRound => {
+						continue 'round
+					},
+					EventWaitResult::NewAttemptStarted(attempt) => {
+						if round_state.process_attempt(attempt) {
+							continue 'attempt;
+						} else {
 							continue 'round;
-						},
-						RoundEvent::Attempt(e) => {
-							if round_state.process_attempt(e) {
-								continue 'attempt;
-							} else {
-								continue 'round;
-							}
-						},
-						//TODO(stevenroose) make this robust
-						other => panic!("Unexpected message: {:?}", other),
-					}
+						}
+					},
 				};
 
-				if unsigned_round_tx.output.len() < MIN_ROUND_TX_OUTPUTS {
+				if vtxo_proposal.unsigned_round_tx.output.len() < MIN_ROUND_TX_OUTPUTS {
 					bail!("asp sent round tx with less than 2 outputs: {}",
-						bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx),
+						bitcoin::consensus::encode::serialize_hex(&vtxo_proposal.unsigned_round_tx),
 					);
 				}
-				let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
-				let conns_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_CONNECTOR_VOUT);
+				let vtxos_utxo = OutPoint::new(vtxo_proposal.unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
+				let conns_utxo = OutPoint::new(vtxo_proposal.unsigned_round_tx.compute_txid(), ROUND_TX_CONNECTOR_VOUT);
 
 				// Check that the proposal contains our inputs.
 				{
 					let mut my_vtxos = vtxo_reqs.clone();
-					for vtxo_req in vtxo_tree.iter_vtxos() {
+					for vtxo_req in vtxo_proposal.vtxos_spec.iter_vtxos() {
 						if let Some(i) = my_vtxos.iter().position(|v| v == vtxo_req) {
 							my_vtxos.swap_remove(i);
 						}
@@ -1528,7 +1601,7 @@ impl Wallet {
 					}
 
 					let mut my_offbs = offb_reqs.clone();
-					for offb in unsigned_round_tx.output.iter().skip(MIN_ROUND_TX_OUTPUTS) {
+					for offb in vtxo_proposal.unsigned_round_tx.output.iter().skip(MIN_ROUND_TX_OUTPUTS) {
 						if let Some(i) = my_offbs.iter().position(|o| o.to_txout() == *offb) {
 							my_offbs.swap_remove(i);
 						}
@@ -1540,10 +1613,10 @@ impl Wallet {
 				}
 
 				// Make vtxo signatures from top to bottom, just like sighashes are returned.
-				let unsigned_vtxos = vtxo_tree.into_unsigned_tree(vtxos_utxo);
+				let unsigned_vtxos = vtxo_proposal.vtxos_spec.into_unsigned_tree(vtxos_utxo);
 				for ((req, key), (sec, _pub)) in vtxo_reqs.iter().zip(&cosign_keys).zip(cosign_nonces) {
 					let part_sigs = unsigned_vtxos.cosign_branch(
-						&vtxo_cosign_agg_nonces,
+						&vtxo_proposal.cosign_agg_nonces,
 						req,
 						key,
 						sec,
@@ -1568,46 +1641,44 @@ impl Wallet {
 				// ****************************************************************
 
 				debug!("Wait for round proposal from asp...");
-				let (vtxo_cosign_sigs, forfeit_nonces) = {
-					match events.next().await.context("events stream broke")?? {
-						RoundEvent::RoundProposal(RoundProposal {
-							round_seq,
-							cosign_sigs,
-							forfeit_nonces,
-						}) => {
-							if round_seq != round_state.info.round_seq {
-								warn!("Unexpected different round id");
-								continue 'round;
-							}
-							(cosign_sigs, forfeit_nonces)
-						},
-						RoundEvent::Start(e) => {
-							next_round_info = Some(e);
+				let wait_res = event_subscriber.wait_next_event(
+					|event| {
+						match event {
+							RoundEvent::RoundProposal(round_proposal) => Some(round_proposal),
+							_ => None
+						}
+					},
+				).await?;
+
+				let round_proposal = match wait_res {
+					EventWaitResult::Progress(round_proposal) => round_proposal,
+					EventWaitResult::NewRoundStarted(e) => {
+						next_round_info = Some(e);
+						continue 'round;
+					},
+					EventWaitResult::WaitNewRound => {
+						continue 'round
+					},
+					EventWaitResult::NewAttemptStarted(attempt) => {
+						if round_state.process_attempt(attempt) {
+							continue 'attempt;
+						} else {
 							continue 'round;
-						},
-						RoundEvent::Attempt(e) => {
-							if round_state.process_attempt(e) {
-								continue 'attempt;
-							} else {
-								continue 'round;
-							}
-						},
-						//TODO(stevenroose) make this robust
-						other => panic!("Unexpected message: {:?}", other),
-					}
+						}
+					},
 				};
 
 				// Validate the vtxo tree.
-				if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
+				if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&round_proposal.cosign_sigs) {
 					bail!("Received incorrect vtxo cosign signatures from asp: {}", e);
 				}
 				let signed_vtxos = unsigned_vtxos
-					.into_signed_tree(vtxo_cosign_sigs)
+					.into_signed_tree(round_proposal.cosign_sigs)
 					.into_cached_tree();
 
 				// Check that the connector key is correct.
-				let conn_txout = unsigned_round_tx.output.get(1).expect("checked before");
-				let expected_conn_txout = ConnectorChain::output(forfeit_nonces.len(), connector_pubkey);
+				let conn_txout = vtxo_proposal.unsigned_round_tx.output.get(1).expect("checked before");
+				let expected_conn_txout = ConnectorChain::output(round_proposal.forfeit_nonces.len(), vtxo_proposal.connector_pubkey);
 				if *conn_txout != expected_conn_txout {
 					bail!("round tx from asp has unexpected connector output: {:?} (expected {:?})",
 						conn_txout, expected_conn_txout,
@@ -1616,9 +1687,9 @@ impl Wallet {
 
 				// Make forfeit signatures.
 				let connectors = ConnectorChain::new(
-					forfeit_nonces.values().next().unwrap().len(),
+					round_proposal.forfeit_nonces.values().next().unwrap().len(),
 					conns_utxo,
-					connector_pubkey,
+					vtxo_proposal.connector_pubkey,
 				);
 				let forfeit_sigs = input_vtxos.iter().map(|(id, vtxo)| {
 					let (keychain, keypair_idx) = self.db.get_vtxo_key(&vtxo)?;
@@ -1626,9 +1697,9 @@ impl Wallet {
 
 					let sigs = connectors.connectors().enumerate().map(|(i, (conn, _))| {
 						let (sighash, _tx) = ark::forfeit::forfeit_sighash_exit(
-							vtxo, conn, connector_pubkey,
+							vtxo, conn, vtxo_proposal.connector_pubkey,
 						);
-						let asp_nonce = forfeit_nonces.get(&id)
+						let asp_nonce = round_proposal.forfeit_nonces.get(&id)
 							.with_context(|| format!("missing asp forfeit nonce for {}", id))?
 							.get(i)
 							.context("asp didn't provide enough forfeit nonces")?;
@@ -1666,32 +1737,42 @@ impl Wallet {
 				// ****************************************************************
 
 				debug!("Waiting for round to finish...");
-				let signed_round_tx = match events.next().await.context("events stream broke")?? {
-					RoundEvent::Finished(Finished { round_seq, signed_round_tx }) => {
-						if round_seq != round_state.info.round_seq {
-							bail!("Unexpected round ID from round finished event: {} != {}",
-								round_seq, round_state.info.round_seq);
+				let wait_res = event_subscriber.wait_next_event(
+					|event| {
+						match event {
+							RoundEvent::Finished(finished) => Some(finished),
+							_ => None
 						}
-						signed_round_tx
 					},
-					RoundEvent::Start(e) => {
+				).await?;
+
+				let signed_round_tx = match wait_res {
+					EventWaitResult::Progress(finished) => {
+						if finished.round_seq != round_state.info.round_seq {
+							bail!("Unexpected round ID from round finished event: {} != {}",
+								finished.round_seq, round_state.info.round_seq);
+						}
+						finished.signed_round_tx
+					},
+					EventWaitResult::NewRoundStarted(e) => {
 						next_round_info = Some(e);
 						continue 'round;
 					},
-					RoundEvent::Attempt(e) => {
-						if round_state.process_attempt(e) {
+					EventWaitResult::WaitNewRound => {
+						continue 'round
+					},
+					EventWaitResult::NewAttemptStarted(attempt) => {
+						if round_state.process_attempt(attempt) {
 							continue 'attempt;
 						} else {
 							continue 'round;
 						}
 					},
-					//TODO(stevenroose) make this robust
-					other => panic!("Unexpected message: {:?}", other),
 				};
 
-				if signed_round_tx.compute_txid() != unsigned_round_tx.compute_txid() {
+				if signed_round_tx.compute_txid() != vtxo_proposal.unsigned_round_tx.compute_txid() {
 					warn!("ASP changed the round transaction during the round!");
-					warn!("unsigned tx: {}", bitcoin::consensus::encode::serialize_hex(&unsigned_round_tx));
+					warn!("unsigned tx: {}", bitcoin::consensus::encode::serialize_hex(&vtxo_proposal.unsigned_round_tx));
 					warn!("signed tx: {}", bitcoin::consensus::encode::serialize_hex(&signed_round_tx));
 					//TODO(stevenroose) keep the unsigned tx because it might get broadcast
 					// we have vtxos in it
