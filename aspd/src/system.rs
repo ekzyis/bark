@@ -1,12 +1,12 @@
-
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{self, AtomicUsize};
 use std::time::{Duration, Instant};
 
 use log::{error, info};
+use opentelemetry::KeyValue;
 use opentelemetry::metrics::Gauge;
 use tokio::signal;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, RwLock};
 use tokio_util::sync::CancellationToken;
 
 
@@ -37,7 +37,7 @@ impl std::ops::Drop for RuntimeWorker {
 
 struct Inner {
 	shutdown: CancellationToken,
-	workers: AtomicUsize,
+	workers: RwLock<HashSet<String>>,
 	notify: Notify,
 	// For telemetry only.
 	spawn_gauge: Option<Gauge<u64>>,
@@ -54,7 +54,7 @@ impl RuntimeManager {
 		RuntimeManager {
 			inner: Arc::new(Inner {
 				shutdown: CancellationToken::new(),
-				workers: AtomicUsize::new(0),
+				workers: RwLock::new(HashSet::new()),
 				notify: Notify::new(),
 				spawn_gauge: None,
 			}),
@@ -65,7 +65,7 @@ impl RuntimeManager {
 		RuntimeManager {
 			inner: Arc::new(Inner {
 				shutdown: CancellationToken::new(),
-				workers: AtomicUsize::new(0),
+				workers: RwLock::new(HashSet::new()),
 				notify: Notify::new(),
 				spawn_gauge: Some(spawn_gauge),
 			}),
@@ -108,36 +108,58 @@ impl RuntimeManager {
 	}
 
 	fn drop_worker(&self, name: &str, critical: bool) {
-		let old = self.inner.workers.fetch_sub(1, atomic::Ordering::SeqCst);
-		assert_ne!(old, 0);
-		self.inner.notify.notify_waiters();
+		let mgr = self.clone();
+		let name = name.to_string();
 
-		if let Some(ref gauge) = self.inner.spawn_gauge {
-			gauge.record(old as u64 - 1, &[]);
-		}
+		tokio::spawn(async move {
+			let mut workers = mgr.inner.workers.write().await;
+			let removed = workers.remove(&name);
+			assert!(removed, "Worker '{}' was not found", name);
+			mgr.inner.notify.notify_waiters();
 
-		if critical && !self.inner.shutdown.is_cancelled() {
-			slog!(CriticalWorkerStopped, name: name.into());
-			self.shutdown();
-		} else {
-			slog!(WorkerStopped, name: name.into());
-		}
+			if let Some(ref gauge) = mgr.inner.spawn_gauge {
+				gauge.record(0, &[
+					KeyValue::new("worker", name.clone()),
+				]);
+			}
+
+			if critical && !mgr.inner.shutdown.is_cancelled() {
+				slog!(CriticalWorkerStopped, name: name.clone());
+				mgr.shutdown();
+			} else {
+				slog!(WorkerStopped, name: name.clone());
+			}
+		});
 	}
 
 	fn inner_spawn(&self, name: impl AsRef<str>, critical: bool) -> RuntimeWorker {
-		let old = self.inner.workers.fetch_add(1, atomic::Ordering::SeqCst);
-		self.inner.notify.notify_waiters();
+		let name = name.as_ref().to_string();
+		let mgr = self.clone();
 
-		let name = name.as_ref();
-		slog!(WorkerStarted, name: name.into(), critical);
+		// Spawn a blocking task to acquire the RwLock synchronously
+		tokio::task::block_in_place(|| {
+			tokio::runtime::Handle::current().block_on(async {
+				let mut workers = mgr.inner.workers.write().await;
 
-		if let Some(ref gauge) = self.inner.spawn_gauge {
-			gauge.record(old as u64 + 1, &[]);
-		}
+				if !workers.insert(name.clone()) {
+					panic!("A worker named '{}' already exists", name);
+				}
+
+				mgr.inner.notify.notify_waiters();
+
+				if let Some(ref gauge) = mgr.inner.spawn_gauge {
+					gauge.record(1, &[
+						KeyValue::new("worker", name.clone()),
+					]);
+				}
+
+				slog!(WorkerStarted, name: name.clone(), critical);
+			})
+		});
 
 		RuntimeWorker {
-			mgr: self.clone(),
-			name: name.into(),
+			mgr,
+			name,
 			critical,
 			extra_notify: None,
 		}
@@ -161,7 +183,10 @@ impl RuntimeManager {
 	}
 
 	pub fn shutdown_done(&self) -> bool {
-		self.inner.workers.load(atomic::Ordering::SeqCst) == 0
+		let fut = async {
+			self.inner.workers.read().await.is_empty()
+		};
+		tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
 	}
 
 	/// Wait for shutdown to finish.
