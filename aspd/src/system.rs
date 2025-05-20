@@ -4,6 +4,7 @@ use std::sync::atomic::{self, AtomicUsize};
 use std::time::{Duration, Instant};
 
 use log::{error, info};
+use opentelemetry::KeyValue;
 use opentelemetry::metrics::Gauge;
 use tokio::signal;
 use tokio::sync::Notify;
@@ -113,7 +114,9 @@ impl RuntimeManager {
 		self.inner.notify.notify_waiters();
 
 		if let Some(ref gauge) = self.inner.spawn_gauge {
-			gauge.record(old as u64 - 1, &[]);
+			gauge.record(0, &[
+				KeyValue::new("worker", name.to_string()),
+			]);
 		}
 
 		if critical && !self.inner.shutdown.is_cancelled() {
@@ -125,14 +128,16 @@ impl RuntimeManager {
 	}
 
 	fn inner_spawn(&self, name: impl AsRef<str>, critical: bool) -> RuntimeWorker {
-		let old = self.inner.workers.fetch_add(1, atomic::Ordering::SeqCst);
+		let _old = self.inner.workers.fetch_add(1, atomic::Ordering::SeqCst);
 		self.inner.notify.notify_waiters();
 
 		let name = name.as_ref();
 		slog!(WorkerStarted, name: name.into(), critical);
 
 		if let Some(ref gauge) = self.inner.spawn_gauge {
-			gauge.record(old as u64 + 1, &[]);
+			gauge.record(1, &[
+				KeyValue::new("worker", name.to_string()),
+			]);
 		}
 
 		RuntimeWorker {
