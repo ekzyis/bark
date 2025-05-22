@@ -32,20 +32,34 @@ pub (crate) fn set_properties(
 pub (crate) fn set_config(conn: &Connection, config: &Config) -> anyhow::Result<()> {
 	// Store the ftxo
 	let query =
-		"INSERT INTO bark_config
-			(id, asp_address, esplora_address, bitcoind_address,
-			bitcoind_cookiefile, bitcoind_user, bitcoind_pass, vtxo_refresh_threshold)
-		VALUES
-			(1, :asp_address, :esplora_address, :bitcoind_address,
-			:bitcoind_cookiefile, :bitcoind_user, :bitcoind_pass, :vtxo_refresh_threshold)
-		ON CONFLICT (id)
-		DO UPDATE SET
+		"INSERT INTO bark_config (
+			id,
+			asp_address,
+			esplora_address,
+			bitcoind_address,
+			bitcoind_cookiefile,
+			bitcoind_user,
+			bitcoind_pass,
+			offline,
+			vtxo_refresh_threshold
+		) VALUES (
+			1,
+			:asp_address,
+			:esplora_address,
+			:bitcoind_address,
+			:bitcoind_cookiefile,
+			:bitcoind_user,
+			:bitcoind_pass,
+			:offline,
+			:vtxo_refresh_threshold
+		) ON CONFLICT (id) DO UPDATE SET
 			asp_address = :asp_address,
 			esplora_address = :esplora_address,
 			bitcoind_address = :bitcoind_address,
 			bitcoind_cookiefile = :bitcoind_cookiefile,
 			bitcoind_user = :bitcoind_user,
 			bitcoind_pass = :bitcoind_pass,
+			offline = :offline,
 			vtxo_refresh_threshold = :vtxo_refresh_threshold
 		";
 	let mut statement = conn.prepare(query)?;
@@ -58,6 +72,7 @@ pub (crate) fn set_config(conn: &Connection, config: &Config) -> anyhow::Result<
 			.clone().and_then(|f| f.to_str().map(String::from)),
 		":bitcoind_user": config.bitcoind_user,
 		":bitcoind_pass": config.bitcoind_pass,
+		":offline": config.offline,
 		":vtxo_refresh_threshold": config.vtxo_refresh_threshold,
 	})?;
 
@@ -105,6 +120,7 @@ pub (crate) fn fetch_config(conn: &Connection) -> anyhow::Result<Option<Config>>
 				bitcoind_cookiefile: bitcoind_cookiefile,
 				bitcoind_user: row.get("bitcoind_user")?,
 				bitcoind_pass: row.get("bitcoind_pass")?,
+				offline: row.get("offline")?,
 				vtxo_refresh_threshold: row.get("vtxo_refresh_threshold")?,
 			}
 		))

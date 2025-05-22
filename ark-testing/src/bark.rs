@@ -96,10 +96,11 @@ impl Bark {
 						cmd.args(["--bitcoind-cookie", &cookie.display().to_string()]);
 					}
 				}
-			}
+			},
 			ChainSource::Esplora { url } => {
 				cmd.args(["--esplora", &url]);
-			}
+			},
+			ChainSource::Offline => bail!("cant have test with no chain source"),
 		}
 
 		let output = cmd.output().await?;

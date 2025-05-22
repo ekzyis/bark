@@ -30,11 +30,18 @@ pub enum ChainSource {
 	Esplora {
 		url: String,
 	},
+	Offline,
 }
 
 pub enum ChainSourceClient {
 	Bitcoind(bitcoincore_rpc::Client),
 	Esplora(esplora_client::AsyncClient),
+	Offline,
+}
+
+/// The error we return when we're in offline mode and chain source is queried.
+fn offline_error() -> anyhow::Error {
+	anyhow!("no chain source available in offline mode")
 }
 
 impl ChainSourceClient {
@@ -64,6 +71,7 @@ impl ChainSourceClient {
 				esplora_client::Builder::new(url).build_async()
 					.with_context(|| format!("failed to create esplora client for url {}", url))?
 			}),
+			ChainSource::Offline => ChainSourceClient::Offline,
 		})
 	}
 
@@ -75,6 +83,7 @@ impl ChainSourceClient {
 			ChainSourceClient::Esplora(ref client) => {
 				Ok(client.get_height().await?)
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -88,6 +97,7 @@ impl ChainSourceClient {
 				let hash = client.get_block_hash(height).await?;
 				Ok(BlockId::from((height, hash)))
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -103,6 +113,7 @@ impl ChainSourceClient {
 			ChainSourceClient::Esplora(ref client) => {
 				Ok(client.get_block_by_hash(hash).await?)
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -150,6 +161,7 @@ impl ChainSourceClient {
 				onchain.persist()?;
 				debug!("Finished syncing with esplora, {}", onchain.wallet.balance());
 			},
+			ChainSourceClient::Offline => return Err(offline_error()),
 		}
 
 		let balance = onchain.wallet.balance();
@@ -178,8 +190,8 @@ impl ChainSourceClient {
 	/// transaction in which it is spent, then returns a tupple containing
 	/// _outpoint>confirmed tx_ map and _outpoint>unconfirmed tx_ map
 	pub async fn txs_spending_inputs<T: IntoIterator<Item = OutPoint>>(
-		&self, 
-		outpoints: T, 
+		&self,
+		outpoints: T,
 		start: BlockHeight
 	) -> anyhow::Result<(HashMap<OutPoint, (BlockHeight, Txid)>, HashMap<OutPoint, Txid>)> {
 		let mut txs_by_outpoint = HashMap::<OutPoint, (BlockHeight, Txid)>::new();
@@ -233,6 +245,7 @@ impl ChainSourceClient {
 					}
 				}
 			},
+			ChainSourceClient::Offline => return Err(offline_error()),
 		}
 
 		Ok((txs_by_outpoint, unconfirmed_txs_by_outpoint))
@@ -253,6 +266,7 @@ impl ChainSourceClient {
 				client.broadcast(tx).await?;
 				Ok(())
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -299,6 +313,7 @@ impl ChainSourceClient {
 
 				Ok(())
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -314,6 +329,7 @@ impl ChainSourceClient {
 			ChainSourceClient::Esplora(ref client) => {
 				Ok(client.get_tx(&txid).await?)
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -341,6 +357,7 @@ impl ChainSourceClient {
 					None => Ok(TxStatus::NotFound),
 				}
 			},
+			ChainSourceClient::Offline => Err(offline_error()),
 		}
 	}
 
@@ -355,6 +372,7 @@ impl ChainSourceClient {
 				client.get_tx(&outpoint.txid).await?
 					.with_context(|| format!("tx {} unknown", outpoint.txid))?
 			},
+			ChainSourceClient::Offline => return Err(offline_error()),
 		};
 		Ok(tx.output.get(outpoint.vout as usize).context("outpoint vout out of range")?.value)
 	}

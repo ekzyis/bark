@@ -940,3 +940,12 @@ async fn bark_recover_unregistered_board() {
 	ctx.generate_blocks(12).await;
 	bark.refresh_all().await;
 }
+
+#[tokio::test]
+async fn bark_offline() {
+	let ctx = TestContext::new("bark/bark_offline").await;
+	let _ = ctx.try_new_bark_with_create_args(
+		"bark", &format!("asp.2nd.dev"), ["--offline"],
+	).await.unwrap();
+}
+

@@ -61,7 +61,11 @@ pub async fn create_wallet(datadir: &Path, opts: CreateOpts) -> anyhow::Result<(
 
 	let mut config = Config {
 		// required args
-		asp_address: opts.config.asp.clone().context("ASP address missing, use --asp")?,
+		asp_address: match opts.config.asp {
+			Some(ref url) => url.clone(),
+			None if opts.config.offline && opts.force => format!(""),
+			None => bail!("ASP address missing, use --asp (or --offline --force)"),
+		},
 		..Default::default()
 	};
 	opts.config.merge_into(&mut config).context("invalid configuration")?;

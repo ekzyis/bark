@@ -180,6 +180,10 @@ pub struct Config {
 	/// Only used with `bitcoind_address`.
 	pub bitcoind_pass: Option<String>,
 
+	/// Set this option if you don't want your wallet to connect to any
+	/// ASP or chain source.
+	pub offline: bool,
+
 	/// The number of blocks before expiration to refresh vtxos.
 	///
 	/// Default value: 288 (48 hrs)
@@ -195,6 +199,7 @@ impl Default for Config {
 			bitcoind_cookiefile: None,
 			bitcoind_user: None,
 			bitcoind_pass: None,
+			offline: false,
 			vtxo_refresh_threshold: 288,
 		}
 	}
@@ -369,21 +374,23 @@ impl Wallet {
 		let mut wallet = Wallet::open(&mnemonic, db).await.context("failed to open wallet")?;
 		wallet.onchain.require_chainsource_version()?;
 
-		if wallet.asp.is_none() {
-			bail!("Cannot create bark if asp is not available");
+		if wallet.asp.is_none() && !config.offline {
+			warn!("Failed to establish connection with ASP. Take notice and be cautious.")
 		}
 
-		let bday = if let Some(bday) = mnemonic_birthday {
-			bday
-		} else {
-			wallet.onchain.tip().await
-				.context("failed to fetch tip from chain source")?
-				.saturating_sub(DEEPLY_CONFIRMED)
-		};
-		let id = wallet.onchain.chain.block_id(bday).await
-			.with_context(|| format!("failed to get block height {} from chain source", bday))?;
-		wallet.onchain.wallet.set_checkpoint(id.height, id.hash);
-		wallet.onchain.persist()?;
+		if !config.offline {
+			let bday = if let Some(bday) = mnemonic_birthday {
+				bday
+			} else {
+				wallet.onchain.tip().await
+					.context("failed to fetch tip from chain source")?
+					.saturating_sub(DEEPLY_CONFIRMED)
+			};
+			let id = wallet.onchain.chain.block_id(bday).await
+				.with_context(|| format!("failed to get block height {} from chain source", bday))?;
+			wallet.onchain.wallet.set_checkpoint(id.height, id.hash);
+			wallet.onchain.persist()?;
+		}
 
 		Ok(wallet)
 	}
@@ -402,7 +409,9 @@ impl Wallet {
 		}
 
 		// create on-chain wallet
-		let chain_source = if let Some(ref url) = config.esplora_address {
+		let chain_source = if config.offline {
+			onchain::ChainSource::Offline
+		} else if let Some(ref url) = config.esplora_address {
 			onchain::ChainSource::Esplora {
 				url: url.clone(),
 			}
@@ -420,18 +429,22 @@ impl Wallet {
 				auth: auth,
 			}
 		} else {
-			bail!("Need to either provide esplora or bitcoind info");
+			bail!("Need to either provide esplora or bitcoind info or use offline mode");
 		};
 
 		let db = Arc::new(db);
 		let onchain = onchain::Wallet::create(properties.network, seed, db.clone(), chain_source.clone())
 			.context("failed to create onchain wallet")?;
 
-		let asp = match AspConnection::handshake(&config.asp_address, properties.network).await {
-			Ok(asp) => Some(asp),
-			Err(e) => {
-				warn!("Ark server handshake failed: {}", e);
-				None
+		let asp = if config.offline {
+			None
+		} else {
+			match AspConnection::handshake(&config.asp_address, properties.network).await {
+				Ok(asp) => Some(asp),
+				Err(e) => {
+					warn!("Ark server handshake failed: {}", e);
+					None
+				}
 			}
 		};
 

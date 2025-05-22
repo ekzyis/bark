@@ -81,10 +81,15 @@ struct ConfigOpts {
 	bitcoind_user: Option<String>,
 	#[arg(long)]
 	bitcoind_pass: Option<String>,
+
+	/// set to not connect to ASP or chain source
+	#[arg(long)]
+	offline: bool,
 }
 
 impl ConfigOpts {
 	fn merge_into(self, cfg: &mut Config) -> anyhow::Result<()> {
+		cfg.offline |= self.offline;
 		if let Some(url) = self.asp {
 			cfg.asp_address = util::https_default_scheme(url).context("invalid asp url")?;
 		}
@@ -107,7 +112,7 @@ impl ConfigOpts {
 			cfg.bitcoind_pass = if v == "" { None } else { Some(v) };
 		}
 
-		if cfg.esplora_address.is_none() && cfg.bitcoind_address.is_none() {
+		if cfg.esplora_address.is_none() && cfg.bitcoind_address.is_none() && !cfg.offline {
 			bail!("Provide either an esplora or bitcoind url as chain source.");
 		}
 
