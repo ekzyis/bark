@@ -120,8 +120,10 @@ pub struct Postgres {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
 	pub data_dir: PathBuf,
-	/// Directory to place structured log files.
+	/// Directory to place structured (JSON) log files.
 	pub log_dir: Option<PathBuf>,
+	/// Format of the stdout logs: json/text
+	pub log_format: Option<String>,
 	pub network: bitcoin::Network,
 	/// The number of blocks after which a VTXO expires, by default 6*24*30 so that
 	/// a VTXO can live for up to 30 days.
@@ -157,7 +159,7 @@ pub struct Config {
 	pub txindex_check_interval: Duration,
 
 	/// A message that can be used by the operator to make
-	/// announcements to all cliens.
+	/// announcements to all clients.
 	pub handshake_psa: Option<String>,
 
 	pub otel_collector_endpoint: Option<String>,
@@ -210,6 +212,7 @@ impl Default for Config {
 		Config {
 			data_dir: "./aspd".into(),
 			log_dir: None,
+			log_format: Some(String::from("text")),
 			network: bitcoin::Network::Regtest,
 			vtxo_lifetime: 6 * 24 * 30,
 			vtxo_exit_delta: 2 * 6,

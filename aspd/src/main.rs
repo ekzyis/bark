@@ -1,5 +1,5 @@
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process;
 use std::str::FromStr;
 
@@ -11,7 +11,6 @@ use log::{error, info};
 use tonic::transport::Uri;
 
 use aspd::{Server, Config};
-use aspd_log::{RecordSerializeWrapper, SLOG_FILENAME};
 use aspd_rpc::{self as rpc, protos};
 
 /// Defaults to our default port on localhost.
@@ -102,59 +101,6 @@ async fn main() {
 	}
 }
 
-fn init_logging(slog_dir: Option<&Path>) {
-	//TODO(stevenroose) add filename and line number when verbose logging
-	let mut dispatch = fern::Dispatch::new()
-		.level(log::LevelFilter::Trace)
-		.level_for("rustls", log::LevelFilter::Warn)
-		.level_for("bitcoincore_rpc", log::LevelFilter::Warn)
-		.level_for("tokio_postgres", log::LevelFilter::Info)
-		// regular logging dispatch
-		.chain(fern::Dispatch::new()
-			.format(|out, msg, rec| {
-				let now = chrono::Local::now();
-				let stamp = now.to_rfc3339();
-				let kv = if rec.key_values().count() > 0 {
-					let mut buf = Vec::new();
-					buf.extend(" -- ".as_bytes());
-					serde_json::to_writer(&mut buf, &aspd_log::SourceSerializeWrapper(rec.key_values())).unwrap();
-					String::from_utf8(buf).unwrap()
-				} else {
-					String::new()
-				};
-				out.finish(format_args!(
-					"[{} {: >5} {}] {}{}",
-					stamp, rec.level(), rec.module_path().unwrap_or(""), msg, kv,
-				))
-			})
-			.chain(std::io::stdout())
-		);
-
-	if let Some(dir) = slog_dir {
-		// structured logging dispatch
-		let slog_file = fern::log_file(dir.join(SLOG_FILENAME)).expect("failed to open log file");
-		dispatch = dispatch.chain(fern::Dispatch::new()
-			.filter(|m| m.target() == aspd_log::SLOG_TARGET)
-			.format(|out, _msg, rec| {
-				#[derive(serde::Serialize)]
-				struct Rec<'a> {
-					timestamp: chrono::DateTime<chrono::Local>,
-					#[serde(flatten)]
-					rec: RecordSerializeWrapper<'a>,
-				}
-				let rec = Rec {
-					timestamp: chrono::Local::now(),
-					rec: RecordSerializeWrapper(rec),
-				};
-				out.finish(format_args!("{}", serde_json::to_string(&rec).unwrap()));
-			})
-			.chain(slog_file)
-		);
-	}
-
-	dispatch.apply().expect("error setting up logging");
-}
-
 async fn inner_main() -> anyhow::Result<()> {
 	let cli = Cli::parse();
 
@@ -165,12 +111,13 @@ async fn inner_main() -> anyhow::Result<()> {
 	let cfg = Config::load(cli.config.as_ref().map(|p| p.as_path()))?;
 	cfg.validate().expect("invalid configuration");
 
-	init_logging(cfg.log_dir.as_ref().map(|p| p.as_path()));
-	info!("Running with config: {:#?}", cfg);
-
 	match cli.command {
 		Command::Rpc { .. } => unreachable!(),
 		Command::Create => {
+			aspd_log::init_logging(None, cfg.log_format.clone(), cfg.log_dir.clone());
+
+			info!("Running with config: {:#?}", cfg);
+
 			Server::create(cfg).await?;
 		}
 		Command::Start => {

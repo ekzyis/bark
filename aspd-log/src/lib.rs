@@ -10,27 +10,24 @@ pub use crate::msgs::*;
 pub use opentelemetry::trace::TraceId;
 
 use std::fmt;
-use opentelemetry::trace::TraceContextExt;
+use std::fmt::Debug;
+use std::fs::File;
+use std::path::PathBuf;
 use serde::de::{Deserialize, DeserializeOwned};
-use serde::ser::{Serialize, Serializer, SerializeMap};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
+use serde::ser::Serialize;
+use tracing_log::LogTracer;
+use tracing_opentelemetry::OpenTelemetryLayer;
+use tracing_subscriber::{prelude::*,  EnvFilter};
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
 
 /// The "target" field used for structured logging.
 pub const SLOG_TARGET: &str = "aspd-slog";
 
 pub const LOGID_FIELD: &str = "slog_id";
-pub const TRACEID_FIELD: &str = "slog_trace_id";
 pub const DATA_FIELD: &str = "slog_data";
 
 pub const SLOG_FILENAME: &str = "structured.log";
-
-/// Retrieves the current trace ID from OpenTelemetry
-pub fn get_trace_id() -> Option<TraceId> {
-	let context = tracing::Span::current().context();
-	let span = context.span();
-	let span_context = span.span_context();
-	span_context.is_valid().then(|| span_context.trace_id())
-}
 
 /// Trait implemented by all our slog structured log messages.
 pub trait LogMsg: Sized + Send + fmt::Debug + Serialize + DeserializeOwned + 'static {
@@ -39,56 +36,81 @@ pub trait LogMsg: Sized + Send + fmt::Debug + Serialize + DeserializeOwned + 'st
 	const MSG: &'static str;
 }
 
-
-pub fn log<T: LogMsg>(
-	obj: &T,
-	module: &str,
-	file: &str,
-	line: u32,
-	trace_id: Option<TraceId>,
+/// Initialize structured logging.
+///
+/// MUST be called before any log is emitted.
+pub fn init_logging(
+	tracer: Option<opentelemetry_sdk::trace::Tracer>,
+	log_format: Option<String>,
+	log_path: Option<PathBuf>,
 ) {
-	log::logger().log(&log::Record::builder()
-		.args(format_args!("{}", T::MSG))
-		.target(SLOG_TARGET)
-		.level(T::LEVEL)
-		.module_path(Some(module))
-		.file(Some(file))
-		.line(Some(line))
-		.key_values(&LogMsgSourceWrapper {
-			log_msg: obj,
-			trace_id: trace_id,
-		})
-		.build());
-}
+	LogTracer::init().expect("Failed to initialize logger");
 
+	let default_filters = "rustls=warn,bitcoincore_rpc=warn,tokio_postgres=info,h2=info,tokio_util=info,hyper=info,tonic=info,tower=info,trace";
 
-/// A wrapper around our [LogMsg] structs that implements [log::kv::Source]
-/// so that we can pass them into the kv structure of a log record.
-struct LogMsgSourceWrapper<'a, T: LogMsg> {
-	log_msg: &'a T,
-	trace_id: Option<TraceId>,
-}
+	let structured_file = if let Some(logging_path) = log_path {
+		File::create(logging_path.join(SLOG_FILENAME))
+	} else {
+		File::create(SLOG_FILENAME)
+	}.expect("failed to create structured.log");
+	let structured_json_layer = tracing_subscriber::fmt::layer()
+		.json()
+		.with_span_events(FmtSpan::FULL)
+		.with_current_span(true)
+		.with_file(true)
+		.with_line_number(true)
+		.with_target(true)
+		.with_writer(structured_file)
+		.with_filter(EnvFilter::new("aspd-slog=trace"));
 
-impl<'a, T: LogMsg> log::kv::Source for LogMsgSourceWrapper<'a, T> {
-	fn visit<'k>(
-		&'k self,
-		visitor: &mut dyn log::kv::VisitSource<'k>,
-	) -> Result<(), log::kv::Error> {
-		visitor.visit_pair(
-			LOGID_FIELD.into(),
-			T::LOGID.into(),
-		)?;
-		visitor.visit_pair(
-			DATA_FIELD.into(),
-			log::kv::Value::from_serde(self.log_msg),
-		)?;
-		if let Some(ref trace_id) = self.trace_id {
-			visitor.visit_pair(
-				TRACEID_FIELD.into(),
-				log::kv::Value::from_display(trace_id),
-			)?;
+	let stdout_layer = if log_format.as_deref() != Some("json") {
+		tracing_subscriber::fmt::layer()
+			.compact()
+			.with_span_events(FmtSpan::FULL)
+			.with_file(true)
+			.with_line_number(true)
+			.with_target(true)
+			.with_writer(std::io::stdout)
+			.with_filter(EnvFilter::try_from_default_env()
+				.unwrap_or_else(|_| EnvFilter::new(default_filters)))
+			.boxed()
+	} else {
+		tracing_subscriber::fmt::layer()
+			.json()
+			.with_span_events(FmtSpan::FULL)
+			.with_current_span(true)
+			.with_file(true)
+			.with_line_number(true)
+			.with_target(true)
+			.with_writer(std::io::stdout)
+			.with_filter(EnvFilter::try_from_default_env()
+				.unwrap_or_else(|_| EnvFilter::new(default_filters)))
+			.boxed()
+	};
+
+	let registry = tracing_subscriber::Registry::default()
+		.with(stdout_layer)
+		.with(structured_json_layer);
+
+	if let Some(tracer) = tracer {
+		let otel_layer = OpenTelemetryLayer::new(tracer)
+			.with_filter(EnvFilter::try_from_default_env()
+				.unwrap_or_else(|_| EnvFilter::new(default_filters)));
+		match registry.with(otel_layer).try_init() {
+			Ok(_) => println!("Logger initialized successfully."),
+			Err(e) => {
+				eprintln!("Logger already initialized: {e:?}");
+				eprintln!("Backtrace:\n{}", std::backtrace::Backtrace::capture());
+			}
 		}
-		Ok(())
+	} else {
+		match registry.try_init() {
+			Ok(_) => println!("Logger initialized successfully."),
+			Err(e) => {
+				eprintln!("Logger already initialized: {e:?}");
+				eprintln!("Backtrace:\n{}", std::backtrace::Backtrace::capture());
+			}
+		}
 	}
 }
 
@@ -99,52 +121,40 @@ pub enum RecordParseError {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ParsedRecordKv<'a> {
+pub struct ParsedRecordFields<'a> {
+	#[serde(rename = "message")]
+	pub msg: &'a str,
+	pub module: Option<&'a str>,
 	#[serde(rename = "slog_id")]
 	pub id: &'a str,
-	#[serde(default, rename = "slog_trace_id", with = "serde_utils::trace_id::opt")]
-	pub trace_id: Option<TraceId>,
 	#[serde(rename = "slog_data")]
 	pub data: &'a serde_json::value::RawValue,
 }
 
-// Custom deserializer for the `kv` field.
-fn deserialize_kv<'de, D>(d: D) -> Result<Option<ParsedRecordKv<'de>>, D::Error>
+// Custom deserializer for the `fields` field.
+fn deserialize_fields<'de, D>(d: D) -> Result<Option<ParsedRecordFields<'de>>, D::Error>
 where
 	D: serde::Deserializer<'de>,
 {
-	// Attempt to deserialize `ParsedRecordKv`, returning `None` if deserialization fails due to missing fields.
-	Ok(ParsedRecordKv::<'de>::deserialize(d).ok())
+	// Attempt to deserialize `ParsedRecordFields`, returning `None` if deserialization fails due to missing fields.
+	Ok(ParsedRecordFields::<'de>::deserialize(d).ok())
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ParsedRecord<'a> {
-	#[serde(rename = "message")]
-	pub msg: &'a str,
 	pub level: log::Level,
 	pub target: &'a str,
-	pub module: Option<&'a str>,
-	pub file: Option<&'a str>,
-	pub line: Option<u32>,
-	#[serde(deserialize_with = "deserialize_kv")]
-	pub kv: Option<ParsedRecordKv<'a>>,
+	#[serde(deserialize_with = "deserialize_fields")]
+	pub fields: Option<ParsedRecordFields<'a>>,
 }
 
 impl<'a> ParsedRecord<'a> {
 	/// Check whether this log message if of the given structure log type.
 	pub fn is<T: LogMsg>(&self) -> bool {
-		if let Some(ref kv) = self.kv {
+		if let Some(ref kv) = self.fields {
 			kv.id == T::LOGID
 		} else {
 			false
-		}
-	}
-
-	pub fn trace_id<T: LogMsg>(&self) -> Option<TraceId> {
-		if let Some(ref kv) = self.kv {
-			kv.trace_id
-		} else {
-			None
 		}
 	}
 
@@ -154,60 +164,9 @@ impl<'a> ParsedRecord<'a> {
 			return Err(RecordParseError::WrongType);
 		}
 
-		Ok(serde_json::from_str(self.kv.as_ref().map(|v| v.data.get()).unwrap_or(""))
-			.map_err(RecordParseError::Json)?)
-	}
-}
-
-/// A wrapper around a [log::kv::Source] that implements [serde::Serialize].
-pub struct SourceSerializeWrapper<'a>(pub &'a dyn log::kv::Source);
-
-impl<'a> Serialize for SourceSerializeWrapper<'a> {
-	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-		use serde::ser::Error;
-
-		struct Visitor<'a, S: Serializer>(&'a mut <S as Serializer>::SerializeMap);
-		impl<'a, S: Serializer> log::kv::VisitSource<'a> for Visitor<'a, S> {
-			fn visit_pair(
-				&mut self, key: log::kv::Key<'a>, value: log::kv::Value<'a>,
-			) -> Result<(), log::kv::Error> {
-				self.0.serialize_entry(&key, &value).map_err(|e| {
-					log::kv::Error::boxed(format!("serialize error: {:?}", e))
-				})?;
-				Ok(())
-			}
-		}
-
-		let mut m = s.serialize_map(None)?;
-		let mut v = Visitor::<S>(&mut m);
-		self.0.visit(&mut v).map_err(S::Error::custom)?;
-		m.end()
-	}
-}
-
-/// A wrapper around a [log::Record] that implements [serde::Serialize].
-pub struct RecordSerializeWrapper<'a>(pub &'a log::Record<'a>);
-
-impl<'a> Serialize for RecordSerializeWrapper<'a> {
-	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-		let mut m = s.serialize_map(None)?;
-		m.serialize_entry("message", self.0.args())?;
-		m.serialize_entry("level", &self.0.level())?;
-		m.serialize_entry("target", self.0.target())?;
-		if let Some(module) = self.0.module_path() {
-			m.serialize_entry("module", module)?;
-		}
-		if let Some(file) = self.0.file() {
-			m.serialize_entry("file", file)?;
-		}
-		if let Some(line) = self.0.line() {
-			m.serialize_entry("line", &line)?;
-		}
-		let kv = self.0.key_values();
-		if kv.count() > 0 {
-			m.serialize_entry("kv", &SourceSerializeWrapper(kv))?;
-		}
-		m.end()
+		let json_str = self.fields.as_ref().map(|v| v.data.get()).filter(|s| !s.is_empty()).unwrap_or("");
+		let inner = serde_json::from_str::<String>(json_str).map_err(|e| RecordParseError::Json(e))?;
+		serde_json::from_str(&inner).map_err(RecordParseError::Json)
 	}
 }
 
@@ -221,84 +180,83 @@ mod test {
 	}
 	impl_slog!(TestLog, Info, "testlog");
 
-	#[test]
-	fn json_roundtrip() {
-		let m = TestLog { nb: 42 };
-		let kv = LogMsgSourceWrapper{
-			log_msg: &m,
-			trace_id: Some(TraceId::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap()),
-		};
-		let record = log::Record::builder()
-			.target(SLOG_TARGET)
-			.level(RoundStarted::LEVEL)
-			.file(Some("some_file.rs"))
-			.line(Some(35))
-			.key_values(&kv)
-			.build();
-		let json = serde_json::to_string(&RecordSerializeWrapper(&record)).unwrap();
+	#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+	struct TestLogNoAttributes {}
+	impl_slog!(TestLogNoAttributes, Info, "testlog");
 
-		let parsed = serde_json::from_str::<ParsedRecord>(&json).unwrap();
+	#[test]
+	fn json_parse_raw() {
+		let m = TestLog { nb: 42 };
+		let json_str = r#"{
+			"timestamp": "2020-01-01T01:01:01.000001Z",
+			"level": "TRACE",
+			"fields": {
+				"slog_id": "TestLog",
+				"slog_data": "{\"nb\":42}",
+				"module": "aspd::system",
+				"message": "a worker thread started"
+			},
+			"target": "aspd-slog",
+			"filename": "aspd/src/system.rs",
+			"line_number": 115
+		}"#;
+
+		let parsed = serde_json::from_str::<ParsedRecord>(&json_str).unwrap();
 		assert!(parsed.is::<TestLog>());
 		let inner = parsed.try_as::<TestLog>().unwrap();
 		assert_eq!(inner, m);
-		assert_eq!(parsed.trace_id::<TestLog>().unwrap(), kv.trace_id.unwrap());
+	}
+
+	#[test]
+	fn json_parse_raw_no_attributes() {
+		let m = TestLogNoAttributes { };
+		let json_str = r#"{
+			"timestamp": "2020-01-01T01:01:01.000001Z",
+			"level": "TRACE",
+			"fields": {
+				"slog_id": "TestLogNoAttributes",
+				"slog_data": "{}",
+				"module": "aspd::system",
+				"message": "a worker thread started"
+			},
+			"target": "aspd-slog",
+			"filename": "aspd/src/system.rs",
+			"line_number": 115
+		}"#;
+
+		let parsed = serde_json::from_str::<ParsedRecord>(&json_str).unwrap();
+		assert!(parsed.is::<TestLogNoAttributes>());
+		let inner = parsed.try_as::<TestLogNoAttributes>().unwrap();
+		assert_eq!(inner, m);
 	}
 
 	#[test]
 	fn json_parse() {
 		// Check that we can parse messages with extra values.
 		let json = serde_json::to_string(&serde_json::json!({
-			"message": "test",
 			"target": SLOG_TARGET,
-			"level": "info",
-			"file": "test.rs",
-			"line": 35,
-			"kv": {
+			"level": "INFO",
+			"fields": {
 				"slog_id": "TestLog",
-				"slog_data": {"nb": 35},
-				"slog_trace_id": "abababababababababababababababab",
+				"slog_data": "{\"nb\":35}",
+				"message": "test",
 				"extra": {"extra": 3},
 			},
 		})).unwrap();
 		let parsed = serde_json::from_str::<ParsedRecord>(&json).unwrap();
 		assert!(parsed.is::<TestLog>());
 		let _ = parsed.try_as::<TestLog>().unwrap();
-		let trace_id = parsed.trace_id::<TestLog>();
-		assert_eq!(trace_id, Some(TraceId::from_hex("abababababababababababababababab").unwrap()));
-
-		// Check that deserialization works if trace_id is missing
-				let json = serde_json::to_string(&serde_json::json!({
-			"message": "test",
-			"target": SLOG_TARGET,
-			"level": "info",
-			"file": "test.rs",
-			"line": 35,
-			"kv": {
-				"slog_id": "TestLog",
-				"slog_data": {"nb": 35},
-				"extra": {"extra": 3},
-			},
-		})).unwrap();
-		let parsed = serde_json::from_str::<ParsedRecord>(&json).unwrap();
-		assert!(parsed.is::<TestLog>(), "not recognized: {:?}", parsed.kv);
-		let _ = parsed.try_as::<TestLog>().unwrap();
-		let trace_id = parsed.trace_id::<TestLog>();
-		assert_eq!(trace_id, None);
 
 		// And without slog stuff
 		let json = serde_json::to_string(&serde_json::json!({
-			"message": "test",
 			"target": "random",
-			"level": "info",
-			"file": "test.rs",
-			"line": 35,
-			"kv": {
+			"level": "INFO",
+			"fields": {
+				"message": "test",
 				"extra": {"extra": 3},
 			},
 		})).unwrap();
 		let parsed = serde_json::from_str::<ParsedRecord>(&json).unwrap();
 		assert!(!parsed.is::<TestLog>());
-		let trace_id = parsed.trace_id::<TestLog>();
-		assert_eq!(trace_id, None);
 	}
 }

@@ -168,6 +168,16 @@ impl Server {
 
 	/// Start the server.
 	pub async fn start(cfg: Config) -> anyhow::Result<Arc<Self>> {
+		let seed = wallet::read_mnemonic_from_datadir(&cfg.data_dir)?.to_seed("");
+		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
+
+		let asp_path = bip32::DerivationPath::from_str(ASP_KEY_PATH).unwrap();
+		let asp_xpriv = master_xpriv.derive_priv(&SECP, &asp_path).unwrap();
+		let asp_key = Keypair::from_secret_key(&SECP, &asp_xpriv.private_key);
+
+		let tracer = init_telemetry(&cfg, asp_key.public_key());
+		aspd_log::init_logging(tracer, cfg.log_format.clone(), cfg.log_dir.clone());
+
 		info!("Starting aspd at {}", cfg.data_dir.display());
 
 		info!("Connecting to db at {}:{}", cfg.postgres.host, cfg.postgres.port);
@@ -185,18 +195,13 @@ impl Server {
 			);
 		}
 
-		let seed = wallet::read_mnemonic_from_datadir(&cfg.data_dir)?.to_seed("");
-		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 		let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
 		let mut rounds_wallet = Self::open_round_wallet(&cfg, db.clone(), &master_xpriv, deep_tip)
 			.await.context("error loading wallet")?;
 
-		let asp_path = bip32::DerivationPath::from_str(ASP_KEY_PATH).unwrap();
-		let asp_xpriv = master_xpriv.derive_priv(&SECP, &asp_path).unwrap();
-		let asp_key = Keypair::from_secret_key(&SECP, &asp_xpriv.private_key);
+		info!("Running with config: {:#?}", cfg);
 
-		init_telemetry(&cfg, asp_key.public_key());
 		// *******************
 		// * START PROCESSES *
 		// *******************

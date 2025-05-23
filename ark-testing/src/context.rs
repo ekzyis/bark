@@ -220,6 +220,7 @@ impl TestContext {
 		Config {
 			data_dir: data_dir.clone(),
 			log_dir: Some(data_dir),
+			log_format: Some(String::from("text")),
 			network: Network::Regtest,
 			vtxo_lifetime: 144,
 			vtxo_exit_delta: 12,

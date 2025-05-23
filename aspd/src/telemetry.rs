@@ -11,11 +11,8 @@ use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler};
+use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler, SdkTracer};
 use tokio::sync::OnceCell;
-use tracing_opentelemetry::OpenTelemetryLayer;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::{EnvFilter, Registry};
 use crate::cln::ClnNodeStateKind;
 use crate::Config;
 use crate::database::model::LightningPaymentStatus;
@@ -67,10 +64,15 @@ static TELEMETRY: OnceCell<Metrics> = OnceCell::const_new();
 /// Initialize open-telemetry.
 ///
 /// MUST be called (only once) before registering or updating metrics.
-pub fn init_telemetry(config: &Config, public_key: PublicKey) {
+pub fn init_telemetry(config: &Config, public_key: PublicKey) -> Option<SdkTracer> {
 	if config.otel_collector_endpoint.is_some() {
-		TELEMETRY.set(Metrics::init(config, public_key)).expect("Telemetry already initialized");
+		let (metrics, tracer) = Metrics::init(config, public_key);
+		TELEMETRY.set(metrics).expect("Telemetry already initialized");
+
+		return Some(tracer);
 	}
+
+	None
 }
 
 #[derive(Debug)]
@@ -100,7 +102,7 @@ struct Metrics {
 
 
 impl Metrics {
-	fn init(config: &Config, public_key: PublicKey) -> Self {
+	fn init(config: &Config, public_key: PublicKey) -> (Self, SdkTracer) {
 		let endpoint = config.otel_collector_endpoint.as_ref().unwrap();
 
 		global::set_text_map_propagator(TraceContextPropagator::new());
@@ -134,16 +136,6 @@ impl Metrics {
 		let aspd_tracer = tracer_provider.tracer(TRACER_ASPD);
 
 		global::set_tracer_provider(tracer_provider);
-
-		// Set up the tracing subscriber
-		let filter = EnvFilter::from_default_env()
-			.add_directive("h2=off".parse().unwrap());
-		let aspd_telemetry = OpenTelemetryLayer::new(aspd_tracer);
-		let subscriber = Registry::default()
-			.with(filter)
-			.with(aspd_telemetry);
-		tracing::subscriber::set_global_default(subscriber)
-			.map_err(|err| anyhow::anyhow!("Failed to set tracing subscriber: {:?}", err)).unwrap();
 
 		let metrics_exporter = opentelemetry_otlp::MetricExporter::builder()
 			// Build exporter using Delta Temporality (Defaults to Temporality::Cumulative)
@@ -187,29 +179,32 @@ impl Metrics {
 
 		version_counter.add(1u64, &[KeyValue::new(ATTRIBUTE_VERSION, env!("CARGO_PKG_VERSION"))]);
 
-		Metrics {
-			spawn_counter,
-			handshake_version_counter,
-			wallet_balance_gauge,
-			block_height_gauge,
-			round_gauge,
-			round_attempt_gauge,
-			round_volume_gauge,
-			round_vtxo_count_gauge,
-			pending_expired_operation_gauge,
-			pending_sweeper_gauge,
-			pending_forfeit_gauge,
-			lightning_node_gauge,
-			lightning_node_boot_counter,
-			lightning_payment_counter,
-			lightning_payment_volume,
-			lightning_invoice_verification_counter,
-			lightning_invoice_verification_queue_gauge,
-			grpc_in_progress_counter,
-			grpc_latency_histogram,
-			grpc_request_counter,
-			grpc_error_counter,
-		}
+		(
+			Metrics {
+				spawn_counter,
+				handshake_version_counter,
+				wallet_balance_gauge,
+				block_height_gauge,
+				round_gauge,
+				round_attempt_gauge,
+				round_volume_gauge,
+				round_vtxo_count_gauge,
+				pending_expired_operation_gauge,
+				pending_sweeper_gauge,
+				pending_forfeit_gauge,
+				lightning_node_gauge,
+				lightning_node_boot_counter,
+				lightning_payment_counter,
+				lightning_payment_volume,
+				lightning_invoice_verification_counter,
+				lightning_invoice_verification_queue_gauge,
+				grpc_in_progress_counter,
+				grpc_latency_histogram,
+				grpc_request_counter,
+				grpc_error_counter,
+			},
+			aspd_tracer
+		)
 	}
 }
 

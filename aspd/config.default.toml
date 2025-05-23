@@ -1,4 +1,5 @@
 data_dir = "./aspd"
+log_format = "text"
 network = "regtest"
 vtxo_lifetime = 4320
 vtxo_exit_delta = 12

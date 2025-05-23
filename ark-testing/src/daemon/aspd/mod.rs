@@ -1,6 +1,7 @@
 pub mod proxy;
 
 use std::{env, fs};
+use std::any::type_name;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -156,6 +157,7 @@ impl Aspd {
 		let (tx, rx) = sync::mpsc::unbounded_channel();
 		self.add_slog_handler(move |log: &ParsedRecord| {
 			if log.is::<L>() {
+				info!("Captured log for subscribe_log: {:?} ({:?})", type_name::<L>(), log);
 				return tx.send(log.try_as().expect("invalid slog data")).is_err();
 			}
 			false
@@ -168,6 +170,7 @@ impl Aspd {
 		let (tx, mut rx) = sync::mpsc::channel(1);
 		self.add_slog_handler(move |log: &ParsedRecord| {
 			if log.is::<L>() {
+				info!("Captured log for wait_for_log: {:?} ({:?})", type_name::<L>(), log);
 				let msg = log.try_as().expect("invalid slog data");
 				// if channel already closed, user is no longer interested
 				let _ = tx.try_send(msg);
