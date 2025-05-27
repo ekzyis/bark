@@ -21,7 +21,7 @@ use lnurl::lightning_address::LightningAddress;
 use log::{debug, info, warn};
 
 use ark::{Vtxo, VtxoId};
-use bark::{Config, KeychainKind, Pagination, UtxoInfo};
+use bark::{Config, KeychainKind, Pagination, UtxoInfo, Wallet};
 use bark::vtxo_selection::VtxoFilter;
 use bark_json::cli as json;
 use bitcoin_ext::FeeRateExt;
@@ -45,6 +45,15 @@ fn version() -> &'static str {
 	// - CARGO_PKG_VERSION is set always by the cargo build process
 	// - GIT_HASH is set in build.rs
 	concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_HASH"), ")")
+}
+
+async fn sync_no_fail(no_sync: bool, bark: &mut Wallet) {
+	if !no_sync {
+		info!("Syncing wallet...");
+		if let Err(e) = bark.maintenance().await {
+			warn!("Bark sync error: {}", e)
+		}
+	};
 }
 
 #[derive(Parser)]
@@ -486,7 +495,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		warn!("{}", e);
 	}
 
-	let net = w.properties()?.network;
+	let network = w.properties()?.network;
 
 	match cli.command {
 		Command::Create { .. } => unreachable!(),
@@ -522,15 +531,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		},
 		Command::Onchain(cmd) => match cmd {
 			OnchainCommand::Balance { no_sync } => {
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.onchain.sync().await {
-						warn!("Onchain sync error: {}", e)
-					}
-					if let Err(e) = w.sync_exits().await {
-						warn!("Exit sync error: {}", e)
-					}
-				}
+				sync_no_fail(no_sync, &mut w).await;
 
 				let total = w.onchain.balance();
 				let onchain_balance  = json::onchain::Balance { total };
@@ -542,16 +543,11 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				output_json(&output);
 			},
 			OnchainCommand::Send { destination: address, amount, no_sync } => {
-				let addr = address.require_network(net).with_context(|| {
-					format!("address is not valid for configured network {}", net)
+				let addr = address.require_network(network).with_context(|| {
+					format!("address is not valid for configured network {}", network)
 				})?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync().await {
-						warn!("Sync error: {}", e)
-					}
-				}
+				sync_no_fail(no_sync, &mut w).await;
 
 				let txid = w.onchain.send(addr, amount).await?;
 
@@ -559,16 +555,11 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				output_json(&output);
 			},
 			OnchainCommand::Drain { destination: address, no_sync } => {
-				let addr = address.require_network(net).with_context(|| {
-					format!("address is not valid for configured network {}", net)
+				let addr = address.require_network(network).with_context(|| {
+					format!("address is not valid for configured network {}", network)
 				})?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync().await {
-						warn!("Sync error: {}", e)
-					}
-				}
+				sync_no_fail(no_sync, &mut w).await;
 
 				let txid = w.onchain.drain(addr).await?;
 
@@ -582,12 +573,13 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 						amounts.len(),
 					);
 				}
-				let addresses = addresses
-					.into_iter()
-					.map(|a|
-						a.require_network(net)
+				let addresses = addresses.into_iter()
+					.map(|addr| {
+						addr.require_network(network)
 							.map_err(|e| anyhow!("--address parameter was invalid: {}", e))
-					).collect::<Result<Vec<_>, _>>()?;
+					})
+					.collect::<Result<Vec<_>, _>>()?;
+
 				let outputs = addresses.into_iter().zip(amounts.into_iter()).collect::<Vec<_>>();
 				info!("Attempting to send the following:");
 				for (address, amount) in &outputs {
@@ -599,24 +591,14 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 					tokio::time::sleep(Duration::from_secs(10)).await;
 				}
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync().await {
-						warn!("Sync error: {}", e)
-					}
-				}
+				sync_no_fail(no_sync, &mut w).await;
 
 				let txid = w.onchain.send_many(outputs).await?;
 				let output = json::onchain::Send { txid };
 				output_json(&output);
 			},
 			OnchainCommand::Utxos { no_sync } => {
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync().await {
-						warn!("Sync error: {}", e)
-					}
-				}
+				sync_no_fail(no_sync, &mut w).await;
 
 				let utxos = w.onchain.utxos().into_iter().map(UtxoInfo::from).collect::<json::onchain::Utxos>();
 				output_json(&utxos);
@@ -630,12 +612,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			}
 		},
 		Command::Balance { no_sync } => {
-			if !no_sync {
-				info!("Syncing wallet...");
-				if let Err(e) = w.maintenance().await {
-					warn!("Sync error: {}", e)
-				}
-			}
+			sync_no_fail(no_sync, &mut w).await;
 
 			let onchain = w.onchain.balance();
 			let offchain =  w.offchain_balance()?;
@@ -644,24 +621,14 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			output_json(&balance);
 		},
 		Command::Vtxos { no_sync } => {
-			if !no_sync {
-				info!("Syncing wallet...");
-				if let Err(e) = w.maintenance().await {
-					warn!("Sync error: {}", e)
-				}
-			}
+			sync_no_fail(no_sync, &mut w).await;
 
 			let res = w.vtxos()?;
 			let vtxos : json::Vtxos = res.into_iter().map(|v| v.into()).collect();
 			output_json(&vtxos);
 		},
 		Command::Movements { page_index, page_size, no_sync } => {
-			if !no_sync {
-				info!("Syncing wallet...");
-				if let Err(e) = w.sync_ark().await {
-					warn!("Sync error: {}", e)
-				}
-			}
+			sync_no_fail(no_sync, &mut w).await;
 
 			let pagination = Pagination {
 				page_index: page_index.unwrap_or(DEFAULT_PAGE_INDEX),
@@ -672,12 +639,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			output_json(&movements);
 		},
 		Command::Refresh { vtxos, threshold_blocks, threshold_hours, counterparty, all, no_sync } => {
-			if !no_sync {
-				info!("Syncing wallet...");
-				if let Err(e) = w.maintenance().await {
-					warn!("Sync error: {}", e)
-				}
-			}
+			sync_no_fail(no_sync, &mut w).await;
 
 			let vtxos = match (threshold_blocks, threshold_hours, counterparty, all, vtxos) {
 				(None, None, false, false, None) => w.get_expiring_vtxos(w.config().vtxo_refresh_expiry_threshold).await?,
@@ -710,12 +672,8 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			output_json(&refresh_output);
 		},
 		Command::Board { amount, all, no_sync } => {
-			if !no_sync {
-				info!("Syncing wallet...");
-				if let Err(e) = w.onchain.sync().await {
-					warn!("Sync error: {}", e)
-				}
-			}
+			sync_no_fail(no_sync, &mut w).await;
+
 			let board = match (amount, all) {
 				(Some(a), false) => {
 					info!("Boarding {}...", a);
@@ -731,18 +689,13 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			output_json(&board);
 		},
 		Command::Send { destination, amount, comment, no_sync } => {
+			sync_no_fail(no_sync, &mut w).await;
 			if let Ok(pk) = PublicKey::from_str(&destination) {
 				let amount = amount.context("amount missing")?;
 				if comment.is_some() {
 					bail!("comment not supported for VTXO pubkey");
 				}
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.maintenance().await {
-						warn!("Sync error: {}", e)
-					}
-				}
 				info!("Sending arkoor payment of {} to pubkey {}", amount, pk);
 				w.send_arkoor_payment(pk, amount).await?;
 			} else if let Ok(invoice) = Bolt11Invoice::from_str(&destination) {
@@ -750,12 +703,6 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			} else if let Ok(addr) = LightningAddress::from_str(&destination) {
 				let amount = amount.context("amount missing")?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync_ark().await {
-						warn!("Sync error: {}", e)
-					}
-				}
 				info!("Sending {} to lightning address {}", amount, addr);
 				let comment = comment.as_ref().map(|c| c.as_str());
 				let (inv, preimage) = w.send_lnaddr(&addr, amount, comment).await?;
@@ -770,17 +717,11 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 		},
 		Command::SendOnchain { destination, amount, no_sync } => {
 			if let Ok(addr) = Address::from_str(&destination) {
-				let addr = addr.require_network(net).with_context(|| {
-					format!("address is not valid for configured network {}", net)
+				let addr = addr.require_network(network).with_context(|| {
+					format!("address is not valid for configured network {}", network)
 				})?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.maintenance().await {
-						warn!("Sync error: {}", e)
-					}
-				}
-
+				sync_no_fail(no_sync, &mut w).await;
 				info!("Sending on-chain payment of {} to {} through round...", amount, addr);
 				w.send_round_onchain_payment(addr, amount).await?;
 			} else {
@@ -788,19 +729,21 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			}
 		},
 		Command::Offboard { address, vtxos , all, no_sync } => {
+			sync_no_fail(no_sync, &mut w).await;
+
 			let address = address
-			.map(|address| {
-				let address = Address::from_str(&address)?
-					.require_network(net)
-					.with_context(|| {
-						format!("address is not valid for configured network {}", net)
-					})?;
+				.map(|address| {
+					let address = Address::from_str(&address)?
+						.require_network(network)
+						.with_context(|| {
+							format!("address is not valid for configured network {}", network)
+						})?;
 
-				debug!("Sending to on-chain address {}", address);
+					debug!("Sending to on-chain address {}", address);
 
-				Ok::<Address, anyhow::Error>(address)
-			})
-			.transpose()?;
+					Ok::<Address, anyhow::Error>(address)
+				})
+				.transpose()?;
 
 			let ret = if let Some(vtxos) = vtxos {
 				let vtxos = vtxos
@@ -810,22 +753,9 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 					})
 					.collect::<anyhow::Result<Vec<_>>>()?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.maintenance().await {
-						warn!("Sync error: {}", e)
-					}
-				}
-
 				info!("Offboarding {} vtxos...", vtxos.len());
 				w.offboard_vtxos(vtxos, address).await?
 			} else if all {
-				if !no_sync {
-					info!("Syncing wallet...");
-					if let Err(e) = w.sync_ark().await {
-						warn!("Sync error: {}", e)
-					}
-				}
 				info!("Offboarding all off-chain funds...");
 				w.offboard_all(address).await?
 			} else {
