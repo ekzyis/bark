@@ -24,6 +24,7 @@
 				bitcoinVersion = "29.0";
 				lightningVersion = "25.02.2";
 				electrsRevision = "9a4175d68ff8a098a05676e774c46aba0c9e558d";
+				useDockerCln = pkgs.stdenv.hostPlatform.isDarwin;
 
 				lib = nixpkgs.lib;
 				isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
@@ -81,7 +82,7 @@
 					};
 				};
 
-				clightning = (if isDarwin then null else pkgs.clightning.overrideAttrs (old: {
+				clightning = (if useDockerCln then null else pkgs.clightning.overrideAttrs (old: {
 					version = lightningVersion;
 					src = pkgs.fetchurl {
 						url = "https://github.com/ElementsProject/lightning/releases/download/v${lightningVersion}/clightning-v${lightningVersion}.zip";
@@ -174,8 +175,8 @@
 					ELECTRS_EXEC = "${electrs}/bin/electrs";
 
 					# Use Docker for Core Lightning on macOS by default instead of a local daemon
-					LIGHTNINGD_EXEC = (if isDarwin then null else "${clightning}/bin/lightningd");
-					LIGHTNINGD_DOCKER_IMAGE = (if isDarwin then "acidbunny21/cln-hodl:v24.08.2.0" else null);
+					LIGHTNINGD_EXEC = (if useDockerCln then null else "${clightning}/bin/lightningd");
+					LIGHTNINGD_DOCKER_IMAGE = (if useDockerCln then "acidbunny21/cln-hodl:v24.08.2.0" else null);
 					LIGHTNINGD_PLUGIN_DIR = "${cln-plugins}";
 
 					POSTGRES_BINS = "${pkgs.postgresql}/bin";
