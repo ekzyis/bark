@@ -57,7 +57,7 @@
 						inherit pname version;
 						sha256 = "sha256-rwVny9i0vFycoeAesy2iP7sA16fECLu1UPbqrOJa1is=";
 					};
-					cargoSha256 = "sha256-dATviea1btnIVYKKgU1fMtZxKJitp/wXAuoIsxCSgf4=";
+					cargoHash = "sha256-dATviea1btnIVYKKgU1fMtZxKJitp/wXAuoIsxCSgf4=";
 				};
 
 				electrs = pkgs.rustPlatform.buildRustPackage rec {
@@ -71,9 +71,7 @@
 					};
 
 					nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
-					buildInputs = [
-						pkgs.llvmPackages.clang
-					];
+					buildInputs = [ pkgs.llvmPackages.clang ];
 					doCheck = false;
 					cargoLock.lockFile = "${src}/Cargo.lock";
 					cargoLock.outputHashes = {
@@ -92,8 +90,8 @@
 					makeFlags = [ "VERSION=v${lightningVersion}" ];
 					# some makefile bug: https://github.com/ElementsProject/lightning/issues/8141
 					preInstall = ''
-					mkdir -p $out/libexec/c-lightning/plugins/
-					touch $out/libexec/c-lightning/plugins/clnrest
+						mkdir -p $out/libexec/c-lightning/plugins/
+						touch $out/libexec/c-lightning/plugins/clnrest
 					'';
 				}));
 				cln-grpc = pkgs.rustPlatform.buildRustPackage rec {
@@ -103,19 +101,15 @@
 						owner = "ElementsProject";
 						repo = "lightning";
 						rev = "v${lightningVersion}";
-						hash = "sha256-Xkh4ggUSX2xLJQes8cE5jyu2DZut/YRcQq5vsDH7S+k=";
+						hash = "sha256-SiPYB463l9279+zawsxmql1Ui/dTdah5KgJgmrWsR2A=";
 					};
 					buildAndTestSubdir = "plugins/grpc-plugin";
 					nativeBuildInputs = [ rust pkgs.protobuf ];
 					buildInputs = (if isDarwin then [ pkgs.darwin.apple_sdk.frameworks.Security ] else []);
-					cargoDeps = pkgs.rustPlatform.importCargoLock {
-						lockFile = "${src}/Cargo.lock";
-					};
-					cargoHash = "sha256-UOhoqVs7nxZ98v2lJrAOc/qT8bcSPHekloUObI7wuJc=";
+					cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = "${src}/Cargo.lock"; };
+					#cargoHash = ""; # this was once needed and might be needed again in the future
 					# Avoid doing the configure step of the clightning C project
-					postUnpack = ''
-						rm ${src.name}/configure
-					'';
+					postUnpack = ''rm ${src.name}/configure'';
 					doCheck = false; # tests are broken
 				};
 				hold-invoice = pkgs.rustPlatform.buildRustPackage rec {
@@ -134,9 +128,7 @@
 					] ++ (if isDarwin then [
 						pkgs.darwin.apple_sdk.frameworks.Security
 					] else []);
-					cargoDeps = pkgs.rustPlatform.importCargoLock {
-						lockFile = "${src}/Cargo.lock";
-					};
+					cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = "${src}/Cargo.lock"; };
 					doCheck = false;
 				};
 				cln-plugins = pkgs.linkFarm "plugins" {
