@@ -22,7 +22,7 @@
 			let
 				rustVersion = "1.78.0";
 				bitcoinVersion = "29.0";
-				lightningVersion = "25.02";
+				lightningVersion = "25.02.2";
 				electrsRevision = "9a4175d68ff8a098a05676e774c46aba0c9e558d";
 
 				lib = nixpkgs.lib;
@@ -87,7 +87,7 @@
 					version = lightningVersion;
 					src = pkgs.fetchurl {
 						url = "https://github.com/ElementsProject/lightning/releases/download/v${lightningVersion}/clightning-v${lightningVersion}.zip";
-						hash = "sha256-00cG/DkRAwR/fMuuKXml2QAiE0yC6TlQUqXELbbDPRE=";
+						hash = "sha256-2wp9o1paWJWfxIvm9BDnsKX3GDUXKaPkpB89cwb6Oj8=";
 					};
 					makeFlags = [ "VERSION=v${lightningVersion}" ];
 					# some makefile bug: https://github.com/ElementsProject/lightning/issues/8141
