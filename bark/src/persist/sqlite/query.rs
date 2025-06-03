@@ -886,12 +886,12 @@ pub fn get_exit_child_tx(
 #[cfg(test)]
 mod test {
 	use ark::vtxo::test::VTXO_VECTORS;
-use ark::vtxo::PubkeyVtxoPolicy;
-use ark::VtxoPolicy;
-	use crate::movement::{MovementRecipient, VtxoSubset};
+
+	use crate::movement::MovementRecipient;
 	use crate::persist::sqlite::test::in_memory;
 	use crate::persist::sqlite::migrations::MigrationContext;
-use crate::persist::StoredVtxoRequest;
+	use crate::persist::StoredVtxoRequest;
+
 	use super::*;
 
 	#[test]
@@ -944,10 +944,6 @@ use crate::persist::StoredVtxoRequest;
 		serde_json::from_str::<ExitState>(serialised).unwrap();
 		let serialised = r#"{"type":"spent","tip_height":134,"txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c","block":{"height":122,"hash":"3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f"}}"#;
 		serde_json::from_str::<ExitState>(serialised).unwrap();
-
-		// Vtxo subset
-		let serialised = r#"{"id":"1570ed0ccb55520cc343628ad95e325010983c61655580bfea10e067d98f40af:0","amount_sat":300000}"#;
-		serde_json::from_str::<VtxoSubset>(serialised).unwrap();
 
 		// Movement recipient
 		let serialised = r#"{"recipient":"03a4a6443868dbba406d03e43d7baf00d66809d57fba911616ccf90a4685de2bc1","amount_sat":150000}"#;

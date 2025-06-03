@@ -70,16 +70,14 @@ CREATE VIEW movement_view AS
 				SELECT
 					*,
 					(
-						SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
-							'id', bark_vtxo.id,
-							'amount_sat', bark_vtxo.amount_sat
-						)) FROM bark_vtxo WHERE bark_vtxo.spent_in = bark_movement.id
+						SELECT JSON_GROUP_ARRAY(hex(bark_vtxo.raw_vtxo))
+						FROM bark_vtxo
+						WHERE bark_vtxo.spent_in = bark_movement.id
 					) AS spends,
 					(
-						SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
-							'id', bark_vtxo.id,
-							'amount_sat', bark_vtxo.amount_sat
-						)) FROM bark_vtxo WHERE bark_vtxo.received_in = bark_movement.id
+						SELECT JSON_GROUP_ARRAY(hex(bark_vtxo.raw_vtxo))
+						FROM bark_vtxo
+						WHERE bark_vtxo.received_in = bark_movement.id
 					) AS receives,
 					(
 						SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
@@ -95,7 +93,7 @@ CREATE TABLE bark_lightning_receive (
 			preimage_revealed_at TIMESTAMP,
 			invoice TEXT NOT NULL,
 			created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
-		, round_seq INTEGER NULLABLE REFERENCES bark_round(seq));
+		);
 CREATE TABLE bark_exit_states (
 				vtxo_id TEXT PRIMARY KEY,
 				state TEXT NOT NULL,
