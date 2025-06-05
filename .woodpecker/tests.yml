@@ -15,7 +15,7 @@ clone:
 
 steps:
   - name: check-commits
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     commands:
       - git log --oneline | head -n 1
       - just check-commits
@@ -23,14 +23,14 @@ steps:
 
   - name: test-unit
     depends_on: check-commits
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     commands:
       - git log --oneline | head -n 1
       - just test-unit-all
 
   - name: build
     depends_on: check-commits
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     volumes:
       - /data:/host/data
     commands:
@@ -40,7 +40,7 @@ steps:
 
   - name: generated-static-files
     depends_on: build
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     commands:
       - just default-aspd-config
       - bash contrib/check-clean-diff.sh aspd/config.default.toml
@@ -49,7 +49,7 @@ steps:
 
   - name: use-bark-as-dependency
     depends_on: build
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     commands:
       - cargo init barktest && cd barktest
       - cargo add bark-client
@@ -58,7 +58,7 @@ steps:
 
   - name: bark-as-libs
     depends_on: build
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     commands:
       - cargo build -p bark-client --no-default-features --features=""
       - cargo build -p bark-bitcoin-ext --no-default-features --features=""
@@ -66,7 +66,7 @@ steps:
 
   - name: test-integration-esplora
     depends_on: build
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     volumes:
       - /data:/host/data
     environment:
@@ -88,7 +88,7 @@ steps:
 
   - name: test-integration-btc29.0
     depends_on: build
-    image: registry.2nd.dev/build:17
+    image: registry.2nd.dev/build:18
     volumes:
       - /data:/host/data
     environment:
