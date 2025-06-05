@@ -12,14 +12,10 @@ mod lnurl;
 pub mod movement;
 pub mod onchain;
 pub mod persist;
-use ark::vtxo::{VtxoSpec, VtxoSpkSpec};
 pub use persist::sqlite::SqliteClient;
 mod psbtext;
 pub mod vtxo_selection;
 mod vtxo_state;
-
-#[cfg(test)]
-pub mod test;
 
 pub use bark_json::primitives::UtxoInfo;
 pub use bark_json::cli::{Offboard, Board, SendOnchain};
@@ -48,13 +44,13 @@ use log::{trace, debug, info, warn, error};
 use rusqlite::ToSql;
 use tokio_stream::{Stream, StreamExt};
 
-use ark::{arkoor, ArkInfo, OffboardRequest, PaymentRequest, Vtxo, VtxoId, VtxoRequest};
-use ark::arkoor::{ArkoorBuilder, ArkoorVtxo};
 use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
+use ark::{ArkInfo, OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
+use ark::arkoor::ArkoorBuilder;
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, MusigPubNonce, MusigSecNonce};
 use ark::rounds::{
-	RoundAttempt, RoundEvent, RoundId, RoundInfo, RoundVtxo, VtxoOwnershipChallenge,
+	RoundAttempt, RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge,
 	MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
@@ -691,15 +687,12 @@ impl Wallet {
 		let vtxo = self.db.get_vtxo(vtxo_id)?
 			.with_context(|| format!("VTXO doesn't exist: {}", vtxo_id))?;
 
-		let encoded_vtxo = vtxo.encode();
-		let vtxo = vtxo.into_board().context("vtxo not a board vtxo")?;
-
-		let funding_tx = self.onchain.get_wallet_tx(vtxo.onchain_output.txid)
+		let funding_tx = self.onchain.get_wallet_tx(vtxo.chain_anchor().txid)
 			.context("Failed to find funding_tx for {}")?;
 
 		// Register the vtxo with the server
 		asp.client.register_board_vtxo(protos::BoardVtxoRequest {
-			board_vtxo: encoded_vtxo,
+			board_vtxo: vtxo.serialize(),
 			board_tx: bitcoin::consensus::serialize(&funding_tx),
 		}).await.context("error registering board with the asp")?;
 
@@ -708,7 +701,6 @@ impl Wallet {
 		let allowed_states = &[VtxoState::UnregisteredBoard, VtxoState::Spendable];
 		self.db.update_vtxo_state_checked(vtxo_id, VtxoState::Spendable, allowed_states)?;
 
-
 		Ok(Board {
 			funding_txid: funding_tx.compute_txid(),
 			vtxos: vec![vtxo.into()],
@@ -716,20 +708,7 @@ impl Wallet {
 	}
 
 	fn build_vtxo(&self, vtxos: &CachedSignedVtxoTree, leaf_idx: usize) -> anyhow::Result<Option<Vtxo>> {
-		let exit_branch = vtxos.exit_branch(leaf_idx).unwrap();
-		let dest = &vtxos.spec.spec.vtxos[leaf_idx];
-		let vtxo = Vtxo::Round(RoundVtxo {
-			spec: VtxoSpec {
-				user_pubkey: dest.pubkey,
-				asp_pubkey: vtxos.spec.spec.asp_pk,
-				expiry_height: vtxos.spec.spec.expiry_height,
-				exit_delta: vtxos.spec.spec.exit_delta,
-				amount: dest.amount,
-				spk: dest.spk,
-			},
-			leaf_idx: leaf_idx,
-			exit_branch: exit_branch.into_iter().cloned().collect(),
-		});
+		let vtxo = vtxos.vtxo(leaf_idx).context("invalid leaf idx..")?;
 
 		if self.db.get_vtxo(vtxo.id())?.is_some() {
 			debug!("Not adding vtxo {} because it already exists", vtxo.id());
@@ -745,11 +724,12 @@ impl Wallet {
 	/// A [Vtxo::Arkoor] is considered to have some counterparty risk
 	/// if it is (directly or not) based on round VTXOs that aren't owned by the wallet
 	fn has_counterparty_risk(&self, vtxo: &Vtxo) -> anyhow::Result<bool> {
-		match vtxo {
-			Vtxo::Arkoor(ArkoorVtxo { input, .. }) => self.has_counterparty_risk(input),
-			Vtxo::Board(_) => Ok(!self.db.check_vtxo_key_exists(&vtxo.spec().user_pubkey)?),
-			Vtxo::Round(_) => Ok(!self.db.check_vtxo_key_exists(&vtxo.spec().user_pubkey)?),
+		for past_pk in vtxo.past_arkoor_pubkeys() {
+			if !self.db.check_vtxo_key_exists(&past_pk)? {
+				return Ok(true);
+			}
 		}
+		Ok(false)
 	}
 
 	/// Sync with the Ark and look for received vtxos.
@@ -784,22 +764,20 @@ impl Wallet {
 			let req = protos::RoundId { txid: txid.to_byte_array().to_vec() };
 			let round = asp.client.get_round(req).await?.into_inner();
 
-			let tree = SignedVtxoTreeSpec::decode(&round.signed_vtxos)
+			let tree = SignedVtxoTreeSpec::deserialize(&round.signed_vtxos)
 				.context("invalid signed vtxo tree from asp")?
 				.into_cached_tree();
 
 			for (idx, dest) in tree.spec.spec.vtxos.iter().enumerate() {
-				if pubkeys.contains(&dest.pubkey) {
-					if let Some(vtxo) = self.build_vtxo(&tree, idx)? {
-						match vtxo.spec().spk {
-							VtxoSpkSpec::Exit { .. } => self.db.register_movement(MovementArgs {
+				if let VtxoPolicy::Pubkey { user_pubkey } = dest.vtxo.policy {
+					if pubkeys.contains(&user_pubkey) {
+						if let Some(vtxo) = self.build_vtxo(&tree, idx)? {
+							self.db.register_movement(MovementArgs {
 								spends: &[],
 								receives: &[(&vtxo, VtxoState::Spendable)],
 								recipients: &[],
 								fees: None,
-							})?,
-							VtxoSpkSpec::HtlcIn { .. } => {},
-							VtxoSpkSpec::HtlcOut { .. } => {}
+							})?;
 						}
 					}
 				}
@@ -839,16 +817,16 @@ impl Wallet {
 		let req = protos::ArkoorVtxosRequest { pubkey: pk.serialize().to_vec() };
 		let resp = asp.client.empty_arkoor_mailbox(req).await.context("error fetching oors")?;
 		let oors = resp.into_inner().vtxos.into_iter()
-			.map(|b| Vtxo::decode(&b).context("invalid vtxo from asp"))
+			.map(|b| Vtxo::deserialize(&b).context("invalid vtxo from asp"))
 			.collect::<Result<Vec<_>, _>>()?;
 		debug!("ASP has {} OOR vtxos for us", oors.len());
 		for vtxo in oors {
 			// TODO: we need to test receiving arkoors with invalid signatures
-			let arkoor = vtxo.as_arkoor().context("asp gave non-arkoor vtxo for arkoor sync")?;
-			if let Err(e) = arkoor::verify_oor(arkoor, Some(*pk)) {
-				warn!("Could not validate OOR signature, dropping vtxo. {}", e);
-				continue;
-			}
+			// let arkoor = vtxo.as_arkoor().context("asp gave non-arkoor vtxo for arkoor sync")?;
+			// if let Err(e) = arkoor::verify_oor(arkoor, Some(*pk)) {
+			// 	warn!("Could not validate OOR signature, dropping vtxo. {}", e);
+			// 	continue;
+			// }
 
 			// Not sure if this can happen, but well.
 			if self.db.has_spent_vtxo(vtxo.id())? {
@@ -965,14 +943,13 @@ impl Wallet {
 		let total_amount = input_vtxos.iter().map(|v| v.amount()).sum::<Amount>();
 
 		let user_keypair = self.derive_store_next_keypair(KeychainKind::Internal)?;
-		let payment_request = PaymentRequest {
-			pubkey: user_keypair.public_key(),
+		let req = VtxoRequest {
+			policy: VtxoPolicy::Pubkey { user_pubkey: user_keypair.public_key() },
 			amount: total_amount,
-			spk: VtxoSpkSpec::Exit,
 		};
 
 		let RoundResult { round_id, .. } = self.participate_round(move |_| {
-			Ok((input_vtxos.clone(), vec![payment_request.clone()], Vec::new()))
+			Ok((input_vtxos.clone(), vec![req.clone()], Vec::new()))
 		}).await.context("round failed")?;
 		Ok(Some(round_id))
 	}
@@ -1034,10 +1011,9 @@ impl Wallet {
 		let mut asp = self.require_asp()?;
 		let change_pubkey = self.derive_store_next_keypair(KeychainKind::Internal)?.public_key();
 
-		let output = PaymentRequest {
-			pubkey: destination,
+		let output = VtxoRequest {
 			amount: amount,
-			spk: VtxoSpkSpec::Exit,
+			policy: VtxoPolicy::Pubkey { user_pubkey: destination },
 		};
 
 		// TODO: implement oor fees. Once implemented, we should add an additional
@@ -1052,10 +1028,9 @@ impl Wallet {
 			// At this point, `sum` is >= to `spent_amount`
 			if input.amount() > spent_amount {
 				let change_amount = input.amount() - spent_amount;
-				Some(PaymentRequest {
-					pubkey: change_pubkey,
+				Some(VtxoRequest {
 					amount: change_amount,
-					spk: VtxoSpkSpec::Exit,
+					policy: VtxoPolicy::Pubkey { user_pubkey: change_pubkey },
 				})
 			} else {
 				None
@@ -1120,7 +1095,7 @@ impl Wallet {
 
 		let arkoor = self.create_arkoor_vtxo(destination, amount).await?;
 
-		let serialized_vtxo = arkoor.created.encode();
+		let serialized_vtxo = arkoor.created.serialize();
 		let req = protos::ArkoorVtxo {
 			pubkey: destination.serialize().to_vec(),
 			vtxo: serialized_vtxo.clone(),
@@ -1194,7 +1169,7 @@ impl Wallet {
 		let req = protos::Bolt11PaymentRequest {
 			invoice: invoice.to_string(),
 			user_amount_sat: user_amount.map(|a| a.to_sat()),
-			input_vtxo: input.encode(),
+			input_vtxo: input.serialize(),
 			user_pubkey: change_keypair.public_key().serialize().to_vec(),
 			user_nonce: pub_nonce.serialize().to_vec(),
 		};
@@ -1245,7 +1220,7 @@ impl Wallet {
 			let (sec_nonce, pub_nonce) = musig::nonce_pair(&keypair);
 
 			let req = protos::RevokeBolt11PaymentRequest {
-				htlc_vtxo: htlc_vtxo.encode(),
+				htlc_vtxo: htlc_vtxo.serialize(),
 				pub_nonce: pub_nonce.serialize().to_vec(),
 			};
 
@@ -1354,10 +1329,10 @@ impl Wallet {
 		let fee_vtxo_cloned = fee_vtxo.clone();
 		let RoundResult { vtxos, .. } = self.participate_round(move |_| {
 			let inputs = vec![fee_vtxo_cloned.clone()];
-			let htlc_pay_req = PaymentRequest {
-				pubkey: keypair.public_key(),
+			let htlc_pay_req = VtxoRequest {
 				amount: amount,
-				spk: VtxoSpkSpec::HtlcIn {
+				policy: VtxoPolicy::ServerHtlcRecv {
+					user_pubkey: keypair.public_key(),
 					payment_hash: *invoice.payment_hash(),
 					htlc_expiry: htlc_expiry,
 				},
@@ -1368,13 +1343,12 @@ impl Wallet {
 
 		let htlc_vtxo = vtxos.first().expect("should have one");
 		info!("Got HTLC vtxo in round: {}", htlc_vtxo.id());
-		trace!("Got HTLC vtxo in round: {}", htlc_vtxo.encode().as_hex());
+		trace!("Got HTLC vtxo in round: {}", htlc_vtxo.serialize().as_hex());
 
 		// Claiming arkoor against preimage
-		let pay_req = PaymentRequest {
-			pubkey: keypair.public_key(),
+		let pay_req = VtxoRequest {
+			policy: VtxoPolicy::Pubkey { user_pubkey: keypair.public_key() },
 			amount: amount,
-			spk: VtxoSpkSpec::Exit,
 		};
 
 		let pay_reqs = [&pay_req]; // appease borrowck
@@ -1467,10 +1441,9 @@ impl Wallet {
 					let amount = in_sum - spent_amount;
 					let change_keypair = self.derive_store_next_keypair(KeychainKind::Internal)?;
 					info!("Adding change vtxo for {}", amount);
-					Some(PaymentRequest {
-						pubkey: change_keypair.public_key(),
+					Some(VtxoRequest {
 						amount: amount,
-						spk: VtxoSpkSpec::Exit,
+						policy: VtxoPolicy::Pubkey { user_pubkey: change_keypair.public_key() },
 					})
 				}
 			};
@@ -1486,8 +1459,8 @@ impl Wallet {
 		events: &mut S,
 		round_state: &mut RoundState,
 		input_vtxos: &HashMap<VtxoId, Vtxo>,
-		pay_reqs: &Vec<PaymentRequest>,
-		offb_reqs: &Vec<OffboardRequest>,
+		pay_reqs: &[VtxoRequest],
+		offb_reqs: &[OffboardRequest],
 	) -> anyhow::Result<AttemptResult> {
 		let mut asp = self.require_asp()?;
 
@@ -1498,11 +1471,9 @@ impl Wallet {
 			.take(pay_reqs.len())
 			.collect::<Vec<_>>();
 		let vtxo_reqs = pay_reqs.iter().zip(cosign_keys.iter()).map(|(req, ck)| {
-			VtxoRequest {
-				pubkey: req.pubkey,
-				amount: req.amount,
-				cosign_pk: ck.public_key(),
-				spk: req.spk,
+			SignedVtxoRequest {
+				vtxo: req.clone(),
+				cosign_pubkey: ck.public_key(),
 			}
 		}).collect::<Vec<_>>();
 
@@ -1544,12 +1515,13 @@ impl Wallet {
 				}
 			}).collect(),
 			vtxo_requests: vtxo_reqs.iter().zip(cosign_nonces.iter()).map(|(r, n)| {
-				protos::VtxoRequest {
-					amount: r.amount.to_sat(),
-					vtxo_public_key: r.pubkey.serialize().to_vec(),
-					cosign_pubkey: r.cosign_pk.serialize().to_vec(),
+				protos::SignedVtxoRequest {
+					vtxo: Some(protos::VtxoRequest {
+						amount: r.vtxo.amount.to_sat(),
+						policy: r.vtxo.policy.serialize(),
+					}),
+					cosign_pubkey: r.cosign_pubkey.serialize().to_vec(),
 					public_nonces: n.1.iter().map(|n| n.serialize().to_vec()).collect(),
-					vtxo_spk: r.spk.encode().to_vec(),
 				}
 			}).collect(),
 			offboard_requests: offb_reqs.iter().map(|r| {
@@ -1730,7 +1702,7 @@ impl Wallet {
 					[asp.info.asp_pubkey],
 					&[asp_nonce],
 					sighash.to_byte_array(),
-					Some(vtxo.spec().vtxo_taptweak().to_byte_array()),
+					Some(vtxo.output_taproot().tap_tweak().to_byte_array()),
 				);
 				Ok((nonce, sig))
 			}).collect::<anyhow::Result<Vec<_>>>()?;
@@ -1796,8 +1768,7 @@ impl Wallet {
 		// Finally we save state after refresh
 		let mut new_vtxos: Vec<Vtxo> = vec![];
 		for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
-			//TODO(stevenroose) this is broken, need to match vtxorequest exactly
-			if pay_reqs.iter().any(|p| p.pubkey == req.pubkey && p.amount == req.amount) {
+			if pay_reqs.contains(&req.vtxo) {
 				let vtxo = self.build_vtxo(&signed_vtxos, idx)?.expect("must be in tree");
 				new_vtxos.push(vtxo);
 			}
@@ -1814,10 +1785,7 @@ impl Wallet {
 		}).collect::<anyhow::Result<Vec<_>>>()?;
 
 		let received = new_vtxos.iter()
-			.filter(|v| { matches!(
-				v.as_round().expect("comming from round").spec.spk,
-				VtxoSpkSpec::Exit { .. }
-			)})
+			.filter(|v| { matches!(v.policy(), VtxoPolicy::Pubkey { .. })})
 			.map(|v| (v, VtxoState::Spendable))
 			.collect::<Vec<_>>();
 
@@ -1852,7 +1820,7 @@ impl Wallet {
 	async fn participate_round(
 		&self,
 		mut round_input: impl FnMut(&RoundInfo) -> anyhow::Result<
-			(Vec<Vtxo>, Vec<PaymentRequest>, Vec<OffboardRequest>)
+			(Vec<Vtxo>, Vec<VtxoRequest>, Vec<OffboardRequest>)
 		>,
 	) -> anyhow::Result<RoundResult> {
 		let mut asp = self.require_asp()?;

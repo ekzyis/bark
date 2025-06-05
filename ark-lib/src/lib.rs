@@ -6,6 +6,7 @@ pub extern crate bitcoin;
 
 pub mod arkoor;
 pub mod connectors;
+pub mod encode;
 pub mod forfeit;
 pub mod lightning;
 pub mod musig;
@@ -15,15 +16,14 @@ pub mod tree;
 pub mod util;
 pub mod vtxo;
 
-pub use crate::arkoor::ArkoorVtxo;
-pub use crate::board::BoardVtxo;
-pub use crate::rounds::RoundVtxo;
-pub use crate::vtxo::{VtxoId, VtxoSpec, Vtxo};
+pub use crate::encode::ProtocolEncoding;
+pub use crate::vtxo::{Vtxo, VtxoId, VtxoPolicy};
 
 #[cfg(test)]
 mod napkin;
 #[cfg(any(test, feature="test-util"))]
 pub mod test;
+
 
 use std::time::Duration;
 
@@ -31,7 +31,6 @@ use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::{Amount, FeeRate, Network, Script, ScriptBuf, TxOut, Weight};
 use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{P2PKH_DUST_VB, P2SH_DUST_VB, P2TR_DUST_VB, P2WPKH_DUST_VB, P2WSH_DUST_VB};
-use vtxo::VtxoSpkSpec;
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,32 +58,20 @@ pub struct VtxoIdInput {
 	pub ownership_proof: Signature,
 }
 
-/// Request for the creation of a VTXO.
-///
-/// NB This differs from the [VtxoRequest] type in ark-lib in the fact that
-/// it doesn't have a cosign pubkey attached yet.
-/// With covenants we can remove this type distinction.
-/// Or we might be able to use it for OOR payments.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
-//TODO(stevenroose) rename to vtxooutputrequest when suitable
-pub struct PaymentRequest {
-	pub pubkey: PublicKey,
-	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
+/// Request for the creation of an vtxo.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VtxoRequest {
 	pub amount: Amount,
-	/// Specifications for the script pubkey locking the VTXO
-	pub spk: VtxoSpkSpec,
+	pub policy: VtxoPolicy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
-pub struct VtxoRequest {
-	pub pubkey: PublicKey,
-	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
-	pub amount: Amount,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SignedVtxoRequest {
+	/// The actual VTXO request.
+	pub vtxo: VtxoRequest,
 	/// The public key used by the client to cosign the transaction tree
 	/// The client SHOULD forget this key after signing it
-	pub cosign_pk: PublicKey,
-	/// Specifications for the script pubkey locking the VTXO
-	pub spk: VtxoSpkSpec,
+	pub cosign_pubkey: PublicKey,
 }
 
 

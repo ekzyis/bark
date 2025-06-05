@@ -20,10 +20,8 @@ use tokio::sync::oneshot;
 use tokio_stream::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
 
-use ark::{musig, OffboardRequest, PaymentRequest, Vtxo, VtxoId, VtxoIdInput, VtxoRequest};
+use ark::{musig, OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoIdInput};
 use ark::rounds::RoundId;
-use ark::vtxo::VtxoSpkSpec;
-use ark::util::{Decodable, Encodable};
 use aspd_rpc::{self as rpc, protos};
 use tonic::async_trait;
 
@@ -369,7 +367,7 @@ impl rpc::server::ArkService for Server {
 
 		let response = protos::RoundInfo {
 			round_tx: bitcoin::consensus::serialize(&ret.tx),
-			signed_vtxos: ret.signed_tree.encode(),
+			signed_vtxos: ret.signed_tree.serialize(),
 		};
 
 		Ok(tonic::Response::new(response))
@@ -392,8 +390,7 @@ impl rpc::server::ArkService for Server {
 		let amount = Amount::from_sat(req.amount);
 		let user_pubkey = PublicKey::from_slice(&req.user_pubkey).badarg("invalid user_pubkey")?;
 		let expiry_height = req.expiry_height;
-		//TODO(stevenroose) use own serialization
-		let utxo = bitcoin::consensus::deserialize::<OutPoint>(&req.utxo).badarg("invalid utxo")?;
+		let utxo = OutPoint::deserialize(&req.utxo).badarg("invalid utxo")?;
 		let pub_nonce = MusigPubNonce::from_slice(&req.pub_nonce).badarg("invalid pub nonce")?;
 
 		let resp = self.cosign_board(
@@ -418,10 +415,8 @@ impl rpc::server::ArkService for Server {
 			KeyValue::new("board_txid", format!("{:?}", req.board_tx.as_hex())),
 		]);
 
-		let vtxo = Vtxo::decode(&req.board_vtxo)
-			.badarg("invalid vtxo")?
-			.into_board()
-			.badarg("vtxo not an board vtxo")?;
+		let vtxo = Vtxo::deserialize(&req.board_vtxo)
+			.badarg("invalid vtxo")?;
 		let board_tx = bitcoin::consensus::deserialize(&req.board_tx)
 			.badarg("invalid board tx")?;
 		self.register_board(vtxo, board_tx).await.to_status()?;
@@ -444,13 +439,9 @@ impl rpc::server::ArkService for Server {
 		let input_id = VtxoId::from_slice(&req.input_id).badarg("invalid input id")?;
 		let [input_vtxo] = self.db.get_vtxos_by_id(&[input_id]).await
 			.to_status()?.try_into().unwrap();
-		let outputs = req.outputs.iter().map(|o| {
-			Ok(PaymentRequest {
-				amount: Amount::from_sat(o.amount),
-				pubkey: PublicKey::from_slice(&o.pubkey).badarg("invalid output pubkey")?,
-				spk: VtxoSpkSpec::Exit,
-			})
-		}).collect::<Result<Vec<_>, tonic::Status>>()?;
+		let outputs = req.outputs.into_iter()
+			.map(|o| o.try_into().badarg("invalid vtxo request"))
+			.collect::<Result<Vec<_>, tonic::Status>>()?;
 
 		let user_nonce = musig::MusigPubNonce::from_slice(&req.pub_nonce)
 			.badarg("invalid public nonce")?;
@@ -474,7 +465,7 @@ impl rpc::server::ArkService for Server {
 		let pubkey = PublicKey::from_slice(&req.pubkey)
 			.badarg("invalid pubkey")?;
 
-		let vtxo = Vtxo::decode(&req.vtxo)
+		let vtxo = Vtxo::deserialize(&req.vtxo)
 			.badarg("invalid vtxo")?;
 
 		self.db.store_oor(pubkey, vtxo).await.to_status()?;
@@ -499,7 +490,7 @@ impl rpc::server::ArkService for Server {
 		let vtxos = self.db.pull_oors(pubkey).await.to_status()?;
 
 		let response = protos::ArkoorVtxosResponse {
-			vtxos: vtxos.into_iter().map(|v| v.encode()).collect(),
+			vtxos: vtxos.into_iter().map(|v| v.serialize()).collect(),
 		};
 
 		Ok(tonic::Response::new(response))
@@ -534,7 +525,7 @@ impl rpc::server::ArkService for Server {
 		let amount = req.user_amount_sat.map(|v| Amount::from_sat(v)).or(inv_amount)
 			.badarg("amount field required for invoice without amount")?;
 
-		let input_vtxo = Vtxo::decode(&req.input_vtxo)
+		let input_vtxo = Vtxo::deserialize(&req.input_vtxo)
 			.badarg("invalid vtxo")?;
 		let user_pubkey = PublicKey::from_slice(&req.user_pubkey)
 			.badarg("invalid user pubkey")?;
@@ -597,7 +588,7 @@ impl rpc::server::ArkService for Server {
 			KeyValue::new("pub_nonce", req.pub_nonce.as_hex().to_string()),
 		]);
 
-		let htlc_vtxo = Vtxo::decode(&req.htlc_vtxo).badarg("invalid vtxo")?;
+		let htlc_vtxo = Vtxo::deserialize(&req.htlc_vtxo).badarg("invalid vtxo")?;
 
 		let user_nonce = musig::MusigPubNonce::from_slice(&req.pub_nonce)
 			.badarg("invalid public nonce")?;
@@ -720,29 +711,12 @@ impl rpc::server::ArkService for Server {
 		}).collect::<Result<_, tonic::Status>>()?;
 
 		let mut vtxo_requests = Vec::with_capacity(req.vtxo_requests.len());
-		let mut cosign_pub_nonces = Vec::with_capacity(req.vtxo_requests.len());
 		for r in req.vtxo_requests.clone() {
-			let amount = Amount::from_sat(r.amount);
-			let pubkey= PublicKey::from_slice(&r.vtxo_public_key)
-				.badarg("malformed pubkey")?;
-			let cosign_pk = PublicKey::from_slice(&r.cosign_pubkey)
-				.badarg("malformed cosign pubkey")?;
-			let spk = VtxoSpkSpec::decode(&r.vtxo_spk)
-				.badarg("malformed vtxo script pubkey")?;
-
-			vtxo_requests.push(VtxoRequest { amount, pubkey, cosign_pk, spk });
-
 			// Make sure users provided right number of nonces.
 			if r.public_nonces.len() != self.config.nb_round_nonces {
 				badarg!("need exactly {} public nonces", self.config.nb_round_nonces);
 			}
-			let public_nonces = r.public_nonces.into_iter()
-				.take(self.config.nb_round_nonces)
-				.map(|n| {
-					musig::MusigPubNonce::from_slice(&n)
-						.badarg("invalid public nonce")
-				}).collect::<Result<Vec<_>, _>>()?;
-			cosign_pub_nonces.push(public_nonces);
+			vtxo_requests.push(r.try_into().badarg("invalid vtxo request")?);
 		}
 
 		let offboards = req.offboard_requests.iter().map(|r| {
@@ -754,9 +728,7 @@ impl rpc::server::ArkService for Server {
 		}).collect::<Result<_, tonic::Status>>()?;
 
 		let (tx, rx) = oneshot::channel();
-		let inp = RoundInput::RegisterPayment {
-			inputs, vtxo_requests, cosign_pub_nonces, offboards,
-		};
+		let inp = RoundInput::RegisterPayment { inputs, vtxo_requests, offboards };
 
 		self.rounds.round_input_tx.send((inp, tx))
 			.expect("input channel closed");

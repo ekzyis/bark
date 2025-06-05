@@ -1,3 +1,5 @@
+//TODO(stevenroose) remove
+#![allow(unused)]
 
 use std::fmt;
 
@@ -8,9 +10,9 @@ use bitcoin::taproot::TaprootSpendInfo;
 
 use bitcoin_ext::P2TR_DUST;
 
-use crate::{musig, util, PaymentRequest, Vtxo};
+use crate::{musig, util, Vtxo};
 use crate::util::SECP;
-use crate::vtxo::VtxoSpkSpec;
+use crate::vtxo::exit_spk;
 
 
 /// The minimum fee we consider for an HTLC transaction.
@@ -88,15 +90,6 @@ pub fn htlc_in_taproot(
 		.add_leaf(1, asp_branch).unwrap()
 		.add_leaf(1, user_branch).unwrap()
 		.finalize(&SECP, combined_pk).unwrap()
-}
-
-/// Construct a [PaymentRequest] for a bolt11 payment recovation.
-pub fn revocation_payment_request(htlc_vtxo: &Vtxo) -> PaymentRequest {
-	PaymentRequest {
-		pubkey: htlc_vtxo.spec().user_pubkey,
-		amount: htlc_vtxo.amount(),
-		spk: VtxoSpkSpec::Exit,
-	}
 }
 
 

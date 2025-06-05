@@ -39,14 +39,11 @@ use lightning_invoice::Bolt11Invoice;
 use log::{trace, info, warn};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
-use ark::{PaymentRequest, Vtxo, VtxoId};
+use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse};
-use ark::board::{BoardBuilder, BoardVtxo};
-use ark::lightning::revocation_payment_request;
+use ark::board::BoardBuilder;
 use ark::musig::{self, MusigPubNonce};
 use ark::rounds::RoundEvent;
-use ark::util::Encodable;
-use ark::vtxo::VtxoSpkSpec;
 use aspd_rpc::protos::{self, Bolt11PaymentResult};
 use bitcoin_ext::{AmountExt, BlockHeight, BlockRef, TransactionExt, P2TR_DUST};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcErrorExt, BitcoinRpcExt};
@@ -447,16 +444,16 @@ impl Server {
 	///
 	/// It will broadcast the funding_transaction if it is unseen and
 	/// wil regisert the vtxo in the databse
-	pub async fn register_board(&self, vtxo: BoardVtxo, tx: Transaction) -> anyhow::Result<()> {
+	pub async fn register_board(&self, vtxo: Vtxo, tx: Transaction) -> anyhow::Result<()> {
 		//TODO(stevenroose) validate board vtxo
 
 		// Since the user might have just created and broadcast this tx very recently,
 		// it's very likely that we won't have it in our mempool yet.
 		// We will first check if we have it, if not, try to broadcast it.
-		match self.bitcoind.custom_get_raw_transaction_info(&vtxo.onchain_output.txid, None) {
+		match self.bitcoind.custom_get_raw_transaction_info(&vtxo.chain_anchor().txid, None) {
 			Ok(Some(txinfo)) => {
 				let conf = txinfo.confirmations.unwrap_or(0);
-				trace!("Board tx {} has {} confirmations", vtxo.onchain_output.txid, conf);
+				trace!("Board tx {} has {} confirmations", vtxo.chain_anchor().txid, conf);
 			},
 			Ok(None) => {
 				// First check if the tx is actually standard and inputs are unspent.
@@ -475,7 +472,7 @@ impl Server {
 						return badarg!("board tx not accepted in mempool");
 					}
 				}
-				trace!("We submitted board tx with txid {} to mempool", vtxo.onchain_output.txid);
+				trace!("We submitted board tx with txid {} to mempool", vtxo.chain_anchor().txid);
 			},
 			Err(e) => bail!("error fetching tx info for board tx: {e}"),
 		}
@@ -483,7 +480,7 @@ impl Server {
 		// Accepted, let's register
 		self.db.upsert_vtxos(&[vtxo.clone().into()]).await.context("db error")?;
 
-		slog!(RegisteredBoard, onchain_utxo: vtxo.onchain_output, vtxo: vtxo.point(),
+		slog!(RegisteredBoard, onchain_utxo: vtxo.chain_anchor(), vtxo: vtxo.point(),
 			amount: vtxo.amount(),
 		);
 
@@ -491,26 +488,34 @@ impl Server {
 	}
 
 	/// Validate all board inputs are deeply confirmed
-	fn validate_board_inputs<V: Borrow<Vtxo>>(
+	async fn validate_board_inputs<V: Borrow<Vtxo>>(
 		&self,
 		inputs: &[V],
 	) -> anyhow::Result<()> {
 		// TODO(stevenroose) cache this check
-		for board in inputs.iter().filter_map(|v| v.borrow().as_board()) {
-			let txid = board.onchain_output.txid;
-			let id = board.id();
+		for vtxo in inputs {
+			let vtxo = vtxo.borrow();
+			if vtxo.is_arkoor() {
+				continue;
+			}
+
+			let txid = vtxo.chain_anchor().txid;
+			if self.db.is_round_tx(txid).await? {
+				continue;
+			}
+
 			match self.bitcoind.custom_get_raw_transaction_info(&txid, None) {
 				Ok(Some(tx)) => {
 					let confs = tx.confirmations.unwrap_or(0) as usize;
 					if confs < self.config.round_board_confirmations {
-						slog!(UnconfirmedBoardSpendAttempt, vtxo: id, confirmations: confs);
+						slog!(UnconfirmedBoardSpendAttempt, vtxo: vtxo.id(), confirmations: confs);
 						return badarg!("input board vtxo tx not deeply confirmed (has {confs} confs, \
 							but requires {})", self.config.round_board_confirmations,
 						);
 					}
 				},
 				Ok(None) => {
-					slog!(UnconfirmedBoardSpendAttempt, vtxo: id, confirmations: 0);
+					slog!(UnconfirmedBoardSpendAttempt, vtxo: vtxo.id(), confirmations: 0);
 					return badarg!("input board vtxo tx was not found, \
 						requires {} confs)", self.config.round_board_confirmations,
 					);
@@ -525,7 +530,7 @@ impl Server {
 	pub async fn cosign_oor(
 		&self,
 		input: &Vtxo,
-		outputs: &[PaymentRequest],
+		outputs: &[VtxoRequest],
 		user_nonce: musig::MusigPubNonce,
 	) -> anyhow::Result<ArkoorCosignResponse> {
 		if let Some(out) = outputs.iter().find(|o| o.amount < P2TR_DUST) {
@@ -550,7 +555,7 @@ impl Server {
 				self.config.max_arkoor_depth, input.id());
 		}
 
-		self.validate_board_inputs(&[input]).context("invalid board inputs")?;
+		self.validate_board_inputs(&[input]).await.context("invalid board inputs")?;
 
 		let builder = ArkoorBuilder::new(&input, outputs)
 			.badarg("invalid arkoor request")?;
@@ -600,7 +605,7 @@ impl Server {
 				self.config.max_arkoor_depth, input_vtxo.id());
 		}
 
-		self.validate_board_inputs(&[&input_vtxo]).context("invalid board inputs")?;
+		self.validate_board_inputs(&[&input_vtxo]).await.context("invalid board inputs")?;
 
 		//TODO(stevenroose) check that vtxos are valid
 
@@ -618,13 +623,9 @@ impl Server {
 			amount,
 			expiry,
 		).badarg("invalid arkoor request")?;
-		trace!("ArkoorBuilder::new_lightning, input={}, outputs={:?}",
-			input_vtxo.encode().as_hex(), builder.output_specs(),
-		);
 
 		let txid = builder.unsigned_transaction().compute_txid();
-		let new_vtxos = builder.unsigned_output_vtxos().into_iter().map(|v| Vtxo::Arkoor(v))
-			.collect::<Vec<_>>();
+		let new_vtxos = builder.unsigned_output_vtxos();
 
 		match self.db.check_set_vtxo_oor_spent(&[input_id], txid, &new_vtxos).await {
 			Ok(Some(dup)) => {
@@ -763,9 +764,13 @@ impl Server {
 	) -> anyhow::Result<ArkoorCosignResponse> {
 		self.db.upsert_vtxos([htlc_vtxo]).await?;
 
+		let req = VtxoRequest {
+			amount: htlc_vtxo.amount(),
+			policy: VtxoPolicy::Pubkey { user_pubkey: htlc_vtxo.user_pubkey() },
+		};
 		let cosign_resp = self.cosign_oor(
 			htlc_vtxo,
-			&[revocation_payment_request(&htlc_vtxo)],
+			&[req],
 			user_nonce,
 		).await?;
 
@@ -847,15 +852,15 @@ impl Server {
 	async fn claim_bolt11_htlc(
 		&self,
 		input_vtxo_id: VtxoId,
-		outputs: Vec<PaymentRequest>,
+		outputs: Vec<VtxoRequest>,
 		user_nonce: musig::MusigPubNonce,
 		payment_preimage: &[u8; 32],
 	) -> anyhow::Result<ArkoorCosignResponse> {
 		let [input_vtxo] = self.db.get_vtxos_by_id(&[input_vtxo_id]).await
 			.context("claim bolt11 input vtxo fetch error")?.try_into().unwrap();
 
-		if let VtxoSpkSpec::HtlcIn { payment_hash, .. } = input_vtxo.vtxo.spec().spk {
-			if sha256::Hash::hash(payment_preimage) != payment_hash {
+		if let VtxoPolicy::ServerHtlcRecv { payment_hash, .. } = input_vtxo.vtxo.policy() {
+			if sha256::Hash::hash(payment_preimage) != *payment_hash {
 				bail!("input vtxo payment hash does not match preimage");
 			}
 

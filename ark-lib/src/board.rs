@@ -15,14 +15,14 @@ use std::marker::PhantomData;
 
 use bitcoin::sighash::{self, SighashCache};
 use bitcoin::taproot::TaprootSpendInfo;
-use bitcoin::{taproot, Amount, OutPoint, ScriptBuf, TapSighash, Transaction, TxOut};
+use bitcoin::{taproot, Amount, OutPoint, ScriptBuf, TapSighash, Transaction, TxOut, Txid};
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::{schnorr, Keypair, PublicKey};
+use bitcoin::secp256k1::{Keypair, PublicKey};
 use bitcoin_ext::BlockHeight;
 
-use crate::{musig, Vtxo, VtxoId};
+use crate::{musig, Vtxo, VtxoPolicy};
 use crate::util::{self, SECP};
-use crate::vtxo::{self, exit_taproot, VtxoSpec, VtxoSpkSpec};
+use crate::vtxo::{self, exit_taproot, GenesisItem, GenesisTransition};
 
 use self::state::BuilderState;
 
@@ -226,8 +226,9 @@ impl<S: state::CanSign> BoardBuilder<S> {
 		self.user_pub_nonce.expect("state invariant")
 	}
 
-	/// The signature hash to sign the exit tx and the taproot info used to calcualte it.
-	fn exit_tx_sighash_data(&self) -> (TapSighash, TaprootSpendInfo) {
+	/// The signature hash to sign the exit tx and the taproot info used to calcualte it
+	/// and the exit tx's txid.
+	fn exit_tx_sighash_data(&self) -> (TapSighash, TaprootSpendInfo, Txid) {
 		let funding_taproot = funding_taproot(
 			self.user_pubkey, self.expiry_height, self.asp_pubkey,
 		);
@@ -243,8 +244,8 @@ impl<S: state::CanSign> BoardBuilder<S> {
 		};
 
 		let utxo = self.utxo.expect("state invariant");
-		let (sighash, _tx) = exit_tx_sighash(&funding_txout, utxo, exit_txout);
-		(sighash, funding_taproot)
+		let (sighash, tx) = exit_tx_sighash(&funding_txout, utxo, exit_txout);
+		(sighash, funding_taproot, tx.compute_txid())
 	}
 }
 
@@ -273,7 +274,7 @@ impl BoardBuilder<state::ServerCanCosign> {
 	///
 	/// Returns `None` if utxo or user_pub_nonce field is not provided.
 	pub fn server_cosign(&self, key: &Keypair) -> BoardCosignResponse {
-		let (sighash, taproot) = self.exit_tx_sighash_data();
+		let (sighash, taproot, _txid) = self.exit_tx_sighash_data();
 		let (pub_nonce, partial_signature) = musig::deterministic_partial_sign(
 			key,
 			[self.user_pubkey],
@@ -293,7 +294,7 @@ impl BoardBuilder<state::CanBuild> {
 		&self,
 		server_cosign: &BoardCosignResponse,
 	) -> bool {
-		let (sighash, taproot) = self.exit_tx_sighash_data();
+		let (sighash, taproot, _txid) = self.exit_tx_sighash_data();
 		let agg_nonce = musig::nonce_agg(&[&self.user_pub_nonce(), &server_cosign.pub_nonce]);
 		let agg_pk = musig::tweaked_key_agg(
 			[self.user_pubkey, self.asp_pubkey],
@@ -321,7 +322,7 @@ impl BoardBuilder<state::CanBuild> {
 		server_cosign: &BoardCosignResponse,
 		user_key: &Keypair,
 	) -> Vtxo {
-		let (sighash, taproot) = self.exit_tx_sighash_data();
+		let (sighash, taproot, exit_txid) = self.exit_tx_sighash_data();
 
 		let agg_nonce = musig::nonce_agg(&[&self.user_pub_nonce(), &server_cosign.pub_nonce]);
 		let (_user_sig, final_sig) = musig::partial_sign(
@@ -340,18 +341,23 @@ impl BoardBuilder<state::CanBuild> {
 			&taproot.output_key().to_x_only_public_key(),
 		).is_ok(), "invalid board exit tx signature produced");
 
-		Vtxo::Board(BoardVtxo {
-			spec: VtxoSpec {
-				user_pubkey: self.user_pubkey,
-				expiry_height: self.expiry_height,
-				asp_pubkey: self.asp_pubkey,
-				exit_delta: self.exit_delta,
-				spk: VtxoSpkSpec::Exit,
-				amount: self.amount,
-			},
-			onchain_output: self.utxo.expect("state invariant"),
-			exit_tx_signature: final_sig,
-		})
+		Vtxo {
+			amount: self.amount,
+			expiry_height: self.expiry_height,
+			asp_pubkey: self.asp_pubkey,
+			exit_delta: self.exit_delta,
+			anchor_point: self.utxo.expect("state invariant"),
+			genesis: vec![GenesisItem {
+				transition: GenesisTransition::Cosigned {
+					pubkeys: vec![self.user_pubkey, self.asp_pubkey],
+					signature: final_sig,
+				},
+				output_idx: 0,
+				other_outputs: vec![],
+			}],
+			policy: VtxoPolicy::Pubkey { user_pubkey: self.user_pubkey },
+			point: OutPoint::new(exit_txid, BOARD_FUNDING_TX_VTXO_VOUT),
+		}
 	}
 }
 
@@ -359,80 +365,12 @@ impl BoardBuilder<state::CanBuild> {
 #[error("board funding tx validation error: {0}")]
 pub struct BoardFundingTxValidationError(String);
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct BoardVtxo {
-	pub spec: VtxoSpec,
-	/// The output of the board. This will be the input to the exit tx.
-	pub onchain_output: OutPoint,
-	pub exit_tx_signature: schnorr::Signature,
-}
-
-impl BoardVtxo {
-	pub fn exit_tx(&self) -> Transaction {
-		let ret = vtxo::create_exit_tx(
-			self.onchain_output,
-			self.spec.txout(),
-			Some(&self.exit_tx_signature),
-		);
-		assert_eq!(ret.weight(), crate::vtxo::EXIT_TX_WEIGHT);
-		ret
-	}
-
-	pub fn point(&self) -> OutPoint {
-		//TODO(stevenroose) consider caching this so that we don't have to calculate it
-		OutPoint::new(self.exit_tx().compute_txid(), 0)
-	}
-
-	pub fn id(&self) -> VtxoId {
-		self.point().into()
-	}
-
-	pub fn amount(&self) -> Amount {
-		self.spec.amount
-	}
-
-	pub fn validate_funding_tx(
-		&self,
-		funding_tx: &Transaction,
-	) -> Result<(), BoardFundingTxValidationError> {
-		let id = self.id();
-		if self.onchain_output.txid != funding_tx.compute_txid() {
-			return Err(BoardFundingTxValidationError(format!(
-				"onchain tx and vtxo board txid don't match",
-			)));
-		}
-
-		// Check that the output actually has the right script.
-		let output_idx = self.onchain_output.vout as usize;
-		if funding_tx.output.len() < output_idx {
-			return Err(BoardFundingTxValidationError(format!(
-				"non-existing point {} in tx {}", self.onchain_output, self.onchain_output.txid,
-			)));
-		}
-		let taproot = funding_taproot(
-			self.spec.user_pubkey, self.spec.expiry_height, self.spec.asp_pubkey,
-		);
-		let funding_spk = ScriptBuf::new_p2tr_tweaked(taproot.output_key());
-		if funding_tx.output[output_idx].script_pubkey != funding_spk {
-			return Err(BoardFundingTxValidationError(format!(
-				"vtxo {} has incorrect board script: {}",
-				id, funding_tx.output[output_idx].script_pubkey,
-			)));
-		}
-		let amount = funding_tx.output[output_idx].value;
-		if amount != self.spec.amount {
-			return Err(BoardFundingTxValidationError(format!(
-				"vtxo {} has incorrect board amount: {}", id, amount,
-			)));
-		}
-		Ok(())
-	}
-}
-
 
 #[cfg(test)]
 mod test {
 	use bitcoin::Amount;
+
+	use crate::encode::test::encoding_roundtrip;
 
 	use super::*;
 
@@ -466,7 +404,8 @@ mod test {
 
 		// user
 		assert!(builder.verify_partial_sig(&cosign));
-		let _vtxo = builder.build_vtxo(&cosign, &user_key);
-		//TODO(stevenroose) check serialization roundtrip
+		let vtxo = builder.build_vtxo(&cosign, &user_key);
+
+		encoding_roundtrip(&vtxo);
 	}
 }

@@ -16,10 +16,9 @@ use futures::{Stream, StreamExt};
 use log::{error, info, trace};
 use tokio::sync::{mpsc, Mutex};
 
-use ark::{musig, VtxoId};
+use ark::{musig, ProtocolEncoding, VtxoId, VtxoPolicy};
 use ark::rounds::VtxoOwnershipChallenge;
-use ark::util::{Encodable, SECP};
-use ark::vtxo::VtxoSpkSpec;
+use ark::util::SECP;
 use aspd_log::{
 	NotSweeping, BoardFullySwept, RoundFinished, RoundFullySwept, RoundUserVtxoAlreadyRegistered,
 	RoundUserVtxoUnknown, SweepBroadcast, SweeperStats, SweepingOutput, TxIndexUpdateFinished,
@@ -834,15 +833,16 @@ async fn bad_round_input() {
 		vtxo_id: vtxo.id.to_bytes().to_vec(),
 		ownership_proof: challenge.sign_with(vtxo.id, key).serialize().to_vec(),
 	};
-	let vtxo_req = protos::VtxoRequest {
-		amount: 1000,
-		vtxo_public_key: key.public_key().serialize().to_vec(),
+	let vtxo_req = protos::SignedVtxoRequest {
+		vtxo: Some(protos::VtxoRequest {
+			amount: 1000,
+			policy: VtxoPolicy::Pubkey { user_pubkey: key.public_key() }.serialize(),
+		}),
 		cosign_pubkey: key2.public_key().serialize().to_vec(),
 		public_nonces: iter::repeat({
 			let (_sec, pb) = musig::nonce_pair(&key);
 			pb.serialize().to_vec()
 		}).take(ark_info.nb_round_nonces as usize).collect(),
-		vtxo_spk: VtxoSpkSpec::Exit.encode().to_vec(),
 	};
 	let offb_req = protos::OffboardRequest {
 		amount: 1000,
@@ -872,6 +872,9 @@ async fn bad_round_input() {
 		offboard_requests: vec![],
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
+	assert!(err.message().contains("invalid request: zero outputs and zero offboards"),
+		"[{}]: {}", err.code(), err.message(),
+	);
 
 	info!("unknown input");
 	let fake_vtxo = VtxoId::from_slice(&rand::random::<[u8; 36]>()[..]).unwrap();
@@ -1060,7 +1063,7 @@ async fn register_board_is_idempotent() {
 	// We will now call the register_board a few times
 	let mut rpc = aspd.get_public_client().await;
 	let request = protos::BoardVtxoRequest {
-		board_vtxo: vtxo.encode(),
+		board_vtxo: vtxo.serialize(),
 		board_tx: bitcoin::consensus::encode::serialize(&funding_tx),
 	};
 
@@ -1108,18 +1111,9 @@ async fn reject_subdust_vtxo_request() {
 	impl aspd::proxy::AspdRpcProxy for Proxy {
 		fn upstream(&self) -> aspd::ArkClient { self.0.clone() }
 
-		async fn submit_payment(&mut self, req: protos::SubmitPaymentRequest) -> Result<protos::Empty, tonic::Status> {
-			Ok(self.upstream().submit_payment(protos::SubmitPaymentRequest {
-				input_vtxos: req.input_vtxos,
-				vtxo_requests: vec![protos::VtxoRequest {
-					amount: P2TR_DUST_SAT - 1,
-					vtxo_public_key: req.vtxo_requests[0].vtxo_public_key.clone(),
-					cosign_pubkey: req.vtxo_requests[0].cosign_pubkey.clone(),
-					public_nonces: req.vtxo_requests[0].public_nonces.clone(),
-					vtxo_spk: req.vtxo_requests[0].vtxo_spk.clone(),
-				}],
-				offboard_requests: req.offboard_requests,
-			}).await?.into_inner())
+		async fn submit_payment(&mut self, mut req: protos::SubmitPaymentRequest) -> Result<protos::Empty, tonic::Status> {
+			req.vtxo_requests.get_mut(0).unwrap().vtxo.as_mut().unwrap().amount = P2TR_DUST_SAT - 1;
+			Ok(self.upstream().submit_payment(req).await?.into_inner())
 		}
 	}
 
@@ -1281,7 +1275,7 @@ async fn aspd_refuse_claim_invoice_not_settled() {
 	let proxy = AspdRpcProxyServer::start(proxy).await;
 
 	// Start a bark and create a VTXO to be able to onboard
-	let bark = Arc::new(ctx.new_bark_with_funds("bark-1", &proxy.address, btc(3)).await);
+	let bark = Arc::new(ctx.new_bark_with_funds("bark", &proxy.address, btc(3)).await);
 	bark.board(btc(2)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -1384,7 +1378,7 @@ async fn aspd_should_refuse_claim_twice() {
 	let cloned = bark_1.clone();
 	let cloned_invoice_info = invoice_info.clone();
 	let res1 = tokio::spawn(async move { cloned.bolt11_onboard(cloned_invoice_info.invoice).await });
-	lightningd_1.pay_bolt11(invoice_info.invoice.clone()).await;
+	lightningd_1.pay_bolt11(invoice_info.invoice.clone()).wait(5_000).await;
 	res1.await.unwrap();
 
 	assert_eq!(bark_1.offchain_balance().await, sat(299999650));

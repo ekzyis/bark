@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use bitcoin::{OutPoint, Txid};
+use bitcoin::{Amount, OutPoint, Txid};
 use bitcoin::secp256k1::{PublicKey, SecretKey};
 use bitcoin_ext::BlockHeight;
 use ark::VtxoId;
@@ -72,6 +72,36 @@ pub struct RoundUserVtxoUnknown {
 	pub vtxo: Option<VtxoId>,
 }
 impl_slog!(RoundUserVtxoUnknown, Trace, "user attempted to spend unknown vtxo");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundUserDuplicateCosignPubkey {
+	pub round_seq: usize,
+	pub attempt_seq: usize,
+	pub cosign_pubkey: PublicKey,
+}
+impl_slog!(RoundUserDuplicateCosignPubkey, Trace,
+	"user attempted to register two payments with the same cosign pubkey",
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundUserBadNbNonces {
+	pub round_seq: usize,
+	pub attempt_seq: usize,
+	pub nb_cosign_nonces: usize,
+}
+impl_slog!(RoundUserBadNbNonces, Trace,
+	"user attempted to register output vtxo with incorrect number of cosign nonces",
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundUserBadOutputAmount {
+	pub round_seq: usize,
+	pub attempt_seq: usize,
+	pub amount: Amount,
+}
+impl_slog!(RoundUserBadOutputAmount, Trace,
+	"user requested an output with an amount exceeding maximum vtxo amount",
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundPaymentRegistered {

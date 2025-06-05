@@ -26,10 +26,10 @@ use futures::{Stream, TryStreamExt, StreamExt};
 use tokio_postgres::{types::Type, Client, GenericClient, NoTls};
 use log::info;
 
-use ark::{BoardVtxo, Vtxo, VtxoId};
+use ark::{Vtxo, VtxoId};
+use ark::encode::ProtocolEncoding;
 use ark::rounds::RoundId;
 use ark::tree::signed::CachedSignedVtxoTree;
-use ark::util::{Decodable, Encodable};
 
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
@@ -153,7 +153,7 @@ impl Db {
 		for vtxo in vtxos {
 			let vtxo = vtxo.borrow();
 			ids.push(vtxo.id().to_string());
-			data.push(vtxo.encode());
+			data.push(vtxo.serialize());
 			expiry.push(vtxo.expiry_height() as i32);
 		}
 
@@ -187,7 +187,7 @@ impl Db {
 	pub async fn get_expired_boards(
 		&self,
 		height: BlockHeight,
-	) -> anyhow::Result<impl Stream<Item = anyhow::Result<BoardVtxo>> + '_> {
+	) -> anyhow::Result<impl Stream<Item = anyhow::Result<Vtxo>> + '_> {
 		let conn = self.pool.get().await?;
 
 		// TODO: maybe store kind in a column to filter board at the db level
@@ -198,15 +198,13 @@ impl Db {
 
 		let rows = conn.query_raw(&statement, &[&(height as i32)]).await?;
 
-		Ok(rows.filter_map(|row| async move {
-			row
-				.map(|row | VtxoState::try_from(row).expect("corrupt db").vtxo.into_board())
-				.map_err(Into::into)
-				.transpose()
-		}).fuse())
+		Ok(rows
+			.map_ok(|row| VtxoState::try_from(row).expect("corrupt db").vtxo)
+			.map_err(Into::into)
+			.fuse())
 	}
 
-	pub async fn mark_board_swept(&self, vtxo: &BoardVtxo) -> anyhow::Result<()> {
+	pub async fn mark_board_swept(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
 		let conn = self.pool.get().await?;
 
 		let statement = conn.prepare("
@@ -322,7 +320,7 @@ impl Db {
 		").await?;
 		conn.execute(
 			&statement,
-			&[&vtxo.id().to_string(), &pubkey.serialize().to_vec(), &vtxo.encode()]
+			&[&vtxo.id().to_string(), &pubkey.serialize().to_vec(), &vtxo.serialize()]
 		).await?;
 
 		Ok(())
@@ -337,7 +335,7 @@ impl Db {
 		let rows = conn.query(&statement, &[&pubkey.serialize().to_vec()]).await?;
 		let oors = rows
 			.into_iter()
-			.map(|row| -> anyhow::Result<Vtxo> { Ok(Vtxo::decode(row.get("vtxo"))?) })
+			.map(|row| -> anyhow::Result<Vtxo> { Ok(Vtxo::deserialize(row.get("vtxo"))?) })
 			.collect::<Result<Vec<_>, _>>()?;
 
 		let statement = conn.prepare("
@@ -375,7 +373,7 @@ impl Db {
 			&[
 				&round_id.to_string(),
 				&serialize(&round_tx),
-				&vtxos.spec.encode(),
+				&vtxos.spec.serialize(),
 				&(forfeit_vtxos.len() as i32),
 				&connector_key.secret_bytes().to_vec(),
 				&(vtxos.spec.spec.expiry_height as i32)
@@ -406,6 +404,14 @@ impl Db {
 
 		tx.commit().await?;
 		Ok(())
+	}
+
+	pub async fn is_round_tx(&self, txid: Txid) -> anyhow::Result<bool> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("SELECT 1 FROM round WHERE id = $1 LIMIT 1;").await?;
+
+		let rows = conn.query(&statement, &[&txid.to_string()]).await?;
+		Ok(!rows.is_empty())
 	}
 
 	pub async fn get_round(&self, id: RoundId) -> anyhow::Result<Option<StoredRound>> {

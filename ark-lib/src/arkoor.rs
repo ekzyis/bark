@@ -3,7 +3,7 @@
 use std::borrow::{Borrow, Cow};
 
 use bitcoin::hex::DisplayHex;
-use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, Txid, Weight, Witness};
+use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Weight, Witness};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{schnorr, Keypair, PublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
@@ -11,10 +11,9 @@ use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 use bitcoin_ext::{fee, P2TR_DUST, TAPROOT_KEYSPEND_WEIGHT};
 use lightning_invoice::Bolt11Invoice;
 
-use crate::lightning::revocation_payment_request;
-use crate::vtxo::VtxoSpkSpec;
-use crate::{musig, PaymentRequest, Vtxo, VtxoId, VtxoSpec};
-use crate::util::{self, Encodable, SECP};
+use crate::{musig, ProtocolEncoding, Vtxo, VtxoPolicy, VtxoRequest};
+use crate::util::{self, SECP};
+use crate::vtxo::{GenesisItem, GenesisTransition};
 
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -37,7 +36,7 @@ pub fn arkoor_sighash(input_vtxo: &Vtxo, arkoor_tx: &Transaction) -> TapSighash 
 	).expect("sighash error")
 }
 
-pub fn unsigned_arkoor_tx(input: &Vtxo, outputs: &[VtxoSpec]) -> Transaction {
+pub fn unsigned_arkoor_tx(input: &Vtxo, outputs: &[TxOut]) -> Transaction {
 	Transaction {
 		version: bitcoin::transaction::Version(3),
 		lock_time: bitcoin::absolute::LockTime::ZERO,
@@ -47,26 +46,39 @@ pub fn unsigned_arkoor_tx(input: &Vtxo, outputs: &[VtxoSpec]) -> Transaction {
 			sequence: Sequence::ZERO,
 			witness: Witness::new(),
 		}],
-		output: outputs
-			.into_iter()
-			.map(VtxoSpec::txout)
-			.chain([fee::fee_anchor()])
-			.collect(),
+		output: outputs.into_iter().cloned().chain([fee::fee_anchor()]).collect(),
 	}
 }
 
 /// Inner utility method to construct the arkoor vtxos.
-fn build_arkoor_vtxos(
+fn build_arkoor_vtxos<T: Borrow<VtxoRequest>>(
 	input: &Vtxo,
-	outputs: &[VtxoSpec],
+	outputs: &[T],
+	txouts: &[TxOut],
 	arkoor_txid: Txid,
-) -> Vec<ArkoorVtxo> {
-	outputs.iter().enumerate().map(|(idx, _output)| {
-		ArkoorVtxo {
-			input: input.clone().into(),
-			signature: None,
-			output_specs: outputs.to_owned(),
-			point: OutPoint::new(arkoor_txid, idx as u32)
+	arkoor_signature: Option<schnorr::Signature>,
+) -> Vec<Vtxo> {
+	outputs.iter().enumerate().map(|(idx, output)| {
+		let genesis_transition = GenesisTransition::Arkoor {
+			policy: input.policy.clone(),
+			signature: arkoor_signature,
+		};
+		Vtxo {
+			amount: output.borrow().amount,
+			expiry_height: input.expiry_height,
+			asp_pubkey: input.asp_pubkey,
+			exit_delta: input.exit_delta,
+			anchor_point: input.anchor_point,
+			genesis: input.genesis.iter().cloned().chain([GenesisItem {
+				transition: genesis_transition.clone(),
+				output_idx: idx as u8,
+				// filter out our index from the txouts
+				other_outputs: txouts.iter().enumerate()
+					.filter(|(i, _)| *i != idx)
+					.map(|(_, o)| o).cloned().collect(),
+			}]).collect(),
+			policy: output.borrow().policy.clone(),
+			point: OutPoint::new(arkoor_txid, idx as u32),
 		}
 	}).collect()
 }
@@ -80,37 +92,12 @@ fn build_arkoor_vtxos(
 pub fn signed_arkoor_tx(
 	input: &Vtxo,
 	signature: schnorr::Signature,
-	outputs: &[VtxoSpec]
+	outputs: &[TxOut],
 ) -> Transaction {
 	let mut tx = unsigned_arkoor_tx(input, outputs);
 	util::fill_taproot_sigs(&mut tx, &[signature]);
 	tx
 }
-
-/// Build the oor tx with signatures and verify it
-///
-/// If a pubkey is provided, it'll check that vtxo's output user pubkey match
-/// it (later want to check it's derived from it)
-pub fn verify_oor(vtxo: &ArkoorVtxo, pubkey: Option<PublicKey>) -> Result<(), String> {
-	// TODO: we also need to check that inputs are valid (round tx broadcasted, not spent yet, etc...)
-
-	let sig = vtxo.signature.ok_or(format!("unsigned vtxo"))?;
-	let tx = signed_arkoor_tx(&vtxo.input, sig, &vtxo.output_specs);
-	let sighash = arkoor_sighash(&vtxo.input, &tx);
-	SECP.verify_schnorr(
-		&sig,
-		&sighash.into(),
-		&vtxo.input.spec().taproot_pubkey(),
-	).map_err(|e| format!("schnorr signature verification error: {}", e))?;
-
-	if let Some(pubkey) = pubkey {
-		//TODO: handle derived keys here
-		assert_eq!(pubkey, vtxo.output_specs[vtxo.point.vout as usize].user_pubkey)
-	}
-
-	Ok(())
-}
-
 
 /// The cosignature details received from the Ark server.
 #[derive(Debug)]
@@ -136,7 +123,7 @@ pub struct ArkoorBuilder<'a, T: Clone> {
 	pub outputs: Cow<'a, [T]>,
 }
 
-impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
+impl<'a, T: Borrow<VtxoRequest> + Clone> ArkoorBuilder<'a, T> {
 	/// Construct a generic arkoor builder for the given input and outputs.
 	pub fn new(
 		input: &'a Vtxo,
@@ -159,19 +146,19 @@ impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
 		})
 	}
 
-	pub fn output_specs(&self) -> Vec<VtxoSpec> {
-		self.outputs.iter().map(|o| VtxoSpec {
-			user_pubkey: o.borrow().pubkey,
-			amount: o.borrow().amount,
-			expiry_height: self.input.expiry_height(),
-			asp_pubkey: self.input.asp_pubkey(),
-			exit_delta: self.input.exit_delta(),
-			spk: o.borrow().spk,
-		}).collect::<Vec<_>>()
+	/// Construct the transaction outputs of the resulting arkoor tx.
+	pub fn txouts(&self) -> Vec<TxOut> {
+		self.outputs.iter().map(|out| {
+			out.borrow().policy.txout(
+				out.borrow().amount,
+				self.input.asp_pubkey(),
+				self.input.exit_delta(),
+			)
+		}).collect()
 	}
 
 	pub fn unsigned_transaction(&self) -> Transaction {
-		unsigned_arkoor_tx(&self.input, &self.output_specs())
+		unsigned_arkoor_tx(&self.input, &self.txouts())
 	}
 
 	pub fn sighash(&self) -> TapSighash {
@@ -191,10 +178,10 @@ impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
 	) -> ArkoorCosignResponse {
 		let (pub_nonce, partial_signature) = musig::deterministic_partial_sign(
 			keypair,
-			[self.input.spec().user_pubkey],
+			[self.input.user_pubkey()],
 			&[&user_nonce],
 			self.sighash().to_byte_array(),
-			Some(self.input.spec().vtxo_taptweak().to_byte_array()),
+			Some(self.input.output_taproot().tap_tweak().to_byte_array()),
 		);
 		ArkoorCosignResponse { pub_nonce, partial_signature }
 	}
@@ -202,10 +189,10 @@ impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
 	/// Construct the vtxos of the outputs of this OOR tx.
 	///
 	/// These vtxos are not valid vtxos because they lack the signature.
-	pub fn unsigned_output_vtxos(&self) -> Vec<ArkoorVtxo> {
-		let outputs = self.output_specs();
-		let tx = unsigned_arkoor_tx(&self.input, &outputs);
-		build_arkoor_vtxos(&self.input, &outputs, tx.compute_txid())
+	pub fn unsigned_output_vtxos(&self) -> Vec<Vtxo> {
+		let txouts = self.txouts();
+		let tx = unsigned_arkoor_tx(&self.input, &txouts);
+		build_arkoor_vtxos(&self.input, self.outputs.as_ref(), &txouts, tx.compute_txid(), None)
 	}
 
 	/// Finish the arkoor process.
@@ -218,19 +205,19 @@ impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
 		user_keypair: &Keypair,
 		cosign_resp: &ArkoorCosignResponse,
 	) -> Vec<Vtxo> {
-		let outputs = self.output_specs();
-		let tx = unsigned_arkoor_tx(&self.input, &outputs);
+		let txouts = self.txouts();
+		let tx = unsigned_arkoor_tx(&self.input, &txouts);
 		let sighash = arkoor_sighash(&self.input, &tx);
 
-		assert_eq!(user_keypair.public_key(), self.input.spec().user_pubkey);
+		assert_eq!(user_keypair.public_key(), self.input.user_pubkey());
 		let agg_nonce = musig::nonce_agg(&[&user_pub_nonce, &cosign_resp.pub_nonce]);
 		let (_part_sig, final_sig) = musig::partial_sign(
-			[self.input.spec().user_pubkey, self.input.asp_pubkey()],
+			[self.input.user_pubkey(), self.input.asp_pubkey()],
 			agg_nonce,
 			user_keypair,
 			user_sec_nonce,
 			sighash.to_byte_array(),
-			Some(self.input.spec().vtxo_taptweak().to_byte_array()),
+			Some(self.input.output_taproot().tap_tweak().to_byte_array()),
 			Some(&[&cosign_resp.partial_signature]),
 		);
 		let final_sig = final_sig.expect("we provided the other sig");
@@ -238,21 +225,23 @@ impl<'a, T: Borrow<PaymentRequest> + Clone> ArkoorBuilder<'a, T> {
 			SECP.verify_schnorr(
 				&final_sig,
 				&sighash.into(),
-				&self.input.spec().taproot_pubkey(),
+				&self.input.output_taproot().output_key().to_x_only_public_key(),
 			).is_ok(),
 			"invalid arkoor tx signature produced: input={}, outputs={:?}",
-			self.input.encode().as_hex(), &outputs,
+			self.input.serialize().as_hex(), &txouts,
 		);
 
-		build_arkoor_vtxos(&self.input, &outputs, tx.compute_txid()).into_iter()
-			.map(|mut v| {
-				v.signature = Some(final_sig.clone());
-				v.into()
-			}).collect()
+		build_arkoor_vtxos(
+			&self.input,
+			self.outputs.as_ref(),
+			&txouts,
+			tx.compute_txid(),
+			Some(final_sig),
+		)
 	}
 }
 
-impl<'a> ArkoorBuilder<'a, PaymentRequest> {
+impl<'a> ArkoorBuilder<'a, VtxoRequest> {
 	/// Construct a new builder for a lightning payment.
 	pub fn new_lightning(
 		invoice: &Bolt11Invoice,
@@ -260,7 +249,7 @@ impl<'a> ArkoorBuilder<'a, PaymentRequest> {
 		user_pubkey: PublicKey,
 		payment_amount: Amount,
 		htlc_expiry: u32,
-	) -> Result<ArkoorBuilder<'a, PaymentRequest>, ArkoorError> {
+	) -> Result<Self, ArkoorError> {
 		let (htlc_amount, change_amount) = {
 			let required = payment_amount;
 			let change = input.amount().checked_sub(required).ok_or_else(|| {
@@ -276,20 +265,19 @@ impl<'a> ArkoorBuilder<'a, PaymentRequest> {
 			}
 		};
 
-		let htlc_output = PaymentRequest {
+		let htlc_output = VtxoRequest {
 			amount: htlc_amount,
-			pubkey: user_pubkey,
-			spk: VtxoSpkSpec::HtlcOut {
+			policy: VtxoPolicy::ServerHtlcSend {
+				user_pubkey: user_pubkey,
 				payment_hash: *invoice.payment_hash(),
 				htlc_expiry: htlc_expiry,
 			},
 		};
 
 		let change_output = change_amount.map(|change| {
-			PaymentRequest {
+			VtxoRequest {
 				amount: change,
-				pubkey: user_pubkey,
-				spk: VtxoSpkSpec::Exit,
+				policy: VtxoPolicy::Pubkey { user_pubkey },
 			}
 		});
 
@@ -302,37 +290,11 @@ impl<'a> ArkoorBuilder<'a, PaymentRequest> {
 	/// Construct a builder to start a lightning payment recovation.
 	pub fn new_lightning_revocation(
 		htlc_vtxo: &Vtxo,
-	) -> Result<ArkoorBuilder<'_, PaymentRequest>, ArkoorError> {
-		ArkoorBuilder::new(&htlc_vtxo, vec![revocation_payment_request(&htlc_vtxo)])
-	}
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ArkoorVtxo {
-	pub input: Box<Vtxo>,
-	pub signature: Option<schnorr::Signature>,
-	pub output_specs:  Vec<VtxoSpec>,
-	pub point: OutPoint,
-}
-
-impl ArkoorVtxo {
-	pub fn id(&self) -> VtxoId {
-		self.point.into()
-	}
-
-	pub fn spec(&self) -> &VtxoSpec {
-		&self.output_specs[self.point.vout as usize]
-	}
-
-	pub fn amount(&self) -> Amount {
-		self.spec().amount
-	}
-
-	pub fn asp_pubkey(&self) -> PublicKey {
-		self.spec().asp_pubkey
-	}
-
-	pub fn input_vtxo_id(&self) -> VtxoId {
-		self.input.id()
+	) -> Result<ArkoorBuilder<'_, VtxoRequest>, ArkoorError> {
+		let refund = VtxoRequest {
+			amount: htlc_vtxo.amount(),
+			policy: VtxoPolicy::Pubkey { user_pubkey: htlc_vtxo.user_pubkey() },
+		};
+		ArkoorBuilder::new(htlc_vtxo, vec![refund])
 	}
 }

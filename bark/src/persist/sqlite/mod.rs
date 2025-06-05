@@ -269,7 +269,6 @@ pub mod test {
 	use bitcoin::bip32;
 	use rand::{distr, Rng};
 
-	use crate::test::dummy_board;
 	use super::*;
 
 
@@ -301,9 +300,9 @@ pub mod test {
 	fn test_add_and_retreive_vtxos() {
 		let pk: PublicKey = "024b859e37a3a4b22731c9c452b1b55e17e580fb95dac53472613390b600e1e3f0".parse().unwrap();
 
-		let vtxo_1 = dummy_board(1);
-		let vtxo_2 = dummy_board(2);
-		let vtxo_3 = dummy_board(3);
+		let vtxo_1 = ark::test::dummy::DummyVtxoBuilder::new(1).build_board();
+		let vtxo_2 = ark::test::dummy::DummyVtxoBuilder::new(2).build_board();
+		let vtxo_3 = ark::test::dummy::DummyVtxoBuilder::new(3).build_board();
 
 		let (cs, conn) = in_memory();
 		let db = SqliteClient::open(cs).unwrap();
