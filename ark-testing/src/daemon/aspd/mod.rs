@@ -33,10 +33,6 @@ pub type ArkClient = rpc::ArkServiceClient<tonic::transport::Channel>;
 
 pub const ASPD_CONFIG_FILE: &str = "config.toml";
 
-/// The bark client version we report in handshake message
-/// that will always give us ark-info.
-const TESTING_CLIENT_VERSION: &str = "testing";
-
 
 pub trait SlogHandler {
 	/// Process a log line. Return true when you're done.
@@ -117,7 +113,7 @@ impl Aspd {
 
 	pub async fn ark_info(&self) -> ark::ArkInfo {
 		self.get_public_client().await.handshake(protos::HandshakeRequest {
-			version: TESTING_CLIENT_VERSION.into(),
+			version: aspd::versions::BARK_VERSION_TESTING.into(),
 		}).await.unwrap().into_inner().ark_info.unwrap().try_into().expect("invalid ark info")
 	}
 
@@ -296,7 +292,7 @@ impl AspdHelper {
 		match self.connect_public_client().await {
 			Ok(mut c) => {
 				c.handshake(protos::HandshakeRequest {
-					version: TESTING_CLIENT_VERSION.into(),
+					version: aspd::versions::BARK_VERSION_TESTING.into(),
 				}).await.is_ok()
 			},
 			Err(_e) => false,

@@ -18,6 +18,7 @@ mod round;
 pub(crate) mod system;
 mod txindex;
 mod telemetry;
+pub mod versions;
 pub mod wallet;
 pub mod config;
 pub use crate::config::Config;

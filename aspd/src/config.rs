@@ -7,7 +7,7 @@ use anyhow::Context;
 use bitcoin::{Amount, FeeRate};
 use cln_rpc::plugins::hold::hold_client::HoldClient;
 use config::{Environment, File, Value};
-use serde::Deserialize;
+use serde_with::{serde_as, DisplayFromStr};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 use cln_rpc::node_client::NodeClient;
 
@@ -117,6 +117,7 @@ pub struct Postgres {
 	pub password: Option<String>,
 }
 
+#[serde_as]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
 	pub data_dir: PathBuf,
@@ -198,6 +199,19 @@ pub struct Config {
 	#[serde(with = "serde_util::duration")]
 	pub htlc_subscription_timeout: Duration,
 
+	/// Versions of bark that are fully compatible.
+	#[serde_as(as = "Vec<DisplayFromStr>")]
+	#[serde(default)]
+	pub bark_compatible_versions: Vec<semver::VersionReq>,
+	/// Versions of bark that are outdated but still compatible.
+	#[serde_as(as = "Vec<DisplayFromStr>")]
+	#[serde(default)]
+	pub bark_outdated_versions: Vec<semver::VersionReq>,
+	/// Versions of bark that are too old and thus incompatible.
+	#[serde_as(as = "Vec<DisplayFromStr>")]
+	#[serde(default)]
+	pub bark_incompatible_versions: Vec<semver::VersionReq>,
+
 
 
 	// compatibility flags
@@ -264,6 +278,10 @@ impl Default for Config {
 			invoice_check_max_delay: Duration::from_secs(10*60),
 			invoice_poll_interval: Duration::from_secs(30),
 			htlc_subscription_timeout: Duration::from_secs(10*60),
+
+			bark_compatible_versions: vec!["*".parse().unwrap()],
+			bark_outdated_versions: vec![],
+			bark_incompatible_versions: vec![],
 
 			legacy_wallet: false,
 		}

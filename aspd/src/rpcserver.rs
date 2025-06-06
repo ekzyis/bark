@@ -27,6 +27,7 @@ use ark::util::{Decodable, Encodable};
 use aspd_rpc::{self as rpc, protos};
 use tonic::async_trait;
 
+use crate::versions::{check_client_version, VersionResult};
 use crate::Server;
 use crate::error::{AnyhowErrorExt, BadArgument, NotFound};
 use crate::round::RoundInput;
@@ -38,9 +39,6 @@ use crate::telemetry::{self, ATTRIBUTE_VERSION, RPC_GRPC_STATUS_CODE};
 /// We keep this static because it's hard to propagate the config
 /// into all error conversions.
 static RPC_RICH_ERRORS: AtomicBool = AtomicBool::new(false);
-
-/// The minimum 0.0.0-alpha.XXX version we serve.
-pub const MIN_ALPHA_VERSION: usize = 10;
 
 macro_rules! badarg {
 	($($arg:tt)*) => { return $crate::error::badarg!($($arg)*).to_status(); };
@@ -263,15 +261,7 @@ impl rpc::server::ArkService for Server {
 		req: tonic::Request<protos::HandshakeRequest>,
 	) -> Result<tonic::Response<protos::HandshakeResponse>, tonic::Status> {
 		let method_details = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_HANDSHAKE);
-
-		let version = req.into_inner().version;
-
-		let alpha_version = version.strip_prefix("0.0.0-alpha").and_then(|alpha| {
-			match alpha.strip_prefix(".") {
-				Some(ver) => usize::from_str(ver).ok(),
-				None => Some(0), // special value for master build
-			}
-		});
+		let req = req.into_inner();
 
 		let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_ASPD);
 
@@ -280,11 +270,9 @@ impl rpc::server::ArkService for Server {
 		let mut span = tracer_provider
 			.span_builder(method_details.method)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_attribute(KeyValue::new(ATTRIBUTE_VERSION, version.clone()));
+		span.set_attribute(KeyValue::new(ATTRIBUTE_VERSION, req.version.clone()));
 
-		telemetry::count_version(&version);
-
-		// NB future note to always accept version "testing" which our tests use
+		telemetry::count_version(&req.version);
 
 		let ark_info = ark::ArkInfo {
 			network: self.config.network,
@@ -298,30 +286,41 @@ impl rpc::server::ArkService for Server {
 			max_arkoor_depth: self.config.max_arkoor_depth,
 		};
 
-		let res = match alpha_version {
-			// NB 0 represents master
-			Some(0) => protos::HandshakeResponse {
-				psa: self.config.handshake_psa.clone(),
-				error: Some("You are running a manual build of bark; \
-				it may be incompatible with the server.".into()),
-				ark_info: Some(ark_info.into()),
-			},
-			None => protos::HandshakeResponse {
-				psa: self.config.handshake_psa.clone(),
-				error: Some("You're running an unknown version of bark.".into()),
-				ark_info: Some(ark_info.into()),
-			},
-			Some(v) if v >= MIN_ALPHA_VERSION => protos::HandshakeResponse {
+		let res = match check_client_version(&self.config, &req.version) {
+			VersionResult::Ok | VersionResult::Testing => protos::HandshakeResponse {
 				psa: self.config.handshake_psa.clone(),
 				error: None,
 				ark_info: Some(ark_info.into()),
 			},
-			// this means < MIN_ALPHA_VERSION
-			Some(_) => protos::HandshakeResponse {
+			VersionResult::Outdated => protos::HandshakeResponse {
+				psa: self.config.handshake_psa.clone(),
+				error: Some(format!(
+					"Your bark client version is old and you will need to update soon.",
+				)),
+				ark_info: Some(ark_info.into()),
+			},
+			VersionResult::Unknown => protos::HandshakeResponse {
+				psa: self.config.handshake_psa.clone(),
+				error: Some(format!(
+					"You're running an unknown version of bark, \
+					be aware of possible incompatibility.",
+				)),
+				ark_info: Some(ark_info.into()),
+			},
+			VersionResult::Incompatible => protos::HandshakeResponse {
 				psa: None,
-				error: Some("Your version of bark is incompatible with this server. \
-					Please upgrade to a compatible version. \
-					You can still do a unilateral exit.".into()),
+				error: Some(format!(
+					"Your version of bark is incompatible with this server, \
+					please upgrade to a compatible version. \
+					You can still perform a unilateral exit.",
+				)),
+				ark_info: None,
+			},
+			VersionResult::Invalid(err) => protos::HandshakeResponse {
+				psa: self.config.handshake_psa.clone(),
+				error: Some(format!(
+					"Your bark client is reporting an invalid version: {}", err,
+				)),
 				ark_info: None,
 			},
 		};
