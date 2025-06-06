@@ -6,6 +6,7 @@ export BARK_EXEC := CARGO_TARGET / "debug" / "bark"
 
 DEFAULT_ASPD_CONFIG_PATH := "aspd/config.default.toml"
 BARK_SQL_SCHEMA_PATH := "bark/schema.sql"
+ASPD_SQL_SCHEMA_PATH := "aspd/schema.sql"
 
 precheck CHECK:
 	bash contrib/prechecks.sh {{CHECK}}
@@ -132,4 +133,8 @@ default-aspd-config:
 dump-bark-sql-schema:
 	cargo run -p bark-client --example dump-sqlite-schema > {{BARK_SQL_SCHEMA_PATH}}
 	echo "bark SQL schema written to {{BARK_SQL_SCHEMA_PATH}}"
+
+dump-aspd-sql-schema:
+	cargo run -p bark-aspd --example dump-postgres-schema > {{ASPD_SQL_SCHEMA_PATH}}
+	echo "aspd SQL schema written to {{ASPD_SQL_SCHEMA_PATH}}"
 
