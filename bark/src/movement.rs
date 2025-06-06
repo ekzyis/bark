@@ -2,6 +2,7 @@ use ark::{Vtxo, VtxoId};
 use bitcoin::Amount;
 
 use crate::vtxo_state::VtxoState;
+use crate::vtxo_origin::VtxoOrigin;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct VtxoSubset {
@@ -42,7 +43,7 @@ pub struct MovementArgs<'a> {
 	/// They will be marked as spent and linked to the created movement
 	pub spends: &'a [&'a Vtxo],
 	/// New VTXOs to store and link to the created movement
-	pub receives: &'a [(&'a Vtxo, VtxoState)],
+	pub receives: &'a [(&'a Vtxo, VtxoState, VtxoOrigin)],
 	/// External destinations of the movement
 	pub recipients: &'a [(&'a str, Amount)],
 	/// Optional offchain fees paid for the movement

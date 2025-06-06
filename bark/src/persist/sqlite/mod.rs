@@ -13,7 +13,7 @@ use log::debug;
 use rusqlite::{Connection, Transaction};
 
 use crate::{
-	Config, KeychainKind, OffchainOnboard, OffchainPayment, Pagination, Vtxo, VtxoId, VtxoState,
+	Config, KeychainKind, OffchainOnboard, OffchainPayment, Pagination, Vtxo, VtxoId, VtxoState, VtxoOrigin,
 	WalletProperties,
 };
 use crate::exit::vtxo::ExitEntry;
@@ -123,8 +123,8 @@ impl BarkPersister for SqliteClient {
 
 		let movement_id = self.create_movement(&tx, movement.fees)?;
 
-		for (v, s) in movement.receives {
-			query::store_vtxo_with_initial_state(&tx, v, movement_id, *s)?;
+		for (v, s, o) in movement.receives {
+			query::store_vtxo_with_initial_state(&tx, v, movement_id, *s, *o)?;
 		}
 
 		for v in movement.spends {
@@ -310,14 +310,14 @@ pub mod test {
 
 		db.register_movement(MovementArgs {
 			spends: &[],
-			receives: &[(&vtxo_1, VtxoState::Spendable)],
+			receives: &[(&vtxo_1, VtxoState::Spendable, VtxoOrigin::Board)],
 			recipients: &[],
 			fees: None,
 		}).unwrap();
 
 		db.register_movement(MovementArgs {
 			spends: &[],
-			receives: &[(&vtxo_2, VtxoState::Spendable)],
+			receives: &[(&vtxo_2, VtxoState::Spendable, VtxoOrigin::Board)],
 			recipients: &[],
 			fees: None,
 		}).unwrap();
@@ -352,7 +352,7 @@ pub mod test {
 		// Add the third entry to the database
 		db.register_movement(MovementArgs {
 			spends: &[],
-			receives: &[(&vtxo_3, VtxoState::Spendable)],
+			receives: &[(&vtxo_3, VtxoState::Spendable, VtxoOrigin::Board)],
 			recipients: &[],
 			fees: None,
 		}).unwrap();
