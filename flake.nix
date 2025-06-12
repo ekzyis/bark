@@ -153,39 +153,36 @@
 			    };
 			  });
 
-			in
-			{
-				devShells.default = pkgs.mkShell {
-					nativeBuildInput = [ ];
-					buildInputs = [
-						# For CI image
-						pkgs.coreutils
-						pkgs.which
-						pkgs.git
-						pkgs.gnugrep
-						# For building
-						pkgs.llvmPackages.clang
-						pkgs.rustPlatform.bindgenHook
-						rust
-						pkgs.pkg-config
-						pkgs.protobuf
-						pkgs.sqlite
-						# For development & testing
-						pkgs.just
-						hal
-						pkgs.jq
-						pkgs.python3 # for clightning
-						bitcoin
-						clightning
-						electrs
-						pkgs.glibcLocales
-						postgresql
-					] ++ (if isDarwin then [
-						pkgs.darwin.apple_sdk.frameworks.Security
-						pkgs.darwin.apple_sdk.frameworks.SystemConfiguration
-						pkgs.docker
-					] else []);
+				commonInputs = [
+					# For CI image
+					pkgs.coreutils
+					pkgs.which
+					pkgs.git
+					pkgs.gnugrep
+					# For building
+					pkgs.llvmPackages.clang
+					pkgs.rustPlatform.bindgenHook
+					rust
+					pkgs.pkg-config
+					pkgs.protobuf
+					pkgs.sqlite
+					# For development & testing
+					pkgs.just
+					hal
+					pkgs.jq
+					pkgs.python3 # for clightning
+					bitcoin
+					clightning
+					electrs
+					pkgs.glibcLocales
+					postgresql
+				] ++ (if isDarwin then [
+					pkgs.darwin.apple_sdk.frameworks.Security
+					pkgs.darwin.apple_sdk.frameworks.SystemConfiguration
+					pkgs.docker
+				] else []);
 
+				commonEnv = {
 					LIBCLANG_PATH = "${pkgs.llvmPackages.clang-unwrapped.lib}/lib/";
 
 					BITCOIND_EXEC = "${bitcoin}/bin/bitcoind";
@@ -197,6 +194,22 @@
 					LIGHTNINGD_PLUGIN_DIR = (if isDarwin then "/plugins" else "${cln-plugins}");
 
 					POSTGRES_BINS = "${postgresql}/bin";
+				};
+
+			in
+			{
+				devShells.default = pkgs.mkShell {
+					inherit (commonEnv);
+					nativeBuildInput = [ ];
+					buildInputs = commonInputs;
+				};
+
+				devShells.ci = pkgs.mkShell {
+					inherit (commonEnv);
+					nativeBuildInput = [ ];
+					buildInputs = commonInputs ++ [
+
+					];
 				};
 			}
 		);
