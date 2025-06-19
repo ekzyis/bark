@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::borrow::BorrowMut;
 
+use bdk_bitcoind_rpc::bitcoincore_rpc::RawTx;
 use bdk_wallet::coin_selection::InsufficientFunds;
 use bdk_wallet::{SignOptions, TxBuilder, TxOrdering, Wallet};
 use bdk_wallet::chain::BlockId;
@@ -118,8 +119,6 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		// Since BDK doesn't allow tx without recipients, we add a drain output.
 		let change_addr = wallet.reveal_next_address(bdk_wallet::KeychainKind::Internal);
 
-		let balance = wallet.balance().total();
-
 		let untrusted_utxos = wallet.untrusted_utxos(None);
 		let template_weight = {
 			let mut b = wallet.build_tx();
@@ -133,7 +132,7 @@ pub trait WalletExt: BorrowMut<Wallet> {
 			b.fee_rate(fee_rate);
 			let mut psbt = match b.finish() {
 				Ok(psbt) => psbt,
-				Err(CreateTxError::CoinSelection(e)) if e.needed <= balance => {
+				Err(CreateTxError::CoinSelection(e)) => {
 					return Err(CpfpError::InsufficientConfirmedFunds(e));
 				},
 				Err(e) => panic!("error creating tx: {}", e),
@@ -150,6 +149,8 @@ pub trait WalletExt: BorrowMut<Wallet> {
 			assert_eq!(
 				tx.input[0].witness.size() as u64,
 				fee::FEE_ANCHOR_SPEND_WEIGHT.to_wu(),
+				"First input to CPFP has incorrect weight, tx is {}",
+				tx.raw_hex(),
 			);
 			tx.weight()
 		};
