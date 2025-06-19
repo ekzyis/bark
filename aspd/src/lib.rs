@@ -89,7 +89,7 @@ pub struct Server {
 	tx_broadcast_handle: TxBroadcastHandle,
 	vtxo_sweeper: VtxoSweeper,
 	rounds: RoundHandle,
-	forfeits: ForfeitWatcher,
+	forfeit_wachter: ForfeitWatcher,
 	/// All vtxos that are currently being processed in any way.
 	/// (Plus a small buffer to optimize allocations.)
 	vtxos_in_flux: VtxosInFlux,
@@ -205,7 +205,7 @@ impl Server {
 		let _startup_worker = rtmgr.spawn("Bootstrapping");
 		rtmgr.run_shutdown_signal_listener(Duration::from_secs(60));
 
-		let txindex = TxIndex::start(
+		let tx_index = TxIndex::start(
 			deep_tip,
 			rtmgr.clone(),
 			bitcoind.clone(),
@@ -214,37 +214,41 @@ impl Server {
 
 		let tx_nursery = TxNursery::new(
 			rtmgr.clone(),
-			txindex.clone(),
+			tx_index.clone(),
 			bitcoind.clone(),
 			cfg.transaction_rebroadcast_interval,
 		);
 
-		let vtxo_sweeper = VtxoSweeper::start(
+		let vtxo_sweeper = VtxoSweeper::initialize(
 			rtmgr.clone(),
 			cfg.vtxo_sweeper.clone(),
 			cfg.network,
 			bitcoind.clone(),
 			db.clone(),
-			txindex.clone(),
+			tx_index.clone(),
 			tx_nursery.broadcast_handle(),
 			asp_key.clone(),
 			rounds_wallet.reveal_next_address(
 				bdk_wallet::KeychainKind::External,
 			).address,
-		).await.context("failed to start VtxoSweeper")?;
+		).await.context("failed to initialize VtxoSweeper")?;
 
-		let forfeits = ForfeitWatcher::start(
+		vtxo_sweeper.start()?;
+
+		let forfeit_watcher = ForfeitWatcher::initialize(
 			rtmgr.clone(),
 			cfg.forfeit_watcher.clone(),
 			cfg.network,
 			bitcoind.clone(),
 			db.clone(),
-			txindex.clone(),
+			tx_index.clone(),
 			tx_nursery.broadcast_handle(),
 			master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
 				.expect("can't error"),
 			asp_key.clone(),
-		).await.context("failed to start VtxoSweeper")?;
+		).await.context("failed to initialize ForfeitWatcher")?;
+
+		forfeit_watcher.start()?;
 
 		let cln = ClnManager::start(
 			rtmgr.clone(),
@@ -268,7 +272,7 @@ impl Server {
 			rtmgr,
 			tx_broadcast_handle: tx_nursery.broadcast_handle(),
 			vtxo_sweeper,
-			forfeits,
+			forfeit_wachter: forfeit_watcher,
 			cln,
 		};
 
@@ -340,11 +344,11 @@ impl Server {
 			async {
 				self.rounds_wallet.lock().await.sync(&self.bitcoind, false).await
 			},
-			async { self.forfeits.wallet_sync().await },
+			async { self.forfeit_wachter.wallet_sync().await },
 		)?;
 
 		// Then try rebalance.
-		let forfeit_wallet = self.forfeits.wallet_status().await?;
+		let forfeit_wallet = self.forfeit_wachter.wallet_status().await?;
 		if forfeit_wallet.total_balance < self.config.forfeit_watcher_min_balance {
 			let amount = self.config.forfeit_watcher_min_balance * 2;
 			if rounds_balance.total() < amount {
@@ -375,7 +379,7 @@ impl Server {
 				}).await.context("waiting for tx broadcast timed out")?;
 
 				// then re-sync
-				self.forfeits.wallet_sync().await?;
+				self.forfeit_wachter.wallet_sync().await?;
 			}
 		}
 

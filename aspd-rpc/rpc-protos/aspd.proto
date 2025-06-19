@@ -305,8 +305,12 @@ message VtxoSignaturesRequest {
 service AdminService {
 	rpc WalletSync(Empty) returns (Empty) {}
 	rpc WalletStatus(Empty) returns (WalletStatusResponse) {}
+	rpc StartForfeitWatcher(Empty) returns (Empty) {}
+	rpc StopForfeitWatcher(Empty) returns (Empty) {}
 	rpc TriggerRound(Empty) returns (Empty) {}
 	rpc TriggerSweep(Empty) returns (Empty) {}
+	rpc StartSweeper(Empty) returns (Empty) {}
+	rpc StopSweeper(Empty) returns (Empty) {}
 	rpc Stop(Empty) returns (Empty) {}
 }
 

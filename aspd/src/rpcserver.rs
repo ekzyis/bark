@@ -184,8 +184,12 @@ const RPC_SERVICE_ADMIN: &'static str = "AdminService";
 
 const RPC_SERVICE_ADMIN_WALLET_SYNC: &'static str = "wallet_sync";
 const RPC_SERVICE_ADMIN_WALLET_STATUS: &'static str = "wallet_status";
+const RPC_SERVICE_ADMIN_START_FORFEIT_WATCHER: &'static str = "start_forfeit_watcher";
+const RPC_SERVICE_ADMIN_STOP_FORFEIT_WATCHER: &'static str = "stop_forfeit_watcher";
 const RPC_SERVICE_ADMIN_TRIGGER_ROUND: &'static str = "trigger_round";
 const RPC_SERVICE_ADMIN_TRIGGER_SWEEP: &'static str = "trigger_sweep";
+const RPC_SERVICE_ADMIN_START_SWEEPER: &'static str = "start_sweeper";
+const RPC_SERVICE_ADMIN_STOP_SWEEPER: &'static str = "stop_sweeper";
 const RPC_SERVICE_ADMIN_STOP: &'static str = "stop";
 
 const RPC_SERVICE_ADMIN_METHODS: [&str; 5] = [
@@ -863,7 +867,7 @@ impl rpc::server::AdminService for Server {
 			Ok(self.rounds_wallet.lock().await.status())
 		};
 		let forfeits = async {
-			self.forfeits.wallet_status().await
+			self.forfeit_wachter.wallet_status().await
 		};
 
 		let (rounds, forfeits) = tokio::try_join!(rounds, forfeits).to_status()?;
@@ -872,6 +876,24 @@ impl rpc::server::AdminService for Server {
 			rounds: Some(rounds.into()),
 			forfeits: Some(forfeits.into()),
 		}))
+	}
+
+	async fn start_forfeit_watcher(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_START_FORFEIT_WATCHER);
+		self.forfeit_wachter.start().context("ForfeitWatcher supervisor down")?;
+		Ok(tonic::Response::new(protos::Empty{}))
+	}
+
+	async fn stop_forfeit_watcher(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_STOP_FORFEIT_WATCHER);
+		self.forfeit_wachter.stop().context("ForfeitWatcher supervisor down")?;
+		Ok(tonic::Response::new(protos::Empty{}))
 	}
 
 	async fn trigger_round(
@@ -896,8 +918,25 @@ impl rpc::server::AdminService for Server {
 		_req: tonic::Request<protos::Empty>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_TRIGGER_SWEEP);
-		self.vtxo_sweeper.trigger_sweep()
-			.context("VtxoSweeper down")?;
+		self.vtxo_sweeper.trigger_sweep().context("VtxoSweeper supervisor down")?;
+		Ok(tonic::Response::new(protos::Empty{}))
+	}
+
+	async fn start_sweeper(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_START_SWEEPER);
+		self.vtxo_sweeper.start().context("VtxoSweeper supervisor down")?;
+		Ok(tonic::Response::new(protos::Empty{}))
+	}
+
+	async fn stop_sweeper(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_STOP_SWEEPER);
+		self.vtxo_sweeper.stop().context("VtxoSweeper down")?;
 		Ok(tonic::Response::new(protos::Empty{}))
 	}
 

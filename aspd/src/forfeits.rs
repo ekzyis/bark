@@ -9,6 +9,8 @@ use bitcoin::key::Keypair;
 
 use log::{error, debug, info, trace, warn};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time;
 use tokio_stream::StreamExt;
 
 use ark::{musig, Vtxo, VtxoId};
@@ -38,7 +40,7 @@ pub struct Config {
 
 impl Default for Config {
 	fn default() -> Self {
-	    Self {
+		Self {
 			claim_fallback_feerate: FeeRate::from_sat_per_vb_unchecked(25),
 			wake_interval: Duration::from_millis(60_000),
 		}
@@ -474,7 +476,7 @@ impl Process {
 		rtmgr: RuntimeManager,
 		mut ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
 	) {
-		let _worker = rtmgr.spawn_critical("ForfeitWatcher");
+		let _worker = rtmgr.spawn("ForfeitWatcher");
 
 		// We keep these locally so that we can retry registering them
 		// if we encounter a db error.
@@ -499,6 +501,11 @@ impl Process {
 						Ctrl::WalletStatus(resp) => {
 							let _ = resp.send(self.wallet.status());
 						},
+						Ctrl::StartForfeitWatcher => {
+							info!("Forfeit watcher already running.");
+							continue
+						},
+						Ctrl::StopForfeitWatcher => return,
 					}
 					continue;
 				},
@@ -571,6 +578,8 @@ enum Ctrl {
 	RegisterForfeits(Vec<VtxoId>),
 	WalletSync(oneshot::Sender<()>),
 	WalletStatus(oneshot::Sender<rpc::WalletStatus>),
+	StartForfeitWatcher,
+	StopForfeitWatcher,
 }
 
 pub struct ForfeitWatcher {
@@ -578,66 +587,213 @@ pub struct ForfeitWatcher {
 }
 
 impl ForfeitWatcher {
-	pub async fn start(
+	pub async fn initialize(
 		rtmgr: RuntimeManager,
 		config: Config,
 		network: Network,
 		bitcoind: BitcoinRpcClient,
 		db: database::Db,
-		txindex: TxIndex,
+		tx_index: TxIndex,
 		broadcaster: TxBroadcastHandle,
 		wallet_xpriv: bip32::Xpriv,
 		asp_key: Keypair,
 	) -> anyhow::Result<Self> {
-		let deep_tip = bitcoind.deep_tip().context("failed to fetch deep tip from bitcoind")?;
-		let wallet = PersistedWallet::load_from_xpriv(
-			db.clone(),
-			network,
-			&wallet_xpriv,
-			WalletKind::Forfeits,
-			deep_tip,
-			false,
-		).await.context("error loading ForfeitWatcher wallet")?;
+		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
 
-		let mut proc = Process {
-			config, db: db.clone(), txindex, bitcoind, wallet, asp_key, broadcaster,
-			exit_txs: Vec::new(),
-			rounds: HashMap::new(),
-			claims: Vec::new(),
+		let deep_tip = bitcoind.deep_tip().context("failed to fetch deep tip from bitcoind")?;
+
+		let make_proc = {
+			let bitcoind = bitcoind.clone();
+			let db = db.clone();
+			let tx_index = tx_index.clone();
+			let broadcaster = broadcaster.clone();
+			let asp_key = asp_key.clone();
+			let config = config.clone();
+			let wallet_xpriv = wallet_xpriv.clone();
+			let network = network.clone();
+
+			move || {
+				let bitcoind = bitcoind.clone();
+				let db = db.clone();
+				let tx_index = tx_index.clone();
+				let broadcaster = broadcaster.clone();
+				let asp_key = asp_key.clone();
+				let config = config.clone();
+				let wallet_xpriv = wallet_xpriv.clone();
+				let network = network.clone();
+
+				async move {
+					Process {
+						config: config.clone(),
+						db: db.clone(),
+						txindex: tx_index.clone(),
+						bitcoind: bitcoind.clone(),
+						wallet: PersistedWallet::load_from_xpriv(
+							db.clone(),
+							network,
+							&wallet_xpriv,
+							WalletKind::Forfeits,
+							deep_tip,
+							false,
+						).await.context("error loading ForfeitWatcher wallet").unwrap(),
+						asp_key: asp_key.clone(),
+						broadcaster: broadcaster.clone(),
+						exit_txs: Vec::new(),
+						rounds: HashMap::new(),
+						claims: Vec::new(),
+					}
+				}
+			}
 		};
 
-		// Fetch state from db.
-		proc.load_state_from_db().await.context("error loading state from db")?;
-
-		// Fetch all forfeited vtxos and register their exit txs.
-		let mut forfeited_vtxos = Box::pin(db.fetch_all_forfeited_vtxos().await
-			.context("db: failed to fetch forfeited vtxos")?);
-		while let Some(res) = forfeited_vtxos.next().await {
-			let (vtxo, _) = res.context("db: error fetching forfeited vtxo")?;
-			proc.register_vtxo(&vtxo).await.context("bitcoind: Failed to get status of vtxo")?;
-		}
-		drop(forfeited_vtxos); // make borrowck happy
-
-		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
-		tokio::spawn(proc.run(rtmgr, ctrl_rx));
+		tokio::spawn(Self::supervise(ctrl_rx, rtmgr, make_proc));
 
 		Ok(ForfeitWatcher { ctrl_tx })
 	}
 
+	/// Owns exactly *one* worker task at a time.
+	/// No automatic restarts - it spawns only on `StartForfeitWatcher`.
+	async fn supervise<Fut, F>(
+		mut ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
+		rtmgr: RuntimeManager,
+		mut make_proc: F,
+	) where
+		F: FnMut() -> Fut + Send + 'static,
+		Fut: std::future::Future<Output = Process> + Send + 'static,
+	{
+		struct Worker {
+			handle: Option<JoinHandle<()>>,
+			ctrl_tx: mpsc::UnboundedSender<Ctrl>,
+		}
+		// currently-running worker (if any) and the channel we use to talk to it
+		let mut worker: Option<Worker> = None;
+
+		loop {
+			tokio::select! {
+				// ───── messages from callers ────────────────────────────────
+				Some(msg) = ctrl_rx.recv() => match msg {
+					Ctrl::StartForfeitWatcher => {
+						// only spawn if nothing is running
+						let need_spawn = match worker.as_ref().and_then(|w| w.handle.as_ref()) {
+							None => true,
+							Some(h) => h.is_finished(),
+						};
+						if need_spawn {
+							// set up a *private* channel that only this worker uses
+							let (tx_to_worker, rx_for_worker) = mpsc::unbounded_channel::<Ctrl>();
+
+							let mut proc = make_proc().await;
+							// Fetch state from db.
+							proc.load_state_from_db().await.context("error loading state from db").unwrap();
+
+							let db_handle = proc.db.clone();
+							// Fetch all forfeited vtxos and register their exit txs.
+							let mut forfeited_vtxos = Box::pin(db_handle.fetch_all_forfeited_vtxos().await
+								.context("db: failed to fetch forfeited vtxos").unwrap());
+							while let Some(res) = forfeited_vtxos.next().await {
+								let (vtxo, _) = res.context("db: error fetching forfeited vtxo").unwrap();
+								proc.register_vtxo(&vtxo).await.context("bitcoind: Failed to get status of vtxo").unwrap();
+							}
+
+							let h = tokio::spawn({
+								let mgr = rtmgr.clone();
+								async move { proc.run(mgr, rx_for_worker).await }
+							});
+
+							worker = Some(Worker { handle: Some(h), ctrl_tx: tx_to_worker });
+						}
+				   	}
+					Ctrl::RegisterForfeits(v) => {
+						if let Some(w) = &worker {
+							let _ = w.ctrl_tx.send(Ctrl::RegisterForfeits(v));
+						} else {
+							tracing::warn!("RegisterForfeits ignored - watcher not running");
+						}
+					}
+					Ctrl::WalletSync(resp) => {
+						if let Some(w) = &worker {
+							let _ = w.ctrl_tx.send(Ctrl::WalletSync(resp));
+						} else {
+							tracing::warn!("WalletSync ignored - watcher not running");
+							let _ = resp.send(()); // immediately answer “done” with no data
+						}
+					}
+					Ctrl::WalletStatus(resp) => {
+						if let Some(w) = &worker {
+							let _ = w.ctrl_tx.send(Ctrl::WalletStatus(resp));
+						} else {
+							tracing::warn!("RegisterForfeits ignored - watcher not running");
+						}
+					}
+					Ctrl::StopForfeitWatcher => {
+						if let Some(mut w) = worker.take() {
+							// -------- graceful path: ask the worker to shut down --------
+							// 1. try to send a StopForfeitWatcher *directly* to the running worker
+							let _ = w.ctrl_tx.send(Ctrl::StopForfeitWatcher);
+							// 2. wait (if we still hold a handle)
+							if let Some(mut handle) = w.handle.take() {
+								if !handle.is_finished() {
+									match time::timeout(Duration::from_secs(60), &mut handle).await {
+										Ok(_)  => tracing::info!("forfeit-watcher shut down cleanly"),
+										Err(_) => {
+											tracing::warn!("forfeit-watcher did not exit – aborting");
+											handle.abort();
+										}
+									}
+								}
+							}
+						} else {
+							tracing::info!("StopForfeitWatcher ignored - none running");
+						}
+						// In either case treat it as “not running” now
+						worker = None;
+					}
+				},
+
+				// this branch is only polled when we *have* a handle
+				res = async {
+					// we own the Worker now, so we can move the handle out and await it
+					let handle = worker.as_mut().and_then(|w| w.handle.take())
+						.expect("has_worker was true but no handle");
+					handle.await
+				}, if worker.as_ref().and_then(|w| w.handle.as_ref()).is_some() => {
+					match res {
+						Ok(()) => tracing::info!("forfeit-watcher task exited normally"),
+						Err(e) => tracing::error!("forfeit-watcher task panicked: {e}"),
+					}
+					// mark “not running” - no automatic restart
+					worker = None;
+				}
+			}
+		}
+	}
+
 	pub async fn wallet_sync(&self) -> anyhow::Result<()> {
 		let (resp_tx, resp_rx) = oneshot::channel();
-		self.ctrl_tx.send(Ctrl::WalletSync(resp_tx)).context("process down")?;
+		self.ctrl_tx.send(Ctrl::WalletSync(resp_tx)).context("forfeit watcher supervisor down")?;
 		Ok(resp_rx.await.context("no response")?)
 	}
 
 	pub async fn wallet_status(&self) -> anyhow::Result<rpc::WalletStatus> {
 		let (resp_tx, resp_rx) = oneshot::channel();
-		self.ctrl_tx.send(Ctrl::WalletStatus(resp_tx)).context("process down")?;
+		self.ctrl_tx.send(Ctrl::WalletStatus(resp_tx)).context("forfeit watcher supervisor down")?;
 		Ok(resp_rx.await.context("no response")?)
 	}
 
 	pub fn register_forfeits(&self, new_forfeits: Vec<VtxoId>) -> anyhow::Result<()> {
-		self.ctrl_tx.send(Ctrl::RegisterForfeits(new_forfeits)).context("process down")?;
+		self.ctrl_tx.send(Ctrl::RegisterForfeits(new_forfeits)).context("forfeit watcher supervisor down")?;
+		Ok(())
+	}
+
+	pub fn start(&self) -> anyhow::Result<()> {
+		slog!(ForfeitWatcherStarted);
+		self.ctrl_tx.send(Ctrl::StartForfeitWatcher).context("forfeit watcher supervisor down")?;
+		Ok(())
+	}
+
+	pub fn stop(&self) -> anyhow::Result<()> {
+		slog!(ForfeitWatcherStopped);
+		self.ctrl_tx.send(Ctrl::StopForfeitWatcher).context("forfeit watcher supervisor down")?;
 		Ok(())
 	}
 }

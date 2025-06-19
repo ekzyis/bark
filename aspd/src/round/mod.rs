@@ -1052,7 +1052,7 @@ impl SigningForfeits {
 			);
 			return Err(RoundError::Fatal(e));
 		}
-		srv.forfeits.register_forfeits(self.all_inputs.keys().copied().collect())
+		srv.forfeit_wachter.register_forfeits(self.all_inputs.keys().copied().collect())
 			.expect("forfeit watcher shut down");
 
 		slog!(RoundFinished, round_seq: self.round_seq, attempt_seq: self.attempt_seq,

@@ -54,7 +54,8 @@ use bitcoin_ext::{BlockHeight, TaprootSpendInfoExt, TransactionExt, DEEPLY_CONFI
 use futures::StreamExt;
 use log::{trace, info, warn, error};
 use tokio::sync::mpsc;
-
+use tokio::task::JoinHandle;
+use tokio::time;
 use ark::{musig, Vtxo};
 use ark::connectors::{ConnectorChain, CONNECTOR_TX_CHAIN_VOUT, CONNECTOR_TX_CONNECTOR_VOUT};
 use ark::rounds::{RoundId, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
@@ -82,7 +83,7 @@ pub struct Config {
 
 impl Default for Config {
 	fn default() -> Self {
-	    Self {
+		Self {
 			sweep_tx_fallback_feerate: FeeRate::from_sat_per_vb_unchecked(10),
 			round_sweep_interval: Duration::from_secs(60 * 60),
 			sweep_threshold: Amount::from_sat(1_000_000),
@@ -313,7 +314,7 @@ impl<'a> SweepBuilder<'a> {
 		let id = vtxo.id();
 		let exit_tx = vtxo.transactions().last().unwrap();
 		let exit_txid = exit_tx.tx.compute_txid();
-		let exit_tx = self.sweeper.txindex.get_or_insert_with_bitcoind(
+		let exit_tx = self.sweeper.tx_index.get_or_insert_with_bitcoind(
 			&exit_txid, move || exit_tx.tx, &self.sweeper.bitcoind,
 		).await?;
 
@@ -345,7 +346,7 @@ impl<'a> SweepBuilder<'a> {
 		let tree_root = round.vtxo_txs.last().unwrap();
 		let tree_root_txid = tree_root.compute_txid();
 
-		let tree_root = self.sweeper.txindex.get_or_insert_with_bitcoind(
+		let tree_root = self.sweeper.tx_index.get_or_insert_with_bitcoind(
 			&tree_root_txid,
 			|| tree_root.clone(),
 			&self.sweeper.bitcoind
@@ -382,7 +383,7 @@ impl<'a> SweepBuilder<'a> {
 		let agg_pkgs = round.round.signed_tree.spec.cosign_agg_pks();
 		for (signed_tx, agg_pk) in signed_txs.into_iter().zip(agg_pkgs).rev() {
 			let txid = signed_tx.compute_txid();
-			let tx = self.sweeper.txindex.get_or_insert_with_bitcoind(&txid, || signed_tx.clone(), &self.sweeper.bitcoind).await?;
+			let tx = self.sweeper.tx_index.get_or_insert_with_bitcoind(&txid, || signed_tx.clone(), &self.sweeper.bitcoind).await?;
 			if !tx.confirmed().await {
 				trace!("tx {} did not confirm yet, not sweeping", tx.txid);
 				continue;
@@ -431,7 +432,7 @@ impl<'a> SweepBuilder<'a> {
 			};
 
 			let txid = tx.compute_txid();
-			let tx = self.sweeper.txindex.get_or_insert(&txid, move || {
+			let tx = self.sweeper.tx_index.get_or_insert(&txid, move || {
 				error!("Txindex should have all connector txs. Missing {} for round {}",
 					txid, round.id,
 				);
@@ -547,7 +548,7 @@ struct Process {
 	config: Config,
 	bitcoind: BitcoinRpcClient,
 	db: database::Db,
-	txindex: TxIndex,
+	tx_index: TxIndex,
 	tx_broadcaster: TxBroadcastHandle,
 	wallet: bdk_wallet::Wallet,
 	asp_key: Keypair,
@@ -599,7 +600,7 @@ impl Process {
 		}
 
 		let reveal = vtxo.transactions().last().unwrap().tx.compute_txid();
-		self.txindex.unregister_batch(&[&vtxo.chain_anchor().txid, &reveal]).await;
+		self.tx_index.unregister_batch(&[&vtxo.chain_anchor().txid, &reveal]).await;
 
 		self.pending_tx_by_utxo.remove(&vtxo.chain_anchor());
 	}
@@ -609,7 +610,7 @@ impl Process {
 		// round tx root
 		self.pending_tx_by_utxo.remove(&OutPoint::new(round.id.as_round_txid(), ROUND_TX_VTXO_TREE_VOUT));
 		self.pending_tx_by_utxo.remove(&OutPoint::new(round.id.as_round_txid(), ROUND_TX_CONNECTOR_VOUT));
-		self.txindex.unregister(round.id.as_round_txid()).await;
+		self.tx_index.unregister(round.id.as_round_txid()).await;
 
 		// vtxo tree txs
 		let vtxo_txs = round.round.signed_tree.all_signed_txs();
@@ -621,7 +622,7 @@ impl Process {
 		}
 
 		trace!("Removing vtxo txs from txindex...");
-		self.txindex.unregister_batch(vtxo_txs.iter()).await;
+		self.tx_index.unregister_batch(vtxo_txs.iter()).await;
 
 		// connector txs
 		trace!("Connector txs from internal pending...");
@@ -631,7 +632,7 @@ impl Process {
 			}
 		}
 		trace!("Removing connector txs from txindex...");
-		self.txindex.unregister_batch(round.connectors.iter_unsigned_txs()).await;
+		self.tx_index.unregister_batch(round.connectors.iter_unsigned_txs()).await;
 
 		if let Err(e) = self.db.remove_round(round.id).await {
 			error!("Failed to remove round from db after successful sweeping: {}", e);
@@ -737,7 +738,7 @@ impl Process {
 			}
 
 			self.db.drop_pending_sweep(txid).await?;
-			self.txindex.unregister(txid).await;
+			self.tx_index.unregister(txid).await;
 			to_remove.insert(*txid);
 		}
 		for txid in to_remove {
@@ -768,7 +769,7 @@ impl Process {
 		rtmgr: RuntimeManager,
 	) {
 		info!("Starting VtxoSweeper...");
-		let _worker = rtmgr.spawn_critical("VtxoSweeper");
+		let _worker = rtmgr.spawn("VtxoSweeper");
 
 		let mut timer = tokio::time::interval(self.config.round_sweep_interval);
 		timer.reset();
@@ -778,6 +779,11 @@ impl Process {
 				_ = timer.tick() => {},
 				Some(ctrl) = ctrl_rx.recv() => match ctrl {
 					Ctrl::TriggerSweep => slog!(ReceivedSweepTrigger),
+					Ctrl::StartSweeper => {
+						info!("Vtxo Sweeper already running.");
+						continue
+					},
+					Ctrl::StopSweeper => return,
 				},
 				_ = rtmgr.shutdown_signal() => {
 					info!("Shutdown signal received. Exiting sweep loop...");
@@ -804,6 +810,8 @@ impl Process {
 #[derive(Debug)]
 enum Ctrl {
 	TriggerSweep,
+	StartSweeper,
+	StopSweeper,
 }
 
 pub struct VtxoSweeper {
@@ -811,53 +819,176 @@ pub struct VtxoSweeper {
 }
 
 impl VtxoSweeper {
-	pub async fn start(
+	pub async fn initialize(
 		rtmgr: RuntimeManager,
 		config: Config,
 		network: Network,
 		bitcoind: BitcoinRpcClient,
 		db: database::Db,
-		txindex: TxIndex,
+		tx_index: TxIndex,
 		tx_broadcaster: TxBroadcastHandle,
 		asp_key: Keypair,
 		drain_address: Address,
 	) -> anyhow::Result<Self> {
-		let wallet = {
-			// NB we don't need a wallet in the sweeper, but currently in BDK
-			// the TxBuilder utility is only available on the Wallet type.
-			// They are working on separating those, so we can get rid of this later.
-			//TODO(stevenroose) drop wallet after BDK separates TxBuilder
-
-			// randomly public key (skey: fb6c89300e9d5ed9fbc60e416ce5f58de971e689ab0d5d4d870f44c2bc48870f)
-			let desc = "tr(035b5c42535be44af7c429b0e75f5bb6a999474ad10a4083d250676eff53832d9f)";
-			bdk_wallet::Wallet::create_single(desc)
-				.network(network)
-				.create_wallet_no_persist()
-				.expect("error creating bdk wallet")
-		};
-
-		let raw_pending = db.fetch_pending_sweeps().await
-			.context("error fetching pending sweeps")?;
-
-		let mut proc = Process {
-			config, bitcoind, db, txindex, wallet, asp_key, drain_address, tx_broadcaster,
-			pending_txs: HashMap::with_capacity(raw_pending.len()),
-			pending_tx_by_utxo: HashMap::with_capacity(raw_pending.values().map(|t| t.input.len()).sum()),
-		};
-
-		for (_txid, raw_tx) in raw_pending {
-			let tx = proc.tx_broadcaster.broadcast_tx(raw_tx).await;
-			proc.store_pending(tx);
-		}
-
 		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
-		tokio::spawn(proc.run(ctrl_rx, rtmgr));
+
+		// a closure that can build a *fresh* `Process` every time we call it
+		let make_proc = {
+			// move clones of everything the worker needs
+			let config = config.clone();
+			let bitcoind = bitcoind.clone();
+			let db = db.clone();
+			let tx_index = tx_index.clone();
+			let asp_key = asp_key.clone();
+			let drain_address = drain_address.clone();
+			let tx_broadcaster = tx_broadcaster.clone();
+
+			move || Process {
+				config: config.clone(),
+				bitcoind: bitcoind.clone(),
+				db: db.clone(),
+				tx_index: tx_index.clone(),
+				tx_broadcaster: tx_broadcaster.clone(),
+				wallet: {
+					// NB we don't need a wallet in the sweeper, but currently in BDK
+					// the TxBuilder utility is only available on the Wallet type.
+					// They are working on separating those, so we can get rid of this later.
+					//TODO(stevenroose) drop wallet after BDK separates TxBuilder
+
+					// randomly public key (skey: fb6c89300e9d5ed9fbc60e416ce5f58de971e689ab0d5d4d870f44c2bc48870f)
+					let desc = "tr(035b5c42535be44af7c429b0e75f5bb6a999474ad10a4083d250676eff53832d9f)";
+					bdk_wallet::Wallet::create_single(desc)
+						.network(network)
+						.create_wallet_no_persist()
+						.expect("error creating bdk wallet")
+				},
+				asp_key: asp_key.clone(),
+				drain_address: drain_address.clone(),
+				pending_txs: HashMap::new(),
+				pending_tx_by_utxo: HashMap::new(),
+			}
+		};
+
+		// fire-and-forget supervisor
+		tokio::spawn(Self::supervise(ctrl_rx, rtmgr, make_proc));
 
 		Ok(VtxoSweeper { ctrl_tx })
 	}
 
+
+	/// Owns exactly *one* worker task at a time.
+	/// No automatic restarts - it spawns only on `StartSweeper`.
+	async fn supervise<F>(
+		mut ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
+		rtmgr: RuntimeManager,
+		mut make_proc: F,
+	) where
+		F: FnMut() -> Process + Send + 'static,
+	{
+		struct Worker {
+			handle: Option<JoinHandle<()>>,
+			ctrl_tx: mpsc::UnboundedSender<Ctrl>,
+		}
+		// currently-running worker (if any) and the channel we use to talk to it
+		let mut worker: Option<Worker> = None;
+
+		loop {
+			tokio::select! {
+				// Process outside control message
+				Some(msg) = ctrl_rx.recv() => match msg {
+					Ctrl::StartSweeper => {
+						// only spawn if nothing is running
+						let need_spawn = match worker.as_ref().and_then(|w| w.handle.as_ref()) {
+							None => true,
+							Some(h) => h.is_finished(),
+						};
+						if need_spawn {
+							// set up a *private* channel that only this worker uses
+							let (tx_to_worker, rx_for_worker) = mpsc::unbounded_channel::<Ctrl>();
+
+							let mut proc = make_proc();
+							let rtmgr = rtmgr.clone();
+
+							let raw_pending = proc.db.fetch_pending_sweeps().await
+								.context("error fetching pending sweeps").unwrap();
+
+							for (_txid, raw_tx) in raw_pending {
+								let tx = proc.tx_broadcaster.broadcast_tx(raw_tx).await;
+								proc.store_pending(tx);
+							}
+
+							let h = tokio::spawn(async move {
+								proc.run(rx_for_worker, rtmgr).await;
+							});
+
+							worker = Some(Worker { handle: Some(h), ctrl_tx: tx_to_worker });
+						}
+					}
+					Ctrl::TriggerSweep => {
+						if let Some(w) = &worker {
+							// ignore send errors: they mean the worker has just exited
+							let _ = w.ctrl_tx.send(Ctrl::TriggerSweep);
+						} else {
+							tracing::warn!("TriggerSweep ignored: sweeper not running");
+						}
+					}
+					Ctrl::StopSweeper => {
+						if let Some(mut w) = worker.take() {
+							// -------- graceful path: ask the worker to shut down --------
+							// 1. try to send a StopSweeper *directly* to the running worker
+							let _ = w.ctrl_tx.send(Ctrl::StopSweeper);
+							// 2. wait (if we still have a handle)
+							if let Some(mut handle) = w.handle.take() {
+								if !handle.is_finished() {
+									match time::timeout(Duration::from_secs(60), &mut handle).await {
+										Ok(_)  => tracing::info!("sweeper shut down cleanly"),
+										Err(_) => {
+											tracing::warn!("sweeper did not exit within 60 s – aborting");
+											handle.abort();
+										}
+									}
+								}
+							}
+						} else {
+							tracing::info!("StopSweeper ignored: sweeper not running");
+						}
+						// In either case treat it as “not running” now
+						worker = None;
+					}
+				},
+
+				// this branch is only polled when we *have* a handle
+				res = async {
+					let handle = worker.as_mut().and_then(|w| w.handle.take())
+						.expect("has_worker was true but no handle");
+					handle.await
+				}, if worker.as_ref().and_then(|w| w.handle.as_ref()).is_some() => {
+					match res {
+						Ok(()) => tracing::info!("sweeper exited normally"),
+						Err(e) => tracing::error!("sweeper panicked: {e}"),
+					}
+					// mark “not running” - no automatic restart
+					worker = None;
+				}
+			}
+		}
+	}
+
 	pub fn trigger_sweep(&self) -> anyhow::Result<()> {
-		self.ctrl_tx.send(Ctrl::TriggerSweep).context("process down")?;
+		slog!(VtxoSweeperTriggered);
+		self.ctrl_tx.send(Ctrl::TriggerSweep).context("sweeper supervisor down")?;
+		Ok(())
+	}
+
+	pub fn start(&self) -> anyhow::Result<()> {
+		slog!(VtxoSweeperStarted);
+		self.ctrl_tx.send(Ctrl::StartSweeper).context("sweeper supervisor down")?;
+		Ok(())
+	}
+
+	pub fn stop(&self) -> anyhow::Result<()> {
+		slog!(VtxoSweeperStopped);
+		self.ctrl_tx.send(Ctrl::StopSweeper).context("sweeper supervisor down")?;
 		Ok(())
 	}
 }
