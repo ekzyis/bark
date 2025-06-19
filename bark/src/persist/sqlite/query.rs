@@ -15,7 +15,7 @@ use json::exit::ExitState;
 
 use crate::{
 	Config, KeychainKind, OffchainOnboard, OffchainPayment, Pagination, Vtxo, VtxoId, VtxoState,
-	WalletProperties,
+	WalletProperties, VtxoOrigin,
 };
 use crate::exit::vtxo::ExitEntry;
 use crate::movement::Movement;
@@ -205,12 +205,13 @@ pub fn store_vtxo_with_initial_state(
 	tx: &rusqlite::Transaction,
 	vtxo: &Vtxo,
 	movement_id: i32,
-	state: VtxoState
+	state: VtxoState,
+	origin: VtxoOrigin,
 ) -> anyhow::Result<()> {
 	// Store the ftxo
 	let q1 =
-		"INSERT INTO bark_vtxo (id, expiry_height, amount_sat, received_in, raw_vtxo)
-		VALUES (:vtxo_id, :expiry_height, :amount_sat, :received_in, :raw_vtxo);";
+		"INSERT INTO bark_vtxo (id, expiry_height, amount_sat, received_in, raw_vtxo, origin)
+		VALUES (:vtxo_id, :expiry_height, :amount_sat, :received_in, :raw_vtxo, :origin);";
 	let mut statement = tx.prepare(q1)?;
 	statement.execute(named_params! {
 		":vtxo_id" : vtxo.id().to_string(),
@@ -218,6 +219,7 @@ pub fn store_vtxo_with_initial_state(
 		":amount_sat": vtxo.amount().to_sat(),
 		":received_in": movement_id,
 		":raw_vtxo": vtxo.encode(),
+		":origin": origin.as_str(),
 	})?;
 
 	// Store the initial state
@@ -601,9 +603,9 @@ mod test {
 		let vtxo_3 = dummy_board(3);
 
 		let movement_id = create_movement(&tx, None).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_1, movement_id, VtxoState::UnregisteredBoard).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_2, movement_id, VtxoState::UnregisteredBoard).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_3, movement_id, VtxoState::UnregisteredBoard).unwrap();
+		store_vtxo_with_initial_state(&tx, &vtxo_1, movement_id, VtxoState::UnregisteredBoard, VtxoOrigin::Board).unwrap();
+		store_vtxo_with_initial_state(&tx, &vtxo_2, movement_id, VtxoState::UnregisteredBoard, VtxoOrigin::Board).unwrap();
+		store_vtxo_with_initial_state(&tx, &vtxo_3, movement_id, VtxoState::UnregisteredBoard, VtxoOrigin::Board).unwrap();
 
 		// This update will fail because the current state is UnregisteredOnboard
 		// We only allow the state to switch from VtxoState::Spendable

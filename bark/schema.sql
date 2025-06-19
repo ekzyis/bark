@@ -9,8 +9,10 @@ CREATE TABLE bark_vtxo (
 				expiry_height INTEGER,
 				amount_sat INTEGER,
 				raw_vtxo BLOB,
-				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
-			, received_in TEXT NOT NULL REFERENCES bark_movement(id), spent_in TEXT REFERENCES bark_movement(id));
+				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+				received_in TEXT NOT NULL REFERENCES bark_movement(id),
+				spent_in TEXT REFERENCES bark_movement(id),
+				origin TEXT NOT NULL DEFAULT 'Board');
 CREATE TABLE bark_vtxo_key (
 				public_key TEXT NOT NULL PRIMARY KEY,
 				keychain INTEGER NOT NULL,

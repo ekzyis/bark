@@ -6,6 +6,7 @@ mod m0005_offchain_onboards;
 mod m0006_exit_rework;
 mod m0007_vtxo_refresh_expiry_threshold;
 mod m0008_fee_rate_implementation;
+mod m0009_vtxo_origin;
 
 use anyhow::Context;
 use log::{trace, debug};
@@ -19,6 +20,7 @@ use m0005_offchain_onboards::Migration0005;
 use m0006_exit_rework::Migration0006;
 use m0007_vtxo_refresh_expiry_threshold::Migration0007;
 use m0008_fee_rate_implementation::Migration0008;
+use m0009_vtxo_origin::Migration0009;
 
 pub struct MigrationContext {}
 
@@ -44,6 +46,7 @@ impl MigrationContext {
 		self.try_migration(conn, &Migration0006{})?;
 		self.try_migration(conn, &Migration0007{})?;
 		self.try_migration(conn, &Migration0008{})?;
+		self.try_migration(conn, &Migration0009{})?;
 		Ok(())
 	}
 
@@ -166,6 +169,21 @@ mod test {
 		}
 	}
 
+	fn column_exists(conn: &Connection, column_name: &str, table_name: &str) -> anyhow::Result<bool> {
+		let query = format!("PRAGMA table_info({})", table_name);
+		let mut statement = conn.prepare(&query).context("Failed to prepare PRAGMA query")?;
+		let mut rows = statement.query([]).context("Failed to execute PRAGMA query")?;
+
+		while let Some(row) = rows.next()? {
+			let name: String = row.get(1)?;
+			if name == column_name {
+				return Ok(true);
+			}
+		}
+
+		Ok(false)
+	}
+
 	/// Checks if schema matches the initial version
 	fn assert_current_version(conn: &Connection, expected: i64) -> anyhow::Result<()> {
 		let ctx = MigrationContext::new();
@@ -199,7 +217,7 @@ mod test {
 
 		// Perform the migrations and confirm it took effect
 		migs.do_all_migrations(&mut conn).unwrap();
-		assert_current_version(&conn, 8).unwrap();
+		assert_current_version(&conn, 9).unwrap();
 		assert!(table_exists(&conn, "bark_vtxo").unwrap());
 		assert!(table_exists(&conn, "bark_vtxo_state").unwrap());
 		assert!(table_exists(&conn, "bark_config").unwrap());
@@ -207,7 +225,7 @@ mod test {
 		assert!(table_exists(&conn, "bark_offchain_onboard").unwrap());
 		assert!(table_exists(&conn, "bark_exit_states").unwrap());
 		assert!(table_exists(&conn, "bark_exit_child_transactions").unwrap());
-
+		assert!(column_exists(&conn, "origin", "bark_vtxo").unwrap());
 		// The migration can be run multiple times
 		migs.do_all_migrations(&mut conn).unwrap();
 	}

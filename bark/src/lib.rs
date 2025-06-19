@@ -17,6 +17,7 @@ pub use persist::sqlite::SqliteClient;
 mod psbtext;
 pub mod vtxo_selection;
 mod vtxo_state;
+mod vtxo_origin;
 
 #[cfg(test)]
 pub mod test;
@@ -68,6 +69,7 @@ use crate::onchain::Utxo;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::VtxoState;
+use crate::vtxo_origin::VtxoOrigin;
 use crate::vtxo_selection::RefreshStrategy;
 
 const ARK_PURPOSE_INDEX: u32 = 350;
@@ -673,7 +675,7 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			spends: &[],
-			receives: &[(&vtxo, VtxoState::UnregisteredBoard)],
+			receives: &[(&vtxo, VtxoState::UnregisteredBoard, VtxoOrigin::Board)],
 			recipients: &[],
 			fees: None
 		}).context("db error storing vtxo")?;
@@ -800,7 +802,7 @@ impl Wallet {
 						match vtxo.spec().spk {
 							VtxoSpkSpec::Exit { .. } => self.db.register_movement(MovementArgs {
 								spends: &[],
-								receives: &[(&vtxo, VtxoState::Spendable)],
+								receives: &[(&vtxo, VtxoState::Spendable, VtxoOrigin::Round)],
 								recipients: &[],
 								fees: None,
 							})?,
@@ -888,7 +890,7 @@ impl Wallet {
 
 			self.db.register_movement(MovementArgs {
 				spends: &[],
-				receives: &vtxos.iter().map(|v| (v, VtxoState::Spendable)).collect::<Vec<_>>(),
+				receives: &vtxos.iter().map(|v| (v, VtxoState::Spendable, VtxoOrigin::ArkoorReceive)).collect::<Vec<_>>(),
 				recipients: &[],
 				fees: None,
 			}).context("failed to store OOR vtxo")?;
@@ -1127,7 +1129,7 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			spends: &arkoor.input.iter().collect::<Vec<_>>(),
-			receives: &arkoor.change.as_ref().map(|v| vec![(v, VtxoState::Spendable)]).unwrap_or(vec![]),
+			receives: &arkoor.change.as_ref().map(|v| vec![(v, VtxoState::Spendable, VtxoOrigin::Change)]).unwrap_or(vec![]),
 			recipients: &[(&destination.to_string(), amount)],
 			fees: None,
 		}).context("failed to store arkoor vtxo")?;
@@ -1226,7 +1228,7 @@ impl Wallet {
 			None
 		};
 		let receive_vtxos = change_vtxo.iter()
-			.map(|v| (*v, VtxoState::Spendable))
+			.map(|v| (*v, VtxoState::Spendable, VtxoOrigin::Change))
 			.collect::<Vec<_>>();
 
 		if let Some(preimage) = payment_preimage {
@@ -1268,7 +1270,9 @@ impl Wallet {
 
 			self.db.register_movement(MovementArgs {
 				spends: &inputs.iter().collect::<Vec<_>>(),
-				receives: &vtxos.iter().map(|v| (v, VtxoState::Spendable)).chain(change_vtxo.map(|c| (c, VtxoState::Spendable))).collect::<Vec<_>>(),
+				receives: &vtxos.iter().map(
+					|v| (v, VtxoState::Spendable, VtxoOrigin::LightningReceive)
+				).chain(change_vtxo.map(|c| (c, VtxoState::Spendable, VtxoOrigin::Change))).collect::<Vec<_>>(),
 				recipients: &[],
 				fees: None,
 			})?;
@@ -1309,8 +1313,8 @@ impl Wallet {
 	async fn create_fee_vtxos(&mut self, fees: Amount) -> anyhow::Result<Vec<Vtxo>> {
 		let pubkey = self.derive_store_next_keypair(KeychainKind::Internal)?.public_key();
 		let oor = self.create_arkoor_vtxos(pubkey, fees).await?;
-		let receives = oor.created.iter().map(|v| (v, VtxoState::Spendable))
-			.chain(oor.change.iter().map(|v| (v, VtxoState::Spendable)))
+		let receives = oor.created.iter().map(|v| (v, VtxoState::Spendable, VtxoOrigin::Fee))
+			.chain(oor.change.iter().map(|v| (v, VtxoState::Spendable, VtxoOrigin::Change)))
 			.collect::<Vec<_>>();
 
 		// TODO: we should ensure no fee is applied in this send
@@ -1401,7 +1405,7 @@ impl Wallet {
 		info!("Got an arkoor from lightning! {}", vtxo.id());
 		self.db.register_movement(MovementArgs {
 			spends: &fee_vtxos.iter().collect::<Vec<_>>(),
-			receives: &[(&vtxo, VtxoState::Spendable)],
+			receives: &[(&vtxo, VtxoState::Spendable, VtxoOrigin::LightningReceive)],
 			recipients: &[],
 			fees: Some(fee_vtxos.iter().map(|v| v.amount()).sum::<Amount>()),
 		})?;
@@ -1809,12 +1813,19 @@ impl Wallet {
 			Ok((address.to_string(), o.amount))
 		}).collect::<anyhow::Result<Vec<_>>>()?;
 
+
+		let origin = if sent.is_empty(){
+			VtxoOrigin::Refresh
+		} else {
+			VtxoOrigin::Round
+		};
+
 		let received = new_vtxos.iter()
 			.filter(|v| { matches!(
 				v.as_round().expect("comming from round").spec.spk,
 				VtxoSpkSpec::Exit { .. }
 			)})
-			.map(|v| (v, VtxoState::Spendable))
+			.map(|v| (v, VtxoState::Spendable, origin))
 			.collect::<Vec<_>>();
 
 		// NB: if there is no received VTXO nor sent in the round, for now we assume
