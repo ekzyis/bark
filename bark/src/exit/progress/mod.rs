@@ -128,6 +128,12 @@ impl ProgressContext<'_> {
 	) -> anyhow::Result<Transaction, ExitError> {
 		let psbt = self.onchain.wallet.make_cpfp(&[&exit_tx], self.fee_rate)
 			.map_err(|e| match e {
+				// Something went wrong when creating the final CPFP transaction
+				CpfpError::InternalError(_) => ExitError::InternalError { error: e.to_string() },
+				// Something went wrong when trying to estimate the fee-rate to use for the CPFP
+				CpfpError::InternalEstimationError(_) => {
+					ExitError::InternalError { error: e.to_string() }
+				},
 				// An exit transaction must have a fee anchor, if not we can't create a CPFP package.
 				CpfpError::NoFeeAnchor(_) => ExitError::InternalError { error: e.to_string() },
 				// This is thrown when the wallet doesn't have any confirmed UTXOs to use.

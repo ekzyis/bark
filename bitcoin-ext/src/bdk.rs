@@ -39,6 +39,10 @@ impl<'a, A> TxBuilderExt<'a, A> for TxBuilder<'a, A> {}
 /// Error resulting from the [WalletExt::make_cpfp] function.
 #[derive(Debug, thiserror::Error)]
 pub enum CpfpError {
+	#[error("unable to create transaction: {0}")]
+	InternalError(CreateTxError),
+	#[error("unable to create estimation transaction: {0}")]
+	InternalEstimationError(CreateTxError),
 	#[error("tx has no fee anchor: {0}")]
 	NoFeeAnchor(Txid),
 	#[error("you need more confirmations on your on-chain funds: {0}")]
@@ -134,7 +138,7 @@ pub trait WalletExt: BorrowMut<Wallet> {
 				Err(CreateTxError::CoinSelection(e)) => {
 					return Err(CpfpError::InsufficientConfirmedFunds(e));
 				},
-				Err(e) => panic!("error creating tx: {}", e),
+				Err(e) => return Err(CpfpError::InternalEstimationError(e)),
 			};
 			let opts = SignOptions {
 				trust_witness_utxo: true,
@@ -174,7 +178,11 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		}
 		b.drain_to(change_addr.address.script_pubkey());
 		b.fee_absolute(extra_fee_needed);
-		Ok(b.finish().expect("failed to craft anchor spend tx"))
+		match b.finish() {
+			Ok(psbt) => Ok(psbt),
+			Err(CreateTxError::CoinSelection(e)) => Err(CpfpError::InsufficientConfirmedFunds(e)),
+			Err(e) => Err(CpfpError::InternalError(e)),
+		}
 	}
 
 	/// Insert a checkpoint into the wallet.
