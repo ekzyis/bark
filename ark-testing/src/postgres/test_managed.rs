@@ -10,7 +10,6 @@ pub struct TestManagedPostgres {
 }
 
 impl TestManagedPostgres {
-
 	pub async fn init(datadir: PathBuf) -> Self {
 		let mut postgresd = Postgres::new("postgres", datadir);
 		postgresd.start().await.unwrap();
@@ -25,7 +24,7 @@ impl TestManagedPostgres {
 		self.postgresd.helper().into_config(db_name)
 	}
 
-	async fn global_client(&self) -> Client {
+	pub async fn global_client(&self) -> Client {
 		self.postgresd
 			.helper()
 			.try_connect().await

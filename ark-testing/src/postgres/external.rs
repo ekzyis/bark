@@ -23,7 +23,6 @@ pub struct ExternallyManagedPostgres {
 }
 
 impl ExternallyManagedPostgres {
-
 	pub async fn init() -> Self {
 		Self {
 			host: postgres_host().expect("Postgres host is configured"),
@@ -46,7 +45,7 @@ impl ExternallyManagedPostgres {
 		}
 	}
 
-	async fn global_client(&self) -> Client {
+	pub async fn global_client(&self) -> Client {
 		let mut config = Config::new();
 		config.host(self.host.clone());
 		config.port(5432);

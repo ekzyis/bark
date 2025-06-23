@@ -138,11 +138,19 @@ impl TestContext {
 		self.await_block_count_sync().await
 	}
 
+	pub fn postgres_manager(&self) -> &PostgresDatabaseManager {
+		self.postgres_manager.as_ref().unwrap()
+	}
+
 	pub async fn init_central_postgres(&mut self) {
 		if self.postgres_manager.is_none() {
 			let datadir = self.datadir.join("central_postgres");
 			self.postgres_manager = Some(PostgresDatabaseManager::init(datadir).await);
 		}
+	}
+
+	pub async fn central_postgres_client(&self) -> tokio_postgres::Client {
+		self.postgres_manager().global_client().await
 	}
 
 	/// Returns the `Bitcoind` which is central to this `TextContext`

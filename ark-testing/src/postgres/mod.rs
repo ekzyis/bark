@@ -34,6 +34,8 @@ mod query;
 use std::path::PathBuf;
 
 
+use tokio_postgres::Client;
+
 use self::{external::ExternallyManagedPostgres, test_managed::TestManagedPostgres};
 
 /// Check if the testing frame work is configured
@@ -61,6 +63,13 @@ impl PostgresDatabaseManager {
 		match self{
 			Self::ExternallyHosted(m) => m.request_database(db_name).await,
 			Self::TestManaged(m) => m.request_database(db_name).await,
+		}
+	}
+
+	pub async fn global_client(&self) -> Client {
+		match self {
+			Self::ExternallyHosted(p) => p.global_client().await,
+			Self::TestManaged(p) => p.global_client().await,
 		}
 	}
 }
