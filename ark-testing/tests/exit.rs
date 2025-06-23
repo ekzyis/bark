@@ -466,6 +466,39 @@ async fn double_exit_call() {
 }
 
 #[tokio::test]
+async fn exit_spend_anchor_single_utxo_required() {
+	let ctx = TestContext::new("exit/exit_spend_anchor_single_utxo_required").await;
+	let aspd = ctx.new_aspd("aspd", None).await;
+
+	// We need to complete an exit whilst only using one UTXO to spend the anchor output
+	let bark = ctx.new_bark_with_funds("bark", &aspd, sat(1_000_000)).await;
+	bark.board(sat(500_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	bark.start_exit_all().await;
+	complete_exit(&ctx, &bark).await;
+	assert_eq!(bark.onchain_balance().await, sat(997_627));
+}
+
+#[tokio::test]
+async fn exit_spend_anchor_multiple_utxos_required() {
+	let ctx = TestContext::new("exit/exit_spend_anchor_multiple_utxos_required").await;
+	let aspd = ctx.new_aspd("aspd", None).await;
+
+	// We need to complete an exit whilst only using one UTXO to spend the anchor output
+	let bark = ctx.new_bark_with_funds("bark", &aspd, sat(1_000_000)).await;
+	bark.board_all().await;
+	ctx.fund_bark(&bark, sat(1077)).await;
+	ctx.fund_bark(&bark, sat(1062)).await;
+	ctx.fund_bark(&bark, sat(988)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	bark.start_exit_all().await;
+	complete_exit(&ctx, &bark).await;
+	assert_eq!(bark.onchain_balance().await, sat(1_000_896));
+}
+
+#[tokio::test]
 async fn exit_bolt11_change() {
 	let ctx = TestContext::new("exit/exit_bolt11_change").await;
 

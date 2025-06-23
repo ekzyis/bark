@@ -4,7 +4,7 @@ use std::borrow::BorrowMut;
 
 use bdk_bitcoind_rpc::bitcoincore_rpc::RawTx;
 use bdk_wallet::coin_selection::InsufficientFunds;
-use bdk_wallet::{SignOptions, TxBuilder, TxOrdering, Wallet};
+use bdk_wallet::{SignOptions, TxBuilder, Wallet};
 use bdk_wallet::chain::BlockId;
 use bdk_wallet::error::CreateTxError;
 use bitcoin::consensus::encode::serialize_hex;
@@ -122,7 +122,6 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		let untrusted_utxos = wallet.untrusted_utxos(None);
 		let template_weight = {
 			let mut b = wallet.build_tx();
-			b.ordering(TxOrdering::Untouched);
 			b.only_witness_utxo();
 			b.unspendable(untrusted_utxos.clone());
 			for (point, txout) in &anchors {
@@ -147,9 +146,15 @@ pub trait WalletExt: BorrowMut<Wallet> {
 			let tx = psbt.extract_tx()
 				.expect("anchor spend template not fully signed");
 			assert_eq!(
-				tx.input[0].witness.size() as u64,
-				fee::FEE_ANCHOR_SPEND_WEIGHT.to_wu(),
-				"First input to CPFP has incorrect weight, tx is {}",
+				tx.input.iter().find_map(|txin| {
+					if txin.witness.size() as u64 == fee::FEE_ANCHOR_SPEND_WEIGHT.to_wu() {
+						Some(txin)
+					} else {
+						None
+					}
+				}).is_some(),
+				true,
+				"Missing anchor spend, tx is {}",
 				tx.raw_hex(),
 			);
 			tx.weight()
