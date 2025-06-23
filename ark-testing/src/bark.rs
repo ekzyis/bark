@@ -367,6 +367,10 @@ impl Bark {
 		self.run(["drop-vtxos"]).await;
 	}
 
+	pub async fn list_exits_with_transactions(&self) -> Vec<json::ExitTransactionStatus> {
+		self.run_json(["exit", "list", "--transactions"]).await
+	}
+
 	pub async fn progress_exit(&self) -> json::ExitProgressResponse {
 		self.run_json(["exit", "progress"]).await
 	}

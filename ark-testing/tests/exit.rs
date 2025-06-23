@@ -6,11 +6,11 @@ use bitcoin::Address;
 use bitcoin::params::Params;
 use bitcoincore_rpc::bitcoin::amount::Amount;
 use bitcoincore_rpc::RpcApi;
-use log::trace;
+use log::{info, trace};
 
 use ark::vtxo::exit_spk;
 use aspd_rpc::{self as rpc, protos};
-use bark_json::cli::ExitProgressResponse;
+use bark_json::cli::{ExitProgressResponse, ExitTransactionStatus};
 use bark_json::exit::error::ExitError;
 use bark_json::primitives::VtxoType;
 
@@ -30,6 +30,15 @@ async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 			// Progressing without generating blocks should be a no-op
 			assert_eq!(response, *previous.as_ref().unwrap());
 		}
+		// Print the current status with transactions, very helpful for debugging errors
+		let utxos = bark.utxos().await;
+		let exit_list = bark.list_exits_with_transactions().await;
+		info!("utxos:\n{:?}", utxos);
+		info!("exit_packages:\n{:?}", exit_list
+			.into_iter()
+			.map(|s| s.transactions.into_iter().map(|p| p))
+		);
+
 		if response.done {
 			return;
 		}
