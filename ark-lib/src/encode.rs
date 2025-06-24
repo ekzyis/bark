@@ -314,12 +314,29 @@ pub mod serde {
 			d.deserialize_seq(Visitor(PhantomData))
 		}
 	}
+
+	pub mod hex {
+		use super::*;
+
+		pub fn serialize<T: ProtocolEncoding, S: Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+			s.serialize_str(&v.serialize_hex())
+		}
+
+		pub fn deserialize<'d, T: ProtocolEncoding, D: Deserializer<'d>>(d: D) -> Result<T, D::Error> {
+			let s = <String>::deserialize(d)?;
+			Ok(T::deserialize_hex(&s).map_err(|e| {
+				de::Error::custom(e)
+			})?)
+		}
+	}
 }
 
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod test {
 	use bitcoin::hex::DisplayHex;
+	use ::serde::{Deserialize, Serialize};
+	use serde_json;
 
 	use super::*;
 
@@ -335,5 +352,15 @@ pub mod test {
 
 		let re_encoded = decoded.serialize();
 		assert_eq!(encoded.as_hex().to_string(), re_encoded.as_hex().to_string());
+	}
+
+	pub fn json_roundtrip<T>(object: &T)
+	where
+		T: fmt::Debug + PartialEq + Serialize + for<'de> Deserialize<'de>,
+	{
+		let encoded = serde_json::to_string(object).unwrap();
+		let decoded: T = serde_json::from_str(&encoded).unwrap();
+
+		assert_eq!(*object, decoded);
 	}
 }
