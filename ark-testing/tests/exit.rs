@@ -199,21 +199,21 @@ async fn exit_round() {
 	// We don't need ASP for exits.
 	aspd.stop().await.unwrap();
 
-	//TODO(stevenroose) parallelize this central part as well
-	// let results = futures::future::join_all(barks.iter().map(|bark| async {
-	// 	bark.start_exit_all().await;
-	// 	tokio::time::sleep(Duration::from_millis(rand::random_range(3_000..10_000))).await;
-	// 	try_complete_exit(&ctx, bark).await
-	// })).await;
-	// let successes = results.iter().filter(|r| r.is_ok()).count();
-	// assert_eq!(successes, barks.len(), "error: {:?}",
-	// 	results.into_iter().filter_map(|r| r.err()).next().unwrap(),
-	// );
-	for bark in &barks {
+	let results = futures::future::join_all(barks.iter().map(|bark| async {
 		bark.start_exit_all().await;
+		tokio::time::sleep(Duration::from_millis(rand::random_range(3_000..10_000))).await;
 		try_complete_exit(&ctx, bark).await
-			.expect(&format!("exit failed for bark {}", bark.name()));
-	}
+	})).await;
+	let successes = results.iter().filter(|r| r.is_ok()).count();
+	assert_eq!(successes, barks.len(), "error: {:?}",
+		results.into_iter().filter_map(|r| r.err()).next().unwrap(),
+	);
+	//TODO(stevenroose) remove old serialized code
+	// for bark in &barks {
+	// 	bark.start_exit_all().await;
+	// 	try_complete_exit(&ctx, bark).await
+	// 		.expect(&format!("exit failed for bark {}", bark.name()));
+	// }
 
 	// All wallets have 1_000_000 sats of funds minus fees
 	//
