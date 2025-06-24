@@ -40,6 +40,17 @@
 					extensions = [ "rust-src" "rust-analyzer" "llvm-tools-preview" ];
 				};
 
+				cargoDocsRs = pkgs.rustPlatform.buildRustPackage rec {
+				  pname   = "cargo-docs-rs";
+				  version = "0.1.15";
+				  src = pkgs.fetchCrate {
+				    inherit pname version;
+				    sha256 = "sha256-Sgd7+etoQGzKR34vCVADrzj9zIT5BCk+bqrACyvorUY=";
+				  };
+				  cargoHash = "sha256-cOA3KZaZGU8X8YavKL3rH0HmTJwxEGdTa2Q+jo2DlA0=";
+				  doCheck = false;
+				};
+
 				bitcoin = masterPkgs.bitcoind.overrideAttrs (old: {
 					version = bitcoinVersion;
 					src = pkgs.fetchurl {
@@ -190,6 +201,7 @@
 						pkgs.llvmPackages_16.llvm
 						pkgs.rustPlatform.bindgenHook
 						rust # includes cargo & rust-analyzer
+						cargoDocsRs
 						pkgs.pkg-config
 						pkgs.protobuf
 						pkgs.sqlite

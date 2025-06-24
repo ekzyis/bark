@@ -45,7 +45,7 @@ steps:
     volumes:
       - /data:/host/data
     commands:
-      - just rustdocs
+      - just rustdocs-ci
       - cp -r rustdocs /host/data/
       - bash contrib/generate-index.sh /host/data/rustdocs/doc
       - echo "rustdocs -> https://rustdocs.2nd.dev/master/"

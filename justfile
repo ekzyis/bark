@@ -121,6 +121,13 @@ rustdocs:
 		--target-dir $(echo "{{JUSTFILE_DIR}}" | sed 's|\\\\|/|g' | sed 's|^\([a-zA-Z]\):|/\L\1|')/rustdocs
 	echo "Open Rust docs at file://$(echo "{{JUSTFILE_DIR}}" | sed 's|\\\\|/|g' | sed 's|^\([a-zA-Z]\):|/\L\1|')/rustdocs/doc/{{DEFAULT_DOCS_PATH}}"
 
+rustdocs-ci:
+	mkdir -p {{RUSTDOCSDIR}}
+	RUSTFLAGS="--cfg docsrs" RUSTDOCFLAGS="--cfg docsrs -Z unstable-options --resource-suffix=-docsrs" \
+		nix --extra-experimental-features 'nix-command flakes' develop .#default --command bash -c \
+			"cargo doc --all-features --no-deps --workspace --target-dir {{RUSTDOCSDIR}}"
+
+
 
 # cleans most of our crates, doesn't clean grpc gens, they are sometimes slow to build
 clean:
