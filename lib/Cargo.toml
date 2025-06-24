@@ -10,7 +10,7 @@ repository = "https://codeberg.org/ark-bitcoin/bark"
 name = "ark"
 
 [features]
-test-util = []
+test-util = ["serde_json"]
 
 [dependencies]
 
@@ -35,6 +35,9 @@ git = "https://github.com/rust-bitcoin/rust-secp256k1.git"
 rev = "72822e16b1433337baceb0abb5134cc24a062adb"
 features = [ "serde" ]
 
+[dependencies.serde_json]
+workspace = true
+optional = true
 
 [dev-dependencies]
 bitcoinconsensus = "0.106.0+26.0"
