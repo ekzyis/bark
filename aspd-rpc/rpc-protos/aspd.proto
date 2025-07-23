@@ -286,6 +286,7 @@ message SubmitPaymentRequest {
 	repeated InputVtxo input_vtxos = 2;
 	repeated SignedVtxoRequest vtxo_requests = 3;
 	repeated OffboardRequest offboard_requests = 4;
+	optional string board_token = 5;
 }
 
 message ForfeitSignatures {

@@ -1693,6 +1693,7 @@ impl Wallet {
 					offboard_spk: r.script_pubkey.to_bytes(),
 				}
 			}).collect(),
+			board_token: None,
 		}).await;
 
 		if let Err(e) = res {

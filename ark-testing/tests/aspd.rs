@@ -629,7 +629,7 @@ async fn test_participate_round_wrong_step() {
 		fn upstream(&self) -> aspd::ArkClient { self.0.clone() }
 		async fn provide_forfeit_signatures(&mut self, _req: protos::ForfeitSignaturesRequest) -> Result<protos::Empty, tonic::Status> {
 			self.0.submit_payment(protos::SubmitPaymentRequest {
-				input_vtxos: vec![], vtxo_requests: vec![], offboard_requests: vec![]
+				input_vtxos: vec![], vtxo_requests: vec![], offboard_requests: vec![], board_token: None,
 			}).await?;
 			Ok(protos::Empty{})
 		}
@@ -862,12 +862,14 @@ async fn bad_round_input() {
 		input_vtxos: vec![],
 		vtxo_requests: vec![vtxo_req.clone()],
 		offboard_requests: vec![],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	let err = rpc.submit_payment(protos::SubmitPaymentRequest {
 		input_vtxos: vec![],
 		vtxo_requests: vec![],
 		offboard_requests: vec![offb_req.clone()],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 
@@ -876,6 +878,7 @@ async fn bad_round_input() {
 		input_vtxos: vec![input.clone()],
 		vtxo_requests: vec![],
 		offboard_requests: vec![],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	assert!(err.message().contains("invalid request: zero outputs and zero offboards"),
@@ -892,6 +895,7 @@ async fn bad_round_input() {
 		input_vtxos: vec![fake_input],
 		vtxo_requests: vec![vtxo_req.clone()],
 		offboard_requests: vec![],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::NotFound, "[{}]: {}", err.code(), err.message());
 	assert_eq!(err.metadata().get("identifiers").unwrap().to_str().unwrap(), fake_vtxo.to_string());
@@ -904,6 +908,7 @@ async fn bad_round_input() {
 			amount: 1000,
 			offboard_spk: vec![0x00],
 		}],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	assert!(err.message().contains("non-standard"), "err: {}", err.message());
@@ -916,6 +921,7 @@ async fn bad_round_input() {
 			amount: 1000,
 			offboard_spk: ScriptBuf::new_op_return(<&PushBytes>::try_from(&[1u8; 84][..]).unwrap()).to_bytes(),
 		}],
+		board_token: None,
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	assert!(err.message().contains("non-standard"), "err: {}", err.message());

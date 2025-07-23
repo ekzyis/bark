@@ -55,6 +55,12 @@ impl PaymentHash {
 	}
 }
 
+/// One-time-use token that allows a user to do an off-chain onboard without
+/// requiring existing VTXO.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct LightningBoardToken([u8; 32]);
+impl_32_byte_newtype!(LightningBoardToken);
+
 /// Build taproot spend info to build a VTXO to enable lightning send
 ///
 /// This related to the [VtxoPolicy::ServerHtlcSend] policy.
