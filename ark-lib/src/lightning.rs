@@ -59,7 +59,7 @@ impl PaymentHash {
 /// requiring existing VTXO.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct LightningBoardToken([u8; 32]);
-impl_32_byte_newtype!(LightningBoardToken);
+impl_byte_newtype!(LightningBoardToken, 32);
 
 /// Build taproot spend info to build a VTXO to enable lightning send
 ///

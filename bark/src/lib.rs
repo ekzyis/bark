@@ -50,7 +50,7 @@ use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
 use ark::{ArkInfo, OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::ArkoorPackageBuilder;
 use ark::connectors::ConnectorChain;
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{LightningBoardToken, PaymentHash, Preimage};
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
 	RoundAttempt, RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge,
@@ -116,10 +116,13 @@ impl From<Utxo> for UtxoInfo {
 }
 
 /// Struct to communicate your specific participation requests for an Ark round.
+#[derive(Debug, Default)]
 struct RoundParticipation {
 	inputs: Vec<Vtxo>,
 	outputs: Vec<(VtxoRequest, VtxoState)>,
 	offboards: Vec<OffboardRequest>,
+	/// Optional board token for lightning onboard without existing input.
+	board_token: Option<LightningBoardToken>,
 }
 
 #[derive(Debug)]
@@ -879,8 +882,8 @@ impl Wallet {
 
 			Ok(RoundParticipation {
 				inputs: vtxos.clone(),
-				outputs: Vec::new(),
 				offboards: vec![offb],
+				..Default::default()
 			})
 		}).await.context("round failed")?;
 
@@ -941,7 +944,7 @@ impl Wallet {
 			Ok(RoundParticipation {
 				inputs: vtxos.to_vec(),
 				outputs: vec![(req.clone(), VtxoState::Spendable)],
-				offboards: Vec::new(),
+				..Default::default()
 			})
 		}).await.context("round failed")?;
 
@@ -1486,8 +1489,23 @@ impl Wallet {
 		Ok(())
 	}
 
-
 	pub async fn finish_bolt11_board(&mut self, invoice: Bolt11Invoice) -> anyhow::Result<()> {
+		self.inner_finish_bolt11_board(invoice, None).await
+	}
+
+	pub async fn finish_bolt11_board_with_token(
+		&mut self,
+		invoice: Bolt11Invoice,
+		board_token: LightningBoardToken,
+	) -> anyhow::Result<()> {
+		self.inner_finish_bolt11_board(invoice, Some(board_token)).await
+	}
+
+	async fn inner_finish_bolt11_board(
+		&mut self,
+		invoice: Bolt11Invoice,
+		board_token: Option<LightningBoardToken>,
+	) -> anyhow::Result<()> {
 		let tip = self.chain.tip().await?;
 		let mut asp = self.require_asp()?;
 
@@ -1510,7 +1528,7 @@ impl Wallet {
 		// In order to onboard we need to show an input.
 		// (this is so that it can be slashed if we bail on the round)
 		// We create an output with the same value.
-		let (antidos_input, antidos_output) = {
+		let antidos_inout = if board_token.is_none() {
 			let inputs = self.select_vtxos_to_cover(Amount::ONE_SAT, None)?;
 			if inputs.is_empty() {
 				bail!("Need to have existing VTXOs in order to receive lightning");
@@ -1522,33 +1540,42 @@ impl Wallet {
 				amount: input.amount(),
 				policy: VtxoPolicy::new_pubkey(change_pubkey),
 			};
-			(input, output)
+			Some((input, output))
+		} else {
+			None
 		};
 
 		let state = VtxoState::PendingLightningRecv { payment_hash };
 
 		let expiry_height = tip + asp.info.htlc_expiry_delta as BlockHeight;
-		let antidos_input_cloned = antidos_input.clone();
-		let antidos_output_cloned = antidos_output.clone();
+		let antidos_inout_cloned = antidos_inout.clone();
 		let RoundResult { vtxos, .. } = self.participate_round(move |_| {
 			let htlc_pay_req = VtxoRequest {
 				amount: amount,
 				policy: VtxoPolicy::new_server_htlc_recv(keypair.public_key(), payment_hash, expiry_height),
 			};
 
-			Ok(RoundParticipation {
-				inputs: vec![antidos_input_cloned.clone()],
-				outputs: vec![
-					(htlc_pay_req, state.clone()),
-					(antidos_output_cloned.clone(), VtxoState::Spendable),
-				],
-				offboards: vec![],
+			Ok(if let Some((input, output)) = antidos_inout_cloned.clone() {
+				RoundParticipation {
+					inputs: vec![input],
+					outputs: vec![
+						(htlc_pay_req, state.clone()),
+						(output, VtxoState::Spendable),
+					],
+					..Default::default()
+				}
+			} else {
+				RoundParticipation {
+					outputs: vec![(htlc_pay_req, state.clone())],
+					board_token: Some(board_token.expect("should have")),
+					..Default::default()
+				}
 			})
 		}).await.context("round failed")?;
 
-		let [htlc_vtxo, _antidos_output_vtxo] = vtxos.try_into().expect("should have two");
+		let htlc_vtxo = vtxos.first().expect("should have at least one");
 		assert_eq!(htlc_vtxo.vtxo.policy_type(), VtxoPolicyType::ServerHtlcRecv);
-		self.claim_htlc_vtxo(&htlc_vtxo).await?;
+		self.claim_htlc_vtxo(htlc_vtxo).await?;
 
 		Ok(())
 	}
@@ -1618,6 +1645,7 @@ impl Wallet {
 				inputs: input_vtxos.clone(),
 				outputs: change.into_iter().map(|c| (c, VtxoState::Spendable)).collect(),
 				offboards: vec![offb],
+				..Default::default()
 			})
 		}).await.context("round failed")?;
 
@@ -1693,7 +1721,7 @@ impl Wallet {
 					offboard_spk: r.script_pubkey.to_bytes(),
 				}
 			}).collect(),
-			board_token: None,
+			board_token: participation.board_token.as_ref().map(|t| t.to_string()),
 		}).await;
 
 		if let Err(e) = res {
