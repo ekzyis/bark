@@ -168,7 +168,7 @@ impl ClnManager {
 
 		debug!("Bolt11 invoice sent for payment, waiting for maintenance task CLN updates...");
 
-		let payment_hash = PaymentHash::from(*invoice.payment_hash());
+		let payment_hash = PaymentHash::from(invoice.payment_hash());
 		self.inner_check_bolt11(update_rx, &payment_hash, wait, false).await
 	}
 
@@ -773,7 +773,7 @@ impl ClnManagerProcess {
 			.context("invoice cannot be cancelled: node is now offline")?
 			.hodl_rpc.clone().context("node doesn't support hodl anymore")?;
 
-		let payment_hash = PaymentHash::from(*subscription.invoice.payment_hash());
+		let payment_hash = PaymentHash::from(subscription.invoice.payment_hash());
 		hold_client.cancel(hold::CancelRequest {
 			payment_hash: payment_hash.to_vec(),
 		}).await?;
@@ -873,7 +873,7 @@ async fn handle_pay_bolt11(
 	invoice: Bolt11Invoice,
 	amount: Option<Amount>,
 ) {
-	let payment_hash = PaymentHash::from(*invoice.payment_hash());
+	let payment_hash = PaymentHash::from(invoice.payment_hash());
 	match call_pay_bolt11(&mut rpc, &invoice, amount).await {
 		Ok(preimage) => {
 			// NB we don't do db stuff when it's succesful, because

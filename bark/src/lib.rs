@@ -1031,7 +1031,7 @@ impl Wallet {
 		let mut htlc_vtxos_by_payment_hash = HashMap::<_, Vec<_>>::new();
 		for vtxo in vtxos {
 			let invoice = vtxo.state.as_pending_lightning_send().unwrap();
-			htlc_vtxos_by_payment_hash.entry(*invoice.0.payment_hash()).or_default().push(vtxo);
+			htlc_vtxos_by_payment_hash.entry(invoice.0.payment_hash()).or_default().push(vtxo);
 		}
 
 		for (_, vtxos) in htlc_vtxos_by_payment_hash {
@@ -1379,7 +1379,7 @@ impl Wallet {
 		}
 
 		let (invoice, amount, spk_spec) = parts.context("no htlc vtxo provided")?;
-		let payment_hash = ark::lightning::PaymentHash::from(*invoice.payment_hash());
+		let payment_hash = ark::lightning::PaymentHash::from(invoice.payment_hash());
 		let req = protos::CheckLightningPaymentRequest {
 			hash: payment_hash.to_vec(),
 			wait: false,
@@ -1530,7 +1530,7 @@ impl Wallet {
 		let tip = self.chain.tip().await?;
 		let mut asp = self.require_asp()?;
 
-		let payment_hash = ark::lightning::PaymentHash::from(*invoice.payment_hash());
+		let payment_hash = ark::lightning::PaymentHash::from(invoice.payment_hash());
 
 		let keypair = self.derive_store_next_keypair(KeychainKind::Internal)?;
 

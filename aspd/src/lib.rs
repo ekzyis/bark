@@ -611,7 +611,7 @@ impl Server {
 		inputs: Vec<Vtxo>,
 		user_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<Vec<ArkoorCosignResponse>> {
-		let payment_hash = PaymentHash::from(*invoice.payment_hash());
+		let payment_hash = PaymentHash::from(invoice.payment_hash());
 		if self.db.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await?.is_some() {
 			return badarg!("payment already in progress for this invoice");
 		}
@@ -663,7 +663,7 @@ impl Server {
 		wait: bool,
 	) -> anyhow::Result<protos::LightningPaymentResult> {
 		//TODO(stevenroose) validate vtxo generally (based on input)
-		let invoice_payment_hash = PaymentHash::from(*invoice.payment_hash());
+		let invoice_payment_hash = PaymentHash::from(invoice.payment_hash());
 
 		let htlc_vtxos = self.db.get_vtxos_by_id(&htlc_vtxo_ids).await?;
 
@@ -855,7 +855,7 @@ impl Server {
 	async fn subscribe_bolt11_board(&self, invoice: Bolt11Invoice)
 		-> anyhow::Result<protos::SubscribeBolt11BoardResponse>
 	{
-		let invoice_payment_hash = PaymentHash::from(*invoice.payment_hash());
+		let invoice_payment_hash = PaymentHash::from(invoice.payment_hash());
 		let status = LightningHtlcSubscriptionStatus::Settled;
 		if self.db.get_htlc_subscription_by_payment_hash(
 			&invoice_payment_hash, status).await?.is_some()

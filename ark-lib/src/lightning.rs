@@ -38,12 +38,6 @@ impl From<sha256::Hash> for PaymentHash {
 	}
 }
 
-impl From<&sha256::Hash> for PaymentHash {
-	fn from(hash: &sha256::Hash) -> Self {
-		PaymentHash(hash.to_byte_array())
-	}
-}
-
 impl From<[u8; 32]> for PaymentHash {
 	fn from(inner: [u8; 32]) -> Self {
 		PaymentHash(inner)
