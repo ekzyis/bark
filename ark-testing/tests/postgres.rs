@@ -1,11 +1,12 @@
 use std::str::FromStr;
-use ark::vtxo::test::VTXO_VECTORS;
-use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin::secp256k1::PublicKey;
-use ark_testing::TestContext;
-use aspd::database::Db;
 
+use ark::vtxo::test::VTXO_VECTORS;
+use aspd::database::Db;
+use bark::lightning_invoice::Bolt11Invoice;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
+
+use ark_testing::{TestContext, btc};
 
 #[tokio::test]
 async fn upsert_vtxo() {
@@ -91,4 +92,11 @@ async fn duplicated_lightning_invoice() {
 		&stmt, &[&invoice.to_string(), &&invoice.payment_hash()[..]],
 	).await.unwrap_err();
 	assert!(err.to_string().contains("duplicate key value violates unique constraint \"lightning_invoice_payment_hash_key\""), "err: {}", err);
+}
+
+#[tokio::test]
+async fn test_two_aspds() {
+	let ctx = TestContext::new("bark/test_two_aspds").await;
+	let _aspd1 = ctx.new_aspd_with_funds("aspd1", None, btc(1)).await;
+	let _aspd2 = ctx.new_aspd_with_funds("aspd2", None, btc(1)).await;
 }
