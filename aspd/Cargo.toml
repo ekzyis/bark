@@ -56,7 +56,8 @@ bip39.workspace = true
 bdk_wallet.workspace = true
 bdk_bitcoind_rpc.workspace = true
 
-tonic = { workspace = true, features = ["tls-native-roots"] }
+tonic = { version = "0.13.1", workspace = true, features = ["tls-native-roots"] }
+tonic-health = "0.13.1"
 tower.workspace = true
 http.workspace = true
 http-body.workspace = true

@@ -1,18 +1,23 @@
+use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use bdk_wallet::Balance;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin::Amount;
+use log::{info, trace, warn};
 use bitcoin_ext::BlockHeight;
 use opentelemetry::metrics::{Counter, Gauge, Histogram, UpDownCounter};
 use opentelemetry::{Key, Value};
 use opentelemetry::{global, propagation::Extractor, KeyValue};
-use opentelemetry::trace::{TracerProvider, Span};
-use opentelemetry_otlp::WithExportConfig;
+use opentelemetry::trace::{Span, TracerProvider};
+use opentelemetry_otlp::{Compression, WithExportConfig, WithTonicConfig};
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler};
-use tokio::sync::OnceCell;
+use tonic::transport::Endpoint;
+use tonic_health::pb::health_client::HealthClient;
+use tonic_health::pb::HealthCheckRequest;
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Registry};
@@ -20,6 +25,7 @@ use crate::cln::ClnNodeStateKind;
 use crate::Config;
 use crate::database::model::LightningPaymentStatus;
 use crate::round::RoundStateKind;
+use crate::system::RuntimeManager;
 use crate::wallet::WalletKind;
 
 pub const TRACER_ASPD: &str = "aspd";
@@ -61,16 +67,82 @@ pub const RPC_METHOD: &str = opentelemetry_semantic_conventions::attribute::RPC_
 pub const RPC_GRPC_STATUS_CODE: &str = opentelemetry_semantic_conventions::attribute::RPC_GRPC_STATUS_CODE;
 
 
-/// The global open-telemetry context to register metrics.
-static TELEMETRY: OnceCell<Metrics> = OnceCell::const_new();
-
+lazy_static::lazy_static! {
+	/// The global open-telemetry context to register metrics.
+	static ref TELEMETRY: std::sync::RwLock<Option<Arc<Metrics>>> = std::sync::RwLock::new(None);
+}
 /// Initialize open-telemetry.
 ///
 /// MUST be called (only once) before registering or updating metrics.
 pub fn init_telemetry(config: &Config, public_key: PublicKey) {
 	if config.otel_collector_endpoint.is_some() {
-		TELEMETRY.set(Metrics::init(config, public_key)).expect("Telemetry already initialized");
+		let metrics = Metrics::build(config, public_key);
+		Metrics::set_global(metrics);
 	}
+}
+
+async fn is_collector_healthy(channel: tonic::transport::channel::Channel) -> bool {
+	match HealthClient::new(channel)
+		.check(HealthCheckRequest {
+			service: "".to_string(), // empty = default service (whole collector)
+		})
+		.await
+	{
+		Ok(response) => {
+			let status = response.into_inner().status;
+			matches!(status, 1) // 1 = SERVING (per health.proto spec)
+		}
+		Err(err) => {
+			tracing::warn!("gRPC health check failed: {:?}", err);
+			false
+		}
+	}
+}
+
+pub fn spawn_telemetry_monitor(
+	rtmgr: RuntimeManager,
+	config: &Config,
+	public_key: PublicKey,
+) {
+	let cfg = config.clone();
+	let pkey = public_key.clone();
+
+	tokio::spawn(async move {
+		let _telemetry_monitor = rtmgr.spawn("TelemetryMonitor");
+
+		let mut interval = tokio::time::interval(Duration::from_secs(30));
+		interval.tick().await;
+
+		loop {
+			tokio::select! {
+				_ = interval.tick() => {
+					let channel = match Endpoint::from_str(cfg.otel_collector_endpoint.clone().unwrap().as_str())
+						.unwrap()
+						.connect()
+						.await
+					{
+						Ok(c) => c,
+						Err(err) => {
+							warn!("Failed to connect to OTLP endpoint: {err}");
+							continue;
+						}
+					};
+
+					if !is_collector_healthy(channel.clone()).await {
+						warn!("Collector unhealthy — reinitializing telemetry...");
+						init_telemetry(&cfg, pkey);
+					} else {
+						trace!("Collector healthy");
+					}
+				},
+				_ = rtmgr.shutdown_signal() => {
+					info!("Shutdown signal received. Exiting telemetry monitor...");
+					break;
+				},
+			}
+
+		}
+	});
 }
 
 #[derive(Debug)]
@@ -98,17 +170,29 @@ struct Metrics {
 	grpc_error_counter: Counter<u64>,
 }
 
+fn create_channel(endpoint: &str) -> tonic::transport::channel::Channel {
+	Endpoint::from_str(endpoint)
+		.expect("invalid OTLP endpoint")
+		.tcp_keepalive(Some(Duration::from_secs(10)))
+		.http2_keep_alive_interval(Duration::from_secs(10))
+		.keep_alive_while_idle(true)
+		.connect_lazy()
+}
 
 impl Metrics {
-	fn init(config: &Config, public_key: PublicKey) -> Self {
-		let endpoint = config.otel_collector_endpoint.as_ref().unwrap();
+	fn build(config: &Config, public_key: PublicKey) -> Arc<Self> {
+		let endpoint = config.otel_collector_endpoint.clone().unwrap();
 
 		global::set_text_map_propagator(TraceContextPropagator::new());
+
+		let channel = create_channel(endpoint.clone().as_str());
 
 		let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
 			.with_tonic()
 			.with_endpoint(endpoint.clone())
-			.with_timeout(Duration::from_secs(3))
+			.with_timeout(Duration::from_secs(10))
+			.with_compression(Compression::Gzip)
+			.with_channel(channel.clone())
 			.build().unwrap();
 
 		let resource = Resource::builder()
@@ -150,7 +234,9 @@ impl Metrics {
 			// .with_temporality(opentelemetry_sdk::metrics::Temporality::Delta)
 			.with_tonic()
 			.with_endpoint(endpoint)
-			.with_timeout(Duration::from_secs(3))
+			.with_timeout(Duration::from_secs(10))
+			.with_compression(Compression::Gzip)
+			.with_channel(channel)
 			.build().unwrap();
 
 		let metrics_reader = PeriodicReader::builder(metrics_exporter).build();
@@ -187,7 +273,7 @@ impl Metrics {
 
 		version_counter.add(1u64, &[KeyValue::new(ATTRIBUTE_VERSION, env!("CARGO_PKG_VERSION"))]);
 
-		Metrics {
+		Arc::new(Metrics {
 			spawn_counter,
 			handshake_version_counter,
 			wallet_balance_gauge,
@@ -209,30 +295,39 @@ impl Metrics {
 			grpc_latency_histogram,
 			grpc_request_counter,
 			grpc_error_counter,
-		}
+		})
+	}
+
+	fn set_global(metrics: Arc<Metrics>) {
+		let mut lock = TELEMETRY.write().unwrap();
+		*lock = Some(metrics);
+	}
+
+	fn get() -> Option<Arc<Metrics>> {
+		TELEMETRY.read().unwrap().clone()
 	}
 }
 
 pub fn worker_spawned(worker: &str) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.spawn_counter.add(1, &[KeyValue::new(ATTRIBUTE_WORKER, worker.to_owned())]);
 	}
 }
 
 pub fn worker_dropped(worker: &str) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.spawn_counter.add(-1, &[KeyValue::new(ATTRIBUTE_WORKER, worker.to_owned())]);
 	}
 }
 
 pub fn count_version(version: &str) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.handshake_version_counter.add(1, &[KeyValue::new(ATTRIBUTE_VERSION, version.to_owned())]);
 	}
 }
 
 pub fn set_wallet_balance(wallet_kind: WalletKind, wallet_balance: Balance) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.wallet_balance_gauge.record(wallet_balance.confirmed.to_sat(), &[
 			KeyValue::new(ATTRIBUTE_KIND, wallet_kind.to_string()),
 			KeyValue::new(ATTRIBUTE_TYPE, "confirmed"),
@@ -253,13 +348,13 @@ pub fn set_wallet_balance(wallet_kind: WalletKind, wallet_balance: Balance) {
 }
 
 pub fn set_block_height(block_height: BlockHeight) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.block_height_gauge.record(block_height as u64, &[]);
 	}
 }
 
 pub fn set_round_state(round_id: usize, state: RoundStateKind) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		for s in RoundStateKind::get_all() {
 			let value = if *s == state {
 				1
@@ -276,7 +371,7 @@ pub fn set_round_state(round_id: usize, state: RoundStateKind) {
 }
 
 pub fn set_round_metrics(round_id: usize, attempt: usize, state: RoundStateKind) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		set_round_state(round_id, state.clone());
 
 		m.round_attempt_gauge.record(attempt as u64, &[
@@ -292,7 +387,7 @@ pub fn set_full_round_metrics(
 	volume: Amount,
 	vtxo_count: usize,
 ) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		set_round_metrics(round_id, attempt, state.clone());
 
 		m.round_volume_gauge.record(volume.to_sat(), &[
@@ -305,7 +400,7 @@ pub fn set_full_round_metrics(
 }
 
 pub fn set_pending_expired_rounds_count(pending_expired_rounds_count: usize) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.pending_expired_operation_gauge.record(pending_expired_rounds_count as u64, &[
 			KeyValue::new(ATTRIBUTE_TYPE, "rounds"),
 		]);
@@ -313,7 +408,7 @@ pub fn set_pending_expired_rounds_count(pending_expired_rounds_count: usize) {
 }
 
 pub fn set_pending_expired_boards_count(pending_expired_boards_count: usize) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.pending_expired_operation_gauge.record(pending_expired_boards_count as u64, &[
 			KeyValue::new(ATTRIBUTE_TYPE, "boards"),
 		]);
@@ -325,7 +420,7 @@ pub fn set_pending_sweeper_stats(
 	pending_tx_volume: u64,
 	pending_utxo_count: usize,
 ) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.pending_sweeper_gauge.record(pending_tx_count as u64, &[
 			KeyValue::new(ATTRIBUTE_TYPE, "transaction_count"),
 		]);
@@ -344,7 +439,7 @@ pub fn set_forfeit_metrics(
 	pending_claim_count: usize,
 	pending_claim_volume: u64,
 ) {
-	if let Some(ref m) = TELEMETRY.get() {
+	if let Some(ref m) = Metrics::get() {
 		m.pending_forfeit_gauge.record(pending_exit_tx_count as u64, &[
 			KeyValue::new(ATTRIBUTE_TYPE, "pending_exit_transaction_count"),
 		]);
@@ -371,7 +466,7 @@ pub fn set_lightning_node_state(
 		None => "".to_string(),
 	};
 
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		for s in ClnNodeStateKind::get_all() {
 			let value = if *s == state {
 				1
@@ -398,7 +493,7 @@ pub fn set_lightning_node_state(
 }
 
 pub fn add_lightning_payment(lightning_node_id: i64, amount_msat: u64, status: LightningPaymentStatus) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.lightning_payment_counter.add(1, &[
 			KeyValue::new(ATTRIBUTE_LIGHTNING_NODE_ID, lightning_node_id.to_string()),
 			KeyValue::new(ATTRIBUTE_STATUS, status.to_string()),
@@ -412,7 +507,7 @@ pub fn add_lightning_payment(lightning_node_id: i64, amount_msat: u64, status: L
 }
 
 pub fn add_invoice_verification(lightning_node_id: i64, status: LightningPaymentStatus) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.lightning_invoice_verification_counter.add(1, &[
 			KeyValue::new(ATTRIBUTE_LIGHTNING_NODE_ID, lightning_node_id.to_string()),
 			KeyValue::new(ATTRIBUTE_STATUS, status.to_string()),
@@ -421,7 +516,7 @@ pub fn add_invoice_verification(lightning_node_id: i64, status: LightningPayment
 }
 
 pub fn set_pending_invoice_verifications(lightning_node_id: i64, count: usize) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.lightning_invoice_verification_queue_gauge.record(count as u64, &[
 			KeyValue::new(ATTRIBUTE_LIGHTNING_NODE_ID, lightning_node_id.to_string()),
 		])
@@ -429,26 +524,26 @@ pub fn set_pending_invoice_verifications(lightning_node_id: i64, count: usize) {
 }
 
 pub fn add_grpc_in_progress(attributes: &[KeyValue]) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.grpc_request_counter.add(1, attributes);
 		m.grpc_in_progress_counter.add(1, attributes);
 	}
 }
 
 pub fn record_grpc_latency(duration: Duration, attributes: &[KeyValue]) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.grpc_latency_histogram.record(duration.as_millis() as u64, attributes);
 	}
 }
 
 pub fn add_grpc_error(attributes: &[KeyValue]) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.grpc_error_counter.add(1, attributes);
 	}
 }
 
 pub fn drop_grpc_in_progress(attributes: &[KeyValue]) {
-	if let Some(m) = TELEMETRY.get() {
+	if let Some(m) = Metrics::get() {
 		m.grpc_in_progress_counter.add(-1, attributes);
 	}
 }
