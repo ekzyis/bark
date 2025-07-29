@@ -66,6 +66,7 @@ pub const RPC_METHOD: &str = opentelemetry_semantic_conventions::attribute::RPC_
 /// of the gRPC request.
 pub const RPC_GRPC_STATUS_CODE: &str = opentelemetry_semantic_conventions::attribute::RPC_GRPC_STATUS_CODE;
 
+pub const CARDINALITY: usize = 100;
 
 lazy_static::lazy_static! {
 	/// The global open-telemetry context to register metrics.
@@ -206,9 +207,15 @@ impl Metrics {
 			))
 			.build();
 
+		let tracer_sampler = if let Some(sampler) = config.otel_tracing_sampler {
+			Sampler::TraceIdRatioBased(sampler)
+		} else {
+			Sampler::AlwaysOff
+		};
+
 		let tracer_provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
 			.with_batch_exporter(trace_exporter)
-			.with_sampler(Sampler::AlwaysOn)
+			.with_sampler(tracer_sampler)
 			.with_id_generator(RandomIdGenerator::default())
 			.with_max_events_per_span(64)
 			.with_max_attributes_per_span(16)
@@ -355,6 +362,8 @@ pub fn set_block_height(block_height: BlockHeight) {
 
 pub fn set_round_state(round_id: usize, state: RoundStateKind) {
 	if let Some(m) = Metrics::get() {
+		// Keep only last few digits to limit the cardinality.
+		let short_round_id = round_id % CARDINALITY;
 		for s in RoundStateKind::get_all() {
 			let value = if *s == state {
 				1
@@ -363,7 +372,7 @@ pub fn set_round_state(round_id: usize, state: RoundStateKind) {
 			};
 
 			m.round_gauge.record(value, &[
-				KeyValue::new(ATTRIBUTE_ROUND_ID, round_id.to_string()),
+				KeyValue::new(ATTRIBUTE_ROUND_ID, short_round_id.to_string()),
 				KeyValue::new(ATTRIBUTE_STATUS, s.as_str()),
 			]);
 		}
@@ -372,10 +381,12 @@ pub fn set_round_state(round_id: usize, state: RoundStateKind) {
 
 pub fn set_round_metrics(round_id: usize, attempt: usize, state: RoundStateKind) {
 	if let Some(m) = Metrics::get() {
-		set_round_state(round_id, state.clone());
+		// Keep only last few digits to limit the cardinality.
+		let short_round_id = round_id % CARDINALITY;
+		set_round_state(short_round_id, state.clone());
 
 		m.round_attempt_gauge.record(attempt as u64, &[
-			KeyValue::new(ATTRIBUTE_ROUND_ID, round_id.to_string()),
+			KeyValue::new(ATTRIBUTE_ROUND_ID, short_round_id.to_string()),
 		]);
 	}
 }
@@ -388,13 +399,15 @@ pub fn set_full_round_metrics(
 	vtxo_count: usize,
 ) {
 	if let Some(m) = Metrics::get() {
-		set_round_metrics(round_id, attempt, state.clone());
+		// Keep only last few digits to limit the cardinality.
+		let short_round_id = round_id % CARDINALITY;
+		set_round_metrics(short_round_id, attempt, state.clone());
 
 		m.round_volume_gauge.record(volume.to_sat(), &[
-			KeyValue::new(ATTRIBUTE_ROUND_ID, round_id.to_string()),
+			KeyValue::new(ATTRIBUTE_ROUND_ID, short_round_id.to_string()),
 		]);
 		m.round_vtxo_count_gauge.record(vtxo_count as u64, &[
-			KeyValue::new(ATTRIBUTE_ROUND_ID, round_id.to_string()),
+			KeyValue::new(ATTRIBUTE_ROUND_ID, short_round_id.to_string()),
 		]);
 	}
 }
