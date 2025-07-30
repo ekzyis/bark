@@ -3,7 +3,6 @@ use std::iter;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Duration;
-
 use bitcoin::hex::FromHex;
 use bitcoin::{Amount, Network};
 use bitcoin::hashes::Hash;
@@ -63,6 +62,82 @@ async fn check_captaind_version() {
 	assert_eq!(parts.next().unwrap(), "captaind");
 	let version_str = parts.next().unwrap().trim();
 	semver::Version::parse(&version_str).unwrap();
+}
+
+#[tokio::test]
+async fn integration() {
+	let ctx = TestContext::new("server/integration").await;
+	let mut srv = ctx.new_captaind("server", None).await;
+
+	// Add integration "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["add", "third"]).await;
+	let number = stdout.parse::<i64>().expect("Failed to convert stdout to i64");
+	assert_ne!(number, 0);
+
+	// Generate integration API key for "third" with 1 open token count and a 1-hour activity.
+	let stdout = captaind_integration_cmd(&mut srv, &["generate-api-key", "third", "third_api_key", "1h"]).await;
+	let mut parts = stdout.split(' ');
+	assert_eq!(parts.next().unwrap(), "API");
+
+	// Disable integration API Key for "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["disable-api-key", "third", "third_api_key"]).await;
+	let mut parts = stdout.split(' ');
+	assert_eq!(parts.next().unwrap(), "Deleted");
+
+	// Add integration API Key filters for "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["update-api-key-filters", "third", "third_api_key", "--ip", "127.0.0.1", "--dns", "localhost"]).await;
+	let number = stdout.parse::<i64>().expect("Failed to convert stdout to i64");
+	assert_ne!(number, 0);
+
+	// Add integration `single-use-board` token configuration for "third" with 1 open token count and a 60 seconds activity.
+	let stdout = captaind_integration_cmd(&mut srv, &["configure-token-type", "third", "single-use-board", "1", "60"]).await;
+	let number = stdout.parse::<i64>().expect("Failed to convert stdout to i64");
+	assert_ne!(number, 0);
+
+	// Generate integration token of type single-use-board for "third" with a 60 seconds activity.
+	let stdout = captaind_integration_cmd(&mut srv, &["generate-token", "third", "single-use-board"]).await;
+	let mut parts = stdout.split(' ');
+	assert_eq!(parts.next().unwrap(), "Token:");
+	let token = parts.next().unwrap().trim();
+	trace!("Token: {}", token);
+
+	// Add integration token filters for "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["update-token-filters", "third", token, "--ip", "127.0.0.1", "--dns", "localhost"]).await;
+	let number = stdout.parse::<i64>().expect("Failed to convert stdout to i64");
+	assert_ne!(number, 0);
+
+	// Update integration token status for "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["update-token-status", "third", token, "abused"]).await;
+	let number = stdout.parse::<i64>().expect("Failed to convert stdout to i64");
+	assert_ne!(number, 0);
+
+	// Remove integration "third".
+	let stdout = captaind_integration_cmd(&mut srv, &["remove", "third"]).await;
+	let mut parts = stdout.split(' ');
+	assert_eq!(parts.next().unwrap(), "Deleted");
+}
+
+async fn captaind_integration_cmd(srv: &mut Captaind, args: &[&str]) -> String {
+	let mut full_args = Vec::with_capacity(args.len() + 1);
+	full_args.push("integration");
+	full_args.extend_from_slice(args);
+	let output = srv.get_custom_command(full_args.as_slice()).await.unwrap().output().await
+		.expect("Failed to spawn process and capture output");
+
+	let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
+	trace!("captaind command '{:?}' stdout: {}", args, stdout);
+
+	let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
+	trace!("captaind command '{:?}' stderr: {}", args, stderr);
+	// Filter out lines that start with '['
+	let filtered_stdout = stdout
+		.lines()
+		.filter(|line| !line.trim_start().starts_with('['))
+		.collect::<Vec<_>>();
+	let last_line_stdout = filtered_stdout[filtered_stdout.len() - 1];
+	trace!("captd command '{:?}' stdout-filtered: {}", args, last_line_stdout);
+
+	last_line_stdout.to_string()
 }
 
 #[tokio::test]

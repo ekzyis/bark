@@ -99,6 +99,10 @@ impl Captaind {
 		Daemon::wrap(helper)
 	}
 
+	pub async fn get_custom_command(&self, args: &[&str]) -> anyhow::Result<Command> {
+		self.inner.get_custom_command(args).await
+	}
+
 	pub fn ark_url(&self) -> String {
 		self.inner.ark_url()
 	}
@@ -199,7 +203,7 @@ impl DaemonHelper for CaptaindHelper {
 	}
 
 	async fn get_command(&self) -> anyhow::Result<Command> {
-		let config_file = self.datadir().join(CAPTAIND_CONFIG_FILE);
+		let config_file = self.get_config_file().await;
 
 		let mut cmd = Captaind::base_cmd();
 		let args = vec![
@@ -299,6 +303,20 @@ impl DaemonHelper for CaptaindHelper {
 }
 
 impl CaptaindHelper {
+	async fn get_custom_command(&self, args: &[&str]) -> anyhow::Result<Command> {
+		let config_file = self.get_config_file().await;
+
+		let mut cmd = Captaind::base_cmd();
+		let mut new_args = args.to_vec();
+		new_args.push("--config");
+		new_args.push(config_file.to_str().unwrap());
+
+		trace!("base_cmd={:?}; args={:?}", cmd, new_args);
+		cmd.args(new_args);
+
+		Ok(cmd)
+	}
+
 	async fn try_is_ready(&self) -> anyhow::Result<()> {
 		let mut public = ArkClient::connect(self.ark_url()).await.context("public rpc")?;
 		let req = protos::HandshakeRequest { bark_version: None };
@@ -319,6 +337,10 @@ impl CaptaindHelper {
 		}
 	}
 
+	async fn get_config_file(&self) -> PathBuf {
+		self.datadir().join(CAPTAIND_CONFIG_FILE)
+	}
+
 	pub fn ark_url(&self) -> String {
 		format!("http://{}", self.cfg.rpc.public_address)
 	}
@@ -328,7 +350,7 @@ impl CaptaindHelper {
 	}
 
 	async fn create(&self) -> anyhow::Result<()> {
-		let config_file = self.datadir().join(CAPTAIND_CONFIG_FILE);
+		let config_file = self.get_config_file().await;
 
 		let mut cmd = Captaind::base_cmd();
 		let args = vec![
