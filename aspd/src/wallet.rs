@@ -115,7 +115,7 @@ impl PersistedWallet {
 					.check_network(network)
 					.extract_keys()
 					.load_wallet_no_persist(changeset)
-					.context("error loading bdk wallet")?
+					.context("error loading legacy bdk wallet")?
 					.expect("changeset is not empty")
 			} else {
 				let ext = format!("tr({}/0/*)", xpriv);
