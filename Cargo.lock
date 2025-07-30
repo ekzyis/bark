@@ -373,6 +373,7 @@ dependencies = [
  "http",
  "http-body",
  "humantime",
+ "intman-rpc",
  "lazy_static",
  "lightning",
  "lightning-invoice 0.32.0",
@@ -1648,6 +1649,19 @@ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "block-padding",
  "generic-array",
+]
+
+[[package]]
+name = "intman-rpc"
+version = "0.0.0-alpha"
+dependencies = [
+ "ark-lib",
+ "bitcoin",
+ "prost",
+ "thiserror 2.0.12",
+ "tokio",
+ "tonic",
+ "tonic-build",
 ]
 
 [[package]]
