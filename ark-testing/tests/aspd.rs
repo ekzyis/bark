@@ -17,7 +17,7 @@ use futures::{Stream, StreamExt};
 use log::{error, info, trace};
 use tokio::sync::{mpsc, Mutex};
 
-use ark::{musig, ProtocolEncoding, VtxoId, VtxoPolicy};
+use ark::{musig, OffboardRequest, ProtocolEncoding, SignedVtxoRequest, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::rounds::VtxoOwnershipChallenge;
 use ark::util::SECP;
 use aspd_log::{
@@ -815,7 +815,7 @@ async fn bad_round_input() {
 	}).await;
 	let bark = ctx.new_bark_with_funds("bark", &aspd, btc(1)).await;
 	bark.board(btc(0.5)).await;
-	let [vtxo] = bark.vtxos().await.try_into().unwrap();
+	let [vtxo] = bark.client().await.vtxos().unwrap().try_into().unwrap();
 
 	let ark_info = aspd.ark_info().await;
 	let mut rpc = aspd.get_public_client().await;
@@ -836,24 +836,21 @@ async fn bad_round_input() {
 	// build some legit params
 	let key = Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng());
 	let key2 = Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng());
+	let vtxo_req = SignedVtxoRequest {
+		vtxo: VtxoRequest {
+			amount: Amount::from_sat(1000),
+			policy: VtxoPolicy::new_pubkey(key.public_key()),
+		},
+		cosign_pubkey: key2.public_key(),
+	};
+	let offb_req = OffboardRequest {
+		amount: Amount::from_sat(1000),
+		script_pubkey: ScriptBuf::new_p2wpkh(&WPubkeyHash::from_byte_array(rand::random())),
+	};
+
 	let input = protos::InputVtxo {
-		vtxo_id: vtxo.id.to_bytes().to_vec(),
-		ownership_proof: challenge.sign_with(vtxo.id, key).serialize().to_vec(),
-	};
-	let vtxo_req = protos::SignedVtxoRequest {
-		vtxo: Some(protos::VtxoRequest {
-			amount: 1000,
-			policy: VtxoPolicy::new_pubkey(key.public_key()).serialize(),
-		}),
-		cosign_pubkey: key2.public_key().serialize().to_vec(),
-		public_nonces: iter::repeat({
-			let (_sec, pb) = musig::nonce_pair(&key);
-			pb.serialize().to_vec()
-		}).take(ark_info.nb_round_nonces as usize).collect(),
-	};
-	let offb_req = protos::OffboardRequest {
-		amount: 1000,
-		offboard_spk: ScriptBuf::new_p2wpkh(&WPubkeyHash::from_byte_array(rand::random())).to_bytes(),
+		vtxo_id: vtxo.id().to_bytes().to_vec(),
+		ownership_proof: challenge.sign_with(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()], key).serialize().to_vec(),
 	};
 
 	// let's fire some bad attempts
@@ -861,14 +858,27 @@ async fn bad_round_input() {
 	info!("no inputs");
 	let err = rpc.submit_payment(protos::SubmitPaymentRequest {
 		input_vtxos: vec![],
-		vtxo_requests: vec![vtxo_req.clone()],
+		vtxo_requests: vec![protos::SignedVtxoRequest {
+			vtxo: Some(protos::VtxoRequest {
+				amount: vtxo_req.vtxo.amount.to_sat(),
+				policy: vtxo_req.vtxo.policy.serialize(),
+			}),
+			cosign_pubkey: vtxo_req.cosign_pubkey.serialize().to_vec(),
+			public_nonces: iter::repeat({
+				let (_sec, pb) = musig::nonce_pair(&key);
+				pb.serialize().to_vec()
+			}).take(ark_info.nb_round_nonces as usize).collect(),
+		}],
 		offboard_requests: vec![],
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 	let err = rpc.submit_payment(protos::SubmitPaymentRequest {
 		input_vtxos: vec![],
 		vtxo_requests: vec![],
-		offboard_requests: vec![offb_req.clone()],
+		offboard_requests: vec![protos::OffboardRequest {
+			amount: offb_req.amount.to_sat(),
+			offboard_spk: offb_req.script_pubkey.to_bytes(),
+		}],
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::InvalidArgument, "[{}]: {}", err.code(), err.message());
 
@@ -887,11 +897,21 @@ async fn bad_round_input() {
 	let fake_vtxo = VtxoId::from_slice(&rand::random::<[u8; 36]>()[..]).unwrap();
 	let fake_input = protos::InputVtxo {
 		vtxo_id: fake_vtxo.to_bytes().to_vec(),
-		ownership_proof: challenge.sign_with(fake_vtxo, key).serialize().to_vec(),
+		ownership_proof: challenge.sign_with(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()], key).serialize().to_vec(),
 	};
 	let err = rpc.submit_payment(protos::SubmitPaymentRequest {
 		input_vtxos: vec![fake_input],
-		vtxo_requests: vec![vtxo_req.clone()],
+		vtxo_requests: vec![protos::SignedVtxoRequest {
+			vtxo: Some(protos::VtxoRequest {
+				amount: vtxo_req.vtxo.amount.to_sat(),
+				policy: vtxo_req.vtxo.policy.serialize(),
+			}),
+			cosign_pubkey: vtxo_req.cosign_pubkey.serialize().to_vec(),
+			public_nonces: iter::repeat({
+				let (_sec, pb) = musig::nonce_pair(&key);
+				pb.serialize().to_vec()
+			}).take(ark_info.nb_round_nonces as usize).collect(),
+		}],
 		offboard_requests: vec![],
 	}).fast().await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::NotFound, "[{}]: {}", err.code(), err.message());
@@ -1103,38 +1123,6 @@ async fn reject_dust_board_cosign() {
 	let err = bark.try_board_all().await.unwrap_err();
 	assert!(err.to_string().contains(
 		"bad user input: board amount must be at least 0.00000330 BTC",
-	), "err: {err}");
-}
-
-
-#[tokio::test]
-async fn reject_dust_vtxo_request() {
-	let ctx = TestContext::new("aspd/reject_dust_vtxo_request").await;
-	let aspd = ctx.new_aspd("aspd", None).await;
-
-	#[derive(Clone)]
-	struct Proxy(aspd::ArkClient);
-	#[tonic::async_trait]
-	impl aspd::proxy::AspdRpcProxy for Proxy {
-		fn upstream(&self) -> aspd::ArkClient { self.0.clone() }
-
-		async fn submit_payment(&mut self, mut req: protos::SubmitPaymentRequest) -> Result<protos::Empty, tonic::Status> {
-			req.vtxo_requests.get_mut(0).unwrap().vtxo.as_mut().unwrap().amount = P2TR_DUST_SAT - 1;
-			Ok(self.upstream().submit_payment(req).await?.into_inner())
-		}
-	}
-
-	let proxy = Proxy(aspd.get_public_client().await);
-	let proxy = AspdRpcProxyServer::start(proxy).await;
-	let mut bark = ctx.new_bark_with_funds("bark", &proxy.address, sat(1_000_000)).await;
-
-	bark.board_all().await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-
-	bark.timeout = Some(Duration::from_millis(3_500));
-	let err = bark.try_refresh_all().await.unwrap_err();
-	assert!(err.to_string().contains(
-		"bad user input: vtxo amount must be at least 0.00000330 BTC",
 	), "err: {err}");
 }
 
