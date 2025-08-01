@@ -851,7 +851,7 @@ impl VtxoSweeper {
 		}
 
 		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
-		tokio::spawn(proc.run(ctrl_rx, rtmgr));
+		// tokio::spawn(proc.run(ctrl_rx, rtmgr));
 
 		Ok(VtxoSweeper { ctrl_tx })
 	}
