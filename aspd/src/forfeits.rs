@@ -621,8 +621,8 @@ impl ForfeitWatcher {
 		// }
 		// drop(forfeited_vtxos); // make borrowck happy
 
-		let (ctrl_tx, _) = mpsc::unbounded_channel();
-		// tokio::spawn(proc.run(rtmgr, ctrl_rx));
+		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+		tokio::spawn(proc.run(rtmgr, ctrl_rx));
 
 		Ok(ForfeitWatcher { ctrl_tx })
 	}
