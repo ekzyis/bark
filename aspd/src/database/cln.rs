@@ -2,7 +2,7 @@ use anyhow::Context;
 use bitcoin::secp256k1::PublicKey;
 use chrono::{DateTime, Utc};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
-use futures::{Stream, TryStreamExt};
+use futures::{Stream, StreamExt};
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, warn};
 use ark::lightning::{PaymentHash, Preimage};
@@ -40,8 +40,8 @@ impl Db {
 		let pubkey = public_key.serialize();
 		let rows = conn.query(&select_stmt, &[&&pubkey[..]]).await?;
 		if let Some(row) = rows.get(0) {
-			let id = row.get("lightning_node_id");
-			let updated_at = row.get("updated_at");
+			let id = row.try_get("lightning_node_id")?;
+			let updated_at = row.try_get("updated_at")?;
 			return Ok((id, updated_at));
 		}
 
@@ -58,8 +58,8 @@ impl Db {
 
 		let rows = conn.query(&insert_stmt, &[&&pubkey[..]]).await?;
 		if let Some(row) = rows.get(0) {
-			let id = row.get("lightning_node_id");
-			let updated_at = row.get("updated_at");
+			let id = row.try_get("lightning_node_id")?;
+			let updated_at = row.try_get("updated_at")?;
 
 			return Ok((id, updated_at));
 		}
@@ -82,8 +82,8 @@ impl Db {
 		let rows = conn.query(&statement, &[&node_id]).await?;
 
 		if let Some(row) = rows.get(0) {
-			let created_index = row.get::<_, i64>("payment_created_index");
-			let updated_index = row.get::<_, i64>("payment_updated_index");
+			let created_index = row.try_get::<_, i64>("payment_created_index")?;
+			let updated_index = row.try_get::<_, i64>("payment_updated_index")?;
 
 			let created_index = u64::try_from(created_index)
 				.expect("Negative payment_created_index from DB");
@@ -121,7 +121,7 @@ impl Db {
 		};
 
 		let row = conn.query_one(&statement, &[&node_id, &(index as i64)]).await?;
-		Ok(row.get("updated_at"))
+		Ok(row.try_get("updated_at")?)
 	}
 
 	pub async fn get_open_lightning_payment_attempts(
@@ -147,7 +147,12 @@ impl Db {
 			&stmt, utils::slice_iter(&[&status_failed, &status_succeeded, &node_id])
 		).await?;
 
-		Ok(rows.map_ok(Into::into).err_into())
+		Ok(rows.map(|r| {
+			match r {
+				Ok(r) => Ok(r.try_into()?),
+				Err(e) => Err(e.into()),
+			}
+		}))
 	}
 
 	pub async fn get_open_lightning_payment_attempt_by_payment_hash(
@@ -185,7 +190,7 @@ impl Db {
 		}
 
 		if let Some(row) = rows.get(0) {
-			Ok(Some(row.clone().into()))
+			Ok(Some(row.clone().try_into()?))
 		} else {
 			Ok(None)
 		}
@@ -212,7 +217,7 @@ impl Db {
 		let existing = tx.query_opt(&select_stmt, &[&&payment_hash[..]]).await?;
 
 		let lightning_invoice_id = if let Some(row) = existing {
-			row.get("lightning_invoice_id")
+			row.try_get("lightning_invoice_id")?
 		} else {
 			let stmt = tx.prepare("
 				INSERT INTO lightning_invoice (
@@ -228,7 +233,7 @@ impl Db {
 				&stmt, &[&invoice.to_string(), &&payment_hash[..]],
 			).await?;
 
-			row.get("lightning_invoice_id")
+			row.try_get("lightning_invoice_id")?
 		};
 
 		self.store_lightning_payment_attempt(
@@ -268,8 +273,8 @@ impl Db {
 				&[&lightning_invoice_id, &node_id, &(amount_msat as i64), &requested_status],
 			).await?;
 
-		let payment_attempt_id = row.get("lightning_payment_attempt_id");
-		let updated_at = row.get("updated_at");
+		let payment_attempt_id = row.try_get("lightning_payment_attempt_id")?;
+		let updated_at = row.try_get("updated_at")?;
 
 		trace!("Stored lightning payment attempts {} with time {:#?}.",
 			payment_attempt_id,
@@ -421,7 +426,7 @@ impl Db {
 		let existing = tx.query_opt(&select_stmt, &[&&payment_hash[..]]).await?;
 
 		let lightning_invoice_id = if let Some(row) = existing {
-			row.get("lightning_invoice_id")
+			row.try_get("lightning_invoice_id")?
 		} else {
 			let stmt = tx.prepare("
 				INSERT INTO lightning_invoice (
@@ -438,7 +443,7 @@ impl Db {
 				&stmt, &[&invoice.to_string(), &&payment_hash[..], &(amount_msat as i64)],
 			).await?;
 
-			row.get("lightning_invoice_id")
+			row.try_get("lightning_invoice_id")?
 		};
 
 		self.inner_store_lightning_htlc_subscription(&tx, lightning_invoice_id, node_id,).await?;
@@ -480,8 +485,8 @@ impl Db {
 				&[&lightning_invoice_id, &node_id, &requested_status],
 			).await?;
 
-		let lightning_htlc_subscription_id = row.get("lightning_htlc_subscription_id");
-		let updated_at = row.get("updated_at");
+		let lightning_htlc_subscription_id = row.try_get("lightning_htlc_subscription_id")?;
+		let updated_at = row.try_get("updated_at")?;
 
 		trace!("Stored htlc subscription {} with time {:#?}.",
 			lightning_htlc_subscription_id,

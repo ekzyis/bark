@@ -356,8 +356,8 @@ impl Db {
 
 		let mut vtxos_by_package_id = HashMap::<_, Vec<_>>::new();
 		for row in &rows {
-			let vtxo = Vtxo::deserialize(row.get("vtxo"))?;
-			let package_id = row.get::<_, Vec<u8>>("arkoor_package_id")
+			let vtxo = Vtxo::deserialize(row.try_get("vtxo")?)?;
+			let package_id = row.try_get::<_, Vec<u8>>("arkoor_package_id")?
 				.try_into().expect("invalid arkoor package id");
 
 			vtxos_by_package_id.entry(package_id).or_default().push(vtxo);
@@ -567,7 +567,7 @@ impl Db {
 
 		let mut ret = Option::<ChangeSet>::None;
 		for row in rows {
-			let value = row.get::<_, Vec<u8>>(0);
+			let value = row.try_get::<_, Vec<u8>>(0)?;
 			let cs = rmp_serde::from_slice::<ChangeSet>(&*value)
 				.context("corrupt db: changeset value")?;
 
@@ -690,7 +690,7 @@ impl Db {
 
 		match conn.query_opt(&statement, &[&txid.to_string()]).await? {
 			Some(row) => {
-				let tx_bytes: &[u8] = row.get("tx");
+				let tx_bytes: &[u8] = row.try_get("tx")?;
 				let tx = deserialize(tx_bytes)
 					.expect("Corrupt transaction in database");
 				Ok(Some(tx))

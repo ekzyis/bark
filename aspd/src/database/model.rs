@@ -94,23 +94,23 @@ impl TryFrom<Row> for VtxoState {
 	type Error = anyhow::Error;
 
 	fn try_from(row: Row) -> Result<Self, Self::Error> {
-		let vtxo_id = VtxoId::from_str(row.get::<_, &str>("id"))?;
-		let vtxo = Vtxo::deserialize(row.get("vtxo"))?;
+		let vtxo_id = VtxoId::from_str(row.try_get::<_, &str>("id")?)?;
+		let vtxo = Vtxo::deserialize(row.try_get("vtxo")?)?;
 		debug_assert_eq!(vtxo_id, vtxo.id());
 
 		Ok(Self {
 			id: vtxo_id,
 			vtxo,
-			expiry: u32::try_from(row.get::<_, i32>("expiry"))?,
+			expiry: u32::try_from(row.try_get::<_, i32>("expiry")?)?,
 			oor_spent: row
-				.get::<_, Option<&[u8]>>("oor_spent")
+				.try_get::<_, Option<&[u8]>>("oor_spent")?
 				.map(|txid| Txid::from_slice(txid))
 				.transpose()?,
 			forfeit_state: row
-				.get::<_, Option<&[u8]>>("forfeit_state")
+				.try_get::<_, Option<&[u8]>>("forfeit_state")?
 				.map(|bytes| rmp_serde::from_slice(bytes))
 				.transpose()?,
-			board_swept: row.get::<_, bool>("board_swept"),
+			board_swept: row.try_get::<_, bool>("board_swept")?,
 		})
 	}
 }
@@ -197,18 +197,18 @@ impl TryFrom<Row> for LightningInvoice {
 
 	fn try_from(row: Row) -> Result<Self, Self::Error> {
 		Ok(LightningInvoice {
-			lightning_invoice_id: row.get("lightning_invoice_id"),
-			invoice: Bolt11Invoice::from_str(row.get("invoice"))
+			lightning_invoice_id: row.try_get("lightning_invoice_id")?,
+			invoice: Bolt11Invoice::from_str(row.try_get("invoice")?)
 				.context("error decoding bolt11 invoice from db")?,
-			payment_hash: PaymentHash::try_from(row.get::<_, &[u8]>("payment_hash"))
+			payment_hash: PaymentHash::try_from(row.try_get::<_, &[u8]>("payment_hash")?)
 				.context("error decoding payment hash from db")?,
-			final_amount_msat: row.get::<_, Option<i64>>("final_amount_msat").map(|i| i as u64),
-			preimage: row.get::<_, Option<&[u8]>>("preimage").map(|b| {
+			final_amount_msat: row.try_get::<_, Option<i64>>("final_amount_msat")?.map(|i| i as u64),
+			preimage: row.try_get::<_, Option<&[u8]>>("preimage")?.map(|b| {
 				b.try_into().context("invalid preimage, not 32 bytes")
 			}).transpose()?,
-			last_attempt_status: row.get::<_, Option<LightningPaymentStatus>>("status"),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			last_attempt_status: row.try_get::<_, Option<LightningPaymentStatus>>("status")?,
+			created_at: row.try_get("created_at")?,
+			updated_at: row.try_get("updated_at")?,
 		})
 	}
 }
@@ -226,19 +226,21 @@ pub struct LightningPaymentAttempt {
 	pub updated_at: DateTime<Utc>,
 }
 
-impl From<Row> for LightningPaymentAttempt {
-	fn from(row: Row) -> Self {
-		LightningPaymentAttempt {
-			lightning_payment_attempt_id: row.get("lightning_payment_attempt_id"),
-			lightning_invoice_id: row.get("lightning_invoice_id"),
-			lightning_node_id: row.get("lightning_node_id"),
-			amount_msat: row.get::<_, i64>("amount_msat") as u64,
-			is_self_payment: row.get::<_, bool>("is_self_payment"),
-			status: row.get("status"),
-			error: row.get("error"),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
-		}
+impl TryFrom<Row> for LightningPaymentAttempt {
+	type Error = anyhow::Error;
+
+	fn try_from(row: Row) -> Result<Self, Self::Error> {
+		Ok(LightningPaymentAttempt {
+			lightning_payment_attempt_id: row.try_get("lightning_payment_attempt_id")?,
+			lightning_invoice_id: row.try_get("lightning_invoice_id")?,
+			lightning_node_id: row.try_get("lightning_node_id")?,
+			amount_msat: row.try_get::<_, i64>("amount_msat")? as u64,
+			is_self_payment: row.try_get::<_, bool>("is_self_payment")?,
+			status: row.try_get("status")?,
+			error: row.try_get("error")?,
+			created_at: row.try_get("created_at")?,
+			updated_at: row.try_get("updated_at")?,
+		})
 	}
 }
 
@@ -295,16 +297,16 @@ impl <'a>TryFrom<&'a Row> for LightningHtlcSubscription {
 	type Error = anyhow::Error;
 
 	fn try_from(row: &'a Row) -> Result<Self, Self::Error> {
-		let invoice = Bolt11Invoice::from_str(row.get("invoice"))?;
+		let invoice = Bolt11Invoice::from_str(row.try_get("invoice")?)?;
 
 		Ok(LightningHtlcSubscription {
-			lightning_htlc_subscription_id: row.get("lightning_htlc_subscription_id"),
-			lightning_invoice_id: row.get("lightning_invoice_id"),
-			lightning_node_id: row.get("lightning_node_id"),
+			lightning_htlc_subscription_id: row.try_get("lightning_htlc_subscription_id")?,
+			lightning_invoice_id: row.try_get("lightning_invoice_id")?,
+			lightning_node_id: row.try_get("lightning_node_id")?,
 			invoice: invoice,
-			status: row.get("status"),
-			created_at: row.get("created_at"),
-			updated_at: row.get("updated_at"),
+			status: row.try_get("status")?,
+			created_at: row.try_get("created_at")?,
+			updated_at: row.try_get("updated_at")?,
 		})
 	}
 }
@@ -325,11 +327,11 @@ impl TryFrom<Row> for ForfeitRoundState {
 
 	fn try_from(row: Row) -> Result<Self, Self::Error> {
 		Ok(ForfeitRoundState {
-			round_id: RoundId::from_str(&row.get::<_, &str>("id"))
+			round_id: RoundId::from_str(&row.try_get::<_, &str>("id")?)
 				.context("bad round_id stored in forfeit state")?,
-			nb_input_vtxos: row.get("nb_input_vtxos"),
-			nb_connectors_used: row.get("nb_connectors_used"),
-			connector_key: SecretKey::from_slice(&row.get::<_, &[u8]>("connector_key"))
+			nb_input_vtxos: row.try_get("nb_input_vtxos")?,
+			nb_connectors_used: row.try_get("nb_connectors_used")?,
+			connector_key: SecretKey::from_slice(&row.try_get::<_, &[u8]>("connector_key")?)
 				.context("bad connector key stored in forfeit state")?,
 		})
 	}
@@ -350,20 +352,20 @@ impl TryFrom<Row> for ForfeitClaimState<'static> {
 
 	fn try_from(row: Row) -> Result<Self, Self::Error> {
 		Ok(ForfeitClaimState {
-			vtxo: VtxoId::from_str(row.get::<_, &str>("vtxo_id"))?,
-			connector_tx: row.get::<_, Option<&[u8]>>("connector_tx")
+			vtxo: VtxoId::from_str(row.try_get::<_, &str>("vtxo_id")?)?,
+			connector_tx: row.try_get::<_, Option<&[u8]>>("connector_tx")?
 				.map(deserialize).transpose()
 				.context("invalid connector_tx")?
 				.map(Cow::Owned),
-			connector_cpfp: row.get::<_, Option<&[u8]>>("connector_cpfp")
+			connector_cpfp: row.try_get::<_, Option<&[u8]>>("connector_cpfp")?
 				.map(deserialize).transpose()
 				.context("invalid connector_cpfp")?
 				.map(Cow::Owned),
-			connector: deserialize(row.get::<_, &[u8]>("connector"))
+			connector: deserialize(row.try_get::<_, &[u8]>("connector")?)
 				.context("invalid connector point")?,
-			forfeit_tx: Cow::Owned(deserialize(row.get::<_, &[u8]>("forfeit_tx"))
+			forfeit_tx: Cow::Owned(deserialize(row.try_get::<_, &[u8]>("forfeit_tx")?)
 				.context("invalid forfeit_tx")?),
-			forfeit_cpfp: row.get::<_, Option<&[u8]>>("forfeit_cpfp")
+			forfeit_cpfp: row.try_get::<_, Option<&[u8]>>("forfeit_cpfp")?
 				.map(deserialize).transpose()
 				.context("invalid forfeit_cpfp")?
 				.map(Cow::Owned),
