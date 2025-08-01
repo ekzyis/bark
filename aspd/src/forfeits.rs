@@ -611,15 +611,15 @@ impl ForfeitWatcher {
 		// Fetch state from db.
 		proc.load_state_from_db().await.context("error loading state from db")?;
 
-		// Fetch all forfeited vtxos and register their exit txs.
-		let mut forfeited_vtxos = Box::pin(db.fetch_all_forfeited_vtxos().await
-			.context("db: failed to fetch forfeited vtxos")?);
-		while let Some(res) = forfeited_vtxos.next().await {
-			let (vtxo, _) = res.context("db: error fetching forfeited vtxo")?;
-			proc.register_vtxo(&vtxo).await
-				.context("bitcoind: failed to register forfeited vtxo")?;
-		}
-		drop(forfeited_vtxos); // make borrowck happy
+		// // Fetch all forfeited vtxos and register their exit txs.
+		// let mut forfeited_vtxos = Box::pin(db.fetch_all_forfeited_vtxos().await
+		// 	.context("db: failed to fetch forfeited vtxos")?);
+		// while let Some(res) = forfeited_vtxos.next().await {
+		// 	let (vtxo, _) = res.context("db: error fetching forfeited vtxo")?;
+		// 	proc.register_vtxo(&vtxo).await
+		// 		.context("bitcoind: failed to register forfeited vtxo")?;
+		// }
+		// drop(forfeited_vtxos); // make borrowck happy
 
 		let (ctrl_tx, _) = mpsc::unbounded_channel();
 		// tokio::spawn(proc.run(rtmgr, ctrl_rx));
