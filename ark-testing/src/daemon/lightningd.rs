@@ -5,11 +5,12 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bitcoin::consensus::Decodable;
 use bitcoin::hex::DisplayHex;
 use bitcoin::{Amount, Network, Transaction};
-use log::{error, debug, trace};
+use log::{error, info, debug, trace};
 use tokio::fs;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -323,7 +324,7 @@ impl Lightningd {
 	}
 
 	pub async fn connect(&self, other : &Lightningd) {
-		// Get the  connection details of the other lightning Node
+		// Get the connection details of the other lightning Node
 		let other_id = other.grpc_client().await
 			.getinfo(cln_rpc::GetinfoRequest{}).await.unwrap()
 			.into_inner().id;
@@ -331,15 +332,35 @@ impl Lightningd {
 		let other_port = other.port().await
 			.expect(&format!("No port configured on `{}`", other.name));
 
-		// Connect both nodes
+		// Sometimes the test environment fails to connect, if the connection gets refused, we can
+		// retry for a little bit to reduce test flakiness
 		let mut client = self.grpc_client().await;
-		client.connect_peer(
-			cln_rpc::ConnectRequest {
-				id: other_id.as_hex().to_string(),
-				host: Some(other_host.to_owned()),
-				port: Some(u32::from(other_port))
+		let timer = Instant::now();
+		loop {
+			info!("Attempting to connect {} to {}", self.name, other.name);
+			match client.connect_peer(
+				cln_rpc::ConnectRequest {
+					id: other_id.as_hex().to_string(),
+					host: Some(other_host.to_owned()),
+					port: Some(u32::from(other_port))
+				}
+			).await {
+				Ok(_) => {
+					info!("{} connected to {}", self.name, other.name);
+					break
+				},
+				Err(e) => {
+					if timer.elapsed() < Duration::from_secs(5) &&
+						e.message().contains("RpcError") &&
+						e.message().contains("Connection refused") {
+						info!("Connection refused when {} tried to connect to {}, retrying in 100ms", self.name, other.name);
+						tokio::time::sleep(std::time::Duration::from_millis(100)).await
+					} else {
+						panic!("Failed to connect lightning node {} to {}: {}", self.name, other.name, e)
+					}
+				},
 			}
-		).await.unwrap();
+		}
 	}
 
 	/// Wait for block

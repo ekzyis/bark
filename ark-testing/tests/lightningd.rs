@@ -571,7 +571,7 @@ async fn bark_revoke_expired_pending_ln_payment() {
 
 	// Try send coins through lightning
 	assert_eq!(bark_1.offchain_balance().await, board_amount);
-	bark_1.try_send_lightning(invoice, None).try_fast().await.expect_err("the payment is held");
+	bark_1.try_send_lightning(invoice, None).try_wait(1_500).await.expect_err("the payment is held");
 
 	// htlc expiry is 6 ahead of current block
 	ctx.generate_blocks(8).await;
