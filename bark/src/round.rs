@@ -19,12 +19,40 @@ use ark::rounds::{RoundAttempt, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_O
 use ark::tree::signed::{SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
 use ark::{util, Address, OffboardRequest, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy};
 
-use crate::{persist::StoredVtxoRequest, vtxo_state::{VtxoIterExt, WalletVtxo}, RoundParticipation};
+use crate::{persist::StoredVtxoRequest, vtxo_state::{VtxoIterExt, VtxoState, WalletVtxo}, RoundParticipation};
 use crate::movement::{MovementArgs, MovementKind};
 use crate::onchain::ChainSourceClient;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::{ServerConnection, AttemptError, VtxoSeed, Wallet, ROUND_DEEPLY_CONFIRMED};
+
+pub fn build_vtxos_from_signed_tree(reqs: &[StoredVtxoRequest], signed_vtxos: SignedVtxoTreeSpec, wallet: &Wallet, round_tx: &Transaction) -> Result<Vec<Vtxo>, AttemptError> {
+	let signed_vtxos = signed_vtxos.into_cached_tree();
+
+	let mut new_vtxos = vec![];
+	for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
+		let req = reqs.iter().find(|p| p.to_vtxo_request() == req.vtxo);
+		if req.is_some() {
+			let vtxo = wallet.build_vtxo(&signed_vtxos, idx).map_err(|e| {
+				warn!("Error building vtxo: {}", e);
+				AttemptError::AfterSigningForfeit
+			})?.expect("must be in tree");
+
+			// validate the received vtxos
+			// This is more like a sanity check since we crafted them ourselves.
+			vtxo.validate(&round_tx).map_err(|e| {
+				warn!("Built invalid vtxo: {}", e);
+				AttemptError::AfterSigningForfeit
+			})?;
+
+			info!("New VTXO from round: {} ({}, {})", vtxo.id(), vtxo.amount(), vtxo.policy_type());
+
+			new_vtxos.push(vtxo);
+		}
+	}
+
+	Ok(new_vtxos)
+}
 
 #[derive(Debug, Clone)]
 pub struct RoundData {
@@ -772,6 +800,7 @@ pub struct ForfeitSignedArgs<'a> {
 	pub db: Arc<dyn BarkPersister>,
 	pub signed_round_tx: &'a Transaction,
 	pub chain: Arc<ChainSourceClient>,
+	pub wallet: &'a Wallet,
 }
 
 impl StatefulRound<ForfeitSignedState> {
@@ -792,10 +821,13 @@ impl StatefulRound<ForfeitSignedState> {
 			warn!("Couldn't broadcast round tx: {}", e);
 		}
 
+		let stored_round = self.round();
+		let vtxos = build_vtxos_from_signed_tree(&stored_round.payment_requests, args.signed_vtxos, args.wallet, args.signed_round_tx)?;
+
 		let res = self.to_pending_confirmation(
 			&args.db,
 			args.signed_round_tx.clone(),
-			args.vtxos,
+			vtxos,
 		);
 
 		if let Err(e) = res {
@@ -891,8 +923,8 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 
 		// If the tx is seen onchain or in the mempool, we can transition to pending confirmation
 		if let Some(tx) = wallet.chain.get_tx(&txid).await? {
-			let signed_vtxos = round.state().signed_vtxos.clone();
-			round.to_pending_confirmation(&wallet.db, tx, signed_vtxos)?;
+			let vtxos = build_vtxos_from_signed_tree(&round.round().payment_requests, round.state().signed_vtxos.clone(), wallet, &tx)?;
+			round.to_pending_confirmation(&wallet.db, tx, vtxos)?;
 		} else {
 			// If any of the round inputs were spent deeply enough, the round tx is not
 			// valid anymore and we can safely consider the round cancelled
@@ -926,9 +958,9 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 		let stored_round = round_with_state.round();
 
 		let params = Params::new(wallet.properties().unwrap().network);
-		let signed_vtxos = state.signed_vtxos.clone().into_cached_tree();
+		let round_tx = state.round_tx.clone();
 
-		let confirmed_in = wallet.chain.tx_confirmed(&state.round_tx.compute_txid()).await?;
+		let confirmed_in = wallet.chain.tx_confirmed(&round_tx.compute_txid()).await?;
 
 		if let Some(confirmed_in) = confirmed_in {
 			let confs = tip - (confirmed_in - 1);
@@ -939,33 +971,25 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 				debug_assert_eq!(inputs.len(), stored_round.inputs.len());
 
 				// Finally we save state after refresh
-				let mut new_vtxos = vec![];
-				for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
-					let req = stored_round.payment_requests.iter().find(|p| p.to_vtxo_request() == req.vtxo);
-					if let Some(s) = req {
-						let vtxo = wallet.build_vtxo(&signed_vtxos, idx)?.expect("must be in tree");
-
-						// validate the received vtxos
-						// This is more like a sanity check since we crafted them ourselves.
-						vtxo.validate(&state.round_tx).context("built invalid vtxo")?;
-
-						info!("New VTXO from round: {} ({}, {})", vtxo.id(), vtxo.amount(), vtxo.policy_type());
-
-						new_vtxos.push(WalletVtxo { vtxo, state: s.state.clone() });
-					}
-				}
+				let vtxos = state.vtxos.clone().into_iter().map(|vtxo| {
+					let req = stored_round.payment_requests.iter()
+						.find(|p| &p.request_policy == vtxo.policy() && p.amount == vtxo.amount());
+					// If the vtxo is not in the payment requests, we default to spendable
+					let state = req.map(|r| r.state.clone()).unwrap_or(VtxoState::Spendable);
+					Ok(WalletVtxo { vtxo, state })
+				}).collect::<anyhow::Result<Vec<_>>>()?;
 
 				let sent = stored_round.offboard_requests.iter().map(|o| {
 					let address = Address::from_script(&o.script_pubkey, &params)?;
 					Ok((address.to_string(), o.amount))
 				}).collect::<anyhow::Result<Vec<_>>>()?;
 
-				round_with_state.to_confirmed(&wallet.db, signed_vtxos.spec)?;
+				round_with_state.to_confirmed(&wallet.db, round_tx)?;
 
 				let register_res = wallet.db.register_movement(MovementArgs {
 					kind: MovementKind::Round,
 					spends: &inputs.iter().all_spent(),
-					receives: &new_vtxos.iter().map(|v| (&v.vtxo, v.state.clone())).collect::<Vec<_>>(),
+					receives: &vtxos.iter().map(|v| (&v.vtxo, v.state.clone())).collect::<Vec<_>>(),
 					recipients: &sent.iter().map(|(addr, amount)| (addr.as_str(), *amount)).collect::<Vec<_>>(),
 					fees: None
 				}).context("failed to store OOR vtxo");
@@ -974,7 +998,7 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 					warn!("Failed to store VTXOs received in round: {}", e);
 				}
 
-				for vtxo in new_vtxos {
+				for vtxo in vtxos {
 					match vtxo.vtxo.policy() {
 						VtxoPolicy::ServerHtlcRecv { .. } => {
 							if let Err(e) = wallet.claim_htlc_vtxo(&vtxo).await {

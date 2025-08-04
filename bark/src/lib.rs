@@ -79,7 +79,7 @@ use crate::movement::{Movement, MovementArgs, MovementKind};
 use crate::onchain::{ChainSourceClient, GetWalletTx, PreparePsbt, ExitUnilaterally, SignPsbt, Utxo};
 use crate::persist::{BarkPersister, LightningReceive, StoredVtxoRequest};
 use crate::server::ServerConnection;
-use crate::round::PendingConfirmationState;
+use crate::round::{build_vtxos_from_signed_tree, PendingConfirmationState};
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::{VtxoIterExt, VtxoState, VtxoStateKind, WalletVtxo};
 use crate::vtxo_selection::RefreshStrategy;
@@ -820,6 +820,7 @@ impl Wallet {
 				.context("invalid signed vtxo tree from asp")?;
 
 			let mut reqs = Vec::new();
+			let mut vtxos = Vec::new();
 			for dest in tree.spec.vtxos.iter() {
 				if pubkeys.contains(&dest.vtxo.policy.user_pubkey()) {
 					reqs.push(StoredVtxoRequest {
@@ -827,16 +828,17 @@ impl Wallet {
 						amount: dest.vtxo.amount,
 						state: VtxoState::Spendable,
 					});
+					vtxos.push(dest.vtxo.clone());
 				}
 			}
 
+			let round_tx = Transaction::from_bytes(&round.round_tx)?;
+
+
+			let vtxos = build_vtxos_from_signed_tree(&reqs, tree, self, &round_tx)?;
 			let round_participation = RoundParticipation { outputs: reqs, inputs: vec![], offboards: vec![] };
 
-			let state = PendingConfirmationState {
-				round_tx: Transaction::from_bytes(&round.round_tx)?,
-				signed_vtxos: tree,
-			};
-
+			let state = PendingConfirmationState { round_tx, vtxos };
 			self.db.store_pending_confirmation_round(round_id, &round_participation, state)?;
 		}
 
@@ -1895,6 +1897,7 @@ impl Wallet {
 			db: self.db.clone(),
 			signed_round_tx: &signed_round_tx,
 			chain: self.chain.clone(),
+			wallet: &self,
 		}).await?;
 
 		info!("Round finished");
