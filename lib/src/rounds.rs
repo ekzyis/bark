@@ -154,13 +154,13 @@ impl<'de> serde::Deserialize<'de> for RoundId {
 
 #[derive(Debug, Clone)]
 pub struct RoundInfo {
-	pub round_seq: usize,
+	pub round_lifecycle_id: i64,
 	pub offboard_feerate: FeeRate,
 }
 
 #[derive(Debug, Clone)]
 pub struct RoundAttempt {
-	pub round_seq: usize,
+	pub round_lifecycle_id: i64,
 	pub attempt_seq: usize,
 	pub challenge: VtxoOwnershipChallenge,
 }
@@ -170,19 +170,19 @@ pub enum RoundEvent {
 	Start(RoundInfo),
 	Attempt(RoundAttempt),
 	VtxoProposal {
-		round_seq: usize,
+		round_lifecycle_id: i64,
 		unsigned_round_tx: Transaction,
 		vtxos_spec: VtxoTreeSpec,
 		cosign_agg_nonces: Vec<musig::AggregatedNonce>,
 		connector_pubkey: PublicKey,
 	},
 	RoundProposal {
-		round_seq: usize,
+		round_lifecycle_id: i64,
 		cosign_sigs: Vec<schnorr::Signature>,
 		forfeit_nonces: HashMap<VtxoId, Vec<musig::PublicNonce>>,
 	},
 	Finished {
-		round_seq: usize,
+		round_lifecycle_id: i64,
 		signed_round_tx: Transaction,
 	},
 }
@@ -191,34 +191,34 @@ pub enum RoundEvent {
 impl fmt::Display for RoundEvent {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
-			Self::Start(RoundInfo { round_seq, offboard_feerate }) => {
+			Self::Start(RoundInfo { round_lifecycle_id, offboard_feerate }) => {
 				f.debug_struct("Start")
-					.field("round_seq", round_seq)
+					.field("round_lifecycle_id", round_lifecycle_id)
 					.field("offboard_feerate", offboard_feerate)
 					.finish()
 			},
-			Self::Attempt(RoundAttempt { round_seq, attempt_seq, challenge }) => {
+			Self::Attempt(RoundAttempt { round_lifecycle_id, attempt_seq, challenge }) => {
 				f.debug_struct("Attempt")
-					.field("round_seq", round_seq)
+					.field("round_lifecycle_id", round_lifecycle_id)
 					.field("attempt_seq", attempt_seq)
 					.field("challenge", &challenge.inner().as_hex())
 					.finish()
 			},
-			Self::VtxoProposal { round_seq, unsigned_round_tx, connector_pubkey, .. } => {
+			Self::VtxoProposal { round_lifecycle_id, unsigned_round_tx, connector_pubkey, .. } => {
 				f.debug_struct("VtxoProposal")
-					.field("round_seq", round_seq)
+					.field("round_lifecycle_id", round_lifecycle_id)
 					.field("unsigned_round_txid", &unsigned_round_tx.compute_txid())
 					.field("connector_pubkey", connector_pubkey)
 					.finish()
 			},
-			Self::RoundProposal { round_seq, .. } => {
+			Self::RoundProposal { round_lifecycle_id, .. } => {
 				f.debug_struct("RoundProposal")
-					.field("round_seq", round_seq)
+					.field("round_lifecycle_id", round_lifecycle_id)
 					.finish()
 			},
-			Self::Finished { round_seq, signed_round_tx } => {
+			Self::Finished { round_lifecycle_id, signed_round_tx } => {
 				f.debug_struct("Finished")
-					.field("round_seq", round_seq)
+					.field("round_lifecycle_id", round_lifecycle_id)
 					.field("signed_round_txid", &signed_round_tx.compute_txid())
 					.finish()
 			},

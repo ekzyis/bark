@@ -39,6 +39,62 @@ CREATE TYPE public.lightning_payment_status AS ENUM (
 
 
 --
+-- Name: round_status; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.round_status AS ENUM (
+    'initiated',
+    'collecting-payments',
+    'signing-vtxo-tree',
+    'signing-forfeits',
+    'finished-empty',
+    'finished-abandoned',
+    'finished-success',
+    'finished-error'
+);
+
+
+--
+-- Name: round_trigger; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.round_trigger AS ENUM (
+    'boot',
+    'interval',
+    'rpc'
+);
+
+
+--
+-- Name: all_round_lifecycle_update_trigger(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.all_round_lifecycle_update_trigger() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO all_round_lifecycle_history (
+        all_round_lifecycle_id, triggered_by, status, attempt,
+        created_at, updated_at, deleted_at
+    ) VALUES (
+        OLD.all_round_lifecycle_id, OLD.triggered_by, OLD.status, OLD.attempt,
+        OLD.created_at, OLD.updated_at, OLD.deleted_at
+    );
+
+    IF NEW.updated_at = OLD.updated_at THEN
+        RAISE EXCEPTION 'updated_at must be updated';
+    END IF;
+
+    IF NEW.created_at <> OLD.created_at THEN
+        RAISE EXCEPTION 'created_at cannot be updated';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: lightning_htlc_subscription_update_trigger(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -189,7 +245,58 @@ CREATE TABLE public.all_round (
     nb_input_vtxos integer NOT NULL,
     connector_key bytea NOT NULL,
     expiry integer NOT NULL,
+    deleted_at timestamp with time zone,
+    all_round_lifecycle_id bigint NOT NULL
+);
+
+
+--
+-- Name: all_round_lifecycle; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.all_round_lifecycle (
+    all_round_lifecycle_id bigint NOT NULL,
+    triggered_by public.round_trigger NOT NULL,
+    status public.round_status NOT NULL,
+    attempt integer NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     deleted_at timestamp with time zone
+);
+
+
+--
+-- Name: all_round_lifecycle_all_round_lifecycle_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.all_round_lifecycle_all_round_lifecycle_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: all_round_lifecycle_all_round_lifecycle_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.all_round_lifecycle_all_round_lifecycle_id_seq OWNED BY public.all_round_lifecycle.all_round_lifecycle_id;
+
+
+--
+-- Name: all_round_lifecycle_history; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.all_round_lifecycle_history (
+    all_round_lifecycle_id bigint NOT NULL,
+    triggered_by public.round_trigger NOT NULL,
+    status public.round_status NOT NULL,
+    attempt integer NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    deleted_at timestamp with time zone,
+    history_created_at timestamp with time zone DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text) NOT NULL
 );
 
 
@@ -536,8 +643,24 @@ CREATE VIEW public.round AS
     nb_input_vtxos,
     connector_key,
     expiry,
-    deleted_at
+    deleted_at,
+    all_round_lifecycle_id AS round_lifecycle_id
    FROM public.all_round
+  WHERE (deleted_at IS NULL);
+
+
+--
+-- Name: round_lifecycle; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.round_lifecycle AS
+ SELECT all_round_lifecycle_id AS round_lifecycle_id,
+    triggered_by,
+    status,
+    attempt,
+    created_at,
+    updated_at
+   FROM public.all_round_lifecycle
   WHERE (deleted_at IS NULL);
 
 
@@ -587,6 +710,13 @@ CREATE SEQUENCE public.wallet_changeset_id_seq
 --
 
 ALTER SEQUENCE public.wallet_changeset_id_seq OWNED BY public.wallet_changeset.id;
+
+
+--
+-- Name: all_round_lifecycle all_round_lifecycle_id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.all_round_lifecycle ALTER COLUMN all_round_lifecycle_id SET DEFAULT nextval('public.all_round_lifecycle_all_round_lifecycle_id_seq'::regclass);
 
 
 --
@@ -645,6 +775,14 @@ ALTER TABLE ONLY public.all_arkoor_mailbox
 
 ALTER TABLE ONLY public.all_pending_sweep
     ADD CONSTRAINT all_pending_sweep_pkey PRIMARY KEY (txid);
+
+
+--
+-- Name: all_round_lifecycle all_round_lifecycle_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.all_round_lifecycle
+    ADD CONSTRAINT all_round_lifecycle_pkey PRIMARY KEY (all_round_lifecycle_id);
 
 
 --
@@ -824,6 +962,13 @@ CREATE UNIQUE INDEX lightning_payment_hash_uix ON public.lightning_invoice USING
 
 
 --
+-- Name: all_round_lifecycle all_round_lifecycle_update; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER all_round_lifecycle_update BEFORE UPDATE ON public.all_round_lifecycle FOR EACH ROW EXECUTE FUNCTION public.all_round_lifecycle_update_trigger();
+
+
+--
 -- Name: lightning_htlc_subscription lightning_htlc_subscription_update; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -849,6 +994,14 @@ CREATE TRIGGER lightning_node_update BEFORE UPDATE ON public.lightning_node FOR 
 --
 
 CREATE TRIGGER lightning_payment_attempt_update BEFORE UPDATE ON public.lightning_payment_attempt FOR EACH ROW EXECUTE FUNCTION public.lightning_payment_attempt_update_trigger();
+
+
+--
+-- Name: all_round all_round_all_round_lifecycle_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.all_round
+    ADD CONSTRAINT all_round_all_round_lifecycle_id_fkey FOREIGN KEY (all_round_lifecycle_id) REFERENCES public.all_round_lifecycle(all_round_lifecycle_id);
 
 
 --

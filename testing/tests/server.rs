@@ -94,12 +94,12 @@ async fn round_started_log_can_be_captured() {
 
 	let mut log_stream = srv.subscribe_log::<server_log::RoundStarted>().await;
 	while let Some(l) = log_stream.recv().await {
-		info!("Captured log: Round started at {}", l.round_seq);
+		info!("Captured log: Round started at {}", l.round_lifecycle_id);
 		break;
 	}
 
 	let l = srv.wait_for_log::<server_log::RoundStarted>().await;
-	info!("Captured log: Round started with round_num {}", l.round_seq);
+	info!("Captured log: Round started with round_num {}", l.round_lifecycle_id);
 
 	// make sure we only capture the log once.
 	assert!(srv.wait_for_log::<server_log::RoundStarted>().try_fast().await.is_err());

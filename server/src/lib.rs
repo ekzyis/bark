@@ -57,7 +57,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cln::ClnManager;
-use crate::database::model::{LightningHtlcSubscriptionStatus, LightningPaymentStatus};
+use crate::database::model::{LightningHtlcSubscriptionStatus, LightningPaymentStatus, RoundTrigger};
 use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
@@ -113,7 +113,7 @@ pub struct RoundHandle {
 	round_event_tx: broadcast::Sender<Arc<RoundEvent>>,
 	last_round_event: parking_lot::Mutex<Option<Arc<RoundEvent>>>,
 	round_input_tx: mpsc::UnboundedSender<(RoundInput, oneshot::Sender<anyhow::Error>)>,
-	round_trigger_tx: mpsc::Sender<()>,
+	round_trigger_tx: mpsc::Sender<RoundTrigger>,
 }
 
 impl RoundHandle {

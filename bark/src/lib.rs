@@ -1723,13 +1723,13 @@ impl Wallet {
 		let (vtxo_tree, unsigned_round_tx, vtxo_cosign_agg_nonces, connector_pubkey) = {
 			match events.next().await.context("events stream broke")?? {
 				RoundEvent::VtxoProposal {
-					round_seq,
+					round_lifecycle_id,
 					unsigned_round_tx,
 					vtxos_spec,
 					cosign_agg_nonces,
 					connector_pubkey,
 				} => {
-					if round_seq != round_state.info.round_seq {
+					if round_lifecycle_id != round_state.info.round_lifecycle_id {
 						warn!("Unexpected different round id");
 						return Ok(AttemptResult::WaitNewRound);
 					}
@@ -1810,8 +1810,8 @@ impl Wallet {
 		debug!("Wait for round proposal from Ark server...");
 		let (vtxo_cosign_sigs, forfeit_nonces) = {
 				match events.next().await.context("events stream broke")?? {
-					RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
-						if round_seq != round_state.info.round_seq {
+					RoundEvent::RoundProposal { round_lifecycle_id, cosign_sigs, forfeit_nonces } => {
+						if round_lifecycle_id != round_state.info.round_lifecycle_id {
 							warn!("Unexpected different round id");
 							return Ok(AttemptResult::WaitNewRound);
 						}
@@ -1907,10 +1907,10 @@ impl Wallet {
 
 		debug!("Waiting for round to finish...");
 		let signed_round_tx = match events.next().await.context("events stream broke")?? {
-			RoundEvent::Finished { round_seq, signed_round_tx } => {
-				if round_seq != round_state.info.round_seq {
+			RoundEvent::Finished { round_lifecycle_id, signed_round_tx } => {
+				if round_lifecycle_id != round_state.info.round_lifecycle_id {
 					bail!("Unexpected round ID from round finished event: {} != {}",
-						round_seq, round_state.info.round_seq);
+						round_lifecycle_id, round_state.info.round_lifecycle_id);
 				}
 				signed_round_tx
 			},
@@ -2043,7 +2043,7 @@ impl Wallet {
 
 			// then we expect the first attempt message
 			match events.next().await.context("events stream broke")?? {
-				RoundEvent::Attempt(attempt) if attempt.round_seq == round_state.info.round_seq => {
+				RoundEvent::Attempt(attempt) if attempt.round_lifecycle_id == round_state.info.round_lifecycle_id => {
 					round_state.process_attempt(attempt);
 				},
 				RoundEvent::Start(e) => {
@@ -2105,7 +2105,7 @@ impl RoundState {
 	/// If the attempt belongs to a different round and we have to restart,
 	/// we return false.
 	fn process_attempt(&mut self, attempt: RoundAttempt) -> bool {
-		if attempt.round_seq == self.info.round_seq {
+		if attempt.round_lifecycle_id == self.info.round_lifecycle_id {
 			self.attempt = Some(attempt);
 			true
 		} else {

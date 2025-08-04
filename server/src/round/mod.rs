@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use bitcoin::consensus::encode::serialize;
@@ -36,7 +35,9 @@ use server_log::{LogMsg, RoundVtxoCreated};
 use server_rpc::protos;
 
 use crate::{database, Server, SECP};
-use crate::database::model::{ForfeitState, DangerousSecretNonce, LightningHtlcSubscriptionStatus};
+use crate::database::model::{ForfeitState, DangerousSecretNonce, LightningHtlcSubscriptionStatus, StoredRoundLifecycle, RoundTrigger};
+use crate::database::model::RoundStatus::Initiated;
+use crate::database::model::RoundTrigger::{Boot, Interval};
 use crate::error::{AnyhowErrorExt, ContextExt, NotFound};
 use crate::flux::{VtxoFluxLock, OwnedVtxoFluxLock};
 use crate::telemetry::{self, SpanExt, ATTRIBUTE_ROUND_ID};
@@ -141,7 +142,7 @@ pub struct RoundData {
 }
 
 pub struct CollectingPayments {
-	round_seq: usize,
+	round_lifecycle_id: i64,
 	attempt_seq: usize,
 	round_data: RoundData,
 
@@ -164,14 +165,14 @@ pub struct CollectingPayments {
 
 impl CollectingPayments {
 	fn new(
-		round_seq: usize,
+		round_lifecycle_id: i64,
 		attempt_seq: usize,
 		round_data: RoundData,
 		locked_inputs: OwnedVtxoFluxLock,
 		allowed_inputs: Option<HashSet<VtxoId>>,
 	) -> CollectingPayments {
 		CollectingPayments {
-			round_seq,
+			round_lifecycle_id,
 			attempt_seq,
 			round_data,
 			vtxo_ownership_challenge: VtxoOwnershipChallenge::generate(),
@@ -274,14 +275,14 @@ impl CollectingPayments {
 	) -> anyhow::Result<()> {
 		for out in outputs {
 			if out.nonces.len() != self.round_data.nb_vtxo_nonces {
-				slog!(RoundUserBadNbNonces, round_seq: self.round_seq,
+				slog!(RoundUserBadNbNonces, round_lifecycle_id: self.round_lifecycle_id,
 					attempt_seq: self.attempt_seq, nb_cosign_nonces: out.nonces.len(),
 				);
 				bail!("incorrect number of cosign nonces per set");
 			}
 
 			if self.inputs_per_cosigner.contains_key(&out.req.cosign_pubkey) {
-				slog!(RoundUserDuplicateCosignPubkey, round_seq: self.round_seq,
+				slog!(RoundUserDuplicateCosignPubkey, round_lifecycle_id: self.round_lifecycle_id,
 					attempt_seq: self.attempt_seq, cosign_pubkey: out.req.cosign_pubkey,
 				);
 				bail!("duplicate cosign key {}", out.req.cosign_pubkey);
@@ -291,7 +292,7 @@ impl CollectingPayments {
 		if let Some(max) = self.round_data.max_vtxo_amount {
 			for out in outputs {
 				if out.req.vtxo.amount > max {
-					slog!(RoundUserBadOutputAmount, round_seq: self.round_seq,
+					slog!(RoundUserBadOutputAmount, round_lifecycle_id: self.round_lifecycle_id,
 						attempt_seq: self.attempt_seq, amount: out.req.vtxo.amount,
 					);
 					return badarg!("output exceeds maximum vtxo amount of {max}");
@@ -308,13 +309,13 @@ impl CollectingPayments {
 		let mut unique_inputs = HashSet::with_capacity(inputs.len());
 		for input in inputs {
 			if !unique_inputs.insert(input) {
-				slog!(RoundUserVtxoDuplicateInput, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+				slog!(RoundUserVtxoDuplicateInput, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 					vtxo: input.vtxo_id,
 				);
 				bail!("user provided duplicate inputs");
 			}
 			if self.all_inputs.contains_key(&input.vtxo_id) {
-				slog!(RoundUserVtxoAlreadyRegistered, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+				slog!(RoundUserVtxoAlreadyRegistered, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 					vtxo: input.vtxo_id,
 				);
 				bail!("vtxo {} already registered", input.vtxo_id);
@@ -324,7 +325,7 @@ impl CollectingPayments {
 		if let Some(ref allowed) = self.allowed_inputs {
 			// This means we're not trying first time and we filter inputs.
 			if let Some(bad) = inputs.iter().find(|i| !allowed.contains(&i.vtxo_id)) {
-				slog!(RoundUserVtxoNotAllowed, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+				slog!(RoundUserVtxoNotAllowed, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 					vtxo: bad.vtxo_id,
 				);
 				bail!("input vtxo {} has been banned for this round", bad.vtxo_id);
@@ -396,7 +397,7 @@ impl CollectingPayments {
 			Err(e) => {
 				if let Some(nf) = e.downcast_ref::<NotFound>() {
 					for id in nf.identifiers() {
-						slog!(RoundUserVtxoUnknown, round_seq: self.round_seq,
+						slog!(RoundUserVtxoUnknown, round_lifecycle_id: self.round_lifecycle_id,
 							vtxo: Some(VtxoId::from_str(id).expect("should be a valid vtxoid")));
 					}
 				}
@@ -422,7 +423,7 @@ impl CollectingPayments {
 		let lock = match srv.vtxos_in_flux.lock(&input_ids) {
 			Ok(l) => l,
 			Err(id) => {
-				slog!(RoundUserVtxoInFlux, round_seq: self.round_seq, attempt_seq: self.attempt_seq, vtxo: id);
+				slog!(RoundUserVtxoInFlux, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq, vtxo: id);
 				bail!("vtxo {id} already in flux");
 			},
 		};
@@ -434,7 +435,7 @@ impl CollectingPayments {
 			Ok(i) => i,
 			Err(e) => {
 				let ret = if let Some(id) = e.downcast_ref::<VtxoId>().cloned() {
-					slog!(RoundUserVtxoUnknown, round_seq: self.round_seq, vtxo: Some(id));
+					slog!(RoundUserVtxoUnknown, round_lifecycle_id: self.round_lifecycle_id, vtxo: Some(id));
 					Err(e).not_found([id], "input vtxo does not exist")
 				} else {
 					Err(e)
@@ -444,14 +445,14 @@ impl CollectingPayments {
 		};
 
 		if let Err(e) = self.validate_payment_amounts(&input_vtxos, &vtxo_requests, &offboards) {
-			slog!(RoundPaymentRegistrationFailed, round_seq: self.round_seq,
+			slog!(RoundPaymentRegistrationFailed, round_lifecycle_id: self.round_lifecycle_id,
 				attempt_seq: self.attempt_seq, error: e.to_string(),
 			);
 			return Err(e).context("registration failed");
 		}
 
 		if let Err(e) = srv.validate_board_inputs(&input_vtxos).await {
-			slog!(RoundPaymentRegistrationFailed, round_seq: self.round_seq,
+			slog!(RoundPaymentRegistrationFailed, round_lifecycle_id: self.round_lifecycle_id,
 				attempt_seq: self.attempt_seq, error: e.to_string(),
 			);
 			return Err(e).context("registration failed");
@@ -470,7 +471,7 @@ impl CollectingPayments {
 		vtxo_requests: Vec<VtxoParticipant>,
 		offboards: Vec<OffboardRequest>,
 	) {
-		slog!(RoundPaymentRegistered, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(RoundPaymentRegistered, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			nb_inputs: inputs.len(), nb_outputs: vtxo_requests.len(), nb_offboards: offboards.len(),
 		);
 
@@ -492,7 +493,7 @@ impl CollectingPayments {
 
 		// Check whether our round is full.
 		if self.all_outputs.len() == self.round_data.max_output_vtxos {
-			slog!(FullRound, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+			slog!(FullRound, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 				nb_outputs: self.all_outputs.len(), max_output_vtxos: self.round_data.max_output_vtxos,
 			);
 			self.proceed = true;
@@ -513,7 +514,7 @@ impl CollectingPayments {
 		span.set_int_attr("expiry_height", expiry_height);
 		span.set_int_attr("block_height", tip);
 
-		slog!(ConstructingRoundVtxoTree, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(ConstructingRoundVtxoTree, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			tip_block_height: tip, vtxo_expiry_block_height: expiry_height,
 		);
 
@@ -623,7 +624,7 @@ impl CollectingPayments {
 
 		// Send out vtxo proposal to signers.
 		srv.rounds.broadcast_event(RoundEvent::VtxoProposal {
-			round_seq: self.round_seq,
+			round_lifecycle_id: self.round_lifecycle_id,
 			unsigned_round_tx: unsigned_round_tx.clone(),
 			vtxos_spec: vtxos_spec.clone(),
 			cosign_agg_nonces: cosign_agg_nonces.clone(),
@@ -644,7 +645,7 @@ impl CollectingPayments {
 		}
 
 		Ok(SigningVtxoTree {
-			round_seq: self.round_seq,
+			round_lifecycle_id: self.round_lifecycle_id,
 			round_data: self.round_data,
 			attempt_seq: self.attempt_seq,
 			expiry_height,
@@ -675,7 +676,7 @@ impl CollectingPayments {
 }
 
 pub struct SigningVtxoTree {
-	round_seq: usize,
+	round_lifecycle_id: i64,
 	attempt_seq: usize,
 	round_data: RoundData,
 	expiry_height: BlockHeight,
@@ -722,7 +723,7 @@ impl SigningVtxoTree {
 				bail!("pubkey is not part of cosigner group");
 			},
 		};
-		slog!(RoundVtxoSignaturesRegistered, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(RoundVtxoSignaturesRegistered, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			nb_vtxo_signatures: signatures.len(), cosigner: pubkey,
 		);
 
@@ -751,7 +752,7 @@ impl SigningVtxoTree {
 		for (pk, vtxos) in self.inputs_per_cosigner.iter() {
 			if !self.cosign_part_sigs.contains_key(pk) {
 				// Disallow all inputs by this cosigner.
-				slog!(DroppingLateVtxoSignatureVtxos, round_seq: self.round_seq,
+				slog!(DroppingLateVtxoSignatureVtxos, round_lifecycle_id: self.round_lifecycle_id,
 					attempt_seq: self.attempt_seq, disallowed_vtxos: vtxos.clone(),
 				);
 				for id in vtxos {
@@ -760,7 +761,7 @@ impl SigningVtxoTree {
 			}
 		}
 		CollectingPayments::new(
-			self.round_seq,
+			self.round_lifecycle_id,
 			self.attempt_seq + 1,
 			self.round_data,
 			self.locked_inputs,
@@ -802,7 +803,7 @@ impl SigningVtxoTree {
 		let signed_vtxos = self.unsigned_vtxo_tree
 			.into_signed_tree(cosign_sigs)
 			.into_cached_tree();
-		slog!(CreatedSignedVtxoTree, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(CreatedSignedVtxoTree, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			nb_vtxo_signatures: signed_vtxos.spec.cosign_sigs.len(),
 			duration: Instant::now().duration_since(combine_signatures_start),
 		);
@@ -829,7 +830,7 @@ impl SigningVtxoTree {
 
 		// Send out round proposal to signers.
 		srv.rounds.broadcast_event(RoundEvent::RoundProposal {
-			round_seq: self.round_seq,
+			round_lifecycle_id: self.round_lifecycle_id,
 			cosign_sigs: signed_vtxos.spec.cosign_sigs.clone(),
 			forfeit_nonces: forfeit_pub_nonces.clone(),
 		});
@@ -840,7 +841,7 @@ impl SigningVtxoTree {
 		);
 
 		SigningForfeits {
-			round_seq: self.round_seq,
+			round_lifecycle_id: self.round_lifecycle_id,
 			attempt_seq: self.attempt_seq,
 			round_data: self.round_data,
 			expiry_height: self.expiry_height,
@@ -861,7 +862,7 @@ impl SigningVtxoTree {
 }
 
 pub struct SigningForfeits {
-	round_seq: usize,
+	round_lifecycle_id: i64,
 	attempt_seq: usize,
 	round_data: RoundData,
 	expiry_height: BlockHeight,
@@ -892,7 +893,7 @@ impl SigningForfeits {
 		&mut self,
 		signatures: Vec<(VtxoId, Vec<musig::PublicNonce>, Vec<musig::PartialSignature>)>,
 	) -> anyhow::Result<()> {
-		slog!(ReceivedForfeitSignatures, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(ReceivedForfeitSignatures, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			nb_forfeits: signatures.len(), vtxo_ids: signatures.iter().map(|v| v.0).collect::<Vec<_>>(),
 		);
 
@@ -910,7 +911,7 @@ impl SigningForfeits {
 					Err(e) => debug!("Invalid forfeit sigs for {}: {}", id, e),
 				}
 			} else {
-				slog!(UnknownForfeitSignature, round_seq: self.round_seq,
+				slog!(UnknownForfeitSignature, round_lifecycle_id: self.round_lifecycle_id,
 					attempt_seq: self.attempt_seq, vtxo_id: id,
 				);
 			}
@@ -926,7 +927,7 @@ impl SigningForfeits {
 	fn restart_missing_forfeits(self, missing: Option<HashSet<VtxoId>>) -> CollectingPayments {
 		let allowed_inputs = if let Some(missing) = missing {
 			for input in &missing {
-				slog!(MissingForfeits, round_seq: self.round_seq,
+				slog!(MissingForfeits, round_lifecycle_id: self.round_lifecycle_id,
 					attempt_seq: self.attempt_seq, input: *input,
 				);
 			}
@@ -937,7 +938,7 @@ impl SigningForfeits {
 		} else {
 			self.all_inputs.keys().copied().filter(|v| {
 				if !self.forfeit_part_sigs.contains_key(v) {
-					slog!(MissingForfeits, round_seq: self.round_seq,
+					slog!(MissingForfeits, round_lifecycle_id: self.round_lifecycle_id,
 						attempt_seq: self.attempt_seq, input: *v,
 					);
 					false
@@ -946,9 +947,9 @@ impl SigningForfeits {
 				}
 			}).collect()
 		};
-		slog!(RestartMissingForfeits, round_seq: self.round_seq, attempt_seq: self.attempt_seq);
+		slog!(RestartMissingForfeits, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq);
 		CollectingPayments::new(
-			self.round_seq,
+			self.round_lifecycle_id,
 			self.attempt_seq + 1,
 			self.round_data,
 			self.locked_inputs,
@@ -996,7 +997,7 @@ impl SigningForfeits {
 
 		let round_txid = signed_round_tx.txid;
 
-		slog!(BroadcastedFinalizedRoundTransaction, round_seq: self.round_seq,
+		slog!(BroadcastedFinalizedRoundTransaction, round_lifecycle_id: self.round_lifecycle_id,
 			attempt_seq: self.attempt_seq, txid: round_txid,
 			signing_time: Instant::now().duration_since(sign_start),
 		);
@@ -1004,7 +1005,7 @@ impl SigningForfeits {
 		// Send out the finished round to users.
 		trace!("Sending out finish event.");
 		srv.rounds.broadcast_event(RoundEvent::Finished {
-			round_seq: self.round_seq,
+			round_lifecycle_id: self.round_lifecycle_id,
 			signed_round_tx: signed_round_tx.tx.clone(),
 		});
 
@@ -1020,14 +1021,14 @@ impl SigningForfeits {
 		trace!("Storing round result");
 		if log_enabled!(RoundVtxoCreated::LEVEL) {
 			for vtxo in self.signed_vtxos.all_vtxos() {
-				slog!(RoundVtxoCreated, round_seq: self.round_seq, vtxo_id: vtxo.id(),
+				slog!(RoundVtxoCreated, round_lifecycle_id: self.round_lifecycle_id, vtxo_id: vtxo.id(),
 					vtxo_type: vtxo.policy().policy_type(),
 				);
 			}
 		}
 		let mut sec_nonces = self.forfeit_sec_nonces.take().unwrap();
 		let forfeit_vtxos = self.all_inputs.iter().map(|(id, vtxo)| {
-			slog!(StoringForfeitVtxo, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+			slog!(StoringForfeitVtxo, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 				out_point: vtxo.point(),
 			);
 			let (user_nonces, user_part_sigs) = self.forfeit_part_sigs.remove(id)
@@ -1043,13 +1044,14 @@ impl SigningForfeits {
 			(*id, forfeit_state)
 		}).collect();
 		let result = srv.db.finish_round(
+			self.round_lifecycle_id,
 			&signed_round_tx.tx,
 			&self.signed_vtxos,
 			&self.connector_key.secret_key(),
 			forfeit_vtxos,
 		).await;
 		if let Err(e) = result {
-			slog!(FatalStoringRound, round_seq: self.round_seq, error: format!("{:?}", e),
+			slog!(FatalStoringRound, round_lifecycle_id: self.round_lifecycle_id, error: format!("{:?}", e),
 				signed_tx: serialize(&signed_round_tx.tx),
 				vtxo_tree: self.signed_vtxos.spec.serialize(),
 				connector_key: self.connector_key.secret_key(),
@@ -1060,7 +1062,7 @@ impl SigningForfeits {
 		srv.forfeits.register_forfeits(self.all_inputs.keys().copied().collect())
 			.expect("forfeit watcher shut down");
 
-		slog!(RoundFinished, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
+		slog!(RoundFinished, round_lifecycle_id: self.round_lifecycle_id, attempt_seq: self.attempt_seq,
 			txid: round_txid, vtxo_expiry_block_height: self.expiry_height,
 			duration: Instant::now().duration_since(self.attempt_start),
 			nb_input_vtxos: self.all_inputs.len(),
@@ -1114,6 +1116,24 @@ enum RoundState {
 	SigningVtxoTree(SigningVtxoTree),
 	SigningForfeits(SigningForfeits),
 	Finished(RoundResult),
+}
+
+impl RoundState {
+	pub fn db_status(&self) -> database::model::RoundStatus {
+		match &self {
+			Self::CollectingPayments(_) => database::model::RoundStatus::CollectingPayments,
+			Self::SigningVtxoTree(_) => database::model::RoundStatus::SigningVtxoTree,
+			Self::SigningForfeits(_) => database::model::RoundStatus::SigningForfeits,
+			Self::Finished(result) => {
+				match result {
+					RoundResult::Empty => database::model::RoundStatus::FinishedEmpty,
+					RoundResult::Abandoned => database::model::RoundStatus::FinishedAbandoned,
+					RoundResult::Success => database::model::RoundStatus::FinishedSuccess,
+					RoundResult::Err(_) => database::model::RoundStatus::FinishedError,
+				}
+			}
+		}
+	}
 }
 
 impl RoundState {
@@ -1248,15 +1268,16 @@ impl From<RoundError> for RoundResult {
 async fn perform_round(
 	srv: &Arc<Server>,
 	round_input_rx: &mut mpsc::UnboundedReceiver<(RoundInput, oneshot::Sender<anyhow::Error>)>,
-	round_seq: usize,
+	mut round_lifecycle: StoredRoundLifecycle,
 ) -> RoundResult {
+	let round_lifecycle_id = round_lifecycle.round_lifecycle_id;
 	let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_CAPTAIND);
 
 	let mut span = tracer_provider
 		.span_builder(telemetry::TRACE_RUN_ROUND)
 		.with_kind(SpanKind::Server)
 		.start(&tracer_provider);
-	span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+	span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 
 	let parent_context = opentelemetry::Context::current_with_span(span);
 
@@ -1266,12 +1287,12 @@ async fn perform_round(
 	// this is to make sure slog has access to the span information.
 	let _guard = tracing_span.enter();
 
-	slog!(RoundStarted, round_seq);
+	slog!(RoundStarted, round_lifecycle_id);
 
 	// Start new round, announce.
 	let offboard_feerate = srv.config.round_tx_feerate;
 	srv.rounds.broadcast_event(RoundEvent::Start(RoundInfo {
-		round_seq,
+		round_lifecycle_id,
 		offboard_feerate,
 	}));
 
@@ -1288,13 +1309,23 @@ async fn perform_round(
 		offboard_feerate,
 	};
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
-		round_seq, 0, round_data, srv.vtxos_in_flux.empty_lock().into_owned(), None,
+		round_lifecycle_id, 0, round_data, srv.vtxos_in_flux.empty_lock().into_owned(), None,
 	));
+
+	round_lifecycle.status = round_state.db_status();
+	let mut round_lifecycle = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
 
 	// In this loop we will try to finish the round and make new attempts.
 	'attempt: loop {
 		let attempt_seq = round_state.collecting_payments().attempt_seq;
-		slog!(AttemptingRound, round_seq, attempt_seq);
+		slog!(AttemptingRound, round_lifecycle_id, attempt_seq);
+
+		if attempt_seq != (round_lifecycle.attempt as usize) ||
+			round_lifecycle.status != round_state.db_status() {
+			round_lifecycle.attempt = attempt_seq as u32;
+			round_lifecycle.status = round_state.db_status();
+			round_lifecycle = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+		}
 
 		if let Err(e) = srv.rounds_wallet.lock().await.sync(&srv.bitcoind, false).await
 		{
@@ -1305,7 +1336,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_ATTEMPT)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		// Release all vtxos in flux from previous attempt
@@ -1313,10 +1344,11 @@ async fn perform_round(
 		state.locked_inputs.release_all();
 
 		srv.rounds.broadcast_event(RoundEvent::Attempt(RoundAttempt {
-			round_seq,
+			round_lifecycle_id,
 			attempt_seq,
 			challenge: state.vtxo_ownership_challenge
 		}));
+
 		// Start receiving payments.
 		let receive_payments_start = Instant::now();
 
@@ -1324,7 +1356,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_RECEIVE_PAYMENTS)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_submit_time); }
@@ -1340,7 +1372,6 @@ async fn perform_round(
 								srv, inputs, vtxo_requests, offboards,
 							).await.map_err(|e| {
 								debug!("error processing payment: {e}");
-								telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
 								e
 							})
 						},
@@ -1364,20 +1395,23 @@ async fn perform_round(
 				.with_kind(SpanKind::Internal)
 				.start_with_context(&tracer_provider, &parent_context);
 
-			slog!(NoRoundPayments, round_seq, attempt_seq,
+			slog!(NoRoundPayments, round_lifecycle_id, attempt_seq,
 				max_round_submit_time: srv.config.round_submit_time,
 			);
 
 			round_state = round_state.into_finished(RoundResult::Empty);
 
+			round_lifecycle.status = round_state.db_status();
+			let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 			telemetry::set_full_round_metrics(
-				round_seq, attempt_seq, round_state.kind(), Amount::from_sat(0), 0,
+				round_lifecycle_id, attempt_seq, round_state.kind(), Amount::from_sat(0), 0,
 			);
 
 			return round_state.result().unwrap();
 		}
 		let receive_payment_duration = Instant::now().duration_since(receive_payments_start);
-		slog!(ReceivedRoundPayments, round_seq, attempt_seq,
+		slog!(ReceivedRoundPayments, round_lifecycle_id, attempt_seq,
 			nb_inputs: round_state.collecting_payments().all_inputs.len(),
 			nb_outputs: round_state.collecting_payments().all_outputs.len(),
 			duration: receive_payment_duration, max_round_submit_time: srv.config.round_submit_time,
@@ -1404,7 +1438,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_SEND_VTXO_PROPOSAL)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		let input_count = round_state.collecting_payments().all_inputs.len();
@@ -1415,15 +1449,18 @@ async fn perform_round(
 			Err(e) => return {
 				round_state = RoundState::Finished(RoundResult::Err(e));
 
+				round_lifecycle.status = round_state.db_status();
+				let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 				telemetry::set_full_round_metrics(
-					round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+					round_lifecycle_id, attempt_seq, round_state.kind(), input_volume, input_count,
 				);
 
 				round_state.result().unwrap()
 			},
 		};
 		// Wait for signatures from users.
-		slog!(AwaitingRoundSignatures, round_seq, attempt_seq,
+		slog!(AwaitingRoundSignatures, round_lifecycle_id, attempt_seq,
 			max_round_sign_time: srv.config.round_sign_time,
 			duration_since_sending: Instant::now().duration_since(send_vtxo_proposal_start),
 		);
@@ -1450,8 +1487,11 @@ async fn perform_round(
 					if need_new_round {
 						round_state = round_state.into_finished(RoundResult::Abandoned);
 
+						round_lifecycle.status = round_state.db_status();
+						let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 						telemetry::set_full_round_metrics(
-							round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+							round_lifecycle_id, attempt_seq, round_state.kind(), input_volume, input_count,
 						);
 
 						return round_state.result().unwrap();
@@ -1466,7 +1506,7 @@ async fn perform_round(
 					let res = match input {
 						RoundInput::VtxoSignatures { pubkey, signatures } => {
 							state.register_signature(pubkey, signatures).map_err(|e| {
-								slog!(VtxoSignatureRegistrationFailed, round_seq, attempt_seq,
+								slog!(VtxoSignatureRegistrationFailed, round_lifecycle_id, attempt_seq,
 									error: e.to_string(),
 								);
 								e
@@ -1489,7 +1529,7 @@ async fn perform_round(
 				}
 			}
 		}
-		slog!(ReceivedRoundVtxoSignatures, round_seq, attempt_seq,
+		slog!(ReceivedRoundVtxoSignatures, round_lifecycle_id, attempt_seq,
 			duration: Instant::now().duration_since(vtxo_signatures_receive_start),
 			max_round_sign_time: srv.config.round_sign_time,
 		);
@@ -1500,7 +1540,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_SEND_ROUND_PROPOSAL)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		round_state = match round_state.progress(&srv).await {
@@ -1508,8 +1548,11 @@ async fn perform_round(
 			Err(e) => return {
 				round_state = RoundState::Finished(RoundResult::Err(e));
 
+				round_lifecycle.status = round_state.db_status();
+				let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 				telemetry::set_full_round_metrics(
-					round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+					round_lifecycle_id, attempt_seq, round_state.kind(), input_volume, input_count,
 				);
 
 				round_state.result().unwrap()
@@ -1517,7 +1560,7 @@ async fn perform_round(
 		};
 
 		// Wait for signatures from users.
-		slog!(AwaitingRoundForfeits, round_seq, attempt_seq,
+		slog!(AwaitingRoundForfeits, round_lifecycle_id, attempt_seq,
 			max_round_sign_time: srv.config.round_sign_time,
 			duration_since_sending: Instant::now().duration_since(send_round_proposal_start),
 		);
@@ -1528,7 +1571,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_RECEIVING_FORFEIT_SIGNATURES)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_sign_time); }
@@ -1544,8 +1587,11 @@ async fn perform_round(
 					if need_new_round {
 						round_state = round_state.into_finished(RoundResult::Abandoned);
 
+						round_lifecycle.status = round_state.db_status();
+						let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 						telemetry::set_full_round_metrics(
-							round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+							round_lifecycle_id, attempt_seq, round_state.kind(), input_volume, input_count,
 						);
 
 						return round_state.result().unwrap();
@@ -1562,7 +1608,7 @@ async fn perform_round(
 								.signing_forfeits()
 								.register_forfeits(signatures)
 								.map_err(|e| {
-									slog!(ForfeitRegistrationFailed, round_seq, attempt_seq, error: e.to_string());
+									slog!(ForfeitRegistrationFailed, round_lifecycle_id, attempt_seq, error: e.to_string());
 									e
 								})
 						},
@@ -1583,7 +1629,7 @@ async fn perform_round(
 				}
 			}
 		}
-		slog!(ReceivedRoundForfeits, round_seq, attempt_seq,
+		slog!(ReceivedRoundForfeits, round_lifecycle_id, attempt_seq,
 			max_round_sign_time: srv.config.round_sign_time,
 			nb_forfeits: round_state.signing_forfeits().forfeit_part_sigs.len(),
 			duration: Instant::now().duration_since(receive_forfeit_signatures_start),
@@ -1602,7 +1648,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_FINALIZING)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_LIFECYCLE_ID, round_lifecycle_id);
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		round_state = match state.finish(&srv).await {
@@ -1614,8 +1660,11 @@ async fn perform_round(
 			},
 		};
 
+		round_lifecycle.status = round_state.db_status();
+		let _ = srv.db.update_round_lifecycle(round_lifecycle).await.unwrap();
+
 		telemetry::set_full_round_metrics(
-			round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+			round_lifecycle_id, attempt_seq, round_state.kind(), input_volume, input_count,
 		);
 
 		return round_state.result().unwrap();
@@ -1626,20 +1675,16 @@ async fn perform_round(
 pub async fn run_round_coordinator(
 	srv: &Arc<Server>,
 	mut round_input_rx: mpsc::UnboundedReceiver<(RoundInput, oneshot::Sender<anyhow::Error>)>,
-	mut round_trigger_rx: mpsc::Receiver<()>,
+	mut round_trigger_rx: mpsc::Receiver<RoundTrigger>,
 ) -> anyhow::Result<()> {
 	let _worker = srv.rtmgr.spawn_critical("RoundCoordinator");
-
-	let mut round_seq = {
-		// we offset by the time of our first release just to slightly reduce
-		// absolute number size
-		let epoch = UNIX_EPOCH + Duration::from_secs(1741015334);
-		SystemTime::now().duration_since(epoch).unwrap().as_secs() as usize
-	};
+	let mut round_trigger = Boot;
 
 	loop {
-		round_seq += 1;
-		match perform_round(srv, &mut round_input_rx, round_seq).await {
+		let round_lifecycle = srv.db.store_round_lifecycle(round_trigger, Initiated, 0).await?;
+		let round_lifecycle_id = round_lifecycle.round_lifecycle_id;
+
+		match perform_round(srv, &mut round_input_rx, round_lifecycle).await {
 			RoundResult::Success => {},
 			RoundResult::Empty => {},
 			// Round got abandoned, immediatelly start a new one.
@@ -1647,7 +1692,7 @@ pub async fn run_round_coordinator(
 			// Internal error, retry immediatelly.
 			RoundResult::Err(RoundError::Recoverable(e)) => {
 				error!("Full round error stack trace: {:?}", e);
-				slog!(RoundError, round_seq, error: format!("{}", e.full_msg()));
+				slog!(RoundError, round_lifecycle_id, error: format!("{}", e.full_msg()));
 				continue;
 			},
 			// Fatal error, halt operations.
@@ -1667,9 +1712,14 @@ pub async fn run_round_coordinator(
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_interval); }
 		'sleep: loop {
 			tokio::select! {
-				() = &mut timeout => break 'sleep,
-				Some(()) = round_trigger_rx.recv() => {
-					info!("Starting round based on admin RPC trigger");
+				() = &mut timeout => {
+					info!("Starting round based on interval");
+					round_trigger = Interval;
+					break 'sleep
+				},
+				Some(trigger) = round_trigger_rx.recv() => {
+					info!("Starting round based on trigger: {}", trigger);
+					round_trigger = trigger;
 					break 'sleep;
 				},
 				_ = round_input_rx.recv() => {},

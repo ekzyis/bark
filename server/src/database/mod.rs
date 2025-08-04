@@ -35,7 +35,7 @@ use ark::tree::signed::CachedSignedVtxoTree;
 
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
-use crate::database::model::{ForfeitState, PendingSweep, StoredRound, VtxoState};
+use crate::database::model::{ForfeitState, PendingSweep, RoundStatus, RoundTrigger, StoredRound, StoredRoundLifecycle, VtxoState};
 
 const DEFAULT_DATABASE: &str = "postgres";
 
@@ -375,9 +375,54 @@ impl Db {
 	/**
 	 * Rounds
 	*/
+	pub async fn store_round_lifecycle(
+		&self,
+		triggered_by: RoundTrigger,
+		status: RoundStatus,
+		attempt: u32,
+	) -> anyhow::Result<StoredRoundLifecycle> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			INSERT INTO round_lifecycle (
+				triggered_by, status, attempt, created_at, updated_at
+			) VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			RETURNING round_lifecycle_id,
+				triggered_by, status, attempt,
+				created_at, updated_at
+		").await?;
+
+		let row = conn.query_one(&statement, &[&triggered_by, &status, &(attempt as i32)]).await?;
+
+		Ok(StoredRoundLifecycle::try_from(row)?)
+	}
+
+	pub async fn update_round_lifecycle(
+		&self,
+		round_lifecycle: StoredRoundLifecycle,
+	) -> anyhow::Result<StoredRoundLifecycle> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			UPDATE round_lifecycle SET
+				status=$3, attempt=$4, updated_at=CURRENT_TIMESTAMP
+			WHERE round_lifecycle_id=$1 AND updated_at=$2
+			RETURNING round_lifecycle_id,
+				triggered_by, status, attempt,
+				created_at, updated_at
+		").await?;
+
+		let row = conn.query_one(&statement, &[
+			&round_lifecycle.round_lifecycle_id,
+			&round_lifecycle.updated_at,
+			&round_lifecycle.status,
+			&(round_lifecycle.attempt as i32),
+		]).await?;
+
+		Ok(StoredRoundLifecycle::try_from(row)?)
+	}
 
 	pub async fn finish_round(
 		&self,
+		round_lifecycle_id: i64,
 		round_tx: &Transaction,
 		vtxos: &CachedSignedVtxoTree,
 		connector_key: &SecretKey,
@@ -390,18 +435,19 @@ impl Db {
 
 		// First, store the round itself.
 		let statement = tx.prepare_typed("
-			INSERT INTO round (id, tx, signed_tree, nb_input_vtxos, connector_key, expiry)
-			VALUES ($1, $2, $3, $4, $5, $6);
-		", &[Type::TEXT, Type::BYTEA, Type::BYTEA, Type::INT4, Type::BYTEA, Type::INT4]).await?;
+			INSERT INTO round (id, tx, round_lifecycle_id, signed_tree, nb_input_vtxos, connector_key, expiry)
+			VALUES ($1, $2, $3, $4, $5, $6, $7);
+		", &[Type::TEXT, Type::BYTEA, Type::INT8, Type::BYTEA, Type::INT4, Type::BYTEA, Type::INT4]).await?;
 		tx.execute(
 			&statement,
 			&[
 				&round_id.to_string(),
 				&serialize(&round_tx),
+				&round_lifecycle_id,
 				&vtxos.spec.serialize(),
 				&(forfeit_vtxos.len() as i32),
 				&connector_key.secret_bytes().to_vec(),
-				&(vtxos.spec.spec.expiry_height as i32)
+				&(vtxos.spec.spec.expiry_height as i32),
 			]
 		).await?;
 
@@ -440,7 +486,7 @@ impl Db {
 	pub async fn get_round(&self, id: RoundId) -> anyhow::Result<Option<StoredRound>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key, expiry
+			SELECT id, tx, round_lifecycle_id, signed_tree, nb_input_vtxos, connector_key, expiry
 			FROM round WHERE id = $1;
 		").await?;
 
@@ -469,7 +515,7 @@ impl Db {
 	pub async fn get_expired_rounds(&self, height: BlockHeight) -> anyhow::Result<Vec<RoundId>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key, expiry
+			SELECT id, tx, round_lifecycle_id, signed_tree, nb_input_vtxos, connector_key, expiry
 			FROM round WHERE expiry <= $1
 		").await?;
 
@@ -480,7 +526,7 @@ impl Db {
 	pub async fn get_fresh_round_ids(&self, height: u32) -> anyhow::Result<Vec<RoundId>> {
 		let conn = self.pool.get().await?;
 		let statement = conn.prepare("
-			SELECT id, tx, signed_tree, nb_input_vtxos, connector_key, expiry
+			SELECT id, tx, round_lifecycle_id, signed_tree, nb_input_vtxos, connector_key, expiry
 			FROM round WHERE expiry > $1
 		").await?;
 

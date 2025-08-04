@@ -4,8 +4,32 @@ use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin::secp256k1::PublicKey;
 use ark_testing::TestContext;
 use server::database::Db;
-
+use server::database::model::{RoundStatus, RoundTrigger};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
+
+#[tokio::test]
+async fn round_lifecycle() {
+	let mut ctx = TestContext::new_minimal("postgresd/round_lifecycle").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let mut round_lifecycle = db.store_round_lifecycle(RoundTrigger::Boot, RoundStatus::Initiated, 0).await.expect("Query succeeded");
+	assert_eq!(round_lifecycle.status, RoundStatus::Initiated);
+	assert_eq!(round_lifecycle.attempt, 0);
+	assert_eq!(round_lifecycle.triggered_by, RoundTrigger::Boot);
+	assert_ne!(round_lifecycle.round_lifecycle_id, 0);
+
+	round_lifecycle.attempt = 1;
+	round_lifecycle.status = RoundStatus::FinishedSuccess;
+	let round_lifecycle = db.update_round_lifecycle(round_lifecycle).await.expect("Update succeeded");
+	assert_eq!(round_lifecycle.status, RoundStatus::FinishedSuccess);
+	assert_eq!(round_lifecycle.attempt, 1);
+	assert_eq!(round_lifecycle.triggered_by, RoundTrigger::Boot);
+	assert_ne!(round_lifecycle.round_lifecycle_id, 0);
+}
 
 #[tokio::test]
 async fn upsert_vtxo() {

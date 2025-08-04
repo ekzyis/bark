@@ -26,6 +26,7 @@ use ark::rounds::RoundId;
 use server_rpc::{self as rpc, protos, RequestExt, TryFromBytes};
 use tonic::async_trait;
 use ark::lightning::{PaymentHash, Preimage};
+use crate::database::model::RoundTrigger::Rpc;
 use crate::Server;
 use crate::error::{AnyhowErrorExt, BadArgument, NotFound};
 use crate::round::RoundInput;
@@ -898,8 +899,8 @@ impl rpc::server::RoundAdminService for Server {
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_TRIGGER_ROUND);
 
-		match self.rounds.round_trigger_tx.try_send(()) {
-			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
+		match self.rounds.round_trigger_tx.try_send(Rpc) {
+			Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
 				panic!("round scheduler closed");
 			},
 			Err(e) => warn!("Failed to send round trigger: {:?}", e),
