@@ -30,8 +30,7 @@ use ark::{
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
-	RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge,
-	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
+	RoundAttempt, RoundEvent, RoundInfo, RoundSeq, VtxoOwnershipChallenge, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT
 };
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
 
@@ -141,7 +140,7 @@ pub struct RoundData {
 }
 
 pub struct CollectingPayments {
-	round_seq: usize,
+	round_seq: RoundSeq,
 	attempt_seq: usize,
 	round_data: RoundData,
 
@@ -164,7 +163,7 @@ pub struct CollectingPayments {
 
 impl CollectingPayments {
 	fn new(
-		round_seq: usize,
+		round_seq: RoundSeq,
 		attempt_seq: usize,
 		round_data: RoundData,
 		locked_inputs: OwnedVtxoFluxLock,
@@ -675,7 +674,7 @@ impl CollectingPayments {
 }
 
 pub struct SigningVtxoTree {
-	round_seq: usize,
+	round_seq: RoundSeq,
 	attempt_seq: usize,
 	round_data: RoundData,
 	expiry_height: BlockHeight,
@@ -861,7 +860,7 @@ impl SigningVtxoTree {
 }
 
 pub struct SigningForfeits {
-	round_seq: usize,
+	round_seq: RoundSeq,
 	attempt_seq: usize,
 	round_data: RoundData,
 	expiry_height: BlockHeight,
@@ -1247,7 +1246,7 @@ impl From<RoundError> for RoundResult {
 async fn perform_round(
 	srv: &Arc<Server>,
 	round_input_rx: &mut mpsc::UnboundedReceiver<(RoundInput, oneshot::Sender<anyhow::Error>)>,
-	round_seq: usize,
+	round_seq: RoundSeq,
 ) -> RoundResult {
 	let tracer_provider = global::tracer_provider().tracer(telemetry::TRACER_ASPD);
 
@@ -1339,7 +1338,7 @@ async fn perform_round(
 								srv, inputs, vtxo_requests, offboards,
 							).await.map_err(|e| {
 								debug!("error processing payment: {e}");
-								telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
+								telemetry::set_round_metrics(round_seq.into(), attempt_seq, round_state.kind());
 								e
 							})
 						},
@@ -1370,7 +1369,7 @@ async fn perform_round(
 			round_state = round_state.into_finished(RoundResult::Empty);
 
 			telemetry::set_full_round_metrics(
-				round_seq, attempt_seq, round_state.kind(), Amount::from_sat(0), 0,
+				round_seq.into(), attempt_seq, round_state.kind(), Amount::from_sat(0), 0,
 			);
 
 			return round_state.result().unwrap();
@@ -1415,7 +1414,7 @@ async fn perform_round(
 				round_state = RoundState::Finished(RoundResult::Err(e));
 
 				telemetry::set_full_round_metrics(
-					round_seq, attempt_seq, round_state.kind(), input_volume, input_count,
+					round_seq.into(), attempt_seq, round_state.kind(), input_volume, input_count,
 				);
 
 				round_state.result().unwrap()
@@ -1448,7 +1447,7 @@ async fn perform_round(
 
 					if need_new_round {
 						round_state = round_state.into_finished(RoundResult::Abandoned);
-						telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
+						telemetry::set_round_metrics(round_seq.into(), attempt_seq, round_state.kind());
 						return round_state.result().unwrap();
 					}
 
@@ -1502,7 +1501,7 @@ async fn perform_round(
 			Ok(s) => s,
 			Err(e) => return {
 				round_state = RoundState::Finished(RoundResult::Err(e));
-				telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
+				telemetry::set_round_metrics(round_seq.into(), attempt_seq, round_state.kind());
 				round_state.result().unwrap()
 			},
 		};
@@ -1534,7 +1533,7 @@ async fn perform_round(
 
 					if need_new_round {
 						round_state = round_state.into_finished(RoundResult::Abandoned);
-						telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
+						telemetry::set_round_metrics(round_seq.into(), attempt_seq, round_state.kind());
 						return round_state.result().unwrap();
 					}
 
@@ -1601,7 +1600,7 @@ async fn perform_round(
 			},
 		};
 
-		telemetry::set_round_metrics(round_seq, attempt_seq, round_state.kind());
+		telemetry::set_round_metrics(round_seq.into(), attempt_seq, round_state.kind());
 
 		return round_state.result().unwrap();
 	}
@@ -1619,11 +1618,11 @@ pub async fn run_round_coordinator(
 		// we offset by the time of our first release just to slightly reduce
 		// absolute number size
 		let epoch = UNIX_EPOCH + Duration::from_secs(1741015334);
-		SystemTime::now().duration_since(epoch).unwrap().as_secs() as usize
+		RoundSeq::new(SystemTime::now().duration_since(epoch).unwrap().as_secs() as usize)
 	};
 
 	loop {
-		round_seq += 1;
+		round_seq.increment();
 		match perform_round(srv, &mut round_input_rx, round_seq).await {
 			RoundResult::Success => {},
 			RoundResult::Empty => {},
@@ -1724,7 +1723,7 @@ mod tests {
 			offboard_feerate: FeeRate::ZERO,
 			max_vtxo_amount: None,
 		};
-		CollectingPayments::new(0, 0, round_data, OwnedVtxoFluxLock::dummy(), None)
+		CollectingPayments::new(0.into(), 0, round_data, OwnedVtxoFluxLock::dummy(), None)
 	}
 
 	#[test]
