@@ -148,8 +148,14 @@ impl BarkPersister for SqliteClient {
 		query::get_wallet_vtxo_by_id(&conn, id)
 	}
 
-	/// Get all VTXOs that are in one of the provided states
-	fn get_vtxos_by_state(&self, state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>> {
+	/// Get all VTXOs that are in one of the provided states kind
+	fn get_vtxos_by_state_kind(&self, state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>> {
+		let conn = self.connect()?;
+		query::get_vtxos_by_state_kind(&conn, state)
+	}
+
+	/// Get all VTXOs that match the provided state
+	fn get_vtxos_by_state(&self, state: VtxoState) -> anyhow::Result<Vec<WalletVtxo>> {
 		let conn = self.connect()?;
 		query::get_vtxos_by_state(&conn, state)
 	}

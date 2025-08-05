@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use ark::{ProtocolEncoding, Vtxo};
 use bitcoin::Amount;
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::Row;
@@ -7,6 +8,7 @@ use ark::lightning::{PaymentHash, Preimage};
 
 use crate::movement::{Movement, MovementKind, MovementRecipient, VtxoSubset};
 use crate::persist::LightningReceive;
+use crate::vtxo_state::{VtxoState, WalletVtxo};
 
 pub (crate) fn row_to_movement(row: &Row<'_>) -> anyhow::Result<Movement> {
 	let fees: Amount = Amount::from_sat(row.get("fees_sat")?);
@@ -37,4 +39,18 @@ pub (crate) fn row_to_lightning_receive(row: &Row<'_>) -> anyhow::Result<Lightni
 		preimage_revealed_at: row.get::<_, Option<u64>>("preimage_revealed_at")?,
 		invoice: invoice,
 	})
+}
+
+pub (crate) fn row_to_wallet_vtxo(row: &Row<'_>) -> anyhow::Result<WalletVtxo> {
+	let vtxo = {
+		let raw_vtxo : Vec<u8> = row.get("raw_vtxo")?;
+		Vtxo::deserialize(&raw_vtxo)?
+	};
+
+	let state = {
+		let raw_state : Vec<u8> = row.get("state")?;
+		serde_json::from_slice::<VtxoState>(&raw_state)?
+	};
+
+	Ok(WalletVtxo { vtxo, state })
 }

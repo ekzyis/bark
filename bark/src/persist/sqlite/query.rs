@@ -14,6 +14,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use bitcoin_ext::{BlockHeight, BlockRef};
 use json::exit::ExitState;
 
+use crate::persist::sqlite::convert::row_to_wallet_vtxo;
 use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
 use crate::{
@@ -248,15 +249,34 @@ pub fn get_wallet_vtxo_by_id(
 	let mut rows = statement.query([id.to_string()])?;
 
 	if let Some(row) = rows.next()? {
-		let vtxo = Vtxo::deserialize(&row.get::<_, Vec<u8>>("raw_vtxo")?)?;
-		let state = serde_json::from_slice::<VtxoState>(&row.get::<_, Vec<u8>>("state")?)?;
-		Ok(Some(WalletVtxo { vtxo, state }))
+		Ok(Some(row_to_wallet_vtxo(&row)?))
 	} else {
 		Ok(None)
 	}
 }
 
 pub fn get_vtxos_by_state(
+	conn: &Connection,
+	state: VtxoState
+) -> anyhow::Result<Vec<WalletVtxo>> {
+	let query = "
+		SELECT raw_vtxo, state
+		FROM vtxo_view
+		WHERE state = ?1
+		ORDER BY expiry_height ASC, amount_sat DESC";
+
+	let mut statement = conn.prepare(query)?;
+
+	let mut rows = statement.query(&[&serde_json::to_string(&state)?])?;
+
+	let mut result = Vec::new();
+	while let Some(row) = rows.next()? {
+		result.push(row_to_wallet_vtxo(&row)?);
+	}
+	Ok(result)
+}
+
+pub fn get_vtxos_by_state_kind(
 	conn: &Connection,
 	state: &[VtxoStateKind]
 ) -> anyhow::Result<Vec<WalletVtxo>> {
@@ -272,17 +292,7 @@ pub fn get_vtxos_by_state(
 
 	let mut result = Vec::new();
 	while let Some(row) = rows.next()? {
-		let vtxo = {
-			let raw_vtxo : Vec<u8> = row.get("raw_vtxo")?;
-			Vtxo::deserialize(&raw_vtxo)?
-		};
-
-		let state = {
-			let raw_state : Vec<u8> = row.get("state")?;
-			serde_json::from_slice::<VtxoState>(&raw_state)?
-		};
-
-		result.push(WalletVtxo { vtxo, state });
+		result.push(row_to_wallet_vtxo(&row)?);
 	}
 	Ok(result)
 }

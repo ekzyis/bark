@@ -408,7 +408,7 @@ impl Wallet {
 		let spendable = self.db.get_all_spendable_vtxos()?.iter()
 			.map(|v| v.amount()).sum();
 
-		let pending_lightning_send = self.db.get_vtxos_by_state(&[VtxoStateKind::PendingLightningSend])?
+		let pending_lightning_send = self.db.get_vtxos_by_state_kind(&[VtxoStateKind::PendingLightningSend])?
 			.iter().map(|v| v.vtxo.amount()).sum();
 
 		let pending_exit = self.exit.pending_total()?;
@@ -454,7 +454,7 @@ impl Wallet {
 		&self,
 		wallet: &mut impl GetWalletTx,
 	) -> anyhow::Result<()> {
-		let unregistered_boards = self.db.get_vtxos_by_state(&[VtxoStateKind::UnregisteredBoard])?;
+		let unregistered_boards = self.db.get_vtxos_by_state_kind(&[VtxoStateKind::UnregisteredBoard])?;
 
 		if unregistered_boards.is_empty() {
 			return Ok(());
@@ -951,7 +951,7 @@ impl Wallet {
 	}
 
 	async fn sync_pending_lightning_vtxos(&mut self) -> anyhow::Result<()> {
-		let vtxos = self.db.get_vtxos_by_state(&[VtxoStateKind::PendingLightningSend])?;
+		let vtxos = self.db.get_vtxos_by_state_kind(&[VtxoStateKind::PendingLightningSend])?;
 
 		if vtxos.is_empty() {
 			return Ok(());
