@@ -7,6 +7,8 @@ const UNREGISTERED_BOARD : &'static str = "UnregisteredBoard";
 const SPENT: &'static str = "Spent";
 const PENDING_LIGHTNING_SEND: &'static str = "PendingLightningSend";
 const PENDING_LIGHTNING_RECV: &'static str = "PendingLightningRecv";
+const PENDING_ROUND_INPUT: &'static str = "PendingRoundInput";
+const PENDING_ROUND_OUTPUT: &'static str = "PendingRoundOutput";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VtxoStateKind {
@@ -15,6 +17,8 @@ pub enum VtxoStateKind {
 	Spent,
 	PendingLightningSend,
 	PendingLightningRecv,
+	PendingRoundInput,
+	PendingRoundOutput,
 }
 
 impl VtxoStateKind {
@@ -25,6 +29,8 @@ impl VtxoStateKind {
 			VtxoStateKind::Spent => SPENT,
 			VtxoStateKind::PendingLightningSend => PENDING_LIGHTNING_SEND,
 			VtxoStateKind::PendingLightningRecv => PENDING_LIGHTNING_RECV,
+			VtxoStateKind::PendingRoundInput => PENDING_ROUND_INPUT,
+			VtxoStateKind::PendingRoundOutput => PENDING_ROUND_OUTPUT,
 		}
 	}
 }
@@ -34,6 +40,12 @@ pub enum VtxoState {
 	Spendable,
 	Spent,
 	UnregisteredBoard,
+	/// VTXO provided as input to a round. Will be spent after round is confirmed
+	PendingRoundInput {},
+	/// VTXO provided as output to a round. It will move to the next state after the round is confirmed
+	PendingRoundOutput {
+		next_state: VtxoStateKind,
+	},
 	/// The current vtxo is spent in a pending lightning payment
 	///
 	/// The VTXO hold by the state is the HTLC vtxo that can be
@@ -60,6 +72,8 @@ impl VtxoState {
 			VtxoState::Spent => VtxoStateKind::Spent,
 			VtxoState::PendingLightningSend { .. } => VtxoStateKind::PendingLightningSend,
 			VtxoState::PendingLightningRecv { .. } => VtxoStateKind::PendingLightningRecv,
+			VtxoState::PendingRoundInput { .. } => VtxoStateKind::PendingRoundInput,
+			VtxoState::PendingRoundOutput { .. } => VtxoStateKind::PendingRoundOutput,
 		}
 	}
 
@@ -111,6 +125,8 @@ mod test {
 			VtxoState::UnregisteredBoard => (),
 			VtxoState::PendingLightningSend { .. } => (),
 			VtxoState::PendingLightningRecv { .. } => (),
+			VtxoState::PendingRoundInput { .. } => (),
+			VtxoState::PendingRoundOutput { .. } => (),
 		}
 	}
 }
