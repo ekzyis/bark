@@ -15,7 +15,7 @@ use ark::{musig, Vtxo, VtxoId};
 use ark::connectors::{ConnectorChain, ConnectorIter};
 use ark::rounds::RoundId;
 use aspd_rpc as rpc;
-use bitcoin_ext::bdk::WalletExt;
+use bitcoin_ext::bdk::{MakeCpfpFees, WalletExt};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt};
 use bitcoin_ext::{KeypairExt, TransactionExt};
 
@@ -24,7 +24,7 @@ use crate::error::AnyhowErrorExt;
 use crate::system::RuntimeManager;
 use crate::txindex::{TxIndex, Tx};
 use crate::txindex::broadcast::TxBroadcastHandle;
-use crate::wallet::{BdkWalletExt, PersistedWallet, WalletKind};
+use crate::wallet::{PersistedWallet, WalletKind};
 use crate::{serde_util, SECP, database, telemetry};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,10 +254,9 @@ impl ClaimState {
 		connector_tx: Transaction,
 	) -> anyhow::Result<(Tx, Tx)> {
 		//TODO(stevenroose) use fee estimation here once available
-		let feerate = proc.config.claim_fallback_feerate;
-		let psbt = proc.wallet.make_p2a_cpfp(&connector_tx, feerate)
+		let fees = MakeCpfpFees::Effective(proc.config.claim_fallback_feerate);
+		let cpfp = proc.wallet.make_signed_p2a_cpfp(&connector_tx, fees)
 			.context("error making cpfp tx for connector")?;
-		let cpfp = proc.wallet.finish_tx(psbt)?;
 
 		let txs = proc.broadcaster.broadcast_pkg([connector_tx, cpfp]).await
 			.context("Failed to broadcast pkg with connector and cpfp")?;
@@ -443,10 +442,9 @@ impl Process {
 
 			// Let's broadcast the forfeit then finally.
 			//TODO(stevenroose) use fee estimationi here
-			let feerate = self.config.claim_fallback_feerate;
-			let psbt = self.wallet.make_p2a_cpfp(&claim.forfeit_tx.tx, feerate)
+			let fees = MakeCpfpFees::Effective(self.config.claim_fallback_feerate);
+			let cpfp = self.wallet.make_signed_p2a_cpfp(&claim.forfeit_tx.tx, fees)
 				.context("error making cpfp tx for forfeit")?;
-			let cpfp = self.wallet.finish_tx(psbt)?;
 
 			let txs = self.broadcaster.broadcast_pkg([claim.forfeit_tx.tx.clone(), cpfp]).await
 				.context("Failed to broadcast package of connector and cpfp")?;

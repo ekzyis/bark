@@ -12,6 +12,7 @@ bdk = [ "bdk_wallet", "bdk_esplora", "reqwest", "async-trait", "thiserror" ]
 
 [dependencies]
 lazy_static.workspace = true
+log.workspace = true
 serde.workspace = true
 
 # bitcoin

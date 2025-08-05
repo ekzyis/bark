@@ -448,6 +448,20 @@ impl TestContext {
 		}
 	}
 
+	/// Waits for the given transaction ID to be available in both the central bitcoind and electrs
+	pub async fn await_transaction_across_nodes(
+		&self,
+		txid: Txid,
+		nodes: impl IntoIterator<Item = Option<&Bitcoind>>,
+	) {
+		self.await_transaction(&txid).await;
+		for bitcoind in nodes {
+			if let Some(bitcoind) = bitcoind {
+				bitcoind.await_transaction(&txid).await;
+			}
+		}
+	}
+
 	/// Generated a block using the central bitcoind and ensures that electrs is synced with it
 	pub async fn generate_blocks(&self, block_num: u32) {
 		// Give transactions time to propagate

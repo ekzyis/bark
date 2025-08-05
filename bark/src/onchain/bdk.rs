@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Arc;
 
 use anyhow::Context;
-use bdk_bitcoind_rpc::{bitcoincore_rpc, NO_EXPECTED_MEMPOOL_TXIDS};
+use bdk_bitcoind_rpc::bitcoincore_rpc;
 use bdk_esplora::EsploraAsyncExt;
 use bdk_wallet::chain::{ChainPosition, CheckPoint};
 use bdk_wallet::Wallet as BdkWallet;
@@ -13,15 +13,15 @@ use bitcoin::{
 	bip32, psbt, Address, Amount, FeeRate, Network, OutPoint, Psbt, Sequence, Transaction, TxOut,
 	Txid,
 };
-use log::{debug, info, warn};
+use log::{debug, info, trace, warn};
 
 use bitcoin_ext::BlockRef;
 use bitcoin_ext::bdk::{CpfpError, WalletExt};
 use json::exit::ExitState;
 
 use crate::onchain::{
-	ChainSourceClient, LocalUtxo, GetBalance, GetSpendingTx, GetWalletTx, PreparePsbt,
-	SignPsbt, MakeCpfp, Utxo,
+	ChainSourceClient, LocalUtxo, GetBalance, GetSpendingTx, GetWalletTx, MakeCpfp, MakeCpfpFees,
+	PreparePsbt, SignPsbt, Utxo,
 };
 use crate::onchain::chain::InnerChainSourceClient;
 use crate::exit::vtxo::ExitVtxo;
@@ -160,9 +160,20 @@ impl <W: Deref<Target = BdkWallet>> GetSpendingTx for W {
 	}
 }
 
-impl <W: DerefMut<Target = BdkWallet>> MakeCpfp for W {
-	fn make_p2a_cpfp(&mut self, tx: &Transaction, fee_rate: FeeRate) -> Result<Psbt, CpfpError> {
-		WalletExt::make_p2a_cpfp(self.deref_mut(), tx, fee_rate)
+impl MakeCpfp for BdkWallet {
+	fn make_signed_p2a_cpfp(
+		&mut self,
+		tx: &Transaction,
+		fees: MakeCpfpFees,
+	) -> Result<Transaction, CpfpError> {
+		WalletExt::make_signed_p2a_cpfp(self, tx, fees)
+	}
+
+	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<()> {
+		//let unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+		BdkWallet::apply_unconfirmed_txs(self, [(tx.clone(), 0)]);
+		trace!("Unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
+		Ok(())
 	}
 }
 
@@ -211,6 +222,21 @@ impl OnchainWallet {
 		};
 
 		Ok(Self { inner: wallet, db })
+	}
+}
+
+impl MakeCpfp for OnchainWallet {
+	fn make_signed_p2a_cpfp(
+		&mut self,
+		tx: &Transaction,
+		fees: MakeCpfpFees,
+	) -> Result<Transaction, CpfpError> {
+		MakeCpfp::make_signed_p2a_cpfp(&mut self.inner, tx, fees)
+	}
+
+	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<()> {
+		self.inner.store_signed_p2a_cpfp(tx)?;
+		self.persist()
 	}
 }
 
@@ -282,7 +308,7 @@ impl OnchainWallet {
 		debug!("Syncing with bitcoind, starting at block height {}...", prev_tip.height());
 		let mut emitter = bdk_bitcoind_rpc::Emitter::new(
 			bitcoind, prev_tip.clone(), prev_tip.height(),
-			NO_EXPECTED_MEMPOOL_TXIDS,
+			self.unconfirmed_txids(),
 		);
 		let mut count = 0;
 		while let Some(em) = emitter.next_block()? {
@@ -332,6 +358,8 @@ impl OnchainWallet {
 
 	pub async fn sync(&mut self, chain: &ChainSourceClient) -> anyhow::Result<Amount> {
 		debug!("Starting wallet sync...");
+		debug!("Starting balance: {}", self.inner.balance());
+		trace!("Starting unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
 		let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("now").as_secs();
 
 		match chain.inner() {
@@ -352,6 +380,8 @@ impl OnchainWallet {
 			},
 		}
 
+		debug!("Current balance: {}", self.inner.balance());
+		trace!("Current unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
 		self.rebroadcast_txs(chain, now).await
 	}
 

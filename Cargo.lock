@@ -364,6 +364,7 @@ dependencies = [
  "bdk_wallet",
  "bitcoin",
  "lazy_static",
+ "log",
  "reqwest",
  "serde",
  "serde_json",
