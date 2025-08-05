@@ -1,5 +1,7 @@
 pub mod sqlite;
 
+use std::fmt::Debug;
+
 use ark::lightning::{PaymentHash, Preimage};
 use ark::rounds::{RoundId, RoundSeq};
 use bdk_wallet::ChangeSet;

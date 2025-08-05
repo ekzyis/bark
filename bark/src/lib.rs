@@ -58,18 +58,14 @@ use aspd_rpc::{self as rpc, protos, TryFromBytes};
 use bitcoin_ext::{AmountExt, BlockHeight, P2TR_DUST};
 
 use round::{
-	AttemptStartedArgs,
 	AttemptStartedProgressResult,
 	AttemptStartedState,
-	ForfeitSignedArgs,
 	GetStatefulRoundParts,
-	PaymentSubmittedArgs,
 	PaymentSubmittedProgressResult,
 	RoundAbandonedState,
 	StatefulRound,
 	ToAbandoned,
 	ToAttemptStarted,
-	VtxoTreeSignedArgs,
 	VtxoTreeSignedProgressResult,
 	PendingRoundSync,
 };
@@ -134,7 +130,7 @@ impl From<Utxo> for UtxoInfo {
 	}
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Struct to communicate your specific participation requests for an Ark round.
 pub struct RoundParticipation {
 	inputs: Vec<Vtxo>,
@@ -1745,16 +1741,15 @@ impl Wallet {
 		};
 
 		let progress_res =
-			round_state.progress(AttemptStartedArgs {
-				asp: &mut asp,
-				vtxo_seed: &self.vtxo_seed,
-				db: self.db.clone(),
-				participation: participation,
-			}).await?;
+			round_state.progress(
+				&mut asp,
+				&self.vtxo_seed,
+				self.db.clone(),
+				participation,
+			).await?;
 
-		let (round_state, vtxo_reqs, cosign_keys, cosign_nonces) = match progress_res {
-			AttemptStartedProgressResult::Progress { state, vtxo_reqs, cosign_keys, cosign_nonces} =>
-				(state, vtxo_reqs, cosign_keys, cosign_nonces),
+		let round_state = match progress_res {
+			AttemptStartedProgressResult::Progress { state} => state,
 			AttemptStartedProgressResult::WaitNewRound => {
 				return Ok(AttemptResult::WaitNewRound)
 			}
@@ -1795,17 +1790,13 @@ impl Wallet {
 			}
 		};
 
-		let progress_res = round_state.progress(PaymentSubmittedArgs {
-			asp: &mut asp,
-			db: self.db.clone(),
-			participation: participation,
-			vtxo_reqs: &vtxo_reqs,
-			vtxo_tree: vtxo_tree,
-			unsigned_round_tx: &unsigned_round_tx,
-			cosign_keys: &cosign_keys,
-			cosign_nonces: cosign_nonces,
-			cosign_agg_nonces: &vtxo_cosign_agg_nonces,
-		}).await?;
+		let progress_res = round_state.progress(
+			&mut asp,
+			self.db.clone(),
+			&unsigned_round_tx,
+			vtxo_tree,
+			&vtxo_cosign_agg_nonces,
+		).await?;
 
 		let round_state = match progress_res {
 			PaymentSubmittedProgressResult::Progress { state } => state,
@@ -1843,24 +1834,21 @@ impl Wallet {
 			}
 		};
 
-		let progress_res = round_state.progress(VtxoTreeSignedArgs {
-			tip: tip,
-			asp: &mut asp,
-			db: self.db.clone(),
-			participation: participation,
-			unsigned_round_tx: &unsigned_round_tx,
-			vtxo_cosign_sigs: vtxo_cosign_sigs,
-			forfeit_nonces: forfeit_nonces,
-			vtxo_seed: &self.vtxo_seed,
-			vtxo_tree: vtxo_tree,
-			connector_pubkey: connector_pubkey,
-		}).await?;
+		let progress_res = round_state.progress(
+			&mut asp,
+			self.db.clone(),
+			&self.vtxo_seed,
+			tip,
+			vtxo_tree,
+			vtxo_cosign_sigs,
+			forfeit_nonces,
+			connector_pubkey,
+		).await?;
 
-		let (round_state, signed_vtxos) = match progress_res {
+		let round_state = match progress_res {
 			VtxoTreeSignedProgressResult::Progress {
 				state,
-				signed_vtxos,
-			} => (state, signed_vtxos),
+			} => state,
 			VtxoTreeSignedProgressResult::WaitNewRound => {
 				return Ok(AttemptResult::WaitNewRound);
 			}
@@ -1883,22 +1871,22 @@ impl Wallet {
 				return Ok(AttemptResult::NewRoundStarted(e));
 			},
 			Ok(Ok(RoundEvent::Attempt(attempt))) if attempt.round_seq == our_round_seq => {
-					let round_state = round_state.to_attempt_started(&self.db, attempt)
-						.map_err(|e| AttemptError::DatabaseError(e.to_string()))?;
-					return Ok(AttemptResult::NewAttemptStarted(round_state))
-				},
+				return Err(AttemptError::AfterSigningForfeit)
+			},
 			other => {
 				warn!("Unexpected message, waiting for new round: {:?}", other);
 				return Ok(AttemptResult::WaitNewRound);
 			}
 		};
 
-		let round_state = round_state.progress(ForfeitSignedArgs {
-			db: self.db.clone(),
-			signed_round_tx: &signed_round_tx,
-			chain: self.chain.clone(),
-			wallet: &self,
-		}).await?;
+		let signed_vtxos = round_state.state().signed_vtxos.clone();
+		let round_state = round_state.progress(
+			self.db.clone(),
+			self.chain.clone(),
+			self,
+			&signed_round_tx,
+			signed_vtxos,
+		).await?;
 
 		info!("Round finished");
 		return Ok(AttemptResult::Success(RoundResult {

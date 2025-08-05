@@ -22,11 +22,11 @@ use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
 use crate::exit::vtxo::ExitEntry;
 use crate::movement::{Movement, MovementKind};
-use crate::round::{PendingConfirmationState, RoundData, RoundStartedState, RoundState, RoundStateKind, StatefulRound};
+use crate::round::{PendingConfirmationState, RoundAbandonedState, RoundData, RoundStartedState, RoundState, RoundStateKind, StatefulRound};
 
 use super::convert::{row_to_lightning_receive, row_to_movement, row_to_round, row_to_wallet_vtxo};
 
-const INIT_ROUND_STATE: RoundState = RoundState::RoundStarted(RoundStartedState {});
+const INIT_ROUND_STATE: RoundState = RoundState::RoundAbandoned(RoundAbandonedState {});
 
 /// Set read-only properties for the wallet
 ///
@@ -255,7 +255,10 @@ pub fn get_round_by_round_seq(
 	if let Some(row) = rows.next()? {
 		let round = row_to_round(row)?;
 		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
+
 		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+		// TODO: remove
+		let round_state = RoundState::RoundAbandoned(RoundAbandonedState {  });
 
 		Ok(Some(StatefulRound::from_parts(round, state_id, round_state)))
 	} else {
@@ -278,6 +281,8 @@ pub fn get_round_by_round_id(
 		let round = row_to_round(row)?;
 		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
 		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+		// TODO: remove
+		let round_state = RoundState::RoundAbandoned(RoundAbandonedState {  });
 
 		Ok(Some(StatefulRound::from_parts(round, state_id, round_state)))
 	} else {
@@ -311,6 +316,9 @@ pub fn list_pending_rounds(conn: &Connection)
 		let state_id = u64::try_from(row.get::<_, i64>("state_id")?)?;
 
 		let round_state = serde_json::from_slice(&row.get::<_, Vec<u8>>("state_content")?)?;
+		// TODO: remove
+		let round_state = RoundState::RoundAbandoned(RoundAbandonedState {});
+
 		result.push(StatefulRound::from_parts(round, state_id, round_state));
 	}
 
@@ -354,7 +362,7 @@ pub fn store_new_round(
 	let state_id = statement.query_row(named_params! {
 		":round_seq": seq.inner(),
 		":kind": INIT_ROUND_STATE.kind().as_str(),
-		":content": serde_json::to_vec(&INIT_ROUND_STATE)?,
+		// ":content": serde_json::to_vec(&INIT_ROUND_STATE)?, TODO: fix
 	}, |row| row.get::<_, i64>(0))? as u64;
 
 	Ok(StatefulRound::from_parts(created_round, state_id, INIT_ROUND_STATE)
@@ -418,7 +426,7 @@ pub fn store_pending_confirmation_round(
 	statement.execute(named_params! {
 		":round_seq": seq.inner(),
 		":kind": state.kind().as_str(),
-		":content": serde_json::to_vec(&state)?,
+		// ":content": serde_json::to_vec(&state)?, TODO: fix
 	})?;
 
 	Ok(get_round_by_round_seq(tx, seq)?.expect("we just inserted round").into_pending_confirmation().unwrap())
@@ -465,7 +473,7 @@ pub fn update_round_state_checked(
 		":round_seq": round_seq.inner(),
 		":current_state_id": current_state_id,
 		":state_kind": state.kind().as_str(),
-		":state_content": serde_json::to_vec(&state)?,
+		// ":state_content": serde_json::to_vec(&state)?, TODO: fix
 	})?;
 
 	match nb_inserted {
