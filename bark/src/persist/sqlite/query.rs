@@ -3,16 +3,18 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use bitcoin::{Amount, BlockHash, FeeRate, Network, Txid};
+use bitcoin::{Amount, FeeRate, Network, Txid};
 use bitcoin::consensus;
 use bitcoin::bip32::Fingerprint;
-use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::{self, named_params, Connection, ToSql};
+
+use ark::ProtocolEncoding;
 use ark::lightning::{PaymentHash, Preimage};
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::BlockHeight;
 use json::exit::ExitState;
+use json::exit::states::ExitTxOrigin;
 
 use crate::persist::LightningReceive;
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
@@ -22,8 +24,6 @@ use crate::{
 };
 use crate::exit::vtxo::ExitEntry;
 use crate::movement::{Movement, MovementKind};
-use ark::ProtocolEncoding;
-
 use super::convert::{row_to_movement, row_to_lightning_receive};
 
 /// Set read-only properties for the wallet
@@ -560,35 +560,32 @@ pub fn store_exit_child_tx(
 	tx: &rusqlite::Transaction,
 	exit_txid: Txid,
 	child_tx: &bitcoin::Transaction,
-	block: Option<BlockRef>,
+	origin: ExitTxOrigin,
 ) -> anyhow::Result<()> {
 	let query = r"
-		INSERT INTO bark_exit_child_transactions (exit_id, child_tx, block_hash, height)
-		VALUES (?1, ?2, ?3, ?4)
+		INSERT INTO bark_exit_child_transactions (exit_id, child_tx, origin)
+		VALUES (?1, ?2, ?3)
 		ON CONFLICT (exit_id) DO UPDATE
 		SET
 			child_tx = EXCLUDED.child_tx,
-			block_hash = EXCLUDED.block_hash,
-			height = EXCLUDED.height
+			origin = EXCLUDED.origin;
 	";
 
 	let exit_id = exit_txid.to_string();
 	let child_transaction = consensus::serialize(child_tx);
-	let (height, hash) = if let Some(block) = block {
-		(Some(block.height), Some(consensus::serialize(&block.hash)))
-	} else {
-		(None, None)
-	};
-	tx.execute(query, (exit_id, child_transaction, hash, height))?;
+	let origin = serde_json::to_string(&origin)
+		.map_err(|e| anyhow!("ExitTxOrigin {} state can't be serialized: {}", origin, e))?;
+
+	tx.execute(query, (exit_id, child_transaction, origin))?;
 	Ok(())
 }
 
 pub fn get_exit_child_tx(
 	conn: &Connection,
 	exit_txid: Txid,
-) -> anyhow::Result<Option<(bitcoin::Transaction, Option<BlockRef>)>> {
+) -> anyhow::Result<Option<(bitcoin::Transaction, ExitTxOrigin)>> {
 	let query = r"
-			SELECT child_tx, block_hash, height FROM bark_exit_child_transactions where exit_id = ?1;
+			SELECT child_tx, origin FROM bark_exit_child_transactions where exit_id = ?1;
 		";
 	let mut statement = conn.prepare(query)?;
 	let result = statement.query_row([exit_txid.to_string()], |row| {
@@ -597,22 +594,11 @@ pub fn get_exit_child_tx(
 			.map_err(|e| rusqlite::Error::FromSqlConversionFailure(
 				tx_bytes.len(), rusqlite::types::Type::Blob, Box::new(e)
 			))?;
-		let block = {
-			let hash_bytes : Option<Vec<u8>> = row.get(1)?;
-			let height : Option<u32> = row.get(2)?;
-			match (hash_bytes, height) {
-				(Some(bytes), Some(height)) => {
-					let hash = BlockHash::from_slice(&bytes)
-						.map_err(|e| rusqlite::Error::FromSqlConversionFailure(
-							tx_bytes.len(), rusqlite::types::Type::Blob, Box::new(e)
-						))?;
-					Some(BlockRef { hash, height })
-				},
-				(None, None) => None,
-				_ => panic!("Invalid data in database")
-			}
-		};
-		Ok((tx, block))
+		let origin = serde_json::from_str::<ExitTxOrigin>(&row.get::<usize, String>(1)?)
+			.map_err(|e| rusqlite::Error::FromSqlConversionFailure(
+				tx_bytes.len(), rusqlite::types::Type::Blob, Box::new(e)
+			))?;
+		Ok((tx, origin))
 	});
 	match result {
 		Ok(result) => Ok(Some(result)),
