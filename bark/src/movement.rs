@@ -90,7 +90,7 @@ pub struct MovementArgs<'a> {
 	/// VTXOs that are spent in the movement.
 	///
 	/// They will be marked as spent and linked to the created movement
-	pub spends: &'a [&'a Vtxo],
+	pub spends: &'a [(&'a Vtxo, VtxoState)],
 	/// New VTXOs to store and link to the created movement
 	pub receives: &'a [(&'a Vtxo, VtxoState)],
 	/// External destinations of the movement

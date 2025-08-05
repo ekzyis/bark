@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use ark::{lightning::PaymentHash, Vtxo};
 use bitcoin::Amount;
 use lightning_invoice::Bolt11Invoice;
@@ -128,5 +130,23 @@ mod test {
 			VtxoState::PendingRoundInput { .. } => (),
 			VtxoState::PendingRoundOutput { .. } => (),
 		}
+	}
+}
+
+/// Extension trait for iterators over VTXOs to add state in a tuple
+pub trait VtxoIterExt<'a, V> where Self: Sized + Iterator<Item = V>, V: Borrow<Vtxo> {
+	fn all_state(self, state: VtxoState) -> Vec<(&'a Vtxo, VtxoState)>;
+	fn all_spent(self) -> Vec<(&'a Vtxo, VtxoState)> {
+		self.all_state(VtxoState::Spent)
+	}
+	fn all_spendable(self) -> Vec<(&'a Vtxo, VtxoState)> {
+		self.all_state(VtxoState::Spendable)
+	}
+}
+
+impl<'a, T> VtxoIterExt<'a, &'a Vtxo> for T where T: Iterator<Item = &'a Vtxo> + Sized {
+	fn all_state(self, state: VtxoState) -> Vec<(&'a Vtxo, VtxoState)> {
+		self.map(|v| (v, state.clone()))
+			.collect()
 	}
 }

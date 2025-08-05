@@ -64,10 +64,10 @@ impl SqliteClient {
 		Ok(())
 	}
 
-	/// Links a VTXO to a movement and marks it as spent, so its not used for a future send
-	fn mark_vtxo_as_spent(&self, tx: &Transaction, id: VtxoId, movement_id: i32) -> anyhow::Result<()> {
+	/// Marks VTXO as spent in a movement and updates its state
+	fn mark_vtxo_as_spent(&self, tx: &Transaction, id: VtxoId, movement_id: i32, state: &VtxoState) -> anyhow::Result<()> {
 		let allowed_states = [VtxoStateKind::Spendable, VtxoStateKind::PendingLightningSend, VtxoStateKind::PendingLightningRecv];
-		query::update_vtxo_state_checked(&tx, id, VtxoState::Spent, &allowed_states)?;
+		query::update_vtxo_state_checked(&tx, id, state.clone(), &allowed_states)?;
 		query::link_spent_vtxo_to_movement(&tx, id, movement_id)?;
 		Ok(())
 	}
@@ -127,8 +127,8 @@ impl BarkPersister for SqliteClient {
 
 		let movement_id = self.create_movement(&tx, movement.kind, movement.fees)?;
 
-		for v in movement.spends {
-			self.mark_vtxo_as_spent(&tx, v.id(), movement_id)
+		for (v, state) in movement.spends {
+			self.mark_vtxo_as_spent(&tx, v.id(), movement_id, state)
 				.context("Failed to mark vtxo as spent")?;
 		}
 
@@ -424,7 +424,7 @@ pub mod test {
 		// Verify that we can mark a vtxo as spent
 		db.register_movement(MovementArgs {
 			kind: MovementKind::Board,
-			spends: &[&vtxo_1],
+			spends: &[(&vtxo_1, VtxoState::Spent)],
 			receives: &[],
 			recipients: &[
 				(&pk.to_string(), Amount::from_sat(501))

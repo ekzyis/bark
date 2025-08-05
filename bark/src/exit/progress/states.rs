@@ -14,6 +14,7 @@ use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContex
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
 use crate::movement::{MovementArgs, MovementKind};
 use crate::onchain::ExitUnilaterally;
+use crate::vtxo_state::VtxoState;
 
 #[async_trait]
 impl ExitStateProgress for ExitState {
@@ -64,7 +65,7 @@ impl ExitStateProgress for ExitStartState {
 		let recipient = ctx.vtxo_recipient()?.to_string();
 		let movement = MovementArgs {
 			kind: MovementKind::Exit,
-			spends: &[ctx.vtxo],
+			spends: &[(&ctx.vtxo, VtxoState::Spent)],
 			receives: &[],
 			recipients: &[(&recipient, ctx.vtxo.amount())],
 			fees: None,

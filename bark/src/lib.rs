@@ -68,7 +68,7 @@ use crate::onchain::{ChainSourceClient, PreparePsbt, ExitUnilaterally, Utxo};
 use crate::persist::{BarkPersister, LightningReceive, StoredVtxoRequest};
 use crate::server::ServerConnection;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
-use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
+use crate::vtxo_state::{VtxoIterExt, VtxoState, VtxoStateKind, WalletVtxo};
 use crate::vtxo_selection::RefreshStrategy;
 
 const ARK_PURPOSE_INDEX: u32 = 350;
@@ -815,7 +815,7 @@ impl Wallet {
 				self.db.register_movement(MovementArgs {
 					kind: MovementKind::ArkoorReceive,
 					spends: &[],
-					receives: &vtxos.iter().map(|v| (v, VtxoState::Spendable)).collect::<Vec<_>>(),
+					receives: &vtxos.iter().all_spendable(),
 					recipients: &[],
 					fees: None,
 				}).context("failed to store OOR vtxo")?;
@@ -1099,7 +1099,7 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::ArkoorSend,
-			spends: &arkoor.input.iter().collect::<Vec<_>>(),
+			spends: &arkoor.input.iter().all_spent(),
 			receives: &arkoor.change.as_ref().map(|v| vec![(v, VtxoState::Spendable)]).unwrap_or(vec![]),
 			recipients: &[(&destination.to_string(), amount)],
 			fees: None,
@@ -1151,8 +1151,8 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::LightningSendRevocation,
-			spends: &htlc_vtxos.iter().collect::<Vec<_>>(),
-			receives: &vtxos.iter().map(|v| (v, VtxoState::Spendable)).collect::<Vec<_>>(),
+			spends: &htlc_vtxos.iter().all_spent(),
+			receives: &vtxos.iter().all_spendable(),
 			recipients: &[],
 			fees: None,
 		})?;
@@ -1268,7 +1268,7 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::LightningSend,
-			spends: &inputs.iter().collect::<Vec<_>>(),
+			spends: &inputs.iter().all_spent(),
 			receives: &htlc_vtxos.iter()
 				.map(|v| (v, pending_lightning_state.clone()))
 				.chain(change_vtxo.as_ref().map(|c| (c, VtxoState::Spendable)))
@@ -1291,7 +1291,7 @@ impl Wallet {
 			info!("Payment succeeded! Preimage: {}", preimage.as_hex());
 			self.db.register_movement(MovementArgs {
 				kind: MovementKind::LightningSend,
-				spends: &htlc_vtxos.iter().collect::<Vec<_>>(),
+				spends: &htlc_vtxos.iter().all_spent(),
 				receives: &[],
 				recipients: &[(&invoice.to_string(), amount)],
 				fees: None,
@@ -1352,7 +1352,7 @@ impl Wallet {
 
 				self.db.register_movement(MovementArgs {
 					kind: MovementKind::LightningSend,
-					spends: &htlc_vtxos.iter().map(|v| &v.vtxo).collect::<Vec<_>>(),
+					spends: &htlc_vtxos.iter().map(|v| &v.vtxo).all_spent(),
 					receives: &[],
 					recipients: &[(&invoice.to_string(), amount)],
 					fees: None,
@@ -1458,7 +1458,7 @@ impl Wallet {
 		info!("Got an arkoor from lightning! {}", output_vtxo.id());
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::LightningReceive,
-			spends: &[&vtxo.vtxo],
+			spends: &[(&vtxo.vtxo, VtxoState::Spent)],
 			receives: &[(&output_vtxo, VtxoState::Spendable)],
 			recipients: &[],
 			fees: None,
@@ -1947,7 +1947,7 @@ impl Wallet {
 
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::Round,
-			spends: &participation.inputs.iter().collect::<Vec<_>>(),
+			spends: &participation.inputs.iter().all_spent(),
 			receives: &new_vtxos.iter().map(|v| (&v.vtxo, v.state.clone())).collect::<Vec<_>>(),
 			recipients: &sent.iter().map(|(addr, amount)| (addr.as_str(), *amount)).collect::<Vec<_>>(),
 			fees: None
