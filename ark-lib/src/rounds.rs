@@ -212,6 +212,7 @@ pub enum RoundEvent {
 	},
 	RoundProposal {
 		round_seq: RoundSeq,
+		vtxos_spec: VtxoTreeSpec,
 		cosign_sigs: Vec<schnorr::Signature>,
 		forfeit_nonces: HashMap<VtxoId, Vec<musig::PublicNonce>>,
 	},

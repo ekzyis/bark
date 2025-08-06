@@ -242,9 +242,11 @@ message VtxoProposal {
 
 message RoundProposal {
 	uint64 round_seq = 1;
+	/// We send the vtxo tree again to avoid the need for clients to store it
+	bytes vtxos_spec = 2;
 	/// The cosign signatures to plug into the vtxo tree.
-	repeated bytes vtxo_cosign_signatures = 2;
-	repeated ForfeitNonces forfeit_nonces = 3;
+	repeated bytes vtxo_cosign_signatures = 3;
+	repeated ForfeitNonces forfeit_nonces = 4;
 }
 
 message RoundFinished {

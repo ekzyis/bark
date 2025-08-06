@@ -178,9 +178,10 @@ impl From<ark::rounds::RoundEvent> for protos::RoundEvent {
 						connector_pubkey: connector_pubkey.serialize().to_vec(),
 					})
 				},
-				ark::rounds::RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
+				ark::rounds::RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces, vtxos_spec } => {
 					protos::round_event::Event::RoundProposal(protos::RoundProposal {
 						round_seq: round_seq.into(),
+						vtxos_spec: vtxos_spec.serialize(),
 						vtxo_cosign_signatures: cosign_sigs.into_iter()
 							.map(|s| s.serialize().to_vec()).collect(),
 						forfeit_nonces: forfeit_nonces.into_iter().map(|(id, nonces)| {
@@ -242,6 +243,8 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 			protos::round_event::Event::RoundProposal(m) => {
 				ark::rounds::RoundEvent::RoundProposal {
 					round_seq: m.round_seq.into(),
+					vtxos_spec: VtxoTreeSpec::deserialize(&m.vtxos_spec)
+						.map_err(|_| "invalid vtxos_spec")?,
 					cosign_sigs: m.vtxo_cosign_signatures.into_iter().map(|s| {
 						schnorr::Signature::from_slice(&s)
 							.map_err(|_| "invalid vtxo_cosign_signatures")

@@ -798,7 +798,7 @@ impl SigningVtxoTree {
 		debug_assert_eq!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
 
 		// Then construct the final signed vtxo tree.
-		let signed_vtxos = self.unsigned_vtxo_tree
+		let signed_vtxos = self.unsigned_vtxo_tree.clone()
 			.into_signed_tree(cosign_sigs)
 			.into_cached_tree();
 		slog!(CreatedSignedVtxoTree, round_seq: self.round_seq, attempt_seq: self.attempt_seq,
@@ -831,6 +831,7 @@ impl SigningVtxoTree {
 			round_seq: self.round_seq,
 			cosign_sigs: signed_vtxos.spec.cosign_sigs.clone(),
 			forfeit_nonces: forfeit_pub_nonces.clone(),
+			vtxos_spec: self.unsigned_vtxo_tree.spec,
 		});
 
 		let conns_utxo = OutPoint::new(self.round_txid, ROUND_TX_CONNECTOR_VOUT);

@@ -6,7 +6,7 @@ use std::cmp;
 /// The max radix of this tree is 4.
 const RADIX: usize = 4;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Node {
 	idx: u32,
 	parent: Option<u32>,
@@ -69,7 +69,7 @@ impl Node {
 //TODO(stevenroose) consider eliminating this type in favor of straight in-line iterators
 // for all nodes and for branches
 /// A radix-4 tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Tree {
 	/// The nodes in the tree, starting with all the leaves
 	/// and then building up towards the root.

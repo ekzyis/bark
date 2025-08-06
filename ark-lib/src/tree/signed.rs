@@ -236,7 +236,7 @@ impl VtxoTreeSpec {
 /// A VTXO tree ready to be signed.
 ///
 /// This type contains various cached values required to sign the tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct UnsignedVtxoTree {
 	pub spec: VtxoTreeSpec,
 	pub utxo: OutPoint,

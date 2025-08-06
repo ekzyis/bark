@@ -1777,14 +1777,14 @@ impl Wallet {
 		// ****************************************************************
 
 		debug!("Wait for round proposal from asp...");
-		let (vtxo_cosign_sigs, forfeit_nonces) = {
+		let (vtxo_tree, vtxo_cosign_sigs, forfeit_nonces) = {
 				match events.next().await.context("events stream broke")?? {
-					RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
+					RoundEvent::RoundProposal { vtxos_spec, round_seq, cosign_sigs, forfeit_nonces } => {
 						if round_seq != round_state.info.round_seq {
 							warn!("Unexpected different round id");
 							return Ok(AttemptResult::WaitNewRound);
 						}
-						(cosign_sigs, forfeit_nonces)
+						(vtxos_spec, cosign_sigs, forfeit_nonces)
 					},
 					RoundEvent::Start(e) => {
 						return Ok(AttemptResult::NewRoundStarted(e));
@@ -1807,9 +1807,6 @@ impl Wallet {
 		if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
 			bail!("Received incorrect vtxo cosign signatures from asp: {}", e);
 		}
-		let signed_vtxos = unsigned_vtxos
-			.into_signed_tree(vtxo_cosign_sigs)
-			.into_cached_tree();
 
 		// Check that the connector key is correct.
 		let conn_txout = unsigned_round_tx.output.get(ROUND_TX_CONNECTOR_VOUT as usize)
@@ -1909,6 +1906,15 @@ impl Wallet {
 		if let Err(e) = self.chain.broadcast_tx(&signed_round_tx).await {
 			warn!("Couldn't broadcast round tx: {}", e);
 		}
+
+		// We check latest tree match the first one server sent us
+		if vtxo_tree.into_unsigned_tree(vtxos_utxo) != unsigned_vtxos {
+			bail!("Tree changed between vtxo proposal and round proposal");
+		}
+
+		let signed_vtxos = unsigned_vtxos
+			.into_signed_tree(vtxo_cosign_sigs)
+			.into_cached_tree();
 
 		// Finally we save state after refresh
 		let mut new_vtxos = vec![];
