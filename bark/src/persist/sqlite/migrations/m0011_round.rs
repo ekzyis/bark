@@ -17,11 +17,16 @@ impl Migration for Migration0011 {
 	fn do_migration(&self, conn: &Transaction) -> anyhow::Result<()> {
 		let queries = [
 			"CREATE TABLE IF NOT EXISTS bark_round (
-				seq INTEGER PRIMARY KEY,
+				round_seq INTEGER PRIMARY KEY,
 				round_id TEXT UNIQUE,
+				attempt_seq INTEGER NOT NULL,
 				payment_requests BLOB NOT NULL,
 				offboard_requests BLOB NOT NULL,
-				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+				cosign_keys BLOB,
+				cosign_nonces BLOB,
+				vtxos BLOB,
+				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+				updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
 			);",
 			"ALTER TABLE bark_vtxo ADD locked_in_round INTEGER NULLABLE REFERENCES bark_round(seq);",
 			"DROP VIEW IF EXISTS vtxo_view;",

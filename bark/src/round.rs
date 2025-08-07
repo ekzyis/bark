@@ -18,9 +18,9 @@ use tonic::Code;
 
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce, AggregatedNonce};
-use ark::rounds::{RoundAttempt, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
-use ark::tree::signed::{SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
-use ark::{util, OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy};
+use ark::rounds::{RoundAttempt, RoundId, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT};
+use ark::tree::signed::{SignedVtxoTreeSpec, VtxoTreeSpec};
+use ark::{util, OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 
 use crate::{persist::StoredVtxoRequest, vtxo_state::{VtxoIterExt, VtxoState, WalletVtxo}, RoundParticipation};
 use crate::movement::{MovementArgs, MovementKind};
@@ -75,7 +75,7 @@ const ROUND_CONFIRMED: &'static str = "RoundConfirmed";
 const ROUND_ABANDONNED: &'static str = "RoundAbandonned";
 const ROUND_CANCELLED: &'static str = "RoundCancelled";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub enum RoundStateKind {
 	/// see [`RoundStartedState`]
 	RoundStarted,
@@ -293,8 +293,8 @@ pub trait ToAttemptStarted: Sized + GetStatefulRoundParts {
 			self.round(),
 			self.state_id(),
 			RoundState::AttemptStarted(AttemptStartedState {
+				round_seq: self.round().seq,
 				attempt_seq: attempt.attempt_seq,
-				challenge: attempt.challenge,
 			})
 		)?.into_attempt_started().unwrap())
 	}
@@ -382,7 +382,9 @@ pub trait ToCancelled: Sized + GetStatefulRoundParts {
 
 /// When Bark suscribe participate to a new round, the round data
 /// is stored, along with the initial `RoundStartedState` state
-pub struct RoundStartedState {}
+pub struct RoundStartedState {
+	pub round_seq: RoundSeq,
+}
 impl ToAttemptStarted for StatefulRound<RoundStartedState> {}
 impl ToAbandoned for StatefulRound<RoundStartedState> {}
 
@@ -394,8 +396,8 @@ impl ToAbandoned for StatefulRound<RoundStartedState> {}
 /// - `AbandonedState`: when client decides to leave the current round
 #[derive(Debug)]
 pub struct AttemptStartedState {
+	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub challenge: VtxoOwnershipChallenge,
 }
 impl ToAbandoned for StatefulRound<AttemptStartedState> {}
 
@@ -420,7 +422,7 @@ pub(crate) enum AttemptStartedProgressResult {
 }
 
 impl StatefulRound<AttemptStartedState> {
-	pub(crate) async fn progress<'a>(self, asp: &'a mut ServerConnection, vtxo_seed: &'a VtxoSeed, db: Arc<dyn BarkPersister>, participation: &'a RoundParticipation)
+	pub(crate) async fn progress<'a>(self, asp: &'a mut ServerConnection, challenge: VtxoOwnershipChallenge, vtxo_seed: &'a VtxoSeed, db: Arc<dyn BarkPersister>, participation: &'a RoundParticipation)
 		-> anyhow::Result<AttemptStartedProgressResult, AttemptError>
 	{
 		// Assign cosign pubkeys to the payment requests.
@@ -454,8 +456,6 @@ impl StatefulRound<AttemptStartedState> {
 
 		let res = asp.client.submit_payment(protos::SubmitPaymentRequest {
 			input_vtxos: participation.inputs.iter().map(|vtxo| {
-				let challenge = self.state().challenge;
-
 				let keypair = {
 					let keypair_idx = db.get_vtxo_key(&vtxo)
 						.expect("owned vtxo key should be in database");
@@ -497,8 +497,8 @@ impl StatefulRound<AttemptStartedState> {
 		}
 
 		let state = PaymentSubmittedState {
+			attempt_seq: self.state.attempt_seq,
 			participation: participation.clone(),
-			vtxo_reqs,
 			cosign_keys,
 			cosign_nonces,
 		};
@@ -533,10 +533,10 @@ impl StatefulRound<AttemptStartedState> {
 /// - `AbandonedState`: when client decides to leave the current round
 #[derive(Debug)]
 pub struct PaymentSubmittedState {
-	participation: RoundParticipation,
-	vtxo_reqs: Vec<SignedVtxoRequest>,
-	cosign_keys: Vec<Keypair>,
-	cosign_nonces: Vec<(Vec<SecretNonce>, Vec<PublicNonce>)>,
+	pub attempt_seq: usize,
+	pub participation: RoundParticipation,
+	pub cosign_keys: Vec<Keypair>,
+	pub cosign_nonces: Vec<(Vec<SecretNonce>, Vec<PublicNonce>)>,
 }
 impl ToAttemptStarted for StatefulRound<PaymentSubmittedState>{}
 impl ToVtxoTreeSigned for StatefulRound<PaymentSubmittedState>{}
@@ -562,9 +562,18 @@ impl StatefulRound<PaymentSubmittedState> {
 
 		let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
 
+		let mut my_vtxos = self.state.participation.outputs.iter().zip(self.state.cosign_keys.iter())
+			.map(|(r, k)| SignedVtxoRequest {
+				vtxo: VtxoRequest {
+					amount: r.amount,
+					policy: r.request_policy.clone(),
+				},
+				cosign_pubkey: k.public_key(),
+			})
+			.collect::<Vec<_>>();
+
 		// Check that the proposal contains our inputs.
 		{
-			let mut my_vtxos = self.state.vtxo_reqs.clone();
 			for vtxo_req in vtxo_tree.iter_vtxos() {
 				if let Some(i) = my_vtxos.iter().position(|v| v.vtxo.policy == vtxo_req.vtxo.policy && v.vtxo.amount == vtxo_req.vtxo.amount) {
 					my_vtxos.swap_remove(i);
@@ -591,7 +600,7 @@ impl StatefulRound<PaymentSubmittedState> {
 
 		// Make vtxo signatures from top to bottom, just like sighashes are returned.
 		let unsigned_vtxos = vtxo_tree.clone().into_unsigned_tree(vtxos_utxo);
-		for ((req, key), (sec, _pub)) in self.state.vtxo_reqs.iter().zip(&self.state.cosign_keys).zip(self.state.cosign_nonces) {
+		for ((req, key), (sec, _pub)) in my_vtxos.iter().zip(&self.state.cosign_keys).zip(self.state.cosign_nonces) {
 			let leaf_idx = unsigned_vtxos.spec.leaf_idx_of(req).expect("req included");
 			let part_sigs_res = unsigned_vtxos.cosign_branch(
 				&cosign_agg_nonces, leaf_idx, key, sec,
@@ -626,6 +635,7 @@ impl StatefulRound<PaymentSubmittedState> {
 			&self.round,
 			state_id,
 			RoundState::VtxoTreeSigned(VtxoTreeSignedState {
+				attempt_seq: self.state.attempt_seq,
 				participation: self.state.participation.clone(),
 				unsigned_round_tx: unsigned_round_tx.clone(),
 			})
@@ -651,8 +661,9 @@ impl StatefulRound<PaymentSubmittedState> {
 /// - `AbandonedState`: when client decides to leave the current round
 #[derive(Debug)]
 pub struct VtxoTreeSignedState {
-	participation: RoundParticipation,
-	unsigned_round_tx: Transaction,
+	pub attempt_seq: usize,
+	pub participation: RoundParticipation,
+	pub unsigned_round_tx: Transaction,
 }
 impl ToAttemptStarted for StatefulRound<VtxoTreeSignedState>{}
 impl ToForfeitSigned for StatefulRound<VtxoTreeSignedState>{}
@@ -666,10 +677,20 @@ pub(crate) enum VtxoTreeSignedProgressResult {
 }
 
 impl StatefulRound<VtxoTreeSignedState> {
-	pub(crate) async fn progress<'a>(self, asp: &'a mut ServerConnection, db: Arc<dyn BarkPersister>, vtxo_seed: &'a VtxoSeed, tip: BlockHeight, vtxo_tree: VtxoTreeSpec, vtxo_cosign_sigs: Vec<Signature>, forfeit_nonces: HashMap<VtxoId, Vec<PublicNonce>>, connector_pubkey: PublicKey)
-		-> anyhow::Result<VtxoTreeSignedProgressResult, AttemptError>
+	pub(crate) async fn progress<'a>(
+		self,
+		asp: &'a mut ServerConnection,
+		wallet: &'a Wallet,
+		db: Arc<dyn BarkPersister>,
+		vtxo_seed: &'a VtxoSeed,
+		tip: BlockHeight,
+		vtxo_tree: VtxoTreeSpec,
+		vtxo_cosign_sigs: Vec<Signature>,
+		forfeit_nonces: HashMap<VtxoId, Vec<PublicNonce>>,
+		connector_pubkey: PublicKey) -> anyhow::Result<VtxoTreeSignedProgressResult, AttemptError>
 	{
-		let vtxos_utxo = OutPoint::new(self.state.unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
+		let round_txid = self.state.unsigned_round_tx.compute_txid();
+		let vtxos_utxo = OutPoint::new(round_txid, ROUND_TX_VTXO_TREE_VOUT);
 
 		let vtxo_tree = vtxo_tree.into_unsigned_tree(vtxos_utxo);
 
@@ -700,6 +721,7 @@ impl StatefulRound<VtxoTreeSignedState> {
 			connector_pubkey,
 		);
 
+		let mut forfeits = vec![];
 		let forfeit_sigs_res = self.state.participation.inputs.iter().map(|vtxo| {
 			let keypair_idx = db.get_vtxo_key(vtxo)?;
 			let key = vtxo_seed.derive_keypair(keypair_idx);
@@ -722,6 +744,14 @@ impl StatefulRound<VtxoTreeSignedState> {
 				);
 				Ok((nonce, sig))
 			}).collect::<anyhow::Result<Vec<_>>>()?;
+
+			forfeits.push(Forfeit {
+				round_seq: self.round().seq,
+				attempt_seq: self.state.attempt_seq,
+				round_txid: round_txid,
+				vtxo_id: vtxo.id(),
+			});
+
 			Ok((vtxo.id(), sigs))
 		}).collect::<anyhow::Result<HashMap<_, _>>>();
 
@@ -749,13 +779,15 @@ impl StatefulRound<VtxoTreeSignedState> {
 			return Ok(VtxoTreeSignedProgressResult::WaitNewRound);
 		}
 
+		let vtxos = build_vtxos_from_signed_tree(&self.round().payment_requests, signed_vtxos, wallet, &self.state.unsigned_round_tx)?;
+
 		let round_state = db.update_round_state_checked(
 			self.round(),
 			self.state_id(),
 			RoundState::ForfeitSigned(ForfeitSignedState {
-				tip,
+				vtxos,
 				unsigned_round_tx: self.state.unsigned_round_tx.clone(),
-				signed_vtxos,
+				forfeits,
 			})
 		).map_err(|e| {
 			warn!("DB error when trying to transition round to ForfeitSigned: {}", e);
@@ -766,6 +798,14 @@ impl StatefulRound<VtxoTreeSignedState> {
 			state: round_state,
 		})
 	}
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Forfeit {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub round_txid: Txid,
+	pub vtxo_id: VtxoId,
 }
 
 /// When client has submitted forfeit signatures to the Ark Server
@@ -786,15 +826,15 @@ impl StatefulRound<VtxoTreeSignedState> {
 /// be fulfilled and new VTXO created
 #[derive(Debug)]
 pub struct ForfeitSignedState {
-	pub tip: BlockHeight,
 	pub unsigned_round_tx: Transaction,
-	pub signed_vtxos: SignedVtxoTreeSpec,
+	pub vtxos: Vec<Vtxo>,
+	pub forfeits: Vec<Forfeit>,
 }
 impl ToPendingConfirmation for StatefulRound<ForfeitSignedState> {}
 impl ToCancelled for StatefulRound<ForfeitSignedState> {}
 
 impl StatefulRound<ForfeitSignedState> {
-	pub(crate) async fn progress<'a>(self, db: Arc<dyn BarkPersister>, chain: Arc<ChainSourceClient>, wallet: &'a Wallet, signed_round_tx: &'a Transaction, signed_vtxos: SignedVtxoTreeSpec)
+	pub(crate) async fn progress<'a>(self, db: Arc<dyn BarkPersister>, chain: Arc<ChainSourceClient>, signed_round_tx: &'a Transaction)
 		-> anyhow::Result<StatefulRound<PendingConfirmationState>, AttemptError>
 	{
 		if signed_round_tx.compute_txid() != self.state.unsigned_round_tx.compute_txid() {
@@ -811,8 +851,7 @@ impl StatefulRound<ForfeitSignedState> {
 			warn!("Couldn't broadcast round tx: {}", e);
 		}
 
-		let stored_round = self.round();
-		let vtxos = build_vtxos_from_signed_tree(&stored_round.payment_requests, signed_vtxos, wallet, signed_round_tx)?;
+		let vtxos = self.state.vtxos.clone();
 
 		let res = self.to_pending_confirmation(
 			&db,
@@ -911,10 +950,10 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 	async fn sync_forfeit_signed(&self, round: StatefulRound<ForfeitSignedState>, tip: u32) -> anyhow::Result<()> {
 		let wallet = self.borrow();
 		let txid = round.state().unsigned_round_tx.compute_txid();
+		let vtxos = round.state().vtxos.clone();
 
 		// If the tx is seen onchain or in the mempool, we can transition to pending confirmation
 		if let Some(tx) = wallet.chain.get_tx(&txid).await? {
-			let vtxos = build_vtxos_from_signed_tree(&round.round().payment_requests, round.state().signed_vtxos.clone(), wallet, &tx)?;
 			round.to_pending_confirmation(&wallet.db, tx, vtxos)?;
 		} else {
 			// If any of the round inputs were spent deeply enough, the round tx is not
@@ -922,9 +961,9 @@ pub (crate) trait PendingRoundSync: Borrow<Wallet> {
 			let outpoints = round.state().unsigned_round_tx.input
 				.iter().map(|o| o.previous_output).collect::<Vec<_>>();
 			let spent_outpoints = wallet.chain
-				.txs_spending_inputs(outpoints, round.state().tip).await?;
+				.txs_spending_inputs(outpoints, tip).await?;
 
-			if let Some((txid, _)) = spent_outpoints.map.values().find(|(txid, status)| {
+			if let Some((txid, _)) = spent_outpoints.map.values().find(|(_, status)| {
 				if let TxStatus::Confirmed(block_ref) = status {
 					tip - block_ref.height - 1 > ROUND_DEEPLY_CONFIRMED
 				} else {

@@ -51,7 +51,7 @@ use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
 use ark::{ArkInfo, OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::ArkoorPackageBuilder;
 use ark::musig;
-use ark::rounds::{RoundEvent, RoundId, RoundInfo};
+use ark::rounds::{RoundEvent, RoundId, RoundInfo, VtxoOwnershipChallenge};
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use ark::vtxo::{PubkeyVtxoPolicy, ServerHtlcSendVtxoPolicy};
 use aspd_rpc::{self as rpc, protos, TryFromBytes};
@@ -1716,13 +1716,14 @@ impl Wallet {
 	async fn new_round_attempt<S: Stream<Item = anyhow::Result<RoundEvent>> + Unpin>(
 		&self,
 		events: &mut S,
+		challenge: VtxoOwnershipChallenge,
 		round_state: StatefulRound<AttemptStartedState>,
 		participation: &RoundParticipation,
 	) -> Result<AttemptResult, AttemptError> {
 		let our_round_seq = round_state.round().seq;
 
 		info!("New round attempt. round seq: {}, attempt seq: {}, challenge: {}",
-			our_round_seq, round_state.state().attempt_seq, round_state.state().challenge.inner().as_hex());
+			our_round_seq, round_state.state().attempt_seq, challenge.inner().as_hex());
 
 		let tip = match self.chain.tip().await {
 			Ok(tip) => tip,
@@ -1743,6 +1744,7 @@ impl Wallet {
 		let progress_res =
 			round_state.progress(
 				&mut asp,
+				challenge,
 				&self.vtxo_seed,
 				self.db.clone(),
 				participation,
@@ -1836,6 +1838,7 @@ impl Wallet {
 
 		let progress_res = round_state.progress(
 			&mut asp,
+			self,
 			self.db.clone(),
 			&self.vtxo_seed,
 			tip,
@@ -1879,13 +1882,10 @@ impl Wallet {
 			}
 		};
 
-		let signed_vtxos = round_state.state().signed_vtxos.clone();
 		let round_state = round_state.progress(
 			self.db.clone(),
 			self.chain.clone(),
-			self,
 			&signed_round_tx,
-			signed_vtxos,
 		).await?;
 
 		info!("Round finished");
@@ -1958,9 +1958,9 @@ impl Wallet {
 			)?;
 
 			// then we expect the first attempt message
-			let mut updated= match events.next().await.context("events stream broke")?? {
+			let (mut updated, challenge)= match events.next().await.context("events stream broke")?? {
 				RoundEvent::Attempt(attempt) if attempt.round_seq == round_state.round().seq => {
-					round_state.to_attempt_started(&self.db, attempt)?
+					(round_state.to_attempt_started(&self.db, attempt.clone())?, attempt.challenge)
 				},
 				RoundEvent::Start(e) => {
 					next_round_info = Some(e);
@@ -1977,6 +1977,7 @@ impl Wallet {
 			'attempt: loop {
 				let attempt_res = self.new_round_attempt(
 					&mut events,
+					challenge,
 					updated,
 					&participation,
 				).await?;
