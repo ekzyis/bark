@@ -1441,3 +1441,65 @@ async fn run_two_aspds() {
 	let _aspd1 = ctx.new_aspd("aspd1", None).await;
 	let _aspd2 = ctx.new_aspd("aspd2", None).await;
 }
+
+#[tokio::test]
+async fn test_finish_payment_with_invalid_max_delay() {
+	let ctx = Arc::new(TestContext::new("aspd/finish_payment_with_invalid_max_delay").await);
+
+	let lightningd_1 = ctx.new_lightningd("lightningd-1").await;
+	let lightningd_2 = ctx.new_lightningd("lightningd-2").await;
+
+	ctx.fund_lightning(&lightningd_1, btc(10)).await;
+	ctx.generate_blocks(6).await;
+	lightningd_1.wait_for_block_sync().await;
+	lightningd_1.connect(&lightningd_2).await;
+
+	let txid = lightningd_1.fund_channel(&lightningd_2, btc(8)).await;
+	ctx.await_transaction(&txid).await;
+	ctx.generate_blocks(6).await;
+	lightningd_1.wait_for_gossip(1).await;
+
+	let aspd = ctx.new_aspd_with_cfg("aspd", Some(&lightningd_1), |cfg| {
+		cfg.htlc_safety_margin_blocks = 10;
+	}).await;
+	ctx.fund_asp(&aspd, btc(1)).await;
+
+	#[derive(Clone)]
+	struct ExpiryProxy {
+		client: aspd::ArkClient,
+	}
+
+	#[tonic::async_trait]
+	impl aspd::proxy::AspdRpcProxy for ExpiryProxy {
+		fn upstream(&self) -> aspd::ArkClient { self.client.clone() }
+
+		async fn start_lightning_payment(
+			&mut self,
+			req: protos::LightningPaymentRequest,
+		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+			let res = self.client.start_lightning_payment(req).await;
+			res.map(|r| r.into_inner())
+		}
+	}
+
+	let proxy = ExpiryProxy {
+		client: aspd.get_public_client().await,
+	};
+	let proxy_server = AspdRpcProxyServer::start(proxy).await;
+
+
+	let bark = Arc::new(ctx.new_bark_with_funds("bark", &proxy_server.address, btc(3)).await);
+	bark.board(btc(2)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let invoice = lightningd_2.invoice(Some(btc(1)), "test_payment", "A test payment").await;
+
+	lightningd_1.wait_for_gossip(1).await;
+
+	let err = bark.try_send_lightning(invoice, None).await.unwrap_err();
+
+	assert!(
+		err.to_string().contains("VTXO too close to expiry"),
+		"err: {err}"
+	);
+}

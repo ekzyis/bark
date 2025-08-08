@@ -72,7 +72,7 @@ async fn duplicated_lightning_invoice() {
 	let (lightning_node_id, _dt) = db.register_lightning_node(&dummy_public_key).await.unwrap();
 	assert_ne!(lightning_node_id, 0);
 
-	db.store_lightning_payment_start(lightning_node_id, &invoice, 1000).await.unwrap();
+	db.store_lightning_payment_start(lightning_node_id, &invoice, 1000, 40).await.unwrap();
 
 	// We create a test db client because Db check lightning invoice uniqueness
 	let db_client = ctx.postgres_manager().database_client(Some(&ctx.test_name)).await;

@@ -77,7 +77,7 @@ pub struct ClnManager {
 	ctrl_tx: mpsc::UnboundedSender<Ctrl>,
 
 	/// This channel sends payment requests to the process.
-	payment_tx: mpsc::UnboundedSender<(Bolt11Invoice, Option<Amount>)>,
+	payment_tx: mpsc::UnboundedSender<(Bolt11Invoice, Option<Amount>, u32)>,
 
 	/// This channel sends invoice generation requests to the process.
 	invoice_gen_tx: mpsc::UnboundedSender<((PaymentHash, Amount), oneshot::Sender<Bolt11Invoice>)>,
@@ -153,6 +153,7 @@ impl ClnManager {
 		invoice: &Bolt11Invoice,
 		htlc_amount: Amount,
 		wait: bool,
+		max_delay: u32,
 	) -> anyhow::Result<Preimage> {
 		if invoice.check_signature().is_err() {
 			bail!("Invalid signature in Bolt-11 invoice");
@@ -165,7 +166,7 @@ impl ClnManager {
 		};
 
 		let update_rx = self.payment_update_tx.subscribe();
-		self.payment_tx.send((invoice.clone(), user_amount)).context("payment channel broken")?;
+		self.payment_tx.send((invoice.clone(), user_amount, max_delay)).context("payment channel broken")?;
 
 		debug!("Bolt11 invoice sent for payment, waiting for maintenance task CLN updates...");
 
@@ -467,7 +468,7 @@ struct ClnManagerProcess {
 	db: database::Db,
 	rtmgr: RuntimeManager,
 	ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
-	payment_rx: mpsc::UnboundedReceiver<(Bolt11Invoice, Option<Amount>)>,
+	payment_rx: mpsc::UnboundedReceiver<(Bolt11Invoice, Option<Amount>, u32)>,
 	invoice_gen_rx: mpsc::UnboundedReceiver<((PaymentHash, Amount), oneshot::Sender<Bolt11Invoice>)>,
 	invoice_settle_rx: mpsc::UnboundedReceiver<((i64, Preimage), oneshot::Sender<anyhow::Result<()>>)>,
 	payment_update_tx: broadcast::Sender<PaymentHash>,
@@ -655,6 +656,7 @@ impl ClnManagerProcess {
 		&self,
 		invoice: Bolt11Invoice,
 		user_amount: Option<Amount>,
+		max_wait: u32,
 	) -> anyhow::Result<()> {
 		let node = self.get_active_node().context("no active cln node")?;
 
@@ -666,7 +668,7 @@ impl ClnManagerProcess {
 			Some(msat) => msat,
 			None => user_amount.context("user amount required for invoice without amount")?.to_msat(),
 		};
-		self.db.store_lightning_payment_start(node.id, &invoice, amount_msat).await?;
+		self.db.store_lightning_payment_start(node.id, &invoice, amount_msat, max_wait).await?;
 
 		// If there is an existing subscription, it's an ASP self-payment
 		// so we can directly mark it as accepted, then skip cln payment
@@ -692,6 +694,7 @@ impl ClnManagerProcess {
 			node.rpc.clone(),
 			invoice,
 			user_amount,
+			max_wait,
 		));
 
 		Ok(())
@@ -819,9 +822,9 @@ impl ClnManagerProcess {
 					break;
 				},
 
-				msg = self.payment_rx.recv() => if let Some((invoice, amount)) = msg {
+				msg = self.payment_rx.recv() => if let Some((invoice, amount, max_delay)) = msg {
 					trace!("Payment received: payment_hash={:?}", invoice.payment_hash());
-					if let Err(e) = self.start_payment(invoice, amount).await {
+					if let Err(e) = self.start_payment(invoice, amount, max_delay).await {
 						error!("Error sending bolt11 payment for invoice: {}", e);
 					}
 				} else {
@@ -873,9 +876,10 @@ async fn handle_pay_bolt11(
 	mut rpc: ClnGrpcClient,
 	invoice: Bolt11Invoice,
 	amount: Option<Amount>,
+	max_wait: u32,
 ) {
 	let payment_hash = PaymentHash::from(*invoice.payment_hash());
-	match call_pay_bolt11(&mut rpc, &invoice, amount).await {
+	match call_pay_bolt11(&mut rpc, &invoice, amount, max_wait).await {
 		Ok(preimage) => {
 			// NB we don't do db stuff when it's succesful, because
 			// it will happen in the sendpay stream of the monitor process
@@ -914,6 +918,7 @@ async fn call_pay_bolt11(
 	rpc: &mut ClnGrpcClient,
 	invoice: &Bolt11Invoice,
 	user_amount: Option<Amount>,
+	max_wait: u32,
 ) -> anyhow::Result<Preimage> {
 	match (user_amount, invoice.amount_milli_satoshis()) {
 		(Some(user), Some(inv)) => {
@@ -935,7 +940,7 @@ async fn call_pay_bolt11(
 		maxfee: None,
 		maxfeepercent: None,
 		retry_for: None,
-		maxdelay: None,
+		maxdelay: Some(max_wait),
 		amount_msat: {
 			if invoice.amount_milli_satoshis().is_none() {
 				Some(user_amount.unwrap().into())

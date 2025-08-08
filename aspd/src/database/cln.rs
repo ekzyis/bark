@@ -200,6 +200,7 @@ impl Db {
 		node_id: ClnNodeId,
 		invoice: &Bolt11Invoice,
 		amount_msat: u64,
+		max_delay: u32,
 	) -> anyhow::Result<()> {
 		let mut conn = self.pool.get().await?;
 		let tx = conn.transaction().await?;
@@ -209,7 +210,7 @@ impl Db {
 		").await?;
 
 		let payment_hash = invoice.payment_hash();
-		let existing = tx.query_opt(&select_stmt, &[&&payment_hash[..]]).await?;
+		let existing = tx.query_opt(&select_stmt, &[&&payment_hash[..], &max_delay]).await?;
 
 		let lightning_invoice_id = if let Some(row) = existing {
 			row.get("lightning_invoice_id")
@@ -219,8 +220,9 @@ impl Db {
 					invoice,
 					payment_hash,
 					created_at,
-					updated_at
-				) VALUES ($1, $2, NOW(), NOW())
+					updated_at,
+					max_delay
+				) VALUES ($1, $2, NOW(), NOW(), $3)
 				RETURNING lightning_invoice_id;
 			").await?;
 
@@ -232,7 +234,7 @@ impl Db {
 		};
 
 		self.store_lightning_payment_attempt(
-			&tx, lightning_invoice_id, amount_msat, node_id,
+			&tx, lightning_invoice_id, amount_msat, node_id
 		).await?;
 
 		tx.commit().await?;

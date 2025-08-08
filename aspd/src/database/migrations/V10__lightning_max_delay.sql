@@ -1,0 +1,1 @@
+ALTER TABLE lightning_invoice ADD COLUMN max_delay INTEGER DEFAULT 6 NOT NULL;

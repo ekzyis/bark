@@ -23,6 +23,7 @@ invoice_check_base_delay = "10s"
 invoice_check_max_delay = "10m"
 invoice_poll_interval = "30s"
 htlc_subscription_timeout = "10m"
+htlc_safety_margin_blocks = 6
 
 [vtxo_sweeper]
 sweep_tx_fallback_feerate = "2500sat/kwu"

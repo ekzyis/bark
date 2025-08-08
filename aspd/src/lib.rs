@@ -699,8 +699,21 @@ impl Server {
 			}
 		}
 
+		let earliest_expiry = vtxos.iter()
+			.map(|v| v.spec().expiry_height).min().expect("At least one VTXO");
+		let tip = self.bitcoind.get_block_count()? as BlockHeight;
+
+		let safety_margin = self.config.htlc_safety_margin_blocks;
+		let blocks_remaining = earliest_expiry - tip;
+
+		if blocks_remaining <= safety_margin {
+			return badarg!("VTXO too close to expiry");
+		}
+
+		let max_delay = (blocks_remaining - safety_margin) as u32;
+
 		// Spawn a task that performs the payment
-		let res = self.cln.pay_bolt11(&invoice, htlc_vtxo_sum, wait).await;
+		let res = self.cln.pay_bolt11(&invoice, htlc_vtxo_sum, wait, max_delay).await;
 
 		Self::process_lightning_pay_response(invoice_payment_hash, res)
 	}
