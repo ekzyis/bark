@@ -710,28 +710,22 @@ impl Wallet {
 		let fresh_rounds = srv.client.get_fresh_rounds(req).await?.into_inner();
 		debug!("Received {} new rounds from ark", fresh_rounds.txids.len());
 
-	let results = tokio_stream::iter(fresh_rounds.txids)
-		.map(|txid| {
-			let pubkeys = pubkeys.clone();
-			let mut srv = srv.clone();
+		let results = tokio_stream::iter(fresh_rounds.txids)
+			.map(|txid| {
+				let pubkeys = pubkeys.clone();
+				let mut srv = srv.clone();
 
-			async move {
-				let txid = Txid::from_slice(&txid).context("invalid txid from asp")?;
-				let req = protos::RoundId { txid: txid.to_byte_array().to_vec() };
-				let round = srv.client.get_round(req).await?.into_inner();
+				async move {
+					let txid = Txid::from_slice(&txid).context("invalid txid from asp")?;
+					let req = protos::RoundId { txid: txid.to_byte_array().to_vec() };
+					let round = srv.client.get_round(req).await?.into_inner();
 
-				let tree = SignedVtxoTreeSpec::deserialize(&round.signed_vtxos)
-					.context("invalid signed vtxo tree from asp")?
-					.into_cached_tree();
+					let tree = SignedVtxoTreeSpec::deserialize(&round.signed_vtxos)
+						.context("invalid signed vtxo tree from asp")?
+						.into_cached_tree();
 
-				debug!(
-					"Syncing round {:?} with {} vtxos",
-					round.round_tx,
-					tree.spec.spec.vtxos.len()
-				);
 
 				for (idx, dest) in tree.spec.spec.vtxos.iter().enumerate() {
-					debug!("Checking vtxo {} with policy {:?}", idx, dest.vtxo.policy);
 					if let VtxoPolicy::Pubkey(PubkeyVtxoPolicy { user_pubkey }) =
 						dest.vtxo.policy
 					{
@@ -744,12 +738,6 @@ impl Wallet {
 									recipients: &[],
 									fees: None,
 								})?;
-								debug!(
-									"Added vtxo {} from round {:?} with amount {}",
-									vtxo.id(),
-									round.round_tx,
-									vtxo.amount()
-								);
 							}
 						}
 					}
@@ -761,13 +749,12 @@ impl Wallet {
 		.collect::<Vec<_>>()
 		.await;
 
-	for result in results {
-		if let Err(e) = result {
-			return Err(e).context("failed to sync round");
+		for result in results {
+			if let Err(e) = result {
+				return Err(e).context("failed to sync round");
+			}
 		}
-	}
 
-		debug!("Syncing rounds complete, storing current height {}", current_height);
 		//TODO(stevenroose) we currently actually could accidentally be syncing
 		// a round multiple times because new blocks could have come in since we
 		// took current height
