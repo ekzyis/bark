@@ -767,7 +767,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				lightning::pay_lnaddr(addr, amount, comment, no_sync, &mut wallet).await?;
 			} else {
 				bail!("Argument is not a valid destination. Supported are: \
-					VTXO pubkeys, bolt11 invoices, bolt12 offers and lightning addresses",
+					Ark addresses, bolt11 invoices, bolt12 offers and lightning addresses",
 				);
 			}
 			info!("Payment sent succesfully!");
