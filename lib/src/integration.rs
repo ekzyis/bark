@@ -32,6 +32,14 @@ impl fmt::Display for TokenType {
 	}
 }
 
+impl From<TokenType> for i32 {
+	fn from(t: TokenType) -> Self {
+		match t {
+			TokenType::SingleUseBoard => 0,
+		}
+	}
+}
+
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Hash, PartialEq, Eq)]
 pub enum TokenStatus {
@@ -68,6 +76,17 @@ impl fmt::Display for TokenStatus {
 			TokenStatus::Used => f.write_str("used"),
 			TokenStatus::Abused => f.write_str("abused"),
 			TokenStatus::Disabled => f.write_str("disabled"),
+		}
+	}
+}
+
+impl From<TokenStatus> for i32 {
+	fn from(s: TokenStatus) -> Self {
+		match s {
+			TokenStatus::Unused => 0,
+			TokenStatus::Used => 1,
+			TokenStatus::Abused => 2,
+			TokenStatus::Disabled => 3,
 		}
 	}
 }

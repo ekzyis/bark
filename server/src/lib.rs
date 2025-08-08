@@ -14,6 +14,7 @@ mod psbtext;
 mod serde_util;
 pub mod sweeps;
 mod rpcserver;
+mod grpcserver;
 mod round;
 pub(crate) mod system;
 mod txindex;
@@ -21,12 +22,14 @@ mod telemetry;
 pub mod filters;
 pub mod wallet;
 pub mod config;
+
 pub use crate::config::Config;
 
 use std::borrow::Borrow;
 use std::collections::{HashSet, HashMap};
 use std::fs;
 use std::pin::Pin;
+use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::task::Poll;
@@ -40,15 +43,18 @@ use bitcoin::hashes::Hash;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction};
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
+use chrono::Local;
 use futures::Stream;
 use lightning_invoice::Bolt11Invoice;
 use log::{info, trace, warn, error};
 use tokio::sync::{broadcast, mpsc, oneshot};
-
+use trust_dns_resolver::config::{ResolverConfig, ResolverOpts};
+use trust_dns_resolver::TokioAsyncResolver;
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse, ArkoorPackageBuilder};
 use ark::board::BoardBuilder;
 use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::integration::{TokenStatus, TokenType};
 use ark::musig::{self, PublicNonce};
 use ark::rounds::RoundEvent;
 use server_rpc::protos;
@@ -59,7 +65,9 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cln::ClnManager;
 use crate::database::model::{LightningHtlcSubscriptionStatus, LightningPaymentStatus, RoundTrigger};
+use crate::database::models::intman::{Integration, IntegrationApiKey, IntegrationToken};
 use crate::error::ContextExt;
+use crate::filters::Filters;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
 use crate::round::RoundInput;
@@ -338,7 +346,11 @@ impl Server {
 
 		let srv2 = srv.clone();
 		tokio::spawn(async move {
-			let res = round::run_round_coordinator(&srv2, round_input_rx, round_trigger_rx)
+			let res = round::run_round_coordinator(
+				&srv2,
+				round_input_rx,
+				round_trigger_rx,
+			)
 				.await.context("error from round scheduler");
 			info!("Round coordinator exited with {:?}", res);
 		});
@@ -358,6 +370,15 @@ impl Server {
 				let res = rpcserver::run_admin_rpc_server(srv2)
 					.await.context("error running admin gRPC server");
 				info!("Admin RPC server exited with {:?}", res);
+			});
+		}
+
+		if cfg.rpc.integration_address.is_some() {
+			let srv2 = srv.clone();
+			tokio::spawn(async move {
+				let res = grpcserver::intman::run_integration_rpc_server(srv2)
+					.await.context("error running integration gRPC server");
+				info!("Integration RPC server exited with {:?}", res);
 			});
 		}
 
@@ -981,8 +1002,200 @@ impl Server {
 			bail!("invalid claim input: {:?}", input_vtxo);
 		}
 	}
-}
 
+	// integration
+	pub async fn get_integration_tokens(
+		&self,
+		client_address: Option<SocketAddr>,
+		api_key: uuid::Uuid,
+		token_type: TokenType,
+		count: Option<u32>,
+	) -> anyhow::Result<Vec<IntegrationToken>> {
+		let integration_api_key = self.db.get_integration_api_key_by_api_key(api_key).await?;
+		let (integration, integration_api_key) =
+			self.verify_integration_api_key(client_address, &integration_api_key).await?;
+		let open_count = self.db.count_open_integration_tokens(integration.integration_id, token_type).await?;
+		let integration_token_config = self.db.get_integration_token_config(token_type, integration.integration_id)
+			.await?.expect("no integration token configuration found");
+		if integration_token_config.maximum_open_tokens <= open_count {
+			bail!("Maximum tokens reached")
+		}
+
+		let allowed_delta = integration_token_config.maximum_open_tokens - open_count;
+		let generate_token_count = if allowed_delta > count.unwrap_or(1) {
+			count.unwrap_or(1)
+		} else {
+			allowed_delta
+		};
+
+		let mut round_lifecycle_id = 0;
+		if let Some(_active_rounds) = integration_token_config.active_rounds {
+			round_lifecycle_id = self.db.get_last_round_lifecycle_id().await?;
+		}
+
+		let mut result = Vec::with_capacity(generate_token_count as usize);
+		for _ in 0..generate_token_count {
+			let token_string = uuid::Uuid::new_v4().to_string();
+			let token_expiry_time = if let Some(active_seconds) = integration_token_config.active_seconds {
+				let token_expiry = Local::now() + chrono::Duration::seconds(active_seconds as i64);
+				Some(token_expiry)
+			} else {
+				None
+			};
+
+			let token_expiry_round = if let Some(active_rounds) = integration_token_config.active_rounds {
+				Some(round_lifecycle_id + active_rounds as i64)
+			} else {
+				None
+			};
+
+			let filters = Filters::new();
+			let inserted = self.db.store_integration_token(
+				token_string,
+				token_type,
+				TokenStatus::Unused,
+				token_expiry_time,
+				token_expiry_round,
+				filters,
+				integration.integration_id,
+				integration_api_key.integration_api_key_id,
+			).await?;
+			result.push(inserted);
+		}
+
+		Ok(result)
+	}
+
+	pub async fn get_integration_token(
+		&self,
+		client_address: Option<SocketAddr>,
+		api_key: uuid::Uuid,
+		token: String,
+	) -> anyhow::Result<(Integration, IntegrationApiKey, IntegrationToken)> {
+		let integration_api_key = self.db.get_integration_api_key_by_api_key(api_key).await?;
+		let (integration, integration_api_key) =
+			self.verify_integration_api_key(client_address, &integration_api_key).await?;
+		let integration_token = self.db.get_integration_token(token).await?;
+		let integration_token = self.verify_integration_token(
+			&integration, integration_token,
+		).await?;
+
+		Ok((integration, integration_api_key, integration_token))
+	}
+	pub async fn update_integration_token(
+		&self,
+		client_address: Option<SocketAddr>,
+		api_key: uuid::Uuid,
+		token: String,
+		status: TokenStatus,
+	) -> anyhow::Result<IntegrationToken> {
+		let (_, integration_api_key, mut integration_token) =
+			self.get_integration_token(client_address, api_key.clone(), token.clone()).await?;
+		if status == integration_token.status {
+			return Ok(integration_token);
+		}
+
+
+		match status {
+			TokenStatus::Abused => {
+				integration_token.status = status;
+				integration_token.updated_by_api_key_id = integration_api_key.integration_api_key_id;
+				Ok(self.db.update_integration_token(integration_token).await?)
+			}
+			TokenStatus::Disabled => {
+				if integration_token.status == TokenStatus::Abused {
+					bail!("You cannot disable a token that is flagged as abused")
+				} else {
+					integration_token.status = status;
+					integration_token.updated_by_api_key_id = integration_api_key.integration_api_key_id;
+					Ok(self.db.update_integration_token(integration_token).await?)
+				}
+			}
+			TokenStatus::Unused => {
+				bail!("You cannot mark a token unused")
+			}
+			TokenStatus::Used => {
+				let round_lifecycle_id = self.db.get_last_round_lifecycle_id().await?;
+
+				if integration_token.got_expired(round_lifecycle_id) {
+					bail!("Token is expired")
+				}
+
+				integration_token.status = status;
+				integration_token.updated_by_api_key_id = integration_api_key.integration_api_key_id;
+				Ok(self.db.update_integration_token(integration_token).await?)
+			}
+		}
+	}
+
+	async fn verify_integration_api_key(
+		&self,
+		client_address: Option<SocketAddr>,
+		integration_api_key: &Option<IntegrationApiKey>,
+	) -> Result<(Integration, IntegrationApiKey), anyhow::Error> {
+		let invalid_request = "api_key is invalid";
+
+		match integration_api_key {
+			None => badarg!("{}", invalid_request),
+			Some(integration_api_key) => {
+				if integration_api_key.deleted_at.is_some() || integration_api_key.expires_at.lt(&Local::now()) {
+					return badarg!("{}", invalid_request);
+				}
+
+				let integration = self.db.get_integration_by_id(integration_api_key.integration_id).await?;
+				match integration {
+					None => badarg!("{}", invalid_request),
+					Some(integration) => {
+						if integration.deleted_at.is_some() {
+							return badarg!("{}", invalid_request);
+						}
+
+						let Some(filters) = &integration_api_key.filters else {
+							return Ok((integration, integration_api_key.clone()));
+						};
+
+						if client_address.is_none() {
+							return badarg!("{}", invalid_request);
+						}
+
+						let client_address = client_address.unwrap();
+
+						let resolver = TokioAsyncResolver::tokio(
+							ResolverConfig::default(),
+							ResolverOpts::default(),
+						);
+
+						if !filters.allowed(&client_address, &resolver).await {
+							return badarg!("{}", invalid_request);
+						}
+
+						Ok((integration, integration_api_key.clone()))
+					}
+				}
+			}
+		}
+	}
+
+	async fn verify_integration_token(
+		&self,
+		integration: &Integration,
+		integration_token: Option<IntegrationToken>,
+	) -> Result<IntegrationToken, anyhow::Error> {
+		let invalid_token = "token is invalid";
+
+		match integration_token {
+			None => badarg!("{}", invalid_token),
+			Some(integration_token) => {
+				if integration_token.integration_id != integration.integration_id {
+					// TODO DEACTIVATE API_KEY??? Abuse???
+					return badarg!("{}", invalid_token);
+				}
+
+				Ok(integration_token.clone())
+			}
+		}
+	}
+}
 
 async fn run_tip_fetcher(srv: Arc<Server>) {
 	let _worker = srv.rtmgr.spawn_critical("TipFetcher");

@@ -6,7 +6,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Instant;
 use std::pin::Pin;
 use std::future::Future;
-
+use std::task::Poll;
 use bip39::rand::Rng;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Transaction};
 use bitcoin::hashes::Hash;
@@ -25,6 +25,8 @@ use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmount};
 use ark::rounds::RoundId;
 use server_rpc::{self as rpc, protos, RequestExt, TryFromBytes};
 use tonic::async_trait;
+use tonic::transport::server::TcpConnectInfo;
+use tower::{Layer, Service};
 use ark::lightning::{PaymentHash, Preimage};
 use crate::database::model::RoundTrigger::Rpc;
 use crate::Server;
@@ -47,7 +49,7 @@ pub const MAX_PROTOCOL_VERSION: u64 = 1;
 ///
 /// We keep this static because it's hard to propagate the config
 /// into all error conversions.
-static RPC_RICH_ERRORS: AtomicBool = AtomicBool::new(false);
+pub(crate) static RPC_RICH_ERRORS: AtomicBool = AtomicBool::new(false);
 
 macro_rules! badarg {
 	($($arg:tt)*) => { return $crate::error::badarg!($($arg)*).to_status(); };
@@ -91,7 +93,7 @@ impl ToStatus for anyhow::Error {
 }
 
 /// A trait to easily convert some generic [Result]s into [tonic] [Result].
-trait ToStatusResult<T> {
+pub trait ToStatusResult<T> {
 	/// Convert the error into a tonic error.
 	fn to_status(self) -> Result<T, tonic::Status>;
 }
@@ -156,7 +158,7 @@ const RPC_SYSTEM_GRPC: &'static str = "grpc";
 
 const RPC_UNKNOWN: &'static str = "Unknown";
 
-const RPC_SERVICES: [&str; 2] = [RPC_SERVICE_ARK, RPC_SERVICE_ADMIN];
+const RPC_SERVICES: [&str; 3] = [RPC_SERVICE_ARK, RPC_SERVICE_ADMIN, RPC_SERVICE_INTEGRATION];
 
 const RPC_SERVICE_ARK: &'static str = "ArkService";
 
@@ -226,6 +228,18 @@ const RPC_SERVICE_ADMIN_METHODS: [&str; 7] = [
 	RPC_SERVICE_ADMIN_STOP,
 ];
 
+const RPC_SERVICE_INTEGRATION: &'static str = "IntegrationService";
+
+pub const RPC_SERVICE_INTEGRATION_GET_TOKENS: &'static str = "get_tokens";
+pub const RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO: &'static str = "get_token_info";
+pub const RPC_SERVICE_INTEGRATION_UPDATE_TOKEN: &'static str = "update_token";
+
+const RPC_SERVICE_INTEGRATION_METHODS: [&str; 3] = [
+	RPC_SERVICE_INTEGRATION_GET_TOKENS,
+	RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO,
+	RPC_SERVICE_INTEGRATION_UPDATE_TOKEN,
+];
+
 
 #[async_trait]
 trait ReceiverExt {
@@ -267,6 +281,14 @@ impl RpcMethodDetails {
 		RpcMethodDetails {
 			system: RPC_SYSTEM_GRPC,
 			service: RPC_SERVICE_ADMIN,
+			method,
+		}
+	}
+
+	pub(crate) fn grpc_intman(method: &'static str) -> RpcMethodDetails {
+		RpcMethodDetails {
+			system: RPC_SYSTEM_GRPC,
+			service: RPC_SERVICE_INTEGRATION,
 			method,
 		}
 	}
@@ -949,9 +971,61 @@ impl rpc::server::SweepAdminService for Server {
 	}
 }
 
+#[derive(Clone)]
+pub struct RemoteAddrLayer;
+
+impl<S> Layer<S> for RemoteAddrLayer {
+	type Service = RemoteAddrService<S>;
+
+	fn layer(&self, inner: S) -> Self::Service {
+		RemoteAddrService { inner }
+	}
+}
 
 #[derive(Clone)]
-struct TelemetryMetricsService<S> {
+pub struct RemoteAddrService<S> {
+	inner: S,
+}
+
+impl<S, ReqBody> Service<hyper::Request<ReqBody>> for RemoteAddrService<S>
+where
+	S: Service<hyper::Request<ReqBody>>,
+	S::Future: Send + 'static,
+	ReqBody: http_body::Body + Send + 'static,
+	<ReqBody as http_body::Body>::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+	type Response = S::Response;
+	type Error = S::Error;
+	type Future = S::Future;
+
+	fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), Self::Error>> {
+		self.inner.poll_ready(cx)
+	}
+
+	fn call(&mut self, mut req: hyper::Request<ReqBody>) -> Self::Future {
+		if let Some(ff) = req
+			.headers()
+			.get("x-forwarded-for")
+			.and_then(|v| v.to_str().ok())
+			.and_then(|s| s.split(',').next())
+			.and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok())
+		{
+			req.extensions_mut().insert(std::net::SocketAddr::new(ff, 0));
+		} else if let Some(remote) = req
+			.extensions()
+			.get::<TcpConnectInfo>()
+			.and_then(|info| info.remote_addr())
+		{
+			// 2. Fallback: the TCP peer (nginx or direct client)
+			req.extensions_mut().insert(remote);
+		}
+
+		self.inner.call(req)
+	}
+}
+
+#[derive(Clone)]
+pub struct TelemetryMetricsService<S> {
 	inner: S,
 }
 
@@ -1065,7 +1139,7 @@ where
 }
 
 #[derive(Clone)]
-struct TelemetryMetricsLayer;
+pub struct TelemetryMetricsLayer;
 
 impl<S> tower::Layer<S> for TelemetryMetricsLayer {
 	type Service = TelemetryMetricsService<S>;
@@ -1115,6 +1189,7 @@ fn extract_service_method(url: &http::uri::Uri) -> Option<(&'static str, &'stati
 			let method_ref = RPC_SERVICE_ARK_METHODS
 				.iter()
 				.chain(RPC_SERVICE_ADMIN_METHODS.iter())
+				.chain(RPC_SERVICE_INTEGRATION_METHODS.iter())
 				.find(|&&m| m == method_snake_ref)
 				.copied()?;
 
