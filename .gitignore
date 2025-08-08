@@ -18,3 +18,4 @@ flake_finder/
 testing/tmp-pg-data
 
 .vscode/
+.DS_Store
