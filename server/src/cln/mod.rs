@@ -62,7 +62,7 @@ use crate::system::RuntimeManager;
 use crate::cln::node::ClnNodeMonitor;
 use crate::config::{self, Config};
 use crate::database::{self, ClnNodeId};
-use crate::database::model::{LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentAttempt, LightningPaymentStatus};
+use crate::database::models::lightning::{LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentAttempt, LightningPaymentStatus};
 use self::node::ClnNodeMonitorConfig;
 use crate::telemetry;
 

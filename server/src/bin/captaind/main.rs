@@ -2,7 +2,6 @@
 use std::path::{Path, PathBuf};
 use std::process;
 use std::str::FromStr;
-use std::time::Duration;
 use anyhow::{bail, Context};
 use bitcoin::{bip32, Address};
 use chrono::Local;

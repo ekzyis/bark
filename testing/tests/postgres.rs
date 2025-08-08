@@ -7,7 +7,7 @@ use ark::integration::{TokenStatus, TokenType};
 use ark_testing::TestContext;
 use server::config::INTEGRATION_API_KEY;
 use server::database::Db;
-use server::database::model::{RoundStatus, RoundTrigger};
+use server::database::models::round::{RoundStatus, RoundTrigger};
 use server::filters;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 

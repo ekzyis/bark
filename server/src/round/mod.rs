@@ -35,9 +35,11 @@ use server_log::{LogMsg, RoundVtxoCreated};
 use server_rpc::protos;
 
 use crate::{database, Server, SECP};
-use crate::database::model::{ForfeitState, DangerousSecretNonce, LightningHtlcSubscriptionStatus, StoredRoundLifecycle, RoundTrigger};
-use crate::database::model::RoundStatus::Initiated;
-use crate::database::model::RoundTrigger::{Boot, Interval};
+use crate::database::model::{ForfeitState, DangerousSecretNonce};
+use crate::database::models::lightning::LightningHtlcSubscriptionStatus;
+use crate::database::models::round::{RoundTrigger, StoredRoundLifecycle};
+use crate::database::models::round::RoundStatus::Initiated;
+use crate::database::models::round::RoundTrigger::{Boot, Interval};
 use crate::error::{AnyhowErrorExt, ContextExt, NotFound};
 use crate::flux::{VtxoFluxLock, OwnedVtxoFluxLock};
 use crate::telemetry::{self, SpanExt, ATTRIBUTE_ROUND_ID};
@@ -1119,17 +1121,17 @@ enum RoundState {
 }
 
 impl RoundState {
-	pub fn db_status(&self) -> database::model::RoundStatus {
+	pub fn db_status(&self) -> database::models::round::RoundStatus {
 		match &self {
-			Self::CollectingPayments(_) => database::model::RoundStatus::CollectingPayments,
-			Self::SigningVtxoTree(_) => database::model::RoundStatus::SigningVtxoTree,
-			Self::SigningForfeits(_) => database::model::RoundStatus::SigningForfeits,
+			Self::CollectingPayments(_) => database::models::round::RoundStatus::CollectingPayments,
+			Self::SigningVtxoTree(_) => database::models::round::RoundStatus::SigningVtxoTree,
+			Self::SigningForfeits(_) => database::models::round::RoundStatus::SigningForfeits,
 			Self::Finished(result) => {
 				match result {
-					RoundResult::Empty => database::model::RoundStatus::FinishedEmpty,
-					RoundResult::Abandoned => database::model::RoundStatus::FinishedAbandoned,
-					RoundResult::Success => database::model::RoundStatus::FinishedSuccess,
-					RoundResult::Err(_) => database::model::RoundStatus::FinishedError,
+					RoundResult::Empty => database::models::round::RoundStatus::FinishedEmpty,
+					RoundResult::Abandoned => database::models::round::RoundStatus::FinishedAbandoned,
+					RoundResult::Success => database::models::round::RoundStatus::FinishedSuccess,
+					RoundResult::Err(_) => database::models::round::RoundStatus::FinishedError,
 				}
 			}
 		}

@@ -9,7 +9,7 @@ use lightning_invoice::Bolt11Invoice;
 use log::{trace, warn};
 use ark::lightning::{PaymentHash, Preimage};
 use crate::database::Db;
-use crate::database::model::{
+use crate::database::models::lightning::{
 	LightningHtlcSubscription,
 	LightningHtlcSubscriptionStatus,
 	LightningIndexes,

@@ -13,7 +13,6 @@ pub mod forfeits;
 mod psbtext;
 mod serde_util;
 pub mod sweeps;
-mod rpcserver;
 mod grpcserver;
 mod round;
 pub(crate) mod system;
@@ -64,8 +63,9 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cln::ClnManager;
-use crate::database::model::{LightningHtlcSubscriptionStatus, LightningPaymentStatus, RoundTrigger};
+use crate::database::models::lightning::{LightningHtlcSubscriptionStatus, LightningPaymentStatus};
 use crate::database::models::intman::{Integration, IntegrationApiKey, IntegrationToken};
+use crate::database::models::round::RoundTrigger;
 use crate::error::ContextExt;
 use crate::filters::Filters;
 use crate::flux::VtxosInFlux;
@@ -359,7 +359,7 @@ impl Server {
 
 		let srv2 = srv.clone();
 		tokio::spawn(async move {
-			let res = rpcserver::run_public_rpc_server(srv2)
+			let res = grpcserver::ark::run_public_rpc_server(srv2)
 				.await.context("error running public gRPC server");
 			info!("RPC server exited with {:?}", res);
 		});
@@ -367,7 +367,7 @@ impl Server {
 		if cfg.rpc.admin_address.is_some() {
 			let srv2 = srv.clone();
 			tokio::spawn(async move {
-				let res = rpcserver::run_admin_rpc_server(srv2)
+				let res = grpcserver::admin::run_admin_rpc_server(srv2)
 					.await.context("error running admin gRPC server");
 				info!("Admin RPC server exited with {:?}", res);
 			});

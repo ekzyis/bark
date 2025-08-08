@@ -1,166 +1,29 @@
-
-use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
-use std::sync::atomic::{self, AtomicBool};
-use std::time::Instant;
-use std::pin::Pin;
-use std::future::Future;
-use std::task::Poll;
+use std::sync::{atomic, Arc};
+use bip39::rand;
 use bip39::rand::Rng;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Transaction};
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
-use bitcoin::secp256k1::{rand, schnorr, PublicKey};
-use bitcoin_ext::AmountExt;
+use bitcoin::secp256k1::{schnorr, PublicKey};
+use futures::Stream;
+use futures::StreamExt;
+use lightning::offers::offer::Offer;
 use lightning_invoice::Bolt11Invoice;
-use log::{trace, info, warn};
-use opentelemetry::{global, Context, KeyValue};
-use opentelemetry::trace::{get_active_span, Span, SpanKind, TraceContextExt, Tracer};
+use log::info;
+use opentelemetry::KeyValue;
 use tokio::sync::oneshot;
-use tokio_stream::{Stream, StreamExt};
-
 use ark::{musig, OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoIdInput, VtxoPolicy, VtxoRequest};
-use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmount};
+use ark::lightning::{Bolt12InvoiceExt, Invoice, OfferAmount, PaymentHash, Preimage};
 use ark::rounds::RoundId;
-use server_rpc::{self as rpc, protos, RequestExt, TryFromBytes};
-use tonic::async_trait;
-use tonic::transport::server::TcpConnectInfo;
-use tower::{Layer, Service};
-use ark::lightning::{PaymentHash, Preimage};
-use crate::database::model::RoundTrigger::Rpc;
-use crate::Server;
-use crate::error::{AnyhowErrorExt, BadArgument, NotFound};
+use bitcoin_ext::AmountExt;
+use server_rpc::{self as rpc, protos, TryFromBytes};
+
+use crate::grpcserver::{ReceiverExt, RpcMethodDetails, StatusContext, TelemetryMetricsLayer, ToStatusResult, MAX_PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, RPC_RICH_ERRORS};
+use crate::{telemetry, Server};
 use crate::round::RoundInput;
-use crate::telemetry::{self, RPC_GRPC_STATUS_CODE};
 
-
-/// The minimum protocol version supported by the server.
-///
-/// For info on protocol versions, see [server_rpc] module documentation.
-pub const MIN_PROTOCOL_VERSION: u64 = 1;
-
-/// The maximum protocol version supported by the server.
-///
-/// For info on protocol versions, see [server_rpc] module documentation.
-pub const MAX_PROTOCOL_VERSION: u64 = 1;
-
-/// Whether to provide rich internal errors to RPC users.
-///
-/// We keep this static because it's hard to propagate the config
-/// into all error conversions.
-pub(crate) static RPC_RICH_ERRORS: AtomicBool = AtomicBool::new(false);
-
-macro_rules! badarg {
-	($($arg:tt)*) => { return $crate::error::badarg!($($arg)*).to_status(); };
-}
-
-#[allow(unused)]
-macro_rules! not_found {
-	($($arg:tt)*) => { return $crate::error::not_found!($($arg)*).to_status(); };
-}
-
-
-/// A trait to easily convert some errors to [tonic::Status].
-trait ToStatus {
-	fn to_status(self) -> tonic::Status;
-}
-
-impl ToStatus for anyhow::Error {
-	fn to_status(self) -> tonic::Status {
-		// NB tonic seems to have an undocumented limit on the body size
-		// of error messages. We don't return the full stack trace, which
-		// is included when we format the error with Debug.
-
-		// NB it's important that not found goes first as a bad argument could
-		// have been added afterwards
-		trace!("RPC ERROR: {}", self.full_msg());
-		if let Some(nf) = self.downcast_ref::<NotFound>() {
-			let mut metadata = tonic::metadata::MetadataMap::new();
-			let ids = nf.identifiers().join(",").parse().expect("non-ascii identifier");
-			metadata.insert("identifiers", ids);
-			tonic::Status::with_metadata(tonic::Code::NotFound, self.full_msg(), metadata)
-		} else if let Some(_) = self.downcast_ref::<BadArgument>() {
-			tonic::Status::invalid_argument(self.full_msg())
-		} else {
-			if RPC_RICH_ERRORS.load(atomic::Ordering::Relaxed) {
-				tonic::Status::internal(self.full_msg())
-			} else {
-				tonic::Status::internal("internal error")
-			}
-		}
-	}
-}
-
-/// A trait to easily convert some generic [Result]s into [tonic] [Result].
-pub trait ToStatusResult<T> {
-	/// Convert the error into a tonic error.
-	fn to_status(self) -> Result<T, tonic::Status>;
-}
-
-impl<T, E: ToStatus> ToStatusResult<T> for Result<T, E> {
-	fn to_status(self) -> Result<T, tonic::Status> {
-		self.map_err(ToStatus::to_status)
-	}
-}
-
-/// A trait to add context to errors that return tonic [tonic::Status] errors.
-trait StatusContext<T, E> {
-	/// Shortcut for `.context(..).to_status()`.
-	fn context<C>(self, context: C) -> Result<T, tonic::Status>
-	where
-		C: fmt::Display + Send + Sync + 'static;
-
-	/// Shortcut for `.badarg(..).to_status()`.
-	fn badarg<C>(self, context: C) -> Result<T, tonic::Status>
-	where
-		C: fmt::Display + Send + Sync + 'static;
-
-	/// Shortcut for `.not_found(..).to_status()`.
-	fn not_found<I, V, C>(self, ids: V, context: C) -> Result<T, tonic::Status>
-	where
-		V: IntoIterator<Item = I>,
-		I: fmt::Display,
-		C: fmt::Display + Send + Sync + 'static;
-}
-
-impl<R, T, E> StatusContext<T, E> for R
-where
-	R: crate::error::ContextExt<T, E>,
-{
-	fn context<C>(self, context: C) -> Result<T, tonic::Status>
-	where
-		C: fmt::Display + Send + Sync + 'static
-	{
-		anyhow::Context::context(self, context).to_status()
-	}
-
-	fn badarg<C>(self, context: C) -> Result<T, tonic::Status>
-	where
-		C: fmt::Display + Send + Sync + 'static
-	{
-		crate::error::ContextExt::badarg(self, context).to_status()
-	}
-
-	fn not_found<I, V, C>(self, ids: V, context: C) -> Result<T, tonic::Status>
-	where
-		V: IntoIterator<Item = I>,
-		I: fmt::Display,
-		C: fmt::Display + Send + Sync + 'static,
-	{
-		crate::error::ContextExt::not_found(self, ids, context).to_status()
-	}
-}
-
-
-const RPC_SYSTEM_HTTP: &'static str = "http";
-const RPC_SYSTEM_GRPC: &'static str = "grpc";
-
-const RPC_UNKNOWN: &'static str = "Unknown";
-
-const RPC_SERVICES: [&str; 3] = [RPC_SERVICE_ARK, RPC_SERVICE_ADMIN, RPC_SERVICE_INTEGRATION];
-
-const RPC_SERVICE_ARK: &'static str = "ArkService";
+pub const RPC_SERVICE_ARK: &'static str = "ArkService";
 
 const RPC_SERVICE_ARK_HANDSHAKE: &'static str = "handshake";
 const RPC_SERVICE_ARK_GET_ARK_INFO: &'static str = "get_ark_info";
@@ -184,7 +47,7 @@ const RPC_SERVICE_ARK_SUBMIT_PAYMENT: &'static str = "submit_payment";
 const RPC_SERVICE_ARK_PROVIDE_VTXO_SIGNATURES: &'static str = "provide_vtxo_signatures";
 const RPC_SERVICE_ARK_PROVIDE_FORFEIT_SIGNATURES: &'static str = "provide_forfeit_signatures";
 
-const RPC_SERVICE_ARK_METHODS: [&str; 21] = [
+pub const RPC_SERVICE_ARK_METHODS: [&str; 21] = [
 	RPC_SERVICE_ARK_HANDSHAKE,
 	RPC_SERVICE_ARK_GET_ARK_INFO,
 	RPC_SERVICE_ARK_GET_FRESH_ROUNDS,
@@ -208,112 +71,8 @@ const RPC_SERVICE_ARK_METHODS: [&str; 21] = [
 	RPC_SERVICE_ARK_PROVIDE_FORFEIT_SIGNATURES,
 ];
 
-const RPC_SERVICE_ADMIN: &'static str = "AdminService";
-
-const RPC_SERVICE_ADMIN_WALLET_SYNC: &'static str = "wallet_sync";
-const RPC_SERVICE_ADMIN_WALLET_STATUS: &'static str = "wallet_status";
-const RPC_SERVICE_ADMIN_TRIGGER_ROUND: &'static str = "trigger_round";
-const RPC_SERVICE_ADMIN_TRIGGER_SWEEP: &'static str = "trigger_sweep";
-const RPC_SERVICE_ADMIN_START_LIGHTNING_NODE: &'static str = "start_lightning_node";
-const RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE: &'static str = "stop_lightning_node";
-const RPC_SERVICE_ADMIN_STOP: &'static str = "stop";
-
-const RPC_SERVICE_ADMIN_METHODS: [&str; 7] = [
-	RPC_SERVICE_ADMIN_WALLET_SYNC,
-	RPC_SERVICE_ADMIN_WALLET_STATUS,
-	RPC_SERVICE_ADMIN_TRIGGER_ROUND,
-	RPC_SERVICE_ADMIN_TRIGGER_SWEEP,
-	RPC_SERVICE_ADMIN_START_LIGHTNING_NODE,
-	RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE,
-	RPC_SERVICE_ADMIN_STOP,
-];
-
-const RPC_SERVICE_INTEGRATION: &'static str = "IntegrationService";
-
-pub const RPC_SERVICE_INTEGRATION_GET_TOKENS: &'static str = "get_tokens";
-pub const RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO: &'static str = "get_token_info";
-pub const RPC_SERVICE_INTEGRATION_UPDATE_TOKEN: &'static str = "update_token";
-
-const RPC_SERVICE_INTEGRATION_METHODS: [&str; 3] = [
-	RPC_SERVICE_INTEGRATION_GET_TOKENS,
-	RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO,
-	RPC_SERVICE_INTEGRATION_UPDATE_TOKEN,
-];
-
-
-#[async_trait]
-trait ReceiverExt {
-	async fn wait_for_status(self) -> Result<(), tonic::Status>;
-}
-
-#[async_trait]
-impl ReceiverExt for oneshot::Receiver<anyhow::Error> {
-	/// Wait for an explicit Error sent in the channel
-	///
-	/// If the channel gets closed without any explicit error,
-	/// success is assumed
-	async fn wait_for_status(self) -> Result<(), tonic::Status> {
-		if let Ok(e) = self.await {
-			Err(e).to_status()?;
-		}
-
-		Ok(())
-	}
-}
-
-#[derive(Clone, Debug)]
-pub struct RpcMethodDetails {
-	system: &'static str,
-	service: &'static str,
-	method: &'static str,
-}
-
-impl RpcMethodDetails {
-	fn grpc_ark(method: &'static str) -> RpcMethodDetails {
-		RpcMethodDetails {
-			system: RPC_SYSTEM_GRPC,
-			service: RPC_SERVICE_ARK,
-			method,
-		}
-	}
-
-	fn grpc_admin(method: &'static str) -> RpcMethodDetails {
-		RpcMethodDetails {
-			system: RPC_SYSTEM_GRPC,
-			service: RPC_SERVICE_ADMIN,
-			method,
-		}
-	}
-
-	pub(crate) fn grpc_intman(method: &'static str) -> RpcMethodDetails {
-		RpcMethodDetails {
-			system: RPC_SYSTEM_GRPC,
-			service: RPC_SERVICE_INTEGRATION,
-			method,
-		}
-	}
-
-	pub fn format_path(&self) -> String {
-		format!("{}://{}/{}", self.system, self.service, self.method)
-	}
-}
-
-fn add_tracing_attributes(attributes: Vec<KeyValue>) -> () {
-	get_active_span(|span| {
-		span.add_event("attach-attributes", attributes);
-	})
-}
-
-/// Get the protocol version sent by the user and check if it's supported.
-#[allow(unused)]
-fn validate_pver<T>(req: &tonic::Request<T>) -> Result<u64, tonic::Status> {
-	let pver = req.pver()?;
-
-	if !(MIN_PROTOCOL_VERSION..=MAX_PROTOCOL_VERSION).contains(&pver) {
-		return Err(tonic::Status::invalid_argument("unsupported protocol version"));
-	}
-
-	Ok(pver)
+macro_rules! badarg {
+	($($arg:tt)*) => { return $crate::error::badarg!($($arg)*).to_status(); };
 }
 
 #[tonic::async_trait]
@@ -362,7 +121,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_GET_FRESH_ROUNDS);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("start_height", format!("{:?}", req.start_height)),
 		]);
 
@@ -383,7 +142,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_GET_ROUND);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![KeyValue::new("txid", format!("{:?}", req.txid))]);
+		crate::grpcserver::add_tracing_attributes(vec![KeyValue::new("txid", format!("{:?}", req.txid))]);
 
 		let id = RoundId::from_bytes(req.txid.as_slice())?;
 
@@ -408,10 +167,10 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_REQUEST_BOARD_COSIGN);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![KeyValue::new("amount", req.amount.to_string())]);
-		add_tracing_attributes(vec![KeyValue::new("user_pubkey", req.user_pubkey.as_hex().to_string())]);
-		add_tracing_attributes(vec![KeyValue::new("expiry_height", req.expiry_height.to_string())]);
-		add_tracing_attributes(vec![KeyValue::new("utxo", req.utxo.as_hex().to_string())]);
+		crate::grpcserver::add_tracing_attributes(vec![KeyValue::new("amount", req.amount.to_string())]);
+		crate::grpcserver::add_tracing_attributes(vec![KeyValue::new("user_pubkey", req.user_pubkey.as_hex().to_string())]);
+		crate::grpcserver::add_tracing_attributes(vec![KeyValue::new("expiry_height", req.expiry_height.to_string())]);
+		crate::grpcserver::add_tracing_attributes(vec![KeyValue::new("utxo", req.utxo.as_hex().to_string())]);
 
 		let amount = Amount::from_sat(req.amount);
 		let user_pubkey = PublicKey::from_bytes(&req.user_pubkey)?;
@@ -436,7 +195,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_REGISTER_BOARD_VTXOS);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("board_vtxo", format!("{:?}", req.board_vtxo.as_hex())),
 			KeyValue::new("board_txid", format!("{:?}", req.board_tx.as_hex())),
 		]);
@@ -456,7 +215,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_REQUEST_ARKOOR_PACKAGE_COSIGN);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("arkoors", format!("{:?}", req.arkoors)),
 		]);
 
@@ -485,7 +244,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_POST_ARKOOR_PACKAGE_MAILBOX);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("arkoors", format!("{:?}", req.arkoors)),
 		]);
 
@@ -508,7 +267,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_EMPTY_ARKOOR_MAILBOX);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("pubkeys", format!("{:?}", req.pubkeys)),
 		]);
 
@@ -542,7 +301,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_START_LIGHTNING_PAYMENT);
 		let req = req.into_inner();
 
-		add_tracing_attributes(
+		crate::grpcserver::add_tracing_attributes(
 			vec![
 				KeyValue::new("invoice", format!("{:?}", req.invoice)),
 				KeyValue::new("amount_sats", format!("{:?}", req.user_amount_sat)),
@@ -594,7 +353,7 @@ impl rpc::server::ArkService for Server {
 			.map(VtxoId::from_bytes)
 			.collect::<Result<Vec<_>, _>>()?;
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("invoice", format!("{:?}", req.invoice)),
 			KeyValue::new("htlc_vtxo_ids", format!("{:?}", htlc_vtxo_ids)),
 		]);
@@ -612,7 +371,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_CHECK_LIGHTNING_PAYMENT);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("payment_hash", req.hash.as_hex().to_string()),
 		]);
 
@@ -629,7 +388,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_REVOKE_LIGHTNING_PAYMENT);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("htlc_vtxo_ids", format!("{:?}", req.htlc_vtxo_ids)),
 			KeyValue::new("user_nonces", format!("{:?}", req.user_nonces)),
 		]);
@@ -687,7 +446,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_START_LIGHTNING_RECEIVE);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("payment_hash", format!("{:?}", req.payment_hash)),
 			KeyValue::new("amount_sats", format!("{:?}", req.amount_sat)),
 		]);
@@ -709,7 +468,7 @@ impl rpc::server::ArkService for Server {
 		let req = req.into_inner();
 
 		let invoice = &req.bolt11;
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("bolt11", format!("{:?}", invoice)),
 		]);
 
@@ -729,7 +488,7 @@ impl rpc::server::ArkService for Server {
 
 		let arkoor = req.arkoor.badarg("missing arkoor")?;
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("payment", arkoor.input_id.as_hex().to_string()),
 			KeyValue::new("pub_nonce", arkoor.pub_nonce.as_hex().to_string()),
 			KeyValue::new("payment_preimage", req.payment_preimage.as_hex().to_string()),
@@ -781,7 +540,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_SUBMIT_PAYMENT);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("input_vtxos_count", format!("{:?}", req.input_vtxos.len())),
 			KeyValue::new("vtxo_requests_count", format!("{:?}", req.vtxo_requests.len())),
 			KeyValue::new("offboard_requests_count", format!("{:?}", req.offboard_requests.len())),
@@ -827,7 +586,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_PROVIDE_VTXO_SIGNATURES);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("pubkey", format!("{:?}", req.pubkey)),
 			KeyValue::new("signatures_count", format!("{:?}", req.signatures.len())),
 		]);
@@ -853,7 +612,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_PROVIDE_FORFEIT_SIGNATURES);
 		let req = req.into_inner();
 
-		add_tracing_attributes(vec![
+		crate::grpcserver::add_tracing_attributes(vec![
 			KeyValue::new("signatures_count", format!("{:?}", req.signatures.len())),
 		]);
 
@@ -876,328 +635,6 @@ impl rpc::server::ArkService for Server {
 
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
-}
-
-#[tonic::async_trait]
-impl rpc::server::WalletAdminService for Server {
-	async fn wallet_sync(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_WALLET_SYNC);
-
-		self.sync_wallets().await.to_status()?;
-
-		Ok(tonic::Response::new(protos::Empty {}))
-	}
-
-	async fn wallet_status(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::WalletStatusResponse>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_WALLET_STATUS);
-
-		let rounds = async {
-			Ok(self.rounds_wallet.lock().await.status())
-		};
-		let forfeits = async {
-			self.forfeits.wallet_status().await
-		};
-
-		let (rounds, forfeits) = tokio::try_join!(rounds, forfeits).to_status()?;
-
-		Ok(tonic::Response::new(protos::WalletStatusResponse {
-			rounds: Some(rounds.into()),
-			forfeits: Some(forfeits.into()),
-		}))
-	}
-}
-
-#[tonic::async_trait]
-impl rpc::server::RoundAdminService for Server {
-	async fn trigger_round(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_TRIGGER_ROUND);
-
-		match self.rounds.round_trigger_tx.try_send(Rpc) {
-			Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-				panic!("round scheduler closed");
-			},
-			Err(e) => warn!("Failed to send round trigger: {:?}", e),
-			Ok(_) => trace!("round scheduler not closed"),
-		}
-
-		Ok(tonic::Response::new(protos::Empty{}))
-	}
-}
-
-#[tonic::async_trait]
-impl rpc::server::LightningAdminService for Server {
-	async fn start_lightning_node(
-		&self,
-		req: tonic::Request<protos::LightningNodeUri>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_START_LIGHTNING_NODE);
-		let req = req.into_inner();
-		let uri = http::Uri::from_str(req.uri.as_str()).unwrap();
-		let _ = self.cln.activate(uri);
-		Ok(tonic::Response::new(protos::Empty{}))
-	}
-
-	async fn stop_lightning_node(
-		&self,
-		req: tonic::Request<protos::LightningNodeUri>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE);
-		let req = req.into_inner();
-		let uri = http::Uri::from_str(req.uri.as_str()).unwrap();
-		let _ = self.cln.disable(uri);
-		Ok(tonic::Response::new(protos::Empty{}))
-	}
-}
-
-#[tonic::async_trait]
-impl rpc::server::SweepAdminService for Server {
-	async fn trigger_sweep(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_TRIGGER_SWEEP);
-		self.vtxo_sweeper.trigger_sweep()
-			.context("VtxoSweeper down")?;
-		Ok(tonic::Response::new(protos::Empty{}))
-	}
-}
-
-#[derive(Clone)]
-pub struct RemoteAddrLayer;
-
-impl<S> Layer<S> for RemoteAddrLayer {
-	type Service = RemoteAddrService<S>;
-
-	fn layer(&self, inner: S) -> Self::Service {
-		RemoteAddrService { inner }
-	}
-}
-
-#[derive(Clone)]
-pub struct RemoteAddrService<S> {
-	inner: S,
-}
-
-impl<S, ReqBody> Service<hyper::Request<ReqBody>> for RemoteAddrService<S>
-where
-	S: Service<hyper::Request<ReqBody>>,
-	S::Future: Send + 'static,
-	ReqBody: http_body::Body + Send + 'static,
-	<ReqBody as http_body::Body>::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-	type Response = S::Response;
-	type Error = S::Error;
-	type Future = S::Future;
-
-	fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), Self::Error>> {
-		self.inner.poll_ready(cx)
-	}
-
-	fn call(&mut self, mut req: hyper::Request<ReqBody>) -> Self::Future {
-		if let Some(ff) = req
-			.headers()
-			.get("x-forwarded-for")
-			.and_then(|v| v.to_str().ok())
-			.and_then(|s| s.split(',').next())
-			.and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok())
-		{
-			req.extensions_mut().insert(std::net::SocketAddr::new(ff, 0));
-		} else if let Some(remote) = req
-			.extensions()
-			.get::<TcpConnectInfo>()
-			.and_then(|info| info.remote_addr())
-		{
-			// 2. Fallback: the TCP peer (nginx or direct client)
-			req.extensions_mut().insert(remote);
-		}
-
-		self.inner.call(req)
-	}
-}
-
-#[derive(Clone)]
-pub struct TelemetryMetricsService<S> {
-	inner: S,
-}
-
-impl<S> TelemetryMetricsService<S> {
-	fn new(inner: S) -> TelemetryMetricsService<S> {
-		TelemetryMetricsService { inner }
-	}
-}
-
-impl<S, B> tower::Service<http::Request<B>> for TelemetryMetricsService<S>
-where
-	S: tower::Service<http::Request<B>> + Send + 'static,
-	S::Future: Send + 'static,
-	S::Error: std::fmt::Debug,
-	B: http_body::Body + Send + 'static,
-	B::Error: Into<tonic::codegen::StdError> + Send + 'static,
-{
-	type Response = S::Response;
-	type Error = S::Error;
-	type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-	fn poll_ready(
-		&mut self,
-		cx: &mut std::task::Context<'_>,
-	) -> std::task::Poll<Result<(), Self::Error>> {
-		self.inner.poll_ready(cx)
-	}
-
-	fn call(&mut self, req: http::Request<B>) -> Self::Future {
-		let uri = req.uri();
-		let is_grpc = req.headers().get("content-type")
-			.map_or(false, |ct| ct == "application/grpc");
-
-		let mut rpc_method_details = RpcMethodDetails {
-			system: RPC_SYSTEM_HTTP,
-			service: RPC_UNKNOWN,
-			method: RPC_UNKNOWN,
-		};
-
-		if is_grpc {
-			rpc_method_details.system = RPC_SYSTEM_GRPC;
-			if let Some((service, method)) = extract_service_method(&uri) {
-				rpc_method_details.service = service;
-				rpc_method_details.method = method;
-			}
-
-			// log protocol version used by user
-			if let Some(hv) = req.headers().get("grpc-pver") {
-				if let Ok(s) = hv.to_str() {
-					if let Ok(pver) = u64::from_str(s) {
-						telemetry::count_protocol_version(pver);
-					}
-				}
-			}
-		}
-
-		let attributes = [
-			KeyValue::new(telemetry::RPC_SYSTEM, rpc_method_details.system),
-			KeyValue::new(telemetry::RPC_SERVICE, rpc_method_details.service),
-			KeyValue::new(telemetry::RPC_METHOD, rpc_method_details.method),
-		];
-		telemetry::add_grpc_in_progress(&attributes);
-
-		let tracer = global::tracer(telemetry::TRACER_CAPTAIND);
-		let mut span = tracer
-			.span_builder(rpc_method_details.format_path())
-			.with_kind(SpanKind::Server)
-			.start(&tracer);
-		span.set_attribute(KeyValue::new(telemetry::RPC_SYSTEM, rpc_method_details.system));
-		span.set_attribute(KeyValue::new(telemetry::RPC_SERVICE, rpc_method_details.service));
-		span.set_attribute(KeyValue::new(telemetry::RPC_METHOD, rpc_method_details.method));
-
-		span.add_event(format!("Processing {} request", rpc_method_details.format_path()), vec![]);
-
-		let span_context = Context::current_with_span(span);
-
-		let start_time = Instant::now();
-		let future = self.inner.call(req);
-		Box::pin(async move {
-			let res = future.await;
-
-			let duration = start_time.elapsed();
-
-			telemetry::record_grpc_latency(duration, &attributes);
-			telemetry::drop_grpc_in_progress(&attributes);
-
-			if let Err(ref status) = res {
-				let error_string = format!("{:?}", status);
-
-				telemetry::add_grpc_error(&[
-					KeyValue::new(telemetry::RPC_SYSTEM, rpc_method_details.system),
-					KeyValue::new(telemetry::RPC_SERVICE, rpc_method_details.service),
-					KeyValue::new(telemetry::RPC_METHOD, rpc_method_details.method),
-					KeyValue::new(telemetry::ATTRIBUTE_ERROR, error_string.clone()),
-				]);
-
-				trace!("Completed gRPC call: {} in {:?}, status: {}",
-					rpc_method_details.format_path(), duration, error_string,
-				);
-			} else {
-				span_context.span().set_attribute(KeyValue::new(RPC_GRPC_STATUS_CODE, tonic::Code::Ok as i64));
-
-				trace!("Completed gRPC call: {} in {:?}, status: OK",
-					rpc_method_details.format_path(), duration,
-				);
-			}
-
-			res
-		})
-	}
-}
-
-#[derive(Clone)]
-pub struct TelemetryMetricsLayer;
-
-impl<S> tower::Layer<S> for TelemetryMetricsLayer {
-	type Service = TelemetryMetricsService<S>;
-
-	fn layer(&self, inner: S) -> Self::Service {
-		TelemetryMetricsService::new(inner)
-	}
-}
-
-fn pascal_to_snake(s: &str) -> String {
-	let mut snake_case = String::new();
-
-	for (i, c) in s.chars().enumerate() {
-		if c.is_uppercase() {
-			if i != 0 {
-				snake_case.push('_');
-			}
-			snake_case.push(c.to_ascii_lowercase());
-		} else {
-			snake_case.push(c);
-		}
-	}
-
-	snake_case
-}
-
-fn extract_service_method(url: &http::uri::Uri) -> Option<(&'static str, &'static str)> {
-	// Find the last '/' in the URL
-	let path = url.path();
-	if let Some(last_slash_idx) = path.rfind('/') {
-		let method = &path[last_slash_idx + 1..];
-		let method_snake = pascal_to_snake(method);
-		trace!("Extracting service method: {}", method_snake);
-		let method_snake_ref: &str = &method_snake;
-
-		// Find the last '.' before the method part
-		let before_method = &path[..last_slash_idx];
-		if let Some(dot_idx) = before_method.rfind('.') {
-			let service = &before_method[dot_idx + 1..];
-			trace!("Extracting service: {}", service);
-
-			let service_ref = RPC_SERVICES
-				.iter()
-				.find(|&&m| m == service)
-				.copied()?;
-
-			let method_ref = RPC_SERVICE_ARK_METHODS
-				.iter()
-				.chain(RPC_SERVICE_ADMIN_METHODS.iter())
-				.chain(RPC_SERVICE_INTEGRATION_METHODS.iter())
-				.find(|&&m| m == method_snake_ref)
-				.copied()?;
-
-			return Some((service_ref, method_ref));
-		}
-	}
-
-	None
 }
 
 /// Run the public gRPC endpoint.
@@ -1224,37 +661,6 @@ pub async fn run_public_rpc_server(srv: Arc<Server>) -> anyhow::Result<()> {
 	}
 
 	info!("Terminated public gRPC service on address {}", addr);
-
-	Ok(())
-}
-
-/// Run the public gRPC endpoint.
-pub async fn run_admin_rpc_server(srv: Arc<Server>) -> anyhow::Result<()> {
-	RPC_RICH_ERRORS.store(srv.config.rpc_rich_errors, atomic::Ordering::Relaxed);
-
-	let _worker = srv.rtmgr.spawn_critical("AdminRpcServer");
-
-	let addr = srv.config.rpc.admin_address.expect("shouldn't call this method otherwise");
-	info!("Starting admin gRPC service on address {}", addr);
-
-	let routes = tonic::service::Routes::default()
-		.add_service(rpc::server::WalletAdminServiceServer::from_arc(srv.clone()))
-		.add_service(rpc::server::RoundAdminServiceServer::from_arc(srv.clone()))
-		.add_service(rpc::server::LightningAdminServiceServer::from_arc(srv.clone()))
-		.add_service(rpc::server::SweepAdminServiceServer::from_arc(srv.clone()));
-
-	if srv.config.otel_collector_endpoint.is_some() {
-		tonic::transport::Server::builder()
-			.layer(TelemetryMetricsLayer)
-			.add_routes(routes)
-			.serve_with_shutdown(addr, srv.rtmgr.shutdown_signal()).await?;
-	} else {
-		tonic::transport::Server::builder()
-			.add_routes(routes)
-			.serve_with_shutdown(addr, srv.rtmgr.shutdown_signal()).await?;
-	}
-
-	info!("Terminated admin gRPC service on address {}", addr);
 
 	Ok(())
 }

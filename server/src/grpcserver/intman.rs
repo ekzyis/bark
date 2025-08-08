@@ -2,8 +2,21 @@ use std::net::SocketAddr;
 use std::sync::{atomic, Arc};
 use log::{error, info};
 use intman_rpc::intman_protos;
-use crate::rpcserver::{RemoteAddrLayer, RpcMethodDetails, ToStatusResult, RPC_SERVICE_INTEGRATION_GET_TOKENS, RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO, RPC_SERVICE_INTEGRATION_UPDATE_TOKEN};
+
+use crate::grpcserver::{RemoteAddrLayer, RpcMethodDetails, ToStatusResult};
 use crate::Server;
+
+pub const RPC_SERVICE_INTEGRATION: &'static str = "IntegrationService";
+
+const RPC_SERVICE_INTEGRATION_GET_TOKENS: &'static str = "get_tokens";
+const RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO: &'static str = "get_token_info";
+const RPC_SERVICE_INTEGRATION_UPDATE_TOKEN: &'static str = "update_token";
+
+pub const RPC_SERVICE_INTEGRATION_METHODS: [&str; 3] = [
+	RPC_SERVICE_INTEGRATION_GET_TOKENS,
+	RPC_SERVICE_INTEGRATION_GET_TOKEN_INFO,
+	RPC_SERVICE_INTEGRATION_UPDATE_TOKEN,
+];
 
 #[tonic::async_trait]
 impl intman_rpc::intman_server::IntegrationService for Server {
@@ -133,7 +146,7 @@ impl intman_rpc::intman_server::IntegrationService for Server {
 
 /// Run the public gRPC endpoint.
 pub async fn run_integration_rpc_server(server: Arc<Server>) -> anyhow::Result<()> {
-	crate::rpcserver::RPC_RICH_ERRORS.store(server.config.rpc_rich_errors, atomic::Ordering::Relaxed);
+	crate::grpcserver::RPC_RICH_ERRORS.store(server.config.rpc_rich_errors, atomic::Ordering::Relaxed);
 
 	let _worker = server.rtmgr.spawn_critical("IntegrationRpcServer");
 
@@ -143,7 +156,7 @@ pub async fn run_integration_rpc_server(server: Arc<Server>) -> anyhow::Result<(
 
 	if server.config.otel_collector_endpoint.is_some() {
 		tonic::transport::Server::builder()
-			.layer(crate::rpcserver::TelemetryMetricsLayer)
+			.layer(crate::grpcserver::TelemetryMetricsLayer)
 			.layer(RemoteAddrLayer)
 			.add_service(integration_server)
 			.serve_with_shutdown(addr, server.rtmgr.shutdown_signal()).await

@@ -37,8 +37,9 @@ use ark::rounds::RoundId;
 use ark::tree::signed::CachedSignedVtxoTree;
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
-use crate::database::model::{ForfeitState, PendingSweep, RoundStatus, RoundTrigger, StoredRound, StoredRoundLifecycle, VtxoState};
+use crate::database::model::{ForfeitState, PendingSweep, VtxoState};
 use crate::database::models::intman::{Integration, IntegrationApiKey, IntegrationToken, IntegrationTokenConfig};
+use crate::database::models::round::{RoundStatus, RoundTrigger, StoredRound, StoredRoundLifecycle};
 use crate::filters;
 
 const DEFAULT_DATABASE: &str = "postgres";

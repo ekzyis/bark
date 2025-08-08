@@ -18,7 +18,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Registry};
 use crate::cln::ClnNodeStateKind;
 use crate::Config;
-use crate::database::model::LightningPaymentStatus;
+use crate::database::models::lightning::LightningPaymentStatus;
 use crate::round::RoundStateKind;
 use crate::wallet::WalletKind;
 
