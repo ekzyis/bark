@@ -8,7 +8,7 @@ mod m0007_vtxo_refresh_expiry_threshold;
 mod m0008_fee_rate_implementation;
 mod m0009_add_movement_kind;
 mod m0010_remove_keychain;
-
+use std::path::Path;
 use anyhow::Context;
 use log::{trace, debug};
 use rusqlite::{Connection, Transaction};
@@ -74,16 +74,19 @@ impl MigrationContext {
 		conn: &mut Connection,
 		migration: &impl Migration
 	) -> anyhow::Result<()> {
-		// Start the transaction
-		let tx = conn.transaction().context("Failed to init transaction")?;
-
-		let current_version = self.get_current_version(&tx)?;
+		let current_version = self.get_current_version(conn)?;
 		let from_version = migration.from_version();
 
 		if current_version == from_version {
 			debug!("Performing migration {}", migration.summary());
+			// Backup the database before performing the migration
+			self.backup_database(conn)?;
+
+			// Start the transaction after backup
+			let tx = conn.transaction().context("Failed to init transaction")?;
 			migration.do_migration(&tx)?;
 			self.update_version(&tx, migration.to_version())?;
+			tx.commit().context("Failed to commit transaction")?;
 		}
 		else if current_version < from_version {
 			bail!("Failed to perform migration. Database is at {} for migration {}",
@@ -94,7 +97,6 @@ impl MigrationContext {
 		else {
 			trace!("Skipping migration {}. Nothing to be done", migration.summary());
 		};
-		tx.commit().context("Failed to commit transaction")?;
 		Ok(())
 	}
 
@@ -137,6 +139,48 @@ impl MigrationContext {
 		Ok(())
 	}
 
+	/// Backs up the database file
+	fn backup_database(&self, conn: &Connection) -> anyhow::Result<()> {
+		let db_path_str = conn.path().context("Failed to get db path")?;
+		let db_path = Path::new(db_path_str);
+		let db_dir = db_path.parent().context("Failed to get db directory")?;
+
+		// Create a backup file with a timestamp
+		let backup_name = format!(
+			"bark.sql.bak.{}",
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)?
+				.as_secs()
+		);
+		let backup_path = db_dir.join(backup_name);
+
+		std::fs::copy(db_path, &backup_path).context("failed to copy db backup")?;
+
+		debug!("Database backup created at {:?}", backup_path.to_str());
+
+		// Remove backups older than 1 year
+		for entry in std::fs::read_dir(db_dir)? {
+			let entry = entry?;
+			let path = entry.path();
+			if path.is_file() {
+				if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+					if name.starts_with("bark.sql.bak.") {
+						let metadata = entry.metadata()?;
+						let created = metadata.created()?;
+						let now = std::time::SystemTime::now();
+						let one_year = std::time::Duration::from_secs(31_536_000);
+
+						if now.duration_since(created)? > one_year {
+							debug!("Removing old backup file: {}", path.display());
+							std::fs::remove_file(path)?;
+						}
+					}
+				}
+			}
+		}
+
+		Ok(())
+	}
 }
 
 trait Migration {
