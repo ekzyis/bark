@@ -1,6 +1,7 @@
 use std::{fs, io};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -12,6 +13,11 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 use cln_rpc::node_client::NodeClient;
 
 use crate::{forfeits, serde_util, sweeps};
+
+pub static INTEGRATION_API_KEY: LazyLock<uuid::Uuid> = LazyLock::new(|| {
+	uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000002")
+		.expect("invalid UUID literal")
+});
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Bitcoind {

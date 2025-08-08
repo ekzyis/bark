@@ -6,6 +6,7 @@ mod embedded {
 }
 mod cln;
 mod utils;
+pub mod models;
 
 pub mod model;
 pub use self::cln::ClnNodeId;
@@ -23,19 +24,22 @@ use bdk_wallet::{chain::Merge, ChangeSet};
 use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::{serialize, deserialize};
 use bitcoin::secp256k1::{PublicKey, SecretKey};
+use chrono::{DateTime, Local};
 use bitcoin_ext::BlockHeight;
 use futures::{Stream, TryStreamExt, StreamExt};
 use tokio_postgres::{types::Type, Client, GenericClient, NoTls};
 use log::info;
-
+use toml::to_string_pretty;
 use ark::{Vtxo, VtxoId, VtxoRequest};
 use ark::encode::ProtocolEncoding;
+use ark::integration::{TokenStatus, TokenType};
 use ark::rounds::RoundId;
 use ark::tree::signed::CachedSignedVtxoTree;
-
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
 use crate::database::model::{ForfeitState, PendingSweep, RoundStatus, RoundTrigger, StoredRound, StoredRoundLifecycle, VtxoState};
+use crate::database::models::intman::{Integration, IntegrationApiKey, IntegrationToken, IntegrationTokenConfig};
+use crate::filters;
 
 const DEFAULT_DATABASE: &str = "postgres";
 
@@ -420,6 +424,20 @@ impl Db {
 		Ok(StoredRoundLifecycle::try_from(row)?)
 	}
 
+	pub async fn get_last_round_lifecycle_id(&self) -> anyhow::Result<i64> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT COALESCE(MAX(round_lifecycle_id), 0) AS round_lifecycle_id
+			FROM round_lifecycle;
+		").await?;
+
+		let row = conn.query_one(&statement, &[]).await?;
+
+		let last_round_lifecycle_id = row.get::<_, i64>("round_lifecycle_id");
+
+		Ok(last_round_lifecycle_id)
+	}
+
 	pub async fn finish_round(
 		&self,
 		round_lifecycle_id: i64,
@@ -744,6 +762,399 @@ impl Db {
 			},
 			None => Ok(None)
 		}
+	}
+
+
+	// ***************
+	// * INTEGRATION *
+	// ***************
+	pub async fn store_integration(
+		&self,
+		name: String,
+	) -> anyhow::Result<Integration> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			INSERT INTO integration (
+				name,
+				created_at, updated_at
+			) VALUES ($1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			RETURNING integration_id,
+				name,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let row = conn.query_one(&statement, &[&name]).await?;
+
+		Ok(Integration::from(row))
+	}
+
+	/// Only updates `deleted_at` column.
+	/// Do not change updated_at this is a field for optimistic locking.
+	pub async fn update_integration(
+		&self,
+		integration: Integration,
+	) -> anyhow::Result<Integration> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			UPDATE integration
+			SET deleted_at=$1, updated_at=NOW()
+			WHERE integration_id=$2 AND updated_at=$3
+			RETURNING integration_id,
+				name,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let row = conn.query_one(&statement, &[
+			&integration.deleted_at,
+			&integration.integration_id,
+			&integration.updated_at,
+		]).await?;
+
+		Ok(Integration::from(row))
+	}
+
+	pub async fn get_integration_by_name(
+		&self,
+		name: String,
+	) -> anyhow::Result<Option<Integration>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT * FROM integration WHERE name = $1
+		").await?;
+
+		let row = conn.query_opt(&statement, &[&name]).await?;
+
+		Ok(row.map(Integration::from))
+	}
+
+	pub async fn get_integration_by_id(
+		&self,
+		integration_id: i64,
+	) -> anyhow::Result<Option<Integration>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT * FROM integration WHERE integration_id = $1
+		").await?;
+
+		let row = conn.query_opt(&statement, &[&integration_id]).await?;
+
+		Ok(row.map(Integration::from))
+	}
+
+	pub async fn store_integration_api_key(
+		&self,
+		name: String,
+		api_key: uuid::Uuid,
+		filters: filters::Filters,
+		integration_id: i64,
+		expires_at: chrono::DateTime<Local>,
+	) -> anyhow::Result<IntegrationApiKey> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			INSERT INTO integration_api_key (
+				name, api_key, filters, integration_id, expires_at,
+				created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			RETURNING integration_api_key_id,
+				name, api_key, filters, integration_id, expires_at,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let api_key = api_key.to_string();
+		let filters = if filters.is_empty() {
+			None
+		} else {
+			Some(to_string_pretty(&filters).unwrap())
+		};
+
+		let row = conn.query_one(&statement, &[&name, &api_key, &filters, &integration_id, &expires_at]).await?;
+
+		Ok(IntegrationApiKey::from(row))
+	}
+
+	pub async fn get_integration_api_key_by_api_key(
+		&self,
+		api_key: uuid::Uuid,
+	) -> anyhow::Result<Option<IntegrationApiKey>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT * FROM integration_api_key WHERE api_key = $1
+		").await?;
+
+		let row = conn.query_opt(&statement, &[&api_key.to_string()]).await?;
+
+		Ok(row.map(IntegrationApiKey::from))
+	}
+
+	pub async fn get_integration_api_key_by_name(
+		&self,
+		integration_name: String,
+		api_key_name: String,
+	) -> anyhow::Result<Option<IntegrationApiKey>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT iak.*
+			FROM integration_api_key AS iak
+			JOIN integration AS i ON i.integration_id = iak.integration_id
+			WHERE i.name = $1 AND iak.name = $2
+		").await?;
+
+		let row = conn.query_opt(&statement, &[&integration_name, &api_key_name]).await?;
+
+		Ok(row.map(IntegrationApiKey::from))
+	}
+
+	/// This will ONLY update `filters`, `deleted_at` and `updated_at`.
+	/// Do not change updated_at this is a field for optimistic locking.
+	pub async fn update_integration_api_key(
+		&self,
+		integration_api_key: IntegrationApiKey,
+	) -> anyhow::Result<IntegrationApiKey> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			UPDATE integration_api_key
+			SET filters=$1, deleted_at=$2, updated_at=NOW()
+			WHERE integration_api_key_id=$3 AND updated_at=$4
+			RETURNING integration_api_key_id,
+				name, api_key, filters, integration_id, expires_at,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let filters_json: Option<String> = integration_api_key
+			.filters
+			.as_ref()
+			.map(|f| serde_json::to_string(f))
+			.transpose()?;
+
+		let row = conn.query_one(&statement, &[
+			&filters_json,
+			&integration_api_key.deleted_at,
+			&integration_api_key.integration_api_key_id,
+			&integration_api_key.updated_at,
+		]).await?;
+
+		Ok(IntegrationApiKey::from(row))
+	}
+
+	pub async fn store_integration_token_config(
+		&self,
+		token_type: TokenType,
+		maximum_open_tokens: u32,
+		active_seconds: Option<u32>,
+		active_rounds: Option<u32>,
+		integration_id: i64,
+	) -> anyhow::Result<IntegrationTokenConfig> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			INSERT INTO integration_token_config (
+				type, maximum_open_tokens, active_seconds, active_rounds, integration_id,
+				created_at, updated_at
+			) VALUES ($1::TEXT::token_type, $2, $3, $4, $5,
+				CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			RETURNING integration_token_config_id,
+				type::TEXT, maximum_open_tokens, active_seconds, active_rounds,
+				integration_id,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let token_type = token_type.to_string();
+		let maximum_open_tokens = maximum_open_tokens as i32;
+		let active_seconds = active_seconds.map(|s| s as i32);
+		let active_rounds = active_rounds.map(|s| s as i32);
+
+		let row = conn.query_one(&statement, &[
+			&token_type,
+			&maximum_open_tokens,
+			&active_seconds,
+			&active_rounds,
+			&integration_id,
+		]).await?;
+
+		Ok(IntegrationTokenConfig::from(row))
+	}
+
+	pub async fn get_integration_token_config(
+		&self,
+		token_type: TokenType,
+		integration_id: i64,
+	) -> anyhow::Result<Option<IntegrationTokenConfig>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT integration_token_config_id,
+				type::TEXT, maximum_open_tokens, active_seconds, active_rounds,
+				integration_id,
+				created_at, updated_at, deleted_at
+			FROM integration_token_config
+			WHERE integration_id=$1 AND type=$2::TEXT::token_type
+		").await?;
+
+		let token_type = token_type.to_string();
+		let row = conn.query_opt(&statement, &[&integration_id, &token_type]).await?;
+
+		Ok(row.map(IntegrationTokenConfig::from))
+	}
+
+	/// This will ONLY update `maximum_open_tokens`, `active_seconds`, `active_rounds`, `deleted_at` and `updated_at`.
+	/// Do not change updated_at this is a field for optimistic locking.
+	pub async fn update_integration_token_config(
+		&self,
+		integration_token_config: IntegrationTokenConfig,
+	) -> anyhow::Result<IntegrationTokenConfig> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			UPDATE integration_token_config
+			SET maximum_open_tokens=$1, active_seconds=$2, active_rounds=$3,
+				deleted_at=$4, updated_at=NOW()
+			WHERE integration_token_config_id=$5 AND updated_at=$6
+			RETURNING integration_token_config_id,
+				type::TEXT, maximum_open_tokens, active_seconds, active_rounds,
+				integration_id,
+				created_at, updated_at, deleted_at
+		").await?;
+
+		let maximum_open_tokens = integration_token_config.maximum_open_tokens as i32;
+		let active_seconds = integration_token_config.active_seconds.map(|s| s as i32);
+		let active_rounds = integration_token_config.active_rounds.map(|s| s as i32);
+
+		let row = conn.query_one(&statement, &[
+			&maximum_open_tokens,
+			&active_seconds,
+			&active_rounds,
+			&integration_token_config.deleted_at,
+			&integration_token_config.integration_token_config_id,
+			&integration_token_config.updated_at,
+		]).await?;
+
+		Ok(IntegrationTokenConfig::from(row))
+	}
+
+	pub async fn get_integration_token(
+		&self,
+		token: String,
+	) -> anyhow::Result<Option<IntegrationToken>> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT integration_token_id, token, type::TEXT, status::TEXT, filters,
+				integration_id, expires_at, expires_after_round,
+				created_at, created_by_api_key_id, updated_at, updated_by_api_key_id
+			FROM integration_token
+			WHERE token = $1
+		").await?;
+
+		let row = conn.query_opt(&statement, &[&token]).await?;
+
+		Ok(row.map(IntegrationToken::from))
+	}
+
+	pub async fn count_open_integration_tokens(
+		&self,
+		integration_id: i64,
+		token_type: TokenType,
+	) -> anyhow::Result<u32> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			SELECT COUNT(*) AS open_count
+			FROM integration_token it
+			WHERE it.status=$1::TEXT::token_status AND
+				it.type=$2::TEXT::token_type AND
+				it.integration_id=$3 AND
+				(
+					(it.expires_at IS NOT NULL AND it.expires_at>NOW()) OR
+					(it.expires_after_round IS NOT NULL AND it.expires_after_round >
+						COALESCE((SELECT MAX(round_lifecycle_id) FROM round_lifecycle), 0)
+					)
+				)
+		").await?;
+		let unused = TokenStatus::Unused.to_string();
+		let token_type = token_type.to_string();
+
+		let row = conn.query_one(&statement, &[
+			&unused,
+			&token_type,
+			&integration_id,
+		]).await?;
+
+		Ok(row.get::<_, i64>("open_count") as u32)
+	}
+
+	pub async fn store_integration_token(
+		&self,
+		token_string: String,
+		token_type: TokenType,
+		status: TokenStatus,
+		expiry_time: Option<DateTime<Local>>,
+		expiry_round: Option<i64>,
+		filters: filters::Filters,
+		integration_id: i64,
+		api_key_id: i64,
+	) -> anyhow::Result<IntegrationToken> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			INSERT INTO integration_token (
+				token, type, status, filters, expires_at, expires_after_round, integration_id,
+				created_at, created_by_api_key_id, updated_at, updated_by_api_key_id
+			) VALUES ($1, $2::TEXT::token_type, $3::TEXT::token_status, $4, $5, $6, $7, CURRENT_TIMESTAMP, $8, CURRENT_TIMESTAMP, $8)
+			RETURNING integration_token_id,
+				token, type::TEXT, status::TEXT, filters, expires_at, expires_after_round, integration_id,
+				created_at, created_by_api_key_id, updated_at, updated_by_api_key_id
+		").await?;
+		let token_type = token_type.to_string();
+		let token_status = status.to_string();
+		let filters = if filters.is_empty() {
+			None
+		} else {
+			Some(to_string_pretty(&filters).unwrap())
+		};
+		let expiry_round = expiry_round.map(|s| s as i64);
+
+		let row = conn.query_one(&statement,
+			&[
+				&token_string,
+				&token_type,
+				&token_status,
+				&filters,
+				&expiry_time,
+				&expiry_round,
+				&integration_id,
+				&api_key_id,
+			]).await?;
+
+		Ok(IntegrationToken::from(row))
+	}
+
+	/// This will ONLY update status, filters, updated_at and updated_by_api_key_id.
+	/// Do not change updated_at this is a field for optimistic locking.
+	pub async fn update_integration_token(
+		&self,
+		integration_token: IntegrationToken,
+	) -> anyhow::Result<IntegrationToken> {
+		let conn = self.pool.get().await?;
+		let statement = conn.prepare("
+			UPDATE integration_token
+			SET status=$1::TEXT::token_status, filters=$2,
+				updated_at=NOW(), updated_by_api_key_id=$3
+			WHERE token=$4 AND updated_at=$5
+			RETURNING integration_token_id, token, type::TEXT, status::TEXT, filters,
+				integration_id, expires_at, expires_after_round,
+				created_at, created_by_api_key_id, updated_at, updated_by_api_key_id
+		").await?;
+		let status = integration_token.status.to_string();
+		let filters_json: Option<String> = integration_token
+			.filters
+			.as_ref()
+			.map(|f| serde_json::to_string(f))
+			.transpose()?;
+
+		let row = conn.query_one(&statement,
+			&[
+				&status,
+				&filters_json,
+				&integration_token.updated_by_api_key_id,
+				&integration_token.token,
+				&integration_token.updated_at,
+			]).await?;
+
+		Ok(IntegrationToken::from(row))
 	}
 }
 
