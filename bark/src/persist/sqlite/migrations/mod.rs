@@ -143,7 +143,14 @@ impl MigrationContext {
 	fn backup_database(&self, conn: &Connection) -> anyhow::Result<()> {
 		let db_path_str = conn.path().context("Failed to get db path")?;
 		let db_path = Path::new(db_path_str);
-		let db_dir = db_path.parent().context("Failed to get db directory")?;
+		let db_dir = match db_path.parent() {
+			Some(p) => p,
+			None => {
+				// This is for unit tests where the database is in-memory.
+				log::debug!("In-memory database detected, skipping backup.");
+				return Ok(());
+			}
+		};
 
 		// Create a backup file with a timestamp
 		let backup_name = format!(
