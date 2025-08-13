@@ -42,9 +42,10 @@ pub fn sig_from(s: secpm::schnorr::Signature) -> schnorr::Signature {
 
 /// Returns the key agg cache and the resulting pubkey.
 ///
-/// Key order is not important as keys are sorted before aggregation.
+/// Key order is not important as keys are deduplicated and sorted before aggregation.
 pub fn key_agg<'a>(keys: impl IntoIterator<Item = PublicKey>) -> KeyAggCache {
 	let mut keys = keys.into_iter().map(|k| pubkey_to(k)).collect::<Vec<_>>();
+	keys.dedup();
 	keys.sort_by_key(|k| k.serialize());
 	let keys = keys.iter().collect::<Vec<_>>(); //TODO(stevenroose) remove when musig pr merged
 	KeyAggCache::new(&SECP, &keys)
@@ -53,12 +54,13 @@ pub fn key_agg<'a>(keys: impl IntoIterator<Item = PublicKey>) -> KeyAggCache {
 /// Returns the key agg cache with the tweak applied and the resulting pubkey
 /// with the tweak applied.
 ///
-/// Key order is not important as keys are sorted before aggregation.
+/// Key order is not important as keys are deduplicated and sorted before aggregation.
 pub fn tweaked_key_agg<'a>(
 	keys: impl IntoIterator<Item = PublicKey>,
 	tweak: [u8; 32],
 ) -> (KeyAggCache, PublicKey) {
 	let mut keys = keys.into_iter().map(|k| pubkey_to(k)).collect::<Vec<_>>();
+	keys.dedup();
 	keys.sort_by_key(|k| k.serialize());
 	let keys = keys.iter().collect::<Vec<_>>(); //TODO(stevenroose) remove when musig pr merged
 	let mut ret = KeyAggCache::new(&SECP, &keys);
@@ -69,7 +71,7 @@ pub fn tweaked_key_agg<'a>(
 
 /// Aggregates the public keys into their aggregate public key.
 ///
-/// Key order is not important as keys are sorted before aggregation.
+/// Key order is not important as keys are deduplicated and sorted before aggregation.
 pub fn combine_keys(keys: impl IntoIterator<Item = PublicKey>) -> XOnlyPublicKey {
 	xonly_from(key_agg(keys).agg_pk())
 }
