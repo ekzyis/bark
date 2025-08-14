@@ -536,6 +536,47 @@ impl UnsignedVtxoTree {
 		}).collect()
 	}
 
+	/// Combine all partial cosign signatures for the case of a single cosigner
+	///
+	/// Nonces expected ordered from leaves to root.
+	/// All signatures expected ordered from leaves to root.
+	pub fn combine_partial_signatures_single_cosigner(
+		&self,
+		cosign_agg_nonces: &[AggregatedNonce],
+		cosigner_sigs: &[PartialSignature],
+		server_sigs: &[PartialSignature],
+	) -> Result<Vec<schnorr::Signature>, CosignSignatureError> {
+		if server_sigs.len() != self.nb_nodes() {
+			return Err(CosignSignatureError::MissingSignature { pk: self.spec.server_cosign_pk });
+		}
+		// sanity check there actually is only one cosigner
+		let single_cosigner = self.spec.vtxos.get(0).expect("tree can't be empty").cosign_pubkey;
+		for vtxo in self.spec.vtxos.iter().skip(1) {
+			if vtxo.cosign_pubkey != single_cosigner {
+				return Err(CosignSignatureError::MissingSignature { pk: vtxo.cosign_pubkey });
+			}
+		}
+		if cosigner_sigs.len() != self.nb_nodes() {
+			return Err(CosignSignatureError::MissingSignature { pk: single_cosigner });
+		}
+		if cosign_agg_nonces.len() != self.nb_nodes() {
+			return Err(CosignSignatureError::NotEnoughNonces);
+		}
+
+		let cosign_pks = [single_cosigner, self.spec.server_cosign_pk];
+		let sigs = (0..self.nb_nodes()).map(|node_idx| {
+			let agg_pk = self.cosign_agg_pks[node_idx];
+			musig::combine_partial_signatures(
+				cosign_pks,
+				cosign_agg_nonces[node_idx],
+				self.sighashes[node_idx].to_byte_array(),
+				Some(self.spec.cosign_taproot(agg_pk).tap_tweak().to_byte_array()),
+				&[&cosigner_sigs[node_idx], &server_sigs[node_idx]],
+			)
+		}).collect();
+		Ok(sigs)
+	}
+
 	/// Verify the signatures of all the node txs.
 	///
 	/// Signatures expected ordered from leaves to root.
@@ -741,6 +782,399 @@ impl CachedSignedVtxoTree {
 	}
 }
 
+pub mod builder {
+	//! This module allows a single party to construct his own signed
+	//! VTXO tree, to then request signatures from the server.
+	//!
+	//! This is not used for rounds, where the tree is created with
+	//! many users at once.
+
+	use std::marker::PhantomData;
+
+	use bitcoin::{Amount, OutPoint, ScriptBuf, TxOut};
+	use bitcoin::hashes::{sha256, Hash, HashEngine};
+	use bitcoin::secp256k1::{Keypair, PublicKey, Scalar};
+	use bitcoin_ext::BlockHeight;
+
+	use crate::{musig, SignedVtxoRequest, VtxoRequest, SECP};
+	use crate::error::IncorrectSigningKeyError;
+
+	use super::{CosignSignatureError, SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
+
+	pub mod state {
+		mod sealed {
+			/// Just a trait to seal the BuilderState trait
+			pub trait Sealed {}
+			impl Sealed for super::Preparing {}
+			impl Sealed for super::CanGenerateNonces {}
+			impl Sealed for super::ServerCanCosign {}
+			impl Sealed for super::CanFinish {}
+		}
+
+		/// A marker trait used as a generic for [super::SignedTreeBuilder]
+		pub trait BuilderState: sealed::Sealed {}
+
+		/// The user is preparing the funding tx
+		pub struct Preparing;
+		impl BuilderState for Preparing {}
+
+		/// The UTXO that will be used to fund the tree is known, so the
+		/// user's signing nonces can be generated
+		pub struct CanGenerateNonces;
+		impl BuilderState for CanGenerateNonces {}
+
+		/// All the information for the server to cosign the tree is known
+		pub struct ServerCanCosign;
+		impl BuilderState for ServerCanCosign {}
+
+		/// The user is ready to build the tree as soon as it has
+		/// a cosign response from the server
+		pub struct CanFinish;
+		impl BuilderState for CanFinish {}
+
+		/// Trait to capture all states that have sufficient information
+		/// for either party to create signatures
+		pub trait CanSign: BuilderState {}
+		impl CanSign for ServerCanCosign {}
+		impl CanSign for CanFinish {}
+	}
+
+	/// A builder for a single party to construct a VTXO tree
+	///
+	/// For more information, see the module documentation.
+	pub struct SignedTreeBuilder<S: state::BuilderState> {
+		pub expiry_height: BlockHeight,
+		pub server_pubkey: PublicKey,
+		pub exit_delta: u16,
+		/// The cosign pubkey used to cosign all nodes in the tree
+		pub cosign_pubkey: PublicKey,
+		/// The secret used to tweak the server key
+		pub server_cosign_key_tweak_secret: [u8; 32],
+
+		/// tree spec until the user provided the utxo
+		tree_spec: Option<VtxoTreeSpec>,
+		/// as soon as the utxo is known
+		unsigned_tree: Option<UnsignedVtxoTree>,
+
+		/// users public nonces, leaves to the root
+		user_pub_nonces: Vec<musig::PublicNonce>,
+		/// users secret nonces, leaves to the root
+		/// this field is empty on the server side
+		user_sec_nonces: Option<Vec<musig::SecretNonce>>,
+		_state: PhantomData<S>,
+	}
+
+	/// The user will provide the server with a secret to tweak its cosign key,
+	/// to make that safe, we don't tweak with the secret directly, but with
+	/// the SHA-256 hash of this prefix, together with the secret.
+	pub const SERVER_KEY_TWEAK_PREFIX: &[u8] = b"Ark signed tree tweak: ";
+
+	/// The user will provide the server with a secret to tweak its cosign key,
+	/// to make that safe, we don't tweak with the secret directly, but with
+	/// the SHA-256 hash of a prefix, together with the secret.
+	pub fn server_cosign_tweak(secret: [u8; 32]) -> Scalar {
+		let mut eng = sha256::Hash::engine();
+		eng.input(SERVER_KEY_TWEAK_PREFIX);
+		eng.input(&secret);
+		Scalar::from_be_bytes(sha256::Hash::from_engine(eng).to_byte_array())
+			.expect("this has an astronomically small chance of happening")
+	}
+
+	/// Tweak the server cosign key with a tweak that is derived from the secret
+	pub fn tweak_server_cosign_pubkey(
+		server_cosign_pubkey: PublicKey,
+		secret: [u8; 32],
+	) -> PublicKey {
+		let tweak = server_cosign_tweak(secret);
+		server_cosign_pubkey.add_exp_tweak(&*SECP, &tweak)
+			.expect("improbable if tweak is actually random")
+	}
+
+	impl<T: state::BuilderState> SignedTreeBuilder<T> {
+		fn tree_spec(&self) -> &VtxoTreeSpec {
+			match (&self.tree_spec, &self.unsigned_tree) {
+				(Some(s), _) => s,
+				(_, Some(u)) => &u.spec,
+				_ => unreachable!("state invariant"),
+			}
+		}
+
+		/// The total value required for the tree to be funded
+		pub fn total_required_value(&self) -> Amount {
+			self.tree_spec().total_required_value()
+		}
+
+		/// The scriptPubkey to send the board funds to
+		pub fn funding_script_pubkey(&self) -> ScriptBuf {
+			self.tree_spec().funding_tx_script_pubkey()
+		}
+
+		/// The TxOut to create in the funding tx
+		pub fn funding_txout(&self) -> TxOut {
+			let spec = self.tree_spec();
+			TxOut {
+				value: spec.total_required_value(),
+				script_pubkey: spec.funding_tx_script_pubkey(),
+			}
+		}
+	}
+
+	impl<T: state::CanSign> SignedTreeBuilder<T> {
+		/// Get the user's public nonces
+		pub fn user_pub_nonces(&self) -> &[musig::PublicNonce] {
+			assert!(!self.user_pub_nonces.is_empty(), "state invariant");
+			&self.user_pub_nonces
+		}
+	}
+
+	impl SignedTreeBuilder<state::Preparing> {
+		/// Construct the spec to be used in [SignedTreeBuilder]
+		pub fn construct_tree_spec(
+			vtxos: impl IntoIterator<Item = VtxoRequest>,
+			cosign_pubkey: PublicKey,
+			expiry_height: BlockHeight,
+			server_pubkey: PublicKey,
+			exit_delta: u16,
+			server_cosign_key_tweak_secret: [u8; 32],
+		) -> VtxoTreeSpec {
+			let reqs = vtxos.into_iter()
+				.map(|vtxo| SignedVtxoRequest { cosign_pubkey, vtxo })
+				.collect::<Vec<_>>();
+			let server_cosign_key = tweak_server_cosign_pubkey(
+				server_pubkey, server_cosign_key_tweak_secret,
+			);
+			VtxoTreeSpec::new(
+				reqs,
+				server_pubkey,
+				server_cosign_key,
+				expiry_height,
+				exit_delta,
+			)
+		}
+
+		/// Create a new [SignedTreeBuilder]
+		pub fn new(
+			vtxos: impl IntoIterator<Item = VtxoRequest>,
+			cosign_pubkey: PublicKey,
+			expiry_height: BlockHeight,
+			server_pubkey: PublicKey,
+			exit_delta: u16,
+			server_cosign_key_tweak_secret: [u8; 32],
+		) -> SignedTreeBuilder<state::Preparing> {
+			let tree = Self::construct_tree_spec(
+				vtxos,
+				cosign_pubkey,
+				expiry_height,
+				server_pubkey,
+				exit_delta,
+				server_cosign_key_tweak_secret,
+			);
+
+			SignedTreeBuilder {
+				expiry_height, server_pubkey, exit_delta, cosign_pubkey,
+				server_cosign_key_tweak_secret,
+				tree_spec: Some(tree),
+				unsigned_tree: None,
+				user_pub_nonces: Vec::new(),
+				user_sec_nonces: None,
+				_state: PhantomData,
+			}
+		}
+
+		/// Set the utxo from which the tree will be created
+		pub fn set_utxo(mut self, utxo: OutPoint) -> SignedTreeBuilder<state::CanGenerateNonces> {
+			let unsigned_tree = self.tree_spec.take().expect("state invariant")
+				.into_unsigned_tree(utxo);
+			SignedTreeBuilder {
+				unsigned_tree: Some(unsigned_tree),
+				tree_spec: None,
+
+				expiry_height: self.expiry_height,
+				server_pubkey: self.server_pubkey,
+				exit_delta: self.exit_delta,
+				cosign_pubkey: self.cosign_pubkey,
+				server_cosign_key_tweak_secret: self.server_cosign_key_tweak_secret,
+				user_pub_nonces: self.user_pub_nonces,
+				user_sec_nonces: self.user_sec_nonces,
+				_state: PhantomData,
+			}
+		}
+	}
+
+	impl SignedTreeBuilder<state::CanGenerateNonces> {
+		/// Generate user nonces
+		pub fn generate_user_nonces(
+			self,
+			cosign_key: &Keypair,
+		) -> SignedTreeBuilder<state::CanFinish> {
+			let unsigned_tree = self.unsigned_tree.as_ref().expect("state invariant");
+
+			// Generate vtxo nonces and combine with user's nonces
+			let nb_nodes = unsigned_tree.nb_nodes();
+			let (cosign_sec_nonces, cosign_pub_nonces) = {
+				let mut secs = Vec::with_capacity(nb_nodes);
+				let mut pubs = Vec::with_capacity(nb_nodes);
+				assert_eq!(unsigned_tree.sighashes.len(), nb_nodes);
+				for sighash in &unsigned_tree.sighashes {
+					let (s, p) = musig::nonce_pair_with_msg(cosign_key, &sighash.to_byte_array());
+					secs.push(s);
+					pubs.push(p);
+				}
+				(secs, pubs)
+			};
+
+			SignedTreeBuilder {
+				user_pub_nonces: cosign_pub_nonces,
+				user_sec_nonces: Some(cosign_sec_nonces),
+
+				expiry_height: self.expiry_height,
+				server_pubkey: self.server_pubkey,
+				exit_delta: self.exit_delta,
+				cosign_pubkey: self.cosign_pubkey,
+				server_cosign_key_tweak_secret: self.server_cosign_key_tweak_secret,
+				tree_spec: self.tree_spec,
+				unsigned_tree: self.unsigned_tree,
+				_state: PhantomData,
+			}
+		}
+	}
+
+	/// Holds the cosignature information of the server
+	#[derive(Debug, Clone)]
+	pub struct SignedTreeCosignResponse {
+		pub pub_nonces: Vec<musig::PublicNonce>,
+		pub partial_signatures: Vec<musig::PartialSignature>,
+	}
+
+	impl SignedTreeBuilder<state::ServerCanCosign> {
+		/// Create a new [SignedTreeBuilder] for the server to cosign
+		pub fn new_for_cosign(
+			vtxos: impl IntoIterator<Item = VtxoRequest>,
+			cosign_pubkey: PublicKey,
+			expiry_height: BlockHeight,
+			server_pubkey: PublicKey,
+			exit_delta: u16,
+			server_cosign_key_tweak_secret: [u8; 32],
+			utxo: OutPoint,
+			user_pub_nonces: Vec<musig::PublicNonce>,
+		) -> SignedTreeBuilder<state::ServerCanCosign> {
+			let unsigned_tree = SignedTreeBuilder::construct_tree_spec(
+				vtxos,
+				cosign_pubkey,
+				expiry_height,
+				server_pubkey,
+				exit_delta,
+				server_cosign_key_tweak_secret,
+			).into_unsigned_tree(utxo);
+
+			SignedTreeBuilder {
+				expiry_height, server_pubkey, exit_delta, cosign_pubkey, user_pub_nonces,
+				server_cosign_key_tweak_secret,
+				unsigned_tree: Some(unsigned_tree),
+				tree_spec: None,
+				user_sec_nonces: None,
+				_state: PhantomData,
+			}
+		}
+
+		/// The server cosigns the tree nodes
+		///
+		/// Mind that the main server key should be passed here, as it will be
+		/// tweaked using the secret provided by the user.
+		pub fn server_cosign(&self, server_key: &Keypair) -> SignedTreeCosignResponse {
+			let unsigned_tree = self.unsigned_tree.as_ref().expect("state invariant");
+
+			let cosign_key = {
+				let tweak = server_cosign_tweak(self.server_cosign_key_tweak_secret);
+				server_key.secret_key().add_tweak(&tweak)
+					.expect("improbable if tweak is actually random")
+					.keypair(&*SECP)
+			};
+
+			let nb_nodes = unsigned_tree.nb_nodes();
+			let (cosign_sec_nonces, cosign_pub_nonces) = {
+				let mut secs = Vec::with_capacity(nb_nodes);
+				let mut pubs = Vec::with_capacity(nb_nodes);
+				assert_eq!(unsigned_tree.sighashes.len(), nb_nodes);
+				for sighash in &unsigned_tree.sighashes {
+					let (s, p) = musig::nonce_pair_with_msg(&cosign_key, &sighash.to_byte_array());
+					secs.push(s);
+					pubs.push(p);
+				}
+				(secs, pubs)
+			};
+
+			let agg_nonces = self.user_pub_nonces().iter().zip(&cosign_pub_nonces).map(|(u, s)| {
+				musig::AggregatedNonce::new(&*musig::SECP, &[u, s])
+			}).collect::<Vec<_>>();
+
+			let sigs = unsigned_tree.cosign_tree(&agg_nonces, &cosign_key, cosign_sec_nonces);
+
+			SignedTreeCosignResponse {
+				pub_nonces: cosign_pub_nonces,
+				partial_signatures: sigs,
+			}
+		}
+	}
+
+	impl SignedTreeBuilder<state::CanFinish> {
+		/// Validate the server's partial signatures
+		pub fn verify_cosign_response(
+			&self,
+			server_cosign: &SignedTreeCosignResponse,
+		) -> Result<(), CosignSignatureError> {
+			let unsigned_tree = self.unsigned_tree.as_ref().expect("state invariant");
+
+			let agg_nonces = self.user_pub_nonces().iter().zip(&server_cosign.pub_nonces).map(|(u, s)| {
+				musig::AggregatedNonce::new(&*musig::SECP, &[u, s])
+			}).collect::<Vec<_>>();
+
+			unsigned_tree.verify_all_cosign_partial_sigs(
+				unsigned_tree.spec.server_cosign_pk,
+				&agg_nonces,
+				&server_cosign.pub_nonces,
+				&server_cosign.partial_signatures,
+			)
+		}
+
+		pub fn build_tree(
+			self,
+			server_cosign: &SignedTreeCosignResponse,
+			cosign_key: &Keypair,
+		) -> Result<SignedVtxoTreeSpec, IncorrectSigningKeyError> {
+			if cosign_key.public_key() != self.cosign_pubkey {
+				return Err(IncorrectSigningKeyError {
+					required: self.cosign_pubkey,
+					provided: cosign_key.public_key(),
+				});
+			}
+
+			let agg_nonces = self.user_pub_nonces().iter().zip(&server_cosign.pub_nonces).map(|(u, s)| {
+				musig::AggregatedNonce::new(&*musig::SECP, &[u, s])
+			}).collect::<Vec<_>>();
+
+			let unsigned_tree = self.unsigned_tree.expect("state invariant");
+			let sec_nonces = self.user_sec_nonces.expect("state invariant");
+			let partial_sigs = unsigned_tree.cosign_tree(&agg_nonces, cosign_key, sec_nonces);
+
+			debug_assert!(unsigned_tree.verify_all_cosign_partial_sigs(
+				self.cosign_pubkey,
+				&agg_nonces,
+				&self.user_pub_nonces,
+				&partial_sigs,
+			).is_ok(), "produced invalid partial signatures");
+
+			let sigs = unsigned_tree.combine_partial_signatures_single_cosigner(
+				&agg_nonces,
+				&partial_sigs,
+				&server_cosign.partial_signatures,
+			).expect("should work with correct cosign signatures");
+
+			Ok(unsigned_tree.into_signed_tree(sigs))
+		}
+	}
+}
+
 /// The serialization version of [VtxoTreeSpec].
 const VTXO_TREE_SPEC_VERSION: u8 = 0x01;
 
@@ -828,10 +1262,14 @@ mod test {
 
 	use bitcoin::hashes::{siphash24, sha256, Hash, HashEngine};
 	use bitcoin::secp256k1::{self, rand, Keypair};
+	use bitcoin::{absolute, transaction};
+	use hex_conservative::FromHex;
 	use rand::SeedableRng;
 
 	use crate::encode::test::encoding_roundtrip;
-	use crate::VtxoPolicy;
+	use crate::vtxo::{Validation, VtxoPolicy};
+	use crate::tree::signed::builder::{tweak_server_cosign_pubkey, SignedTreeBuilder};
+
 	use super::*;
 
 	fn test_tree_amounts(
@@ -938,6 +1376,68 @@ mod test {
 		let cached = signed.into_cached_tree();
 		for vtxo in cached.all_vtxos() {
 			encoding_roundtrip(&vtxo);
+		}
+	}
+
+	#[test]
+	fn test_tree_builder() {
+		let expiry = 100_000;
+		let exit_delta = 24;
+
+		let vtxo_pubkey = "035e160cd261ac8ffcd2866a5aab2116bc90fbefdb1d739531e121eee612583802".parse().unwrap();
+		let policy = VtxoPolicy::new_pubkey(vtxo_pubkey);
+		let vtxos = (1..50).map(|i| VtxoRequest {
+			amount: Amount::from_sat(1000 * i),
+			policy: policy.clone(),
+		}).collect::<Vec<_>>();
+
+		let user_cosign_key = Keypair::from_str("5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a").unwrap();
+		let user_cosign_pubkey = user_cosign_key.public_key();
+		println!("cosign_pubkey: {}", user_cosign_pubkey);
+
+		let server_key = Keypair::from_str("1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426").unwrap();
+		let server_pubkey = server_key.public_key();
+		println!("server_pubkey: {}", server_pubkey);
+
+		let secret = <[u8; 32]>::from_hex("2da7161bb34b958d8f900b36cf6e4f1bbf9304915631bd4e98d68e99455304c5").unwrap();
+		println!("tweaked server pubkey: {}", tweak_server_cosign_pubkey(server_pubkey, secret));
+
+		let builder = SignedTreeBuilder::new(
+			vtxos.iter().cloned(), user_cosign_pubkey, expiry, server_pubkey, exit_delta, secret,
+		);
+		assert_eq!(builder.total_required_value(), Amount::from_sat(1_225_000));
+		assert_eq!(builder.funding_script_pubkey().to_hex_string(), "512046b7b047da1717ce45f7ae9ad7a87d459fdbb60b2a7710bf0aa7b86c5cbf0b4c");
+
+		let funding_tx = Transaction {
+			version: transaction::Version::TWO,
+			lock_time: absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![builder.funding_txout()],
+		};
+		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
+		assert_eq!(utxo.to_string(), "da4368e095e890658308b886a44b7599f41e7821e3a4cf7d7c5b62eaf39a7971:0");
+		let builder = builder.set_utxo(utxo).generate_user_nonces(&user_cosign_key);
+		let user_pub_nonces = builder.user_pub_nonces().to_vec();
+
+		let cosign = {
+			let builder = SignedTreeBuilder::new_for_cosign(
+				vtxos.iter().cloned(), user_cosign_pubkey, expiry, server_pubkey, exit_delta, secret,
+				utxo, user_pub_nonces,
+			);
+			builder.server_cosign(&server_key)
+		};
+
+		builder.verify_cosign_response(&cosign).unwrap();
+		let tree = builder.build_tree(&cosign, &user_cosign_key).unwrap().into_cached_tree();
+
+		// check that vtxos are valid
+		for vtxo in tree.all_vtxos() {
+			match vtxo.validate(&funding_tx).unwrap() {
+				Validation::Trusted { cosign_pubkey } => {
+					assert_eq!(cosign_pubkey, user_cosign_pubkey);
+				},
+				Validation::Arkoor => panic!("should be trusted"),
+			}
 		}
 	}
 }
