@@ -90,6 +90,9 @@ const SERVER_KEY_PATH: &str = "m/2'/0'";
 pub struct RoundEventStream {
 	first: Option<Arc<RoundEvent>>,
 	events: BroadcastStream<Arc<RoundEvent>>,
+
+	/// the input vtxos the user is interested in
+	inputs: Vec<VtxoId>,
 }
 
 impl RoundEventStream {
@@ -179,13 +182,13 @@ pub struct RoundHandle {
 }
 
 impl RoundHandle {
-	pub fn events(&self) -> RoundEventStream {
+	pub fn events(&self, inputs: Vec<VtxoId>) -> RoundEventStream {
 		// If we keep the lock just as long as we create a new receiver,
 		// we will never miss any messages.
 		let guard = self.last_round_event.lock();
 		let events = BroadcastStream::new(self.round_event_tx.subscribe());
 		let first = guard.clone();
-		RoundEventStream { first, events }
+		RoundEventStream { first, events, inputs }
 	}
 }
 
