@@ -748,7 +748,7 @@ impl rpc::server::ArkService for Server {
 		let _ = RpcMethodDetails::grpc_ark(RPC_SERVICE_ARK_SUBSCRIBE_ROUNDS);
 
 		let stream = self.rounds.events();
-		Ok(tonic::Response::new(Box::new(stream.map(|e| Ok(e.as_ref().into())))))
+		Ok(tonic::Response::new(Box::new(stream.map(Ok))))
 	}
 
 	async fn submit_payment(

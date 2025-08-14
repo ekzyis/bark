@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use bitcoin::consensus::encode::serialize;
-use bitcoin::{Amount, FeeRate, OutPoint, Psbt, Txid};
+use bitcoin::{Amount, FeeRate, OutPoint, Psbt, Transaction, Txid};
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::{rand, Keypair, PublicKey};
+use bitcoin::secp256k1::{rand, schnorr, Keypair, PublicKey};
 use bitcoin_ext::bdk::WalletExt;
 use bitcoin_ext::{BlockHeight, P2TR_DUST, P2WSH_DUST};
 use log::{debug, error, info, log_enabled, trace, warn};
@@ -27,7 +27,7 @@ use ark::{
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
-	RoundAttempt, RoundEvent, RoundInfo, VtxoOwnershipChallenge,
+	RoundAttempt, RoundInfo, VtxoOwnershipChallenge,
 	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
@@ -56,6 +56,28 @@ pub enum RoundInput {
 	},
 	ForfeitSignatures {
 		signatures: Vec<(VtxoId, Vec<musig::PublicNonce>, Vec<musig::PartialSignature>)>,
+	},
+}
+
+#[derive(Debug, Clone)]
+pub enum RoundEvent {
+	Start(RoundInfo),
+	Attempt(RoundAttempt),
+	VtxoProposal {
+		round_seq: usize,
+		unsigned_round_tx: Transaction,
+		vtxos_spec: VtxoTreeSpec,
+		cosign_agg_nonces: Vec<musig::AggregatedNonce>,
+		connector_pubkey: PublicKey,
+	},
+	RoundProposal {
+		round_seq: usize,
+		cosign_sigs: Vec<schnorr::Signature>,
+		forfeit_nonces: HashMap<VtxoId, Vec<musig::PublicNonce>>,
+	},
+	Finished {
+		round_seq: usize,
+		signed_round_tx: Transaction,
 	},
 }
 

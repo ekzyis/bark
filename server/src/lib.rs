@@ -37,6 +37,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Context;
+use ark::rounds::{RoundAttempt, RoundInfo};
 use ark::vtxo::ServerHtlcRecvVtxoPolicy;
 use ark::lightning::{Bolt12Invoice, Offer};
 use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
@@ -49,12 +50,11 @@ use lightning_invoice::Bolt11Invoice;
 use log::{info, trace, warn, error};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
+use ark::{ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse, ArkoorPackageBuilder};
 use ark::board::BoardBuilder;
 use ark::lightning::{Invoice, PaymentHash, Preimage};
 use ark::musig::{self, PublicNonce};
-use ark::rounds::RoundEvent;
 use server_rpc::protos;
 use bitcoin_ext::{AmountExt, BlockHeight, BlockRef, TransactionExt, P2TR_DUST};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcErrorExt, BitcoinRpcExt};
@@ -66,7 +66,7 @@ use crate::database::model::{LightningHtlcSubscriptionStatus, LightningPaymentSt
 use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
-use crate::round::RoundInput;
+use crate::round::{RoundEvent, RoundInput};
 use crate::secret::Secret;
 use crate::system::RuntimeManager;
 use crate::telemetry::init_telemetry;
@@ -92,22 +92,78 @@ pub struct RoundEventStream {
 	events: BroadcastStream<Arc<RoundEvent>>,
 }
 
+impl RoundEventStream {
+	/// Apply user filters and convert round event into proto.
+	fn map_event(&self, event: &RoundEvent) -> protos::RoundEvent {
+		let event = match event {
+			RoundEvent::Start(RoundInfo { round_seq, offboard_feerate }) => {
+				protos::round_event::Event::Start(protos::RoundStart {
+					round_seq: *round_seq as u64,
+					offboard_feerate_sat_vkb: offboard_feerate.to_sat_per_kwu() * 4,
+				})
+			},
+			RoundEvent::Attempt(RoundAttempt { round_seq, attempt_seq, challenge }) => {
+				protos::round_event::Event::Attempt(protos::RoundAttempt {
+					round_seq: *round_seq as u64,
+					attempt_seq: *attempt_seq as u64,
+					vtxo_ownership_challenge: challenge.inner().to_vec(),
+				})
+			},
+			RoundEvent::VtxoProposal {
+				round_seq, vtxos_spec, unsigned_round_tx, cosign_agg_nonces, connector_pubkey,
+			} => {
+				protos::round_event::Event::VtxoProposal(protos::VtxoProposal {
+					round_seq: *round_seq as u64,
+					vtxos_spec: vtxos_spec.serialize(),
+					unsigned_round_tx: bitcoin::consensus::serialize(&unsigned_round_tx),
+					vtxos_agg_nonces: cosign_agg_nonces.into_iter()
+						.map(|n| n.serialize().to_vec())
+						.collect(),
+					connector_pubkey: connector_pubkey.serialize().to_vec(),
+				})
+			},
+			RoundEvent::RoundProposal { round_seq, cosign_sigs, forfeit_nonces } => {
+				protos::round_event::Event::RoundProposal(protos::RoundProposal {
+					round_seq: *round_seq as u64,
+					vtxo_cosign_signatures: cosign_sigs.into_iter()
+						.map(|s| s.serialize().to_vec()).collect(),
+					forfeit_nonces: forfeit_nonces.into_iter().map(|(id, nonces)| {
+						protos::ForfeitNonces {
+							input_vtxo_id: id.to_bytes().to_vec(),
+							pub_nonces: nonces.into_iter()
+								.map(|n| n.serialize().to_vec())
+								.collect(),
+						}
+					}).collect(),
+				})
+			},
+			RoundEvent::Finished { round_seq, signed_round_tx } => {
+				protos::round_event::Event::Finished(protos::RoundFinished {
+					round_seq: *round_seq as u64,
+					signed_round_tx: bitcoin::consensus::serialize(&signed_round_tx),
+				})
+			},
+		};
+		protos::RoundEvent { event: Some(event) }
+	}
+}
+
 impl Stream for RoundEventStream {
-	type Item = Arc<RoundEvent>;
+	type Item = protos::RoundEvent;
 
 	fn poll_next(
 		mut self: Pin<&mut Self>,
 		cx: &mut std::task::Context,
 	) -> Poll<Option<Self::Item>> {
 		if let Some(e) = self.first.take() {
-			return Poll::Ready(Some(e));
+			return Poll::Ready(Some(self.map_event(&e)));
 		}
 
 		loop {
 			match Pin::new(&mut self.events).poll_next(cx) {
 				// We lagged behind, we continue which will give us new messages
 				Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_)))) => continue,
-				Poll::Ready(Some(Ok(e))) => break Poll::Ready(Some(e)),
+				Poll::Ready(Some(Ok(e))) => break Poll::Ready(Some(self.map_event(&e))),
 				Poll::Ready(None) => break Poll::Ready(None),
 				Poll::Pending => break Poll::Pending,
 			}
