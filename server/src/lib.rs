@@ -37,13 +37,11 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Context;
-use ark::vtxo::ServerHtlcRecvVtxoPolicy;
-use ark::lightning::{Bolt12Invoice, Offer};
 use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
 use bitcoin::hashes::Hash;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction};
 use bitcoin::hex::DisplayHex;
-use bitcoin::secp256k1::{self, Keypair, PublicKey};
+use bitcoin::secp256k1::{self, schnorr, Keypair, PublicKey};
 use futures::Stream;
 use lightning_invoice::Bolt11Invoice;
 use log::{info, trace, warn, error};
@@ -52,9 +50,11 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse, ArkoorPackageBuilder};
 use ark::board::BoardBuilder;
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt12Invoice, Invoice, Offer, PaymentHash, Preimage};
 use ark::musig::{self, PublicNonce};
 use ark::rounds::RoundEvent;
+use ark::tree::signed::builder::{SignedTreeBuilder, SignedTreeCosignResponse};
+use ark::vtxo::ServerHtlcRecvVtxoPolicy;
 use server_rpc::protos;
 use bitcoin_ext::{AmountExt, BlockHeight, BlockRef, TransactionExt, P2TR_DUST};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcErrorExt, BitcoinRpcExt};
@@ -985,6 +985,62 @@ impl Server {
 		} else {
 			bail!("invalid claim input: {}", input_vtxo_id);
 		}
+	}
+
+	pub async fn cosign_vtxo_tree(
+		&self,
+		vtxos: impl IntoIterator<Item = VtxoRequest>,
+		cosign_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+		exit_delta: u16,
+		server_cosign_key_tweak_secret: [u8; 32],
+		utxo: OutPoint,
+		pub_nonces: Vec<musig::PublicNonce>,
+	) -> anyhow::Result<SignedTreeCosignResponse> {
+		let builder = SignedTreeBuilder::new_for_cosign(
+			vtxos,
+			cosign_pubkey,
+			expiry_height,
+			self.server_key.leak_ref().public_key(),
+			exit_delta,
+			server_cosign_key_tweak_secret,
+			utxo,
+			pub_nonces,
+		);
+		Ok(builder.server_cosign(self.server_key.leak_ref()))
+	}
+
+	/// Register the VTXOs in the signed vtxo tree
+	///
+	/// This should only be called once we trust that the root of the tree
+	/// will confirm.
+	pub async fn register_cosigned_vtxo_tree(
+		&self,
+		vtxos: impl IntoIterator<Item = VtxoRequest>,
+		cosign_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+		exit_delta: u16,
+		server_cosign_key_tweak_secret: [u8; 32],
+		utxo: OutPoint,
+		signatures: Vec<schnorr::Signature>,
+	) -> anyhow::Result<()> {
+		let tree = SignedTreeBuilder::construct_tree_spec(
+			vtxos,
+			cosign_pubkey,
+			expiry_height,
+			self.server_key.leak_ref().public_key(),
+			exit_delta,
+			server_cosign_key_tweak_secret,
+		).into_unsigned_tree(utxo);
+
+		if !tree.verify_cosign_sigs(&signatures) {
+			bail!("invalid cosign signatures");
+		}
+
+		let tree = tree.into_signed_tree(signatures).into_cached_tree();
+		self.db.upsert_vtxos(tree.all_vtxos()).await.context("db error occurred")?;
+
+		Ok(())
 	}
 }
 
