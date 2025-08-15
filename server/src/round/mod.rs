@@ -797,7 +797,7 @@ impl SigningVtxoTree {
 			&self.cosign_part_sigs,
 			&srv_cosign_sigs,
 		).expect("failed to combine partial vtxo cosign signatures: should have checked partials");
-		debug_assert_eq!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
+		debug_assert!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs));
 
 		// Then construct the final signed vtxo tree.
 		let signed_vtxos = self.unsigned_vtxo_tree

@@ -1920,8 +1920,8 @@ impl Wallet {
 			};
 
 		// Validate the vtxo tree.
-		if let Err(e) = unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
-			bail!("Received incorrect vtxo cosign signatures from Ark server: {}", e);
+		if !unsigned_vtxos.verify_cosign_sigs(&vtxo_cosign_sigs) {
+			bail!("Received incorrect vtxo cosign signatures from Ark server");
 		}
 		let signed_vtxos = unsigned_vtxos
 			.into_signed_tree(vtxo_cosign_sigs)

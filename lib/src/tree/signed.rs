@@ -539,20 +539,21 @@ impl UnsignedVtxoTree {
 	/// Verify the signatures of all the node txs.
 	///
 	/// Signatures expected ordered from leaves to root.
-	pub fn verify_cosign_sigs(&self, signatures: &[schnorr::Signature]) -> Result<(), String> {
+	pub fn verify_cosign_sigs(&self, signatures: &[schnorr::Signature]) -> bool {
 		if signatures.len() != self.tree.nb_nodes() {
-			return Err("invalid number of signatures".into());
+			return false;
 		}
 
-		for (i, node) in self.tree.iter().enumerate() {
+		for node in self.tree.iter() {
 			let sig = &signatures[node.idx()];
 			let sighash = self.sighashes[node.idx()];
 			let agg_pk = &self.cosign_agg_pks[node.idx()];
 			let pk = self.spec.cosign_taproot(*agg_pk).output_key().to_x_only_public_key();
-			SECP.verify_schnorr(sig, &sighash.into(), &pk)
-				.map_err(|e| format!("invalid signature on node #{}: {}", i, e))?;
+			if SECP.verify_schnorr(sig, &sighash.into(), &pk).is_err() {
+				return false;
+			}
 		}
-		Ok(())
+		true
 	}
 
 	/// Convert into a [SignedVtxoTreeSpec] by providing the signatures.
