@@ -39,3 +39,10 @@ features = [ "serde" ]
 [dev-dependencies]
 bitcoinconsensus = "0.106.0+26.0"
 rand = { version = "0.9.0", features = [ "small_rng" ] }
+
+# for benchmarking
+criterion = "0.7"
+
+[[bench]]
+name = "signed_trees"
+harness = false
