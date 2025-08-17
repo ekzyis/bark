@@ -35,15 +35,10 @@ docker-pull:
 alias unit := test-unit
 test-unit TEST="":
 	cargo test --workspace --exclude ark-testing {{TEST}}
+	cargo test --package ark-lib --features rayon
 
 test-unit-codecov TEST="":
 	cargo llvm-cov --workspace --exclude ark-testing --no-report {{TEST}}
-
-test-unit-all:
-	cargo test --workspace --exclude ark-testing
-
-test-unit-all-codecov:
-	cargo llvm-cov --workspace --exclude ark-testing --no-report
 
 test-integration TEST="": build docker-pull
 	cargo test --package ark-testing {{TEST}}
