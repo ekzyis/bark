@@ -15,6 +15,7 @@ use bitcoin_ext::{BlockHeight, P2TR_DUST, P2WSH_DUST};
 use log::{debug, error, info, log_enabled, trace, warn};
 use opentelemetry::{global, KeyValue};
 use opentelemetry::trace::{Span, SpanKind, TraceContextExt, Tracer, TracerProvider};
+use rayon::iter::{ParallelBridge, ParallelIterator};
 use tokio::sync::{mpsc, oneshot, OwnedMutexGuard};
 use tokio::time::Instant;
 use tracing::info_span;
@@ -75,7 +76,7 @@ fn validate_forfeit_sigs(
 		[vtxo.user_pubkey(), vtxo.server_pubkey()],
 		vtxo.output_taproot().tap_tweak().to_byte_array(),
 	);
-	for (idx, (conn, _tx)) in connectors.connectors().enumerate() {
+	let err = connectors.connectors().enumerate().par_bridge().any(|(idx, (conn, _tx))| {
 		let (sighash, _tx) = ark::forfeit::forfeit_sighash_exit(
 			vtxo, conn, connector_pk,
 		);
@@ -97,9 +98,10 @@ fn validate_forfeit_sigs(
 			user_nonce,
 			musig::pubkey_to(vtxo.user_pubkey()),
 		);
-		if !success {
-			bail!("Invalid partial forfeit signature");
-		}
+		!success
+	});
+	if err {
+		bail!("Invalid partial forfeit signature");
 	}
 	Ok(())
 }
@@ -814,9 +816,7 @@ impl SigningVtxoTree {
 
 		// Prepare nonces for forfeit txs.
 		// We need to prepare N nonces for each of N inputs.
-		let mut forfeit_pub_nonces = HashMap::with_capacity(self.all_inputs.len());
-		let mut forfeit_sec_nonces = HashMap::with_capacity(self.all_inputs.len());
-		for id in self.all_inputs.keys() {
+		let (forfeit_pub_nonces, forfeit_sec_nonces) = self.all_inputs.keys().par_bridge().map(|id| {
 			let mut secs = Vec::with_capacity(self.all_inputs.len());
 			let mut pubs = Vec::with_capacity(self.all_inputs.len());
 			for _ in 0..self.all_inputs.len() {
@@ -824,9 +824,8 @@ impl SigningVtxoTree {
 				secs.push(s);
 				pubs.push(p);
 			}
-			forfeit_pub_nonces.insert(*id, pubs);
-			forfeit_sec_nonces.insert(*id, secs);
-		}
+			((*id, pubs), (*id, secs))
+		}).collect::<(HashMap<_, _>, HashMap<_, _>)>();
 
 		// Send out round proposal to signers.
 		srv.rounds.broadcast_event(RoundEvent::RoundProposal {

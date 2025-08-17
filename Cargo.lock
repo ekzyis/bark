@@ -357,6 +357,7 @@ dependencies = [
  "opentelemetry_sdk",
  "parking_lot",
  "postgres-types",
+ "rayon",
  "refinery",
  "rmp-serde",
  "serde",

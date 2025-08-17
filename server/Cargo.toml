@@ -20,7 +20,7 @@ tonic-build.workspace = true
 [dependencies]
 
 # OWN
-ark-lib = { path = "../lib" }
+ark-lib = { path = "../lib", features = [ "rayon" ] }
 bark-cln-rpc = { path = "../cln-rpc" }
 bark-server-log = { path = "../server-log" }
 bark-server-rpc = { path = "../server-rpc", features = ["server"] }
@@ -66,6 +66,7 @@ parking_lot.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-stream.workspace = true
+rayon.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
