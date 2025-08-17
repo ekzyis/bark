@@ -1,6 +1,6 @@
 
 
-use std::{cmp, fmt, io, iter};
+use std::{cmp, fmt, io};
 use std::collections::{HashMap, VecDeque};
 
 use bitcoin::hashes::Hash;
@@ -10,6 +10,11 @@ use bitcoin::{
 use bitcoin::secp256k1::{schnorr, Keypair, PublicKey, XOnlyPublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 use secp256k1_musig::musig::{AggregatedNonce, PartialSignature, PublicNonce, SecretNonce};
+
+#[cfg(feature = "rayon")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+#[cfg(not(feature = "rayon"))]
+use crate::util::RayonIterCompat;
 
 use bitcoin_ext::{fee, BlockHeight, TaprootSpendInfoExt, TransactionExt, TxOutExt};
 
@@ -151,21 +156,19 @@ impl VtxoTreeSpec {
 	/// Calculate all the aggregate cosign pubkeys by aggregating the leaf and server pubkeys.
 	///
 	/// Pubkeys expected and returned ordered from leaves to root.
-	pub fn cosign_agg_pks(&self)
-		-> impl Iterator<Item = XOnlyPublicKey> + iter::DoubleEndedIterator + iter::ExactSizeIterator + '_
-	{
-		Tree::new(self.nb_leaves()).into_iter().map(|node| {
+	pub fn collect_cosign_agg_pks(&self) -> Vec<XOnlyPublicKey> {
+		par_into_iter!(Tree::new(self.nb_leaves())).map(|node| {
 			musig::combine_keys(
 				node.leaves().map(|i| self.vtxos[i].cosign_pubkey).chain([self.server_cosign_pk])
 			)
-		})
+		}).collect()
 	}
 
 	/// Return unsigned transactions for all nodes from leaves to root.
 	pub fn unsigned_transactions(&self, utxo: OutPoint) -> Vec<Transaction> {
 		let tree = Tree::new(self.nb_leaves());
 
-		let cosign_agg_pks = self.cosign_agg_pks().collect::<Vec<_>>();
+		let cosign_agg_pks = self.collect_cosign_agg_pks();
 
 		let mut txs = Vec::with_capacity(tree.nb_nodes());
 		for node in tree.iter() {
@@ -215,9 +218,7 @@ impl VtxoTreeSpec {
 		leaf_cosign_nonces: &HashMap<PublicKey, Vec<PublicNonce>>,
 		server_cosign_nonces: &[PublicNonce],
 	) -> Vec<AggregatedNonce> {
-		let tree = Tree::new(self.nb_leaves());
-
-		tree.iter().zip(server_cosign_nonces).map(|(node, srv)| {
+		par_into_iter!(Tree::new(self.nb_leaves())).zip(server_cosign_nonces).map(|(node, srv)| {
 			let nonces = node.leaves().map(|i| self.vtxos[i].cosign_pubkey).map(|pk| {
 				leaf_cosign_nonces.get(&pk).expect("nonces are complete")
 					// note that we skip some nonces for some leaves that are at the edges
@@ -267,11 +268,11 @@ impl UnsignedVtxoTree {
 	) -> UnsignedVtxoTree {
 		let tree = Tree::new(spec.nb_leaves());
 
-		let cosign_agg_pks = spec.cosign_agg_pks().collect::<Vec<_>>();
+		let cosign_agg_pks = spec.collect_cosign_agg_pks();
 		let txs = spec.unsigned_transactions(utxo);
 
 		let root_txout = spec.funding_tx_txout();
-		let sighashes = tree.iter().map(|node| {
+		let sighashes = par_iter!(tree).map(|node| {
 			let prev = if let Some((parent, sibling_idx)) = tree.parent_idx_of_with_sibling_idx(node.idx()) {
 				assert!(!node.is_root());
 				&txs[parent].output[sibling_idx]
@@ -372,7 +373,7 @@ impl UnsignedVtxoTree {
 		assert_eq!(cosign_agg_nonces.len(), self.nb_nodes());
 		assert_eq!(cosign_sec_nonces.len(), self.nb_nodes());
 
-		self.tree.iter().zip(cosign_sec_nonces.into_iter()).map(|(node, sec_nonce)| {
+		par_iter!(self.tree).zip(cosign_sec_nonces).map(|(node, sec_nonce)| {
 			let cosign_pubkeys = node.leaves().map(|i| self.spec.vtxos[i].cosign_pubkey)
 				.chain([self.spec.server_cosign_pk]);
 			let sighash = self.sighashes[node.idx()];
@@ -447,23 +448,33 @@ impl UnsignedVtxoTree {
 
 		let mut part_sigs_iter = cosign_part_sigs.iter();
 		let mut pub_nonce_iter = cosign_pub_nonces.iter().enumerate();
-		for node in self.tree.iter_branch(leaf_idx) {
+		// we first prep a vec with all data (refs) so that then
+		// we can parallelize verification
+		let prepped = self.tree.iter_branch(leaf_idx).map(|node| {
 			let pub_nonce = loop {
 				let next = pub_nonce_iter.next().ok_or("not enough pub nonces")?;
 				if next.0 == node.level() {
 					break next.1;
 				}
 			};
+			let part_sig = part_sigs_iter.next().ok_or("not enough sigs")?;
+			Ok((node, pub_nonce, part_sig))
+		}).collect::<Result<Vec<_>, String>>()?;
+		let error = par_into_iter!(prepped).any(|(node, pub_nonce, part_sig)| {
 			self.verify_node_cosign_partial_sig(
 				node,
 				request.cosign_pubkey,
 				cosign_agg_nonces,
-				part_sigs_iter.next().ok_or("not enough sigs")?.clone(),
+				*part_sig,
 				*pub_nonce,
-			).map_err(|e| format!("part sig verification failed: {}", e))?;
-		}
+			).is_err()
+		});
 
-		Ok(())
+		if error {
+			Err("partial signature verification failed".into())
+		} else {
+			Ok(())
+		}
 	}
 
 	/// Verify the partial cosign signatures for all nodes.
@@ -476,17 +487,27 @@ impl UnsignedVtxoTree {
 		pub_nonces: &[PublicNonce],
 		part_sigs: &[PartialSignature],
 	) -> Result<(), CosignSignatureError> {
-		for node in self.tree.iter() {
+		if pub_nonces.len() < self.tree.nb_nodes() {
+			return Err(CosignSignatureError::NotEnoughNonces);
+		}
+		if part_sigs.len() < self.tree.nb_nodes() {
+			return Err(CosignSignatureError::MissingSignature { pk });
+		}
+
+		let err = par_iter!(self.tree).find_map_first(|node| {
 			self.verify_node_cosign_partial_sig(
 				node,
 				pk,
 				agg_nonces,
-				*part_sigs.get(node.idx()).ok_or_else(|| CosignSignatureError::missing_sig(pk))?,
-				*pub_nonces.get(node.idx()).ok_or_else(|| CosignSignatureError::NotEnoughNonces)?,
-			)?;
+				part_sigs[node.idx()],
+				pub_nonces[node.idx()],
+			).err()
+		});
+		if let Some(err) = err {
+			Err(err)
+		} else {
+			Ok(())
 		}
-
-		Ok(())
 	}
 
 	/// Combine all partial cosign signatures.
@@ -510,7 +531,8 @@ impl UnsignedVtxoTree {
 		}
 
 		let max_level = self.tree.root().level();
-		self.tree.iter().zip(server_sigs.into_iter()).map(|(node, server_sig)| {
+		//TODO(stevenroose) try make parallel
+		self.tree.iter().zip(server_sigs).map(|(node, server_sig)| {
 			let mut cosign_pks = Vec::with_capacity(max_level + 1);
 			let mut part_sigs = Vec::with_capacity(max_level + 1);
 			for leaf in node.leaves() {
@@ -796,6 +818,9 @@ pub mod builder {
 	use bitcoin::secp256k1::{Keypair, PublicKey, Scalar};
 	use bitcoin_ext::BlockHeight;
 
+	#[cfg(feature = "rayon")]
+	use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
 	use crate::{musig, SignedVtxoRequest, VtxoRequest, SECP};
 	use crate::error::IncorrectSigningKeyError;
 
@@ -891,7 +916,7 @@ pub mod builder {
 	}
 
 	impl<T: state::BuilderState> SignedTreeBuilder<T> {
-		fn tree_spec(&self) -> &VtxoTreeSpec {
+		pub fn tree_spec(&self) -> &VtxoTreeSpec {
 			match (&self.tree_spec, &self.unsigned_tree) {
 				(Some(s), _) => s,
 				(_, Some(u)) => &u.spec,
@@ -1093,20 +1118,15 @@ pub mod builder {
 
 			let nb_nodes = unsigned_tree.nb_nodes();
 			let (cosign_sec_nonces, cosign_pub_nonces) = {
-				let mut secs = Vec::with_capacity(nb_nodes);
-				let mut pubs = Vec::with_capacity(nb_nodes);
 				assert_eq!(unsigned_tree.sighashes.len(), nb_nodes);
-				for sighash in &unsigned_tree.sighashes {
-					let (s, p) = musig::nonce_pair_with_msg(&cosign_key, &sighash.to_byte_array());
-					secs.push(s);
-					pubs.push(p);
-				}
-				(secs, pubs)
+				par_iter!(unsigned_tree.sighashes).map(|sighash| {
+					musig::nonce_pair_with_msg(&cosign_key, &sighash.to_byte_array())
+				}).collect::<(Vec<_>, Vec<_>)>()
 			};
 
-			let agg_nonces = self.user_pub_nonces().iter().zip(&cosign_pub_nonces).map(|(u, s)| {
-				musig::AggregatedNonce::new(&*musig::SECP, &[u, s])
-			}).collect::<Vec<_>>();
+			let agg_nonces = par_iter!(self.user_pub_nonces()).zip(&cosign_pub_nonces)
+				.map(|(u, s)| musig::AggregatedNonce::new(&*musig::SECP, &[u, s]))
+				.collect::<Vec<_>>();
 
 			let sigs = unsigned_tree.cosign_tree(&agg_nonces, &cosign_key, cosign_sec_nonces);
 

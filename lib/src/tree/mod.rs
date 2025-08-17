@@ -158,8 +158,20 @@ impl Tree {
 	}
 
 	/// Iterate over all nodes, starting with the leaves, towards the root.
+	#[cfg(feature = "rayon")]
+	pub fn par_iter(&self) -> rayon::slice::Iter<Node> {
+		rayon::iter::IntoParallelIterator::into_par_iter(&self.nodes)
+	}
+
+	/// Iterate over all nodes, starting with the leaves, towards the root.
 	pub fn into_iter(self) -> std::vec::IntoIter<Node> {
 		self.nodes.into_iter()
+	}
+
+	/// Iterate over all nodes, starting with the leaves, towards the root.
+	#[cfg(feature = "rayon")]
+	pub fn into_par_iter(self) -> rayon::vec::IntoIter<Node> {
+		rayon::iter::IntoParallelIterator::into_par_iter(self.nodes)
 	}
 
 	/// Iterate nodes over a branch starting at the leaf

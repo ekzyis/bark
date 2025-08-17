@@ -117,3 +117,51 @@ macro_rules! impl_byte_newtype {
 		}
 	};
 }
+
+/// Get a parallel iterator if rayon is enabled or a normal one otherwise
+macro_rules! par_iter {
+	($obj:expr) => {{
+		#[cfg(feature = "rayon")]
+		#[allow(unused)]
+		use rayon::iter::{IntoParallelRefIterator, IntoParallelIterator};
+
+		#[cfg(feature = "rayon")]
+		let ret = $obj.par_iter();
+
+		#[cfg(not(feature = "rayon"))]
+		let ret = $obj.iter();
+
+		ret
+	}};
+}
+
+/// Get a parallel iterator if rayon is enabled or a normal one otherwise
+macro_rules! par_into_iter {
+	($obj:expr) => {{
+		#[cfg(feature = "rayon")]
+		#[allow(unused)]
+		use rayon::iter::IntoParallelIterator;
+
+		#[cfg(feature = "rayon")]
+		let ret = $obj.into_par_iter();
+
+		#[cfg(not(feature = "rayon"))]
+		let ret = $obj.into_iter();
+
+		ret
+	}};
+}
+
+/// an extension trait for [Iterator] to be compatible with rayon
+#[cfg(not(feature = "rayon"))]
+pub trait RayonIterCompat: Iterator + Sized {
+	fn find_map_first<P, R>(self, predicate: P) -> Option<R>
+	where
+		P: Fn(Self::Item) -> Option<R>,
+	{
+		self.filter_map(predicate).next()
+	}
+}
+
+#[cfg(not(feature = "rayon"))]
+impl<T: Iterator> RayonIterCompat for T {}

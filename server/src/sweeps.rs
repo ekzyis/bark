@@ -378,7 +378,7 @@ impl<'a> SweepBuilder<'a> {
 
 		let mut ret = Some(0);
 		let signed_txs = round.round.signed_tree.all_signed_txs();
-		let agg_pkgs = round.round.signed_tree.spec.cosign_agg_pks();
+		let agg_pkgs = round.round.signed_tree.spec.collect_cosign_agg_pks();
 		for (signed_tx, agg_pk) in signed_txs.into_iter().zip(agg_pkgs).rev() {
 			let txid = signed_tx.compute_txid();
 			let tx = self.sweeper.txindex.get_or_insert(txid, || signed_tx.clone()).await?;
