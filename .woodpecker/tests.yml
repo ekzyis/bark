@@ -29,6 +29,7 @@ steps:
       - >
         nix --extra-experimental-features 'nix-command flakes' develop .#default --command bash -c "
           cargo test --workspace --exclude ark-testing
+          cargo test --package ark-lib --features rayon
         "
 
   - name: build
