@@ -60,7 +60,7 @@ pub enum RoundStateKind {
 }
 
 impl RoundStateKind {
-	pub fn as_str(&self) -> &str {
+	pub fn as_str(&self) -> &'static str {
 		match self {
 			Self::AttemptStarted => ATTEMPT_STARTED,
 			Self::PaymentSubmitted => PAYMENT_SUBMITTED,
@@ -280,7 +280,11 @@ pub trait GetForfeits {
 }
 
 pub trait ToCancelled: Sized + GetRoundContext + GetRoundTx + GetForfeits + Into<RoundState> {
-	fn to_cancelled_state(self, db: &Arc<dyn BarkPersister>, double_spend_txid: Txid) -> anyhow::Result<RoundCancelledState> {
+	fn to_cancelled_state(
+		self,
+		db: &Arc<dyn BarkPersister>,
+		double_spend_txid: Txid,
+	) -> anyhow::Result<RoundCancelledState> {
 		let round_context = self.round_context();
 
 		let state = RoundCancelledState {
@@ -321,7 +325,9 @@ pub struct AttemptStartedState {
 	pub attempt_seq: usize,
 	pub participation: RoundParticipation,
 }
+
 impl ToAbandoned for AttemptStartedState {}
+
 impl GetRoundContext for AttemptStartedState {
 	fn round_context(&self) -> RoundContext {
 		RoundContext {
@@ -332,6 +338,7 @@ impl GetRoundContext for AttemptStartedState {
 		}
 	}
 }
+
 /// Each time the client has submitted a new payment request (either
 /// after new round start or because of round attempt failure and retry)
 ///
@@ -349,7 +356,9 @@ pub struct PaymentSubmittedState {
 	pub participation: RoundParticipation,
 	pub cosign_keys: Vec<Keypair>,
 }
+
 impl ToAbandoned for PaymentSubmittedState {}
+
 impl GetRoundContext for PaymentSubmittedState {
 	fn round_context(&self) -> RoundContext {
 		RoundContext {
@@ -360,6 +369,7 @@ impl GetRoundContext for PaymentSubmittedState {
 		}
 	}
 }
+
 /// When client has submitted VTXO tree signatures to the Ark Server
 ///
 /// Can transition to states:
@@ -379,7 +389,9 @@ pub struct VtxoTreeSignedState {
 	pub round_txid: RoundId,
 	pub vtxo_tree: VtxoTreeSpec,
 }
+
 impl ToAbandoned for VtxoTreeSignedState {}
+
 impl GetRoundContext for VtxoTreeSignedState {
 	fn round_context(&self) -> RoundContext {
 		RoundContext {
@@ -390,6 +402,7 @@ impl GetRoundContext for VtxoTreeSignedState {
 		}
 	}
 }
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Forfeit {
 	pub round_attempt_id: i64,
@@ -424,6 +437,7 @@ pub struct ForfeitSignedState {
 	pub vtxos: Vec<Vtxo>,
 	pub forfeits: Vec<Forfeit>,
 }
+
 impl GetRoundContext for ForfeitSignedState {
 	fn round_context(&self) -> RoundContext {
 		RoundContext {
@@ -434,14 +448,18 @@ impl GetRoundContext for ForfeitSignedState {
 		}
 	}
 }
+
 impl GetRoundTx for ForfeitSignedState {
 	fn round_tx(&self) -> &Transaction { &self.unsigned_round_tx }
 	fn round_txid(&self) -> &RoundId { &self.round_txid }
 }
+
 impl GetForfeits for ForfeitSignedState {
 	fn forfeits(&self) -> &Vec<Forfeit> { &self.forfeits }
 }
+
 impl ToCancelled for ForfeitSignedState {}
+
 /// When Ark Server successfully finished the round and provided the
 /// funding tx to client but it is not confirmed yet
 ///
@@ -480,13 +498,16 @@ impl GetRoundContext for PendingConfirmationState {
 		}
 	}
 }
+
 impl GetRoundTx for PendingConfirmationState {
 	fn round_tx(&self) -> &Transaction { &self.round_tx }
 	fn round_txid(&self) -> &RoundId { &self.round_txid }
 }
+
 impl GetForfeits for PendingConfirmationState {
 	fn forfeits(&self) -> &Vec<Forfeit> { &self.forfeits }
 }
+
 impl ToCancelled for PendingConfirmationState {}
 
 /// When round's funding tx has been confirmed deeply enough.
