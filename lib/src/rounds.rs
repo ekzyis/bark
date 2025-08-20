@@ -89,33 +89,41 @@ impl VtxoOwnershipChallenge {
 ///
 /// It is used to identify a round before we have a round tx.
 /// [RoundId] should be used as soon as we have a round tx.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct RoundSeq(usize);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RoundSeq(u64);
 
 impl RoundSeq {
-	pub fn new(seq: usize) -> Self { Self(seq) }
-	pub fn increment(&mut self) { self.0 += 1; }
-	pub fn inner(&self) -> usize { self.0 }
-}
+	pub const fn new(seq: u64) -> Self {
+		Self(seq)
+	}
 
-impl Into<usize> for RoundSeq {
-	fn into(self) -> usize { self.inner() }
-}
+	pub fn increment(&mut self) {
+		self.0 += 1;
+	}
 
-impl Into<u64> for RoundSeq {
-	fn into(self) -> u64 { self.0 as u64 }
-}
-
-impl Into<i64> for RoundSeq {
-	fn into(self) -> i64 { self.0 as i64 }
+	pub fn inner(&self) -> u64 {
+		self.0
+	}
 }
 
 impl From<u64> for RoundSeq {
-	fn from(seq: u64) -> Self { Self(seq as usize) }
+	fn from(v: u64) -> Self {
+	    Self::new(v)
+	}
+}
+
+impl From<RoundSeq> for u64 {
+	fn from(v: RoundSeq) -> u64 {
+	    v.0
+	}
 }
 
 impl fmt::Display for RoundSeq {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.0) }
+}
+
+impl fmt::Debug for RoundSeq {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Display::fmt(self, f) }
 }
 
 /// Identifier for a past round.

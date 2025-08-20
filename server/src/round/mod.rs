@@ -1267,7 +1267,7 @@ async fn perform_round(
 		.span_builder(telemetry::TRACE_RUN_ROUND)
 		.with_kind(SpanKind::Server)
 		.start(&tracer_provider);
-	span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+	span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 
 	let parent_context = opentelemetry::Context::current_with_span(span);
 
@@ -1316,7 +1316,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_ATTEMPT)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		// Release all vtxos in flux from previous attempt
@@ -1335,7 +1335,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_RECEIVE_PAYMENTS)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_submit_time); }
@@ -1415,7 +1415,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_SEND_VTXO_PROPOSAL)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		let input_count = round_state.collecting_payments().all_inputs.len();
@@ -1511,7 +1511,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_SEND_ROUND_PROPOSAL)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		round_state = match round_state.progress(&srv).await {
@@ -1539,7 +1539,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_RECEIVING_FORFEIT_SIGNATURES)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_sign_time); }
@@ -1613,7 +1613,7 @@ async fn perform_round(
 			.span_builder(telemetry::TRACE_RUN_ROUND_FINALIZING)
 			.with_kind(SpanKind::Internal)
 			.start_with_context(&tracer_provider, &parent_context);
-		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq);
+		span.set_int_attr(telemetry::ATTRIBUTE_ROUND_SEQ, round_seq.inner());
 		span.set_int_attr("attempt_seq", attempt_seq);
 
 		round_state = match state.finish(&srv).await {
@@ -1645,7 +1645,7 @@ pub async fn run_round_coordinator(
 		// we offset by the time of our first release just to slightly reduce
 		// absolute number size
 		let epoch = UNIX_EPOCH + Duration::from_secs(1741015334);
-		RoundSeq::new(SystemTime::now().duration_since(epoch).unwrap().as_secs() as usize)
+		RoundSeq::new(SystemTime::now().duration_since(epoch).unwrap().as_secs())
 	};
 
 	loop {
