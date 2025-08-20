@@ -187,14 +187,17 @@ enum AttemptResult {
 	///
 	/// Includes the new round info to let caller process it.
 	NewRoundStarted(RoundInfo),
+
 	/// The attempt could not be completed and the client should wait for
 	/// a new round to be started by the server.
 	WaitNewRound,
+
 	/// A new attempt was started by the server, most probably because one of the participants
 	/// dropped out during the round.
 	///
 	/// Includes the updated round state to let caller process it.
 	NewAttemptStarted((AttemptStartedState, VtxoOwnershipChallenge)),
+
 	/// The attempt was successfully processed and its transaction is now
 	/// pending confirmations. Should be sync regularly to check when movement
 	/// can be settled and new vtxos created.
@@ -1792,7 +1795,7 @@ impl Wallet {
 		round_state: AttemptStartedState,
 		participation: &RoundParticipation,
 	) -> Result<AttemptResult, AttemptError> {
-		info!("New round attempt. round seq: {}, attempt seq: {}, challenge: {}",
+		debug!("New round attempt. round seq: {}, attempt seq: {}, challenge: {}",
 			round_state.round_seq, round_state.attempt_seq, challenge.inner().as_hex());
 
 		let mut srv = match self.require_server() {
