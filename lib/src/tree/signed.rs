@@ -920,7 +920,7 @@ mod test {
 
 		#[derive(Debug, PartialEq, Serialize, Deserialize)]
 		struct JsonSignedVtxoTreeSpec {
-			#[serde(with = "encode::serde::hex")]
+			#[serde(with = "encode::serde")]
 			pub spec: SignedVtxoTreeSpec,
 		}
 

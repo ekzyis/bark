@@ -324,7 +324,11 @@ pub mod serde {
 
 	impl<'a, T: ProtocolEncoding> Serialize for SerWrapper<'a, T> {
 		fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-			s.serialize_bytes(&self.0.serialize())
+			if s.is_human_readable() {
+				s.serialize_str(&self.0.serialize_hex())
+			} else {
+				s.serialize_bytes(&self.0.serialize())
+			}
 		}
 	}
 
@@ -343,6 +347,10 @@ pub mod serde {
 
 				fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
 					Ok(DeWrapper(ProtocolEncoding::deserialize(v).map_err(E::custom)?))
+				}
+
+				fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+					Ok(DeWrapper(ProtocolEncoding::deserialize_hex(s).map_err(E::custom)?))
 				}
 			}
 			d.deserialize_bytes(Visitor(PhantomData))
@@ -387,21 +395,6 @@ pub mod serde {
 				}
 			}
 			d.deserialize_seq(Visitor(PhantomData))
-		}
-	}
-
-	pub mod hex {
-		use super::*;
-
-		pub fn serialize<T: ProtocolEncoding, S: Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
-			s.serialize_str(&v.serialize_hex())
-		}
-
-		pub fn deserialize<'d, T: ProtocolEncoding, D: Deserializer<'d>>(d: D) -> Result<T, D::Error> {
-			let s = <String>::deserialize(d)?;
-			Ok(T::deserialize_hex(&s).map_err(|e| {
-				de::Error::custom(e)
-			})?)
 		}
 	}
 }
