@@ -19,7 +19,7 @@ use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredVtxoRequest {
-	#[serde(with = "ark::encode::serde::hex")]
+	#[serde(with = "ark::encode::serde")]
 	pub request_policy: VtxoPolicy,
 	pub amount: Amount,
 	pub state: VtxoState

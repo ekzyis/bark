@@ -116,7 +116,7 @@ fn row_to_round_txid(row: &Row<'_>) -> anyhow::Result<(Transaction, RoundId)> {
 
 pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 	let round_attempt_id = row.need::<_, i64>("id")?;
-	let round_seq = RoundSeq::new(usize::try_from(row.need::<_, i64>("round_seq")?)?);
+	let round_seq = RoundSeq::new(TryFrom::try_from(row.need::<_, i64>("round_seq")?)?);
 	let status = RoundStateKind::from_str(&row.need::<_, String>("status")?)?;
 
 	match status {
