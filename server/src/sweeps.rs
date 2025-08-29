@@ -50,7 +50,6 @@ use bitcoin::{
 };
 use bitcoin_ext::{BlockHeight, TaprootSpendInfoExt, TransactionExt, DEEPLY_CONFIRMED};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
-use futures::StreamExt;
 use log::{trace, info, warn, error};
 use tokio::sync::mpsc;
 
@@ -650,9 +649,7 @@ impl Process {
 		telemetry::set_pending_expired_rounds_count(expired_rounds.len());
 
 		let expired_boards = self.db
-			.get_expired_boards(tip).await?
-			.filter_map(|o| async { o.ok() })
-			.collect::<Vec<_>>().await;
+			.get_expired_boards(tip).await?;
 		trace!("{} expired boards fetched", expired_boards.len());
 		telemetry::set_pending_expired_boards_count(expired_boards.len());
 

@@ -9,7 +9,6 @@ use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::serialize;
 use bitcoin::secp256k1::SecretKey;
 use bitcoin_ext::BlockHeight;
-use futures::TryStreamExt;
 use tokio_postgres::types::Type;
 
 use ark::VtxoId;
@@ -122,11 +121,12 @@ impl Db {
 			FROM round WHERE expiry <= $1
 		").await?;
 
-		let rows = conn.query_raw(&statement, &[&(height as i32)]).await?;
-		Ok(rows
-			.map_ok(|row| StoredRound::try_from(row).expect("corrupt db").id)
-			.try_collect::<Vec<_>>().await?
-		)
+		let rows = conn.query(&statement, &[&(height as i32)]).await?;
+		let mut out = Vec::new();
+		for row in rows {
+			out.push(StoredRound::try_from(row).expect("corrupt db").id);
+		}
+		Ok(out)
 	}
 
 	pub async fn get_fresh_round_ids(
@@ -141,19 +141,20 @@ impl Db {
 				SELECT id FROM round
 				WHERE created_at > (SELECT created_at FROM round WHERE id = $1)
 			").await?;
-			conn.query_raw(&stmt, &[&last.to_string()]).await?
+			conn.query(&stmt, &[&last.to_string()]).await?
 		} else {
 			let window = vtxo_lifetime + vtxo_lifetime / 2;
 			let stmt = conn.prepare("
 				SELECT id FROM round
 				WHERE created_at >= now() - ($1 * interval '1 second')
 			").await?;
-			conn.query_raw(&stmt, &[&(window.as_secs() as f64)]).await?
+			conn.query(&stmt, &[&(window.as_secs() as f64)]).await?
 		};
 
 		Ok(rows
-			.map_ok(|row| RoundId::from_str(row.get("id")).expect("corrupt db"))
-			.try_collect::<Vec<_>>().await?
+			.into_iter()
+			.map(|row| RoundId::from_str(row.get("id")).expect("corrupt db"))
+			.collect::<Vec<_>>()
 		)
 	}
 }

@@ -25,7 +25,7 @@ use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::{serialize, deserialize};
 use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::BlockHeight;
-use futures::{Stream, TryStreamExt, StreamExt};
+use futures::{Stream, TryStreamExt};
 use tokio_postgres::{types::Type, Client, GenericClient, NoTls};
 use log::info;
 
@@ -190,26 +190,27 @@ impl Db {
 	pub async fn get_expired_boards(
 		&self,
 		height: BlockHeight,
-	) -> anyhow::Result<impl Stream<Item = anyhow::Result<Vtxo>> + '_> {
+	) -> anyhow::Result<Vec<Vtxo>> {
 		let conn = self.pool.get().await?;
 
 		// TODO: maybe store kind in a column to filter board at the db level
 		let statement = conn.prepare_typed("
-			SELECT vtxo FROM vtxo \
+			SELECT vtxo
+			FROM vtxo
 			WHERE expiry <= $1 AND board_swept = false
 		", &[Type::INT4]).await?;
 
-		let rows = conn.query_raw(&statement, &[&(height as i32)]).await?;
-
-		Ok(rows.map_err(anyhow::Error::from).try_filter_map(|row| async {
+		let rows = conn.query(&statement, &[&(height as i32)]).await?;
+		let mut out = Vec::new();
+		for row in rows {
 			let vtxo = Vtxo::deserialize(row.get("vtxo"))?;
 			drop(row); // borrowck acts weird here
 			if !self.is_round_tx(vtxo.chain_anchor().txid).await? {
-				Ok(Some(vtxo))
-			} else {
-				Ok(None)
+				out.push(vtxo);
 			}
-		}).fuse())
+		}
+
+		Ok(out)
 	}
 
 	pub async fn mark_board_swept(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
