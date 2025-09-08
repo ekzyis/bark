@@ -15,7 +15,8 @@ use ark::integration::{TokenStatus, TokenType};
 use server::{Server, Config, filters};
 use server::database::intman::model::EncodedFiltersExt;
 use server_log::{RecordSerializeWrapper, SLOG_FILENAME};
-use server_rpc::{self as rpc, protos};
+use server_rpc::{self as rpc};
+use server_rpc::protos::bark_server as protos;
 
 /// Defaults to our default port on localhost.
 const DEFAULT_ADMIN_RPC_ADDR: &str = "127.0.0.1:3536";

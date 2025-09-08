@@ -13,7 +13,7 @@ use bark_json::exit::error::ExitError;
 use bark_json::exit::states::ExitStartState;
 use bitcoin_ext::TaprootSpendInfoExt;
 use bitcoin_ext::rpc::RpcApi;
-use server_rpc::protos;
+use server_rpc::protos::bark_server as protos;
 
 use ark_testing::{TestContext, Bark, btc, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};

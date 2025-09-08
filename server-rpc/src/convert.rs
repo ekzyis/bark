@@ -12,7 +12,7 @@ use ark::board::BoardCosignResponse;
 use ark::rounds::{RoundId, VtxoOwnershipChallenge};
 use ark::tree::signed::VtxoTreeSpec;
 
-use crate::protos;
+use crate::protos::bark_server as bark_server_protos;
 
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -98,9 +98,9 @@ macro_rules! impl_try_from_bytes_bitcoin {
 impl_try_from_bytes_bitcoin!(Transaction, "bitcoin transaction");
 
 
-impl From<ark::ArkInfo> for protos::ArkInfo {
+impl From<ark::ArkInfo> for bark_server_protos::ArkInfo {
 	fn from(v: ark::ArkInfo) -> Self {
-		protos::ArkInfo {
+		bark_server_protos::ArkInfo {
 			network: v.network.to_string(),
 			server_pubkey: v.server_pubkey.serialize().to_vec(),
 			round_interval_secs: v.round_interval.as_secs() as u32,
@@ -114,9 +114,9 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 	}
 }
 
-impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
+impl TryFrom<bark_server_protos::ArkInfo> for ark::ArkInfo {
 	type Error = ConvertError;
-	fn try_from(v: protos::ArkInfo) -> Result<Self, Self::Error> {
+	fn try_from(v: bark_server_protos::ArkInfo) -> Result<Self, Self::Error> {
 		Ok(ark::ArkInfo {
 			network: v.network.parse().map_err(|_| "invalid network")?,
 			server_pubkey: PublicKey::from_slice(&v.server_pubkey)
@@ -135,24 +135,24 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 	}
 }
 
-impl From<ark::lightning::PaymentStatus> for protos::PaymentStatus {
+impl From<ark::lightning::PaymentStatus> for bark_server_protos::PaymentStatus {
 	fn from(value: ark::lightning::PaymentStatus) -> Self {
 		match value {
-			ark::lightning::PaymentStatus::Complete => protos::PaymentStatus::Complete,
-			ark::lightning::PaymentStatus::Pending => protos::PaymentStatus::Pending,
-			ark::lightning::PaymentStatus::Failed => protos::PaymentStatus::Failed,
+			ark::lightning::PaymentStatus::Complete => bark_server_protos::PaymentStatus::Complete,
+			ark::lightning::PaymentStatus::Pending => bark_server_protos::PaymentStatus::Pending,
+			ark::lightning::PaymentStatus::Failed => bark_server_protos::PaymentStatus::Failed,
 		}
 	}
 }
 
-impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
+impl<'a> From<&'a ark::rounds::RoundEvent> for bark_server_protos::RoundEvent {
 	fn from(e: &'a ark::rounds::RoundEvent) -> Self {
-		protos::RoundEvent {
+		bark_server_protos::RoundEvent {
 			event: Some(match e {
 				ark::rounds::RoundEvent::Start(ark::rounds::RoundInfo {
 					round_seq, offboard_feerate,
 				}) => {
-					protos::round_event::Event::Start(protos::RoundStart {
+					bark_server_protos::round_event::Event::Start(bark_server_protos::RoundStart {
 						round_seq: (*round_seq).into(),
 						offboard_feerate_sat_vkb: offboard_feerate.to_sat_per_kwu() * 4,
 					})
@@ -160,7 +160,7 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 				ark::rounds::RoundEvent::Attempt(ark::rounds::RoundAttempt {
 					round_seq, attempt_seq, challenge,
 				}) => {
-					protos::round_event::Event::Attempt(protos::RoundAttempt {
+					bark_server_protos::round_event::Event::Attempt(bark_server_protos::RoundAttempt {
 						round_seq: (*round_seq).into(),
 						attempt_seq: *attempt_seq as u64,
 						vtxo_ownership_challenge: challenge.inner().to_vec(),
@@ -169,7 +169,7 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 				ark::rounds::RoundEvent::VtxoProposal {
 					round_seq, vtxos_spec, unsigned_round_tx, cosign_agg_nonces
 				} => {
-					protos::round_event::Event::VtxoProposal(protos::VtxoProposal {
+					bark_server_protos::round_event::Event::VtxoProposal(bark_server_protos::VtxoProposal {
 						round_seq: (*round_seq).into(),
 						vtxos_spec: vtxos_spec.serialize(),
 						unsigned_round_tx: bitcoin::consensus::serialize(&unsigned_round_tx),
@@ -181,12 +181,12 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 				ark::rounds::RoundEvent::RoundProposal {
 					round_seq, cosign_sigs, forfeit_nonces, connector_pubkey,
 				} => {
-					protos::round_event::Event::RoundProposal(protos::RoundProposal {
+					bark_server_protos::round_event::Event::RoundProposal(bark_server_protos::RoundProposal {
 						round_seq: (*round_seq).into(),
 						vtxo_cosign_signatures: cosign_sigs.into_iter()
 							.map(|s| s.serialize().to_vec()).collect(),
 						forfeit_nonces: forfeit_nonces.into_iter().map(|(id, nonces)| {
-							protos::ForfeitNonces {
+							bark_server_protos::ForfeitNonces {
 								input_vtxo_id: id.to_bytes().to_vec(),
 								pub_nonces: nonces.into_iter()
 									.map(|n| n.serialize().to_vec())
@@ -197,7 +197,7 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 					})
 				},
 				ark::rounds::RoundEvent::Finished { round_seq, signed_round_tx } => {
-					protos::round_event::Event::Finished(protos::RoundFinished {
+					bark_server_protos::round_event::Event::Finished(bark_server_protos::RoundFinished {
 						round_seq: (*round_seq).into(),
 						signed_round_tx: bitcoin::consensus::serialize(&signed_round_tx),
 					})
@@ -207,19 +207,19 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 	}
 }
 
-impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
+impl TryFrom<bark_server_protos::RoundEvent> for ark::rounds::RoundEvent {
 	type Error = ConvertError;
 
-	fn try_from(m: protos::RoundEvent) -> Result<ark::rounds::RoundEvent, Self::Error> {
+	fn try_from(m: bark_server_protos::RoundEvent) -> Result<ark::rounds::RoundEvent, Self::Error> {
 		Ok(match m.event.unwrap() {
-			protos::round_event::Event::Start(m) => {
+			bark_server_protos::round_event::Event::Start(m) => {
 				let offboard_feerate = FeeRate::from_sat_per_kwu(m.offboard_feerate_sat_vkb / 4);
 				ark::rounds::RoundEvent::Start(ark::rounds::RoundInfo {
 					round_seq: m.round_seq.into(),
 					offboard_feerate,
 				})
 			},
-			protos::round_event::Event::Attempt(m) => {
+			bark_server_protos::round_event::Event::Attempt(m) => {
 				ark::rounds::RoundEvent::Attempt(ark::rounds::RoundAttempt {
 					round_seq: m.round_seq.into(),
 					attempt_seq: m.attempt_seq as usize,
@@ -228,7 +228,7 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 					),
 				})
 			},
-			protos::round_event::Event::VtxoProposal(m) => {
+			bark_server_protos::round_event::Event::VtxoProposal(m) => {
 				ark::rounds::RoundEvent::VtxoProposal {
 					round_seq: m.round_seq.into(),
 					unsigned_round_tx: bitcoin::consensus::deserialize(&m.unsigned_round_tx)
@@ -240,7 +240,7 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 					}).collect::<Result<_, _>>()?,
 				}
 			},
-			protos::round_event::Event::RoundProposal(m) => {
+			bark_server_protos::round_event::Event::RoundProposal(m) => {
 				ark::rounds::RoundEvent::RoundProposal {
 					round_seq: m.round_seq.into(),
 					cosign_sigs: m.vtxo_cosign_signatures.into_iter().map(|s| {
@@ -259,7 +259,7 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 						.map_err(|_| "invalid connector pubkey")?,
 				}
 			},
-			protos::round_event::Event::Finished(m) => {
+			bark_server_protos::round_event::Event::Finished(m) => {
 				ark::rounds::RoundEvent::Finished {
 					round_seq: m.round_seq.into(),
 					signed_round_tx: bitcoin::consensus::deserialize(&m.signed_round_tx)
@@ -270,9 +270,9 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 	}
 }
 
-impl From<crate::WalletStatus> for protos::WalletStatus {
+impl From<crate::WalletStatus> for bark_server_protos::WalletStatus {
 	fn from(s: crate::WalletStatus) -> Self {
-		protos::WalletStatus {
+		bark_server_protos::WalletStatus {
 			address: s.address.assume_checked().to_string(),
 			total_balance: s.total_balance.to_sat(),
 			trusted_pending_balance: s.trusted_pending_balance.to_sat(),
@@ -284,9 +284,9 @@ impl From<crate::WalletStatus> for protos::WalletStatus {
 	}
 }
 
-impl TryFrom<protos::WalletStatus> for crate::WalletStatus {
+impl TryFrom<bark_server_protos::WalletStatus> for crate::WalletStatus {
 	type Error = ConvertError;
-	fn try_from(s: protos::WalletStatus) -> Result<Self, Self::Error> {
+	fn try_from(s: bark_server_protos::WalletStatus) -> Result<Self, Self::Error> {
 		Ok(crate::WalletStatus {
 			address: s.address.parse().map_err(|_| "invalid address")?,
 			total_balance: Amount::from_sat(s.total_balance),
@@ -304,18 +304,18 @@ impl TryFrom<protos::WalletStatus> for crate::WalletStatus {
 }
 
 
-impl<'a> From<&'a VtxoRequest> for protos::VtxoRequest {
+impl<'a> From<&'a VtxoRequest> for bark_server_protos::VtxoRequest {
 	fn from(v: &'a VtxoRequest) -> Self {
-		protos::VtxoRequest {
+		bark_server_protos::VtxoRequest {
 			amount: v.amount.to_sat(),
 			policy: v.policy.serialize(),
 		}
 	}
 }
 
-impl TryFrom<protos::VtxoRequest> for VtxoRequest {
+impl TryFrom<bark_server_protos::VtxoRequest> for VtxoRequest {
 	type Error = ConvertError;
-	fn try_from(v: protos::VtxoRequest) -> Result<Self, Self::Error> {
+	fn try_from(v: bark_server_protos::VtxoRequest) -> Result<Self, Self::Error> {
 		Ok(Self {
 			amount: Amount::from_sat(v.amount),
 			policy: VtxoPolicy::deserialize(&v.policy).map_err(|_| "invalid policy")?,
@@ -323,7 +323,7 @@ impl TryFrom<protos::VtxoRequest> for VtxoRequest {
 	}
 }
 
-impl From<ArkoorCosignResponse> for protos::ArkoorCosignResponse {
+impl From<ArkoorCosignResponse> for bark_server_protos::ArkoorCosignResponse {
 	fn from(v: ArkoorCosignResponse) -> Self {
 		Self {
 			pub_nonce: v.pub_nonce.serialize().to_vec(),
@@ -332,9 +332,9 @@ impl From<ArkoorCosignResponse> for protos::ArkoorCosignResponse {
 	}
 }
 
-impl TryFrom<protos::ArkoorCosignResponse> for ArkoorCosignResponse {
+impl TryFrom<bark_server_protos::ArkoorCosignResponse> for ArkoorCosignResponse {
 	type Error = ConvertError;
-	fn try_from(v: protos::ArkoorCosignResponse) -> Result<Self, Self::Error> {
+	fn try_from(v: bark_server_protos::ArkoorCosignResponse) -> Result<Self, Self::Error> {
 		Ok(Self {
 			pub_nonce: musig::PublicNonce::from_bytes(&v.pub_nonce)?,
 			partial_signature: musig::PartialSignature::from_bytes(&v.partial_sig)?,
@@ -342,7 +342,7 @@ impl TryFrom<protos::ArkoorCosignResponse> for ArkoorCosignResponse {
 	}
 }
 
-impl From<Vec<ArkoorCosignResponse>> for protos::ArkoorPackageCosignResponse {
+impl From<Vec<ArkoorCosignResponse>> for bark_server_protos::ArkoorPackageCosignResponse {
 	fn from(v: Vec<ArkoorCosignResponse>) -> Self {
 		Self {
 			sigs: v.into_iter().map(|i| i.into()).collect(),
@@ -350,7 +350,7 @@ impl From<Vec<ArkoorCosignResponse>> for protos::ArkoorPackageCosignResponse {
 	}
 }
 
-impl<'a> From<&'a ArkoorBuilder<'_, VtxoRequest>> for protos::ArkoorCosignRequest {
+impl<'a> From<&'a ArkoorBuilder<'_, VtxoRequest>> for bark_server_protos::ArkoorCosignRequest {
 	fn from(v: &'a ArkoorBuilder<'_, VtxoRequest>) -> Self {
 		Self {
 			input_id: v.input.id().to_bytes().to_vec(),
@@ -360,16 +360,16 @@ impl<'a> From<&'a ArkoorBuilder<'_, VtxoRequest>> for protos::ArkoorCosignReques
 	}
 }
 
-impl TryInto<Vec<ArkoorCosignResponse>> for protos::ArkoorPackageCosignResponse {
+impl TryInto<Vec<ArkoorCosignResponse>> for bark_server_protos::ArkoorPackageCosignResponse {
 	type Error = ConvertError;
 	fn try_into(self) -> Result<Vec<ArkoorCosignResponse>, Self::Error> {
 		Ok(self.sigs.into_iter().map(|i| i.try_into()).collect::<Result<_, _>>()?)
 	}
 }
 
-impl TryFrom<protos::LightningPaymentDetails> for ArkoorCosignResponse {
+impl TryFrom<bark_server_protos::LightningPaymentDetails> for ArkoorCosignResponse {
 	type Error = ConvertError;
-	fn try_from(v: protos::LightningPaymentDetails) -> Result<Self, Self::Error> {
+	fn try_from(v: bark_server_protos::LightningPaymentDetails) -> Result<Self, Self::Error> {
 		Ok(Self {
 			pub_nonce: musig::PublicNonce::from_bytes(&v.pub_nonce)?,
 			partial_signature: musig::PartialSignature::from_bytes(&v.partial_sig)?,
@@ -377,7 +377,7 @@ impl TryFrom<protos::LightningPaymentDetails> for ArkoorCosignResponse {
 	}
 }
 
-impl From<BoardCosignResponse> for protos::BoardCosignResponse {
+impl From<BoardCosignResponse> for bark_server_protos::BoardCosignResponse {
 	fn from(v: BoardCosignResponse) -> Self {
 		Self {
 			pub_nonce: v.pub_nonce.serialize().to_vec(),
@@ -386,9 +386,9 @@ impl From<BoardCosignResponse> for protos::BoardCosignResponse {
 	}
 }
 
-impl TryFrom<protos::BoardCosignResponse> for BoardCosignResponse {
+impl TryFrom<bark_server_protos::BoardCosignResponse> for BoardCosignResponse {
 	type Error = ConvertError;
-	fn try_from(v: protos::BoardCosignResponse) -> Result<Self, Self::Error> {
+	fn try_from(v: bark_server_protos::BoardCosignResponse) -> Result<Self, Self::Error> {
 		Ok(Self {
 			pub_nonce: musig::PublicNonce::from_bytes(&v.pub_nonce)?,
 			partial_signature: musig::PartialSignature::from_bytes(&v.partial_sig)?,
@@ -397,7 +397,7 @@ impl TryFrom<protos::BoardCosignResponse> for BoardCosignResponse {
 }
 
 
-use crate::intman_protos;
+use crate::protos::intman as intman_protos;
 
 impl From<ark::integration::TokenType> for intman_protos::TokenType {
 	fn from(value: ark::integration::TokenType) -> Self {

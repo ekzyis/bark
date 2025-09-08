@@ -29,7 +29,7 @@ use server_log::{
 };
 
 use server::secret::Secret;
-use server_rpc::protos;
+use server_rpc::protos::bark_server as protos;
 use bark_json::exit::ExitState;
 
 use ark_testing::{Captaind, TestContext, btc, sat, Bark};

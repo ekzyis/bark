@@ -55,7 +55,8 @@ use ark::musig;
 use ark::rounds::RoundId;
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use ark::vtxo::{PubkeyVtxoPolicy, ServerHtlcSendVtxoPolicy, VtxoPolicyType};
-use server_rpc::{self as rpc, protos, TryFromBytes};
+use server_rpc::{self as rpc, TryFromBytes};
+use server_rpc::protos::bark_server as protos;
 use bitcoin_ext::{AmountExt, BlockHeight, P2TR_DUST};
 
 use round::{DesiredRoundParticipation, RoundParticipation, RoundResult};

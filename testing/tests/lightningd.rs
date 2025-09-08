@@ -12,6 +12,7 @@ use log::{info, trace};
 use ark_testing::{btc, constants::BOARD_CONFIRMATIONS, daemon::captaind, sat, TestContext};
 use ark_testing::util::{FutureExt};
 use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
+use server_rpc::protos;
 
 
 #[tokio::test]
@@ -598,8 +599,8 @@ async fn bark_revoke_expired_pending_ln_payment() {
 
 		async fn finish_lightning_payment(
 			&mut self,
-			_req: server_rpc::protos::SignedLightningPaymentDetails,
-		) -> Result<server_rpc::protos::LightningPaymentResult, tonic::Status> {
+			_req: protos::bark_server::SignedLightningPaymentDetails,
+		) -> Result<protos::bark_server::LightningPaymentResult, tonic::Status> {
 			// Never return - wait indefinitely
 			loop {
 				tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -608,11 +609,11 @@ async fn bark_revoke_expired_pending_ln_payment() {
 
 		async fn check_lightning_payment(
 			&mut self,
-			_req: server_rpc::protos::CheckLightningPaymentRequest,
-		) -> Result<server_rpc::protos::LightningPaymentResult, tonic::Status> {
-			Ok(server_rpc::protos::LightningPaymentResult {
+			_req: protos::bark_server::CheckLightningPaymentRequest,
+		) -> Result<protos::bark_server::LightningPaymentResult, tonic::Status> {
+			Ok(protos::bark_server::LightningPaymentResult {
 				progress_message: "Payment is pending".to_string(),
-				status: server_rpc::protos::PaymentStatus::Pending as i32,
+				status: protos::bark_server::PaymentStatus::Pending as i32,
 				payment_hash: vec![],
 				payment_preimage: None,
 			})

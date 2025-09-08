@@ -14,7 +14,9 @@ use tokio::fs;
 
 use ark::{ProtocolEncoding, Vtxo};
 use server_log::{MissingForfeits, RestartMissingForfeits, RoundUserVtxoNotAllowed};
-use server_rpc::{self as rpc, protos};
+use server_rpc::{self as rpc};
+use server_rpc::protos::bark_server as protos;
+
 
 use ark_testing::{TestContext, btc, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};

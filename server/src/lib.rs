@@ -55,7 +55,7 @@ use ark::board::BoardBuilder;
 use ark::lightning::{Invoice, PaymentHash, Preimage};
 use ark::musig::{self, PublicNonce};
 use ark::rounds::RoundEvent;
-use server_rpc::protos;
+use server_rpc::protos::bark_server as protos;
 use bitcoin_ext::{AmountExt, BlockHeight, BlockRef, TransactionExt, P2TR_DUST};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcErrorExt, BitcoinRpcExt, RpcApi};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;

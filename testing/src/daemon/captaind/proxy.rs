@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use tokio_stream::Stream;
 
-use server_rpc::{self as rpc, protos};
+use server_rpc::{self as rpc};
+use server_rpc::protos::bark_server as protos;
 
 use crate::util::FutureExt;
 

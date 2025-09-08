@@ -11,6 +11,7 @@ use tonic::transport::Uri;
 
 use server::config::{self, Config, HodlInvoiceClnPlugin};
 use server_rpc as rpc;
+use server_rpc::protos::bark_server as bark_server_protos;
 
 use crate::daemon::captaind::proxy::ArkRpcProxyServer;
 use crate::postgres::{self, PostgresDatabaseManager};
@@ -395,7 +396,7 @@ impl TestContext {
 		tokio::time::sleep(Duration::from_millis(1000)).await;
 		self.bitcoind().generate(1).await;
 		tokio::time::sleep(Duration::from_millis(1000)).await;
-		srv.get_wallet_rpc().await.wallet_sync(rpc::protos::Empty {}).await
+		srv.get_wallet_rpc().await.wallet_sync(bark_server_protos::Empty {}).await
 			.expect("error calling wallet status after funding server");
 	}
 

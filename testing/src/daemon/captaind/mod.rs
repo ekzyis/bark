@@ -17,7 +17,8 @@ use tokio::sync::{self, mpsc};
 use tokio::process::Command;
 
 use server_log::{LogMsg, ParsedRecord, TipUpdated, TxIndexUpdateFinished, SLOG_FILENAME};
-use server_rpc::{self as rpc, protos};
+use server_rpc::{self as rpc};
+use server_rpc::protos::bark_server as protos;
 pub use server::config::{self, Config};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};

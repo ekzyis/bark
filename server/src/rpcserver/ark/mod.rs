@@ -17,7 +17,8 @@ use tokio_stream::{Stream, StreamExt};
 use ark::{musig, OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoIdInput, VtxoPolicy, VtxoRequest};
 use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmount};
 use ark::rounds::RoundId;
-use server_rpc::{self as rpc, protos, TryFromBytes};
+use server_rpc::{self as rpc, TryFromBytes};
+use server_rpc::protos::bark_server as protos;
 use ark::lightning::{PaymentHash, Preimage};
 use crate::Server;
 use crate::rpcserver::{

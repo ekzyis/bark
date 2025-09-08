@@ -25,8 +25,7 @@ use ark::rounds::{
 	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
 use ark::tree::signed::VtxoTreeSpec;
-use server_rpc::protos;
-
+use server_rpc::protos::bark_server as protos;
 use crate::movement::{MovementArgs, MovementKind};
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::{VtxoState, WalletVtxo};

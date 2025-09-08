@@ -9,7 +9,8 @@ use bitcoin::Network;
 use log::{info, warn};
 
 use ark::ArkInfo;
-use server_rpc::{self as rpc, protos, RequestExt};
+use server_rpc::{self as rpc, RequestExt};
+use server_rpc::protos::bark_server as protos;
 
 
 /// The minimum protocol version supported by the client.

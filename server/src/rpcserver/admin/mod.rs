@@ -1,7 +1,9 @@
 use std::str::FromStr;
 use std::sync::{atomic, Arc};
 use log::{info, trace, warn};
-use server_rpc::{self as rpc, protos};
+use server_rpc::{self as rpc};
+use server_rpc::protos::bark_server as protos;
+
 use crate::rpcserver::{middleware, StatusContext, ToStatusResult, RPC_RICH_ERRORS};
 use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
 use crate::Server;

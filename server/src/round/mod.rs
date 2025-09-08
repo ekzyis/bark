@@ -33,7 +33,7 @@ use ark::rounds::{
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
 use ark::vtxo::ServerHtlcRecvVtxoPolicy;
 use server_log::{LogMsg, RoundVtxoCreated};
-use server_rpc::protos;
+use server_rpc::protos::bark_server as protos;
 
 use crate::{database, telemetry, Server, SECP};
 use crate::database::ln::LightningHtlcSubscriptionStatus;
