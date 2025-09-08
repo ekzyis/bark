@@ -126,9 +126,10 @@ use json::exit::ExitState;
 use json::exit::error::ExitError;
 
 use crate::exit::transaction_manager::ExitTransactionManager;
-use crate::exit::vtxo::{ExitDbEntry, ExitVtxo};
+use crate::exit::vtxo::ExitVtxo;
 use crate::onchain::{ChainSourceClient, ExitUnilaterally};
 use crate::persist::BarkPersister;
+use crate::persist::models::ExitModel;
 use crate::psbtext::PsbtInputExt;
 use crate::Wallet;
 
@@ -338,7 +339,7 @@ impl Exit {
 				// that we then store in the database, and we can gradually proceed on.
 				let txids = self.tx_manager.track_vtxo_exits(&vtxo, onchain).await?;
 				let exit = ExitVtxo::new(vtxo.clone(), txids, tip);
-				self.persister.store_exit_vtxo_entry(&ExitDbEntry::new(&exit))?;
+				self.persister.store_exit_vtxo_entry(&ExitModel::new(&exit))?;
 				self.exit_vtxos.push(exit);
 			}
 

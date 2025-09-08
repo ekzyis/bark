@@ -1,13 +1,13 @@
 //! Unilateral exit tracking and progression for individual VTXOs.
 //!
-//! This module defines types that track the lifecycle of a single VTXO exit, including its current
+//! This module defines types that track the lifecycle of a single [Vtxo] exit, including its current
 //! state, onchain transaction IDs, and a history of prior states for auditing and troubleshooting.
 //!
 //! The primary type is [ExitVtxo], which provides an async [`ExitVtxo::progress`] method to advance
 //! the unilateral exit state machine until completion or until the next step actionable step such
 //! as requiring more onchain funds or waiting for a confirmation.
 //!
-//! [ExitDbEntry] is provided here as a helper to persist the state machine in a database.
+//! See [ExitModel] for persisting the state machine in a database.
 
 use bitcoin::{FeeRate, Txid};
 use log::{debug, trace};
@@ -20,8 +20,9 @@ use crate::exit::progress::{ExitStateProgress, ProgressContext, ProgressStep};
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::onchain::{ChainSourceClient, ExitUnilaterally};
 use crate::persist::BarkPersister;
+use crate::persist::models::ExitModel;
 
-/// Tracks the exit lifecycle for a single VTXO.
+/// Tracks the exit lifecycle for a single [Vtxo].
 ///
 /// An `ExitVtxo` maintains:
 /// - the underlying [Vtxo] being exited,
@@ -41,7 +42,7 @@ pub struct ExitVtxo {
 impl ExitVtxo {
 	/// Create a new instance for the given [Vtxo].
 	///
-	/// - `vtxo`: the VTXO being exited.
+	/// - `vtxo`: the [Vtxo] being exited.
 	/// - `txids`: the ID of each transaction which needs broadcasting onchain in topographical
 	///   order.
 	/// - `tip`: current chain tip used to initialize the starting state.
@@ -71,12 +72,12 @@ impl ExitVtxo {
 		}
 	}
 
-	/// Returns the ID of the tracked VTXO.
+	/// Returns the ID of the tracked [Vtxo].
 	pub fn id(&self) -> VtxoId {
 		self.vtxo.id()
 	}
 
-	/// Returns the underlying VTXO.
+	/// Returns the underlying [Vtxo].
 	pub fn vtxo(&self) -> &Vtxo {
 		&self.vtxo
 	}
@@ -101,7 +102,7 @@ impl ExitVtxo {
 		matches!(self.state, ExitState::Claimable(..))
 	}
 
-	/// Advances the exit state machine for this VTXO.
+	/// Advances the exit state machine for this [Vtxo].
 	///
 	/// The method:
 	/// - Attempts to transition the unilateral exit state machine.
@@ -173,33 +174,9 @@ impl ExitVtxo {
 	}
 
 	fn persist(&self, persister: &dyn BarkPersister) -> anyhow::Result<(), ExitError> {
-		persister.store_exit_vtxo_entry(&ExitDbEntry::new(self))
+		persister.store_exit_vtxo_entry(&ExitModel::new(self))
 			.map_err(|e| ExitError::DatabaseVtxoStoreFailure {
 				vtxo_id: self.id(), error: e.to_string(),
 			})
-	}
-}
-
-/// Persistable view of an [ExitVtxo].
-///
-/// `ExitEntry` is a lightweight data transfer object tailored for storage backends. It captures the
-/// VTXO ID, the current state, and the full history of the unilateral exit.
-pub struct ExitDbEntry {
-	/// Identifier of the VTXO being exited.
-	pub vtxo_id: VtxoId,
-	/// Current exit state.
-	pub state: ExitState,
-	/// Historical states for auditability.
-	pub history: Vec<ExitState>,
-}
-
-impl ExitDbEntry {
-	/// Builds a persistable snapshot from an [`ExitVtxo`].
-	pub fn new(exit: &ExitVtxo) -> Self {
-		Self {
-			vtxo_id: exit.id(),
-			state: exit.state().clone(),
-			history: exit.history().clone(),
-		}
 	}
 }

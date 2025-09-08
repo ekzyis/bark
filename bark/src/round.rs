@@ -32,7 +32,8 @@ use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::{VtxoState, WalletVtxo};
 use crate::{ROUND_DEEPLY_CONFIRMED, SECP};
 use crate::onchain::ChainSourceClient;
-use crate::persist::{BarkPersister, StoredVtxoRequest};
+use crate::persist::BarkPersister;
+use crate::persist::models::StoredVtxoRequest;
 use crate::{ServerConnection, Wallet};
 
 

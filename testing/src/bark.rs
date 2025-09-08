@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use ark::lightning::PaymentHash;
-use bark::persist::LightningReceive;
+use bark::persist::models::LightningReceive;
 use bitcoin::{Address, Amount, FeeRate, Network, OutPoint};
 use bitcoincore_rpc::Auth;
 use log::{trace, info, error};

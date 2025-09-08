@@ -13,6 +13,7 @@ pub mod exit;
 pub mod movement;
 pub mod onchain;
 pub mod persist;
+pub mod round;
 pub mod server;
 pub mod vtxo_state;
 pub mod vtxo_selection;
@@ -25,7 +26,6 @@ pub use bark_json::cli::{Offboard, Board, SendOnchain};
 mod config;
 mod lnurl;
 mod psbtext;
-mod round;
 
 use std::collections::{HashMap, HashSet};
 
@@ -63,7 +63,8 @@ use round::{DesiredRoundParticipation, RoundParticipation, RoundResult};
 use crate::exit::Exit;
 use crate::movement::{Movement, MovementArgs, MovementKind};
 use crate::onchain::{ChainSourceClient, PreparePsbt, ExitUnilaterally, Utxo, GetWalletTx, SignPsbt};
-use crate::persist::{BarkPersister, LightningReceive, StoredVtxoRequest};
+use crate::persist::BarkPersister;
+use crate::persist::models::{LightningReceive, StoredVtxoRequest};
 use crate::server::ServerConnection;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
 use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
