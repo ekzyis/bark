@@ -1,3 +1,50 @@
+//! VTXO movement tracking
+//!
+//! This module models every balance-affecting event that touches the wallet's VTXOs. A “movement”
+//! is a single, auditable record that explains:
+//! - what happened (kind),
+//! - which VTXOs were affected and how they were affected (e.g. received and/or spent),
+//! - who received the funds (recipients), and
+//! - what any applicable fees were paid.
+//!
+//! Rationale
+//! ---------
+//! By recording each change explicitly, developers and users can reconstruct wallet history and
+//! understand exactly how a VTXO arrived, was refreshed, left the wallet, or interacted with
+//! external systems (e.g., Lightning). This yields a clear audit trail of off-chain activity.
+//!
+//! Core types
+//! ----------
+//! - [MovementKind]: Categorizes the event. Variants cover onboarding, periodic refreshes,
+//!   offboarding/exits, and interactions such as arkoor send/receive or Lightning send/receive.
+//! - [MovementRecipient]: Describes each external destination for funds that leave the wallet as
+//!   part of a movement. The recipient identifier is flexible (e.g., ark address, onchain
+//!   ScriptPubKey, BOLT11 invoice).
+//! - [MovementState]: Describes the state of a movement.
+//! - [Movement]: The record of a single action in the wallet. It carries the kind, fees, VTXOs spent
+//!   and received, external recipients, and the creation timestamp for auditability.
+//! - [RegisterMovementArgs]: The input used to create a [Movement]. It specifies which VTXOs are being
+//!   updated, which new VTXOs should be recorded (and their initial state), external recipients (if
+//!   any), the kind and initial state of movement.
+//! - [UpdateMovementArgs]: The input used to update a [Movement]. It specifies the movement to update
+//!   by its id, the updated movement state, VTXO states updates to link to the movement, and any new
+//!   VTXOs created within the movement.
+//!
+//! Semantics
+//! ---------
+//! - Spends and receives describe the internal flow of VTXOs within the wallet. Spent VTXOs are
+//!   linked to the movement and considered consumed. Newly received VTXOs are stored and linked
+//!   back to the originating movement. A movement can have the same VTXO received and spent in it,
+//!   (e.g. HTLC VTXOs for Lightning), in this case, there aren't considered spent nor received.
+//! - Recipients capture funds directed outside the wallet. Each entry includes a
+//!   human-/protocol-level identifier and an amount.
+//! - Fees represent additional costs associated with the event (e.g., protocol fees, routing fees).
+//! - [MovementKind] and [MovementState] provide `as_str`/`from_str` mappings to stable textual
+//!   codes for storage, display, or interoperability.
+//! - [Movement::created_at] records when the movement was registered to support chronological
+//!   queries and audit reporting.
+//!
+
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
@@ -11,15 +58,24 @@ use ark::lightning::{Offer, Invoice};
 use crate::vtxo_state::VtxoState;
 use crate::serde_utils;
 
+/// Represents each movement operation for easy tracking and querying of wallet history.
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MovementKind {
+	/// Moving funds from onchain to offchain
 	Board,
+	/// Refreshing old VTXOs for new ones in a round
 	Refresh,
+	/// Offboarding funds from the Ark back to the chain
 	Offboard,
+	/// Unilaterally exiting offchain funds to an onchain address
 	Exit,
+	/// Sending funds out of round
 	ArkoorSend,
+	/// Receiving funds out of round from a peer
 	ArkoorReceive,
+	/// Sending offchain funds out of round via Lightning instead of Arkoor
 	LightningSend,
+	/// Receiving offchain funds via Lightning in round
 	LightningReceive,
 }
 
@@ -61,12 +117,18 @@ impl MovementKind {
 	}
 }
 
+/// Describes an external destination for funds that leave the bark wallet as part of a movement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MovementRecipient {
+	/// Onchain bitcoin address
 	BitcoinAddress(bitcoin::Address<NetworkUnchecked>),
+	/// Lightning invoice
 	Invoice(Invoice),
+	/// Lightning offer
 	Offer(Offer),
+	/// Ark address
 	ArkAddress(ark::Address),
+	/// Exit to own wallet
 	Exit,
 }
 
@@ -106,20 +168,25 @@ impl fmt::Display for MovementRecipient {
 	}
 }
 
+/// Describes an external destination for funds that leave the wallet as part of a movement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovementDestination {
-	/// Recipient kind
+	/// Represents the recipient details
 	#[serde(with = "serde_utils::string")]
 	pub recipient: MovementRecipient,
-	/// Amount sent to the recipient
+	/// [Amount] sent to the recipient
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount
 }
 
+/// Describes the state of a movement
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MovementState {
+	/// The movement is still ongoing
 	Pending,
+	/// The movement has been completed successfully
 	Completed,
+	/// The movement has failed
 	Failed,
 }
 
@@ -153,8 +220,9 @@ pub type MovementId = i32;
 /// either by receiving, sending or refreshing VTXO
 #[derive(Debug)]
 pub struct Movement {
+	/// A unique ID
 	pub id: MovementId,
-	/// Movement kind
+	/// The type of movement
 	pub kind: MovementKind,
 	/// Current state of the movement
 	pub state: MovementState,
@@ -165,7 +233,7 @@ pub struct Movement {
 	pub fees: Option<Amount>,
 	/// VTXO state updates that occured in the movement
 	pub vtxo_states: HashMap<VtxoId, Vec<VtxoState>>,
-	/// wallet's VTXOs spent in this movement
+	/// VTXOs spent from the wallet in this movement
 	pub spends: Vec<Vtxo>,
 	/// Received VTXOs from this movement
 	pub receives: Vec<Vtxo>,
