@@ -17,7 +17,7 @@ use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 
 use crate::{Movement, MovementArgs, Pagination, RoundParticipation, WalletProperties};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
-use crate::exit::vtxo::ExitEntry;
+use crate::exit::vtxo::ExitDbEntry;
 use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,11 +136,11 @@ pub trait BarkPersister: Send + Sync + 'static {
 	fn fetch_lightning_receive_by_payment_hash(&self, payment_hash: PaymentHash) -> anyhow::Result<Option<LightningReceive>>;
 
 	/// Store the VTXOs currently being exited
-	fn store_exit_vtxo_entry(&self, exit: &ExitEntry) -> anyhow::Result<()>;
+	fn store_exit_vtxo_entry(&self, exit: &ExitDbEntry) -> anyhow::Result<()>;
 	/// Removes the given VTXO from the database
 	fn remove_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<()>;
 	/// Gets the VTXOs currently being exited
-	fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<ExitEntry>>;
+	fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<ExitDbEntry>>;
 	/// Stores the given child transaction for future retrieval
 	fn store_exit_child_tx(
 		&self,
