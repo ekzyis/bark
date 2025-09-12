@@ -487,6 +487,5 @@ pub trait BarkPersister: Send + Sync + 'static {
 		&self,
 		vtxo_id: VtxoId,
 		new_state: VtxoState,
-		allowed_old_states: &[VtxoStateKind],
 	) -> anyhow::Result<WalletVtxo>;
 }

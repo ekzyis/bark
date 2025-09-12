@@ -19,6 +19,7 @@
 //! representation used by persistence and higher-level wallet logic.
 
 use std::ops::Deref;
+use std::collections::HashSet;
 
 use bitcoin::Amount;
 
@@ -115,6 +116,26 @@ impl VtxoState {
 		match self {
 			VtxoState::PendingLightningSend { invoice, amount } => Some((invoice, *amount)),
 			_ => None,
+		}
+	}
+
+	/// Returns the states that are allowed to transition to this [VtxoState].
+	pub fn allowed_old_states(&self) -> HashSet<VtxoStateKind> {
+		match self {
+			// No need to complain if the vtxo is already registered
+			VtxoState::Spendable => HashSet::from([
+				VtxoStateKind::UnregisteredBoard,
+				VtxoStateKind::Spendable,
+			]),
+			VtxoState::Spent => HashSet::from([
+				VtxoStateKind::UnregisteredBoard,
+				VtxoStateKind::Spendable,
+				VtxoStateKind::PendingLightningSend,
+				VtxoStateKind::PendingLightningRecv,
+			]),
+			VtxoState::PendingLightningRecv { .. } |
+			VtxoState::UnregisteredBoard |
+			VtxoState::PendingLightningSend { .. } => HashSet::new(),
 		}
 	}
 }

@@ -997,9 +997,7 @@ impl Wallet {
 		}).await.context("error registering board with the Ark server")?;
 
 		// Remember that we have stored the vtxo
-		// No need to complain if the vtxo is already registered
-		let allowed_states = &[VtxoStateKind::UnregisteredBoard, VtxoStateKind::Spendable];
-		self.db.update_vtxo_state_checked(vtxo_id, VtxoState::Spendable, allowed_states)?;
+		self.db.update_vtxo_state_checked(vtxo_id, VtxoState::Spendable)?;
 
 		Ok(Board {
 			funding_txid: funding_tx.compute_txid(),

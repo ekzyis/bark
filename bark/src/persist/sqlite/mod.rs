@@ -83,13 +83,7 @@ impl SqliteClient {
 
 	/// Links a VTXO to a movement and marks it as spent, so its not used for a future send
 	fn mark_vtxo_as_spent(&self, tx: &Transaction, id: VtxoId, movement_id: i32) -> anyhow::Result<()> {
-		let allowed_states = [
-			VtxoStateKind::UnregisteredBoard,
-			VtxoStateKind::Spendable,
-			VtxoStateKind::PendingLightningSend,
-			VtxoStateKind::PendingLightningRecv,
-		];
-		query::update_vtxo_state_checked(&tx, id, VtxoState::Spent, &allowed_states)?;
+		query::update_vtxo_state_checked(&tx, id, VtxoState::Spent)?;
 		query::link_spent_vtxo_to_movement(&tx, id, movement_id)?;
 		Ok(())
 	}
@@ -344,10 +338,9 @@ impl BarkPersister for SqliteClient {
 		&self,
 		vtxo_id: VtxoId,
 		new_state: VtxoState,
-		allowed_old_states: &[VtxoStateKind]
 	) -> anyhow::Result<WalletVtxo> {
 		let conn = self.connect()?;
-		query::update_vtxo_state_checked(&conn, vtxo_id, new_state, allowed_old_states)
+		query::update_vtxo_state_checked(&conn, vtxo_id, new_state)
 	}
 }
 

@@ -662,7 +662,6 @@ pub fn update_vtxo_state_checked(
 	conn: &Connection,
 	vtxo_id: VtxoId,
 	new_state: VtxoState,
-	old_states: &[VtxoStateKind],
 ) -> anyhow::Result<WalletVtxo> {
 	let query = r"
 		INSERT INTO bark_vtxo_state (vtxo_id, state_kind, state)
@@ -671,12 +670,15 @@ pub fn update_vtxo_state_checked(
 			vtxo_id = :vtxo_id AND
 			state_kind IN (SELECT atom FROM json_each(:old_states))";
 
+	let old_states = new_state.allowed_old_states().into_iter()
+		.map(|vs| vs).collect::<Vec<_>>();
+
 	let mut statement = conn.prepare(query)?;
 	let nb_inserted = statement.execute(named_params! {
 		":vtxo_id": vtxo_id.to_string(),
 		":state_kind": new_state.as_kind().as_str(),
 		":state": serde_json::to_vec(&new_state)?,
-		":old_states": &serde_json::to_string(old_states)?,
+		":old_states": &serde_json::to_string(&old_states)?,
 	})?;
 
 	match nb_inserted {
@@ -922,20 +924,20 @@ mod test {
 		store_vtxo_with_initial_state(&tx, &vtxo_2, movement_id, &VtxoState::UnregisteredBoard).unwrap();
 		store_vtxo_with_initial_state(&tx, &vtxo_3, movement_id, &VtxoState::UnregisteredBoard).unwrap();
 
-		// This update will fail because the current state is UnregisteredBoard
-		// We only allow the state to switch from VtxoState::Spendable
-		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent, &[VtxoStateKind::Spendable])
+		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent).unwrap();
+
+		// This update will fail because the current state is now Spent
+		// We only allow the state to switch from VtxoState::Spendable and VtxoState::UnregisteredBoard
+		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent)
 			.expect_err("The vtxo isn't spendable and query should fail");
 
-		// Perform a state-update on vtxo_1
-		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spendable, &[VtxoStateKind::UnregisteredBoard]).unwrap();
+		// Perform a state-update on vtxo_2
+		update_vtxo_state_checked(&tx, vtxo_2.id(), VtxoState::Spendable).unwrap();
 
-		// Perform a second state-update on vtxo_1
-		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent, &[VtxoStateKind::Spendable]).unwrap();
+		// Perform a second state-update on vtxo_2
+		update_vtxo_state_checked(&tx, vtxo_2.id(), VtxoState::Spent).unwrap();
 
-		// Ensure the state of vtxo_2 and vtxo_3 isn't modified
-		let state_2 = get_vtxo_state(&tx, vtxo_2.id()).unwrap().unwrap();
-		assert_eq!(state_2, VtxoState::UnregisteredBoard);
+		// Ensure the state of vtxo_3 isn't modified
 		let state_2 = get_vtxo_state(&tx, vtxo_3.id()).unwrap().unwrap();
 		assert_eq!(state_2, VtxoState::UnregisteredBoard);
 	}
