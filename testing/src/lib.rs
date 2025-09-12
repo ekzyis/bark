@@ -26,7 +26,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use bitcoin::Amount;
+use bitcoin::{Amount, SignedAmount};
 
 #[macro_export]
 macro_rules! assert_eq {
@@ -63,6 +63,10 @@ macro_rules! assert_eq {
 /// Shorthand for Amount from sats
 pub const fn sat(sats: u64) -> Amount {
 	Amount::from_sat(sats)
+}
+
+pub const fn isat(sats: i64) -> SignedAmount {
+	SignedAmount::from_sat(sats)
 }
 
 /// Shorthand for Amount from BTC

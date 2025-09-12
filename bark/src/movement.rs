@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 
-use ark::Vtxo;
+use ark::{Vtxo, VtxoId};
 use bitcoin::Amount;
 
 use crate::vtxo_state::VtxoState;
@@ -67,15 +70,55 @@ pub struct MovementRecipient {
 	pub amount: Amount
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub enum MovementState {
+	Pending,
+	Completed,
+	Failed,
+}
+
+impl FromStr for MovementState {
+	type Err = anyhow::Error;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		match s {
+			"pending" => Ok(MovementState::Pending),
+			"completed" => Ok(MovementState::Completed),
+			"failed" => Ok(MovementState::Failed),
+			_ => bail!("Invalid movement state: {}", s),
+		}
+	}
+}
+
+impl fmt::Display for MovementState {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			MovementState::Pending => write!(f, "pending"),
+			MovementState::Completed => write!(f, "completed"),
+			MovementState::Failed => write!(f, "failed"),
+		}
+	}
+}
+
+/// The id of a [`Movement`]
+pub type MovementId = i32;
+
 /// A [`Movement`] represents any offchain balance change,
 /// either by receiving, sending or refreshing VTXO
 #[derive(Debug)]
 pub struct Movement {
-	pub id: u32,
+	pub id: MovementId,
 	/// Movement kind
 	pub kind: MovementKind,
-	/// Fees paid for the movement
-	pub fees: Amount,
+	/// Current state of the movement
+	pub state: MovementState,
+	/// Any applicable fees that were paid for the movement
+	///
+	/// If the movement is still *pending*, fees will be `None`.
+	/// In any other case (*failed* or *completed*), fees must be set.
+	pub fees: Option<Amount>,
+	/// VTXO state updates that occured in the movement
+	pub vtxo_states: HashMap<VtxoId, Vec<VtxoState>>,
 	/// wallet's VTXOs spent in this movement
 	pub spends: Vec<Vtxo>,
 	/// Received VTXOs from this movement
@@ -86,18 +129,14 @@ pub struct Movement {
 	pub created_at: String,
 }
 
-/// Arguments used to create a movement
-pub struct MovementArgs<'a> {
-	/// Movement kind
+/// Arguments used to register a movement
+pub struct RegisterMovementArgs<'a> {
+	/// The type of movement
 	pub kind: MovementKind,
-	/// VTXOs that are spent in the movement.
-	///
-	/// They will be marked as spent and linked to the created movement
-	pub spends: &'a [&'a Vtxo],
-	/// New VTXOs to store and link to the created movement
-	pub receives: &'a [(&'a Vtxo, VtxoState)],
+	/// State updates to add to the movement
+	pub state_updates: &'a [(VtxoId, VtxoState)],
+	/// New VTXOs to add to the movement
+	pub new_vtxos: &'a [(&'a Vtxo, VtxoState)],
 	/// External destinations of the movement
 	pub recipients: &'a [(&'a str, Amount)],
-	/// Optional offchain fees paid for the movement
-	pub fees: Option<Amount>
 }

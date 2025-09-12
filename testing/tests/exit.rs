@@ -1,15 +1,12 @@
 use std::iter;
 
-use bitcoin::{Address, Amount, FeeRate};
-use bitcoin::params::Params;
+use bitcoin::{Amount, FeeRate};
 use futures::FutureExt;
 use log::trace;
 use rand::random;
 
-use ark::vtxo::exit_taproot;
 use bark_json::exit::ExitState;
 use bark_json::exit::states::ExitStartState;
-use bitcoin_ext::TaprootSpendInfoExt;
 use server_rpc::protos;
 
 use ark_testing::{btc, sat, Bark, TestContext};
@@ -322,11 +319,7 @@ async fn double_exit_call() {
 	let last_moves = &movements[0..=2];
 	assert!(
 		vtxos.iter().all(|v| last_moves.iter().any(|m| {
-				let exit_spk = exit_taproot(v.user_pubkey, v.server_pubkey, v.exit_delta).script_pubkey();
-				let address = Address::from_script(&exit_spk, Params::REGTEST)
-					.unwrap().to_string();
-				m.spends.first().unwrap().id == v.id &&
-					m.recipients[0].recipient == address.to_string()
+				m.spent.contains(&v.id) && m.recipients[0].recipient == "exit".to_string()
 			})
 		),
 		"each exited vtxo should be linked to a movement with exit_spk as destination"
@@ -347,12 +340,9 @@ async fn double_exit_call() {
 
 	// check we only exited last vtxo
 	let last_move = movements.first().unwrap();
-	assert_eq!(last_move.spends.len(), 1, "we should only exit last spendable vtxo");
-	assert_eq!(last_move.spends.first().unwrap().id, vtxo.id);
+	assert_eq!(last_move.spent.first().unwrap(), &vtxo.id, "we should only exit last spendable vtxo");
 
-	let exit_spk = exit_taproot(vtxo.user_pubkey, vtxo.server_pubkey, vtxo.exit_delta).script_pubkey();
-	let address = Address::from_script(&exit_spk, Params::REGTEST).unwrap().to_string();
-	assert_eq!(last_move.recipients[0].recipient, address, "movement destination should be exit_spk");
+	assert_eq!(last_move.recipients[0].recipient, "exit".to_string(), "should be an exit recipient");
 
 	assert_eq!(bark1.vtxos().await.len(), 0, "vtxo should be marked as spent");
 

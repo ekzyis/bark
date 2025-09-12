@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,14 +18,14 @@ use ark::rounds::{RoundId, RoundSeq};
 use json::exit::ExitState;
 use json::exit::states::ExitTxOrigin;
 
-use crate::persist::sqlite::convert::{row_to_secret_nonces, row_to_round_state};
+use crate::persist::sqlite::convert::{row_to_round_state, row_to_secret_nonces};
 use crate::{Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties};
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
-use crate::movement::{Movement, MovementKind};
+use crate::movement::{Movement, MovementKind, MovementRecipient, MovementState};
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState, RoundStateKind};
 
-use super::convert::{row_to_lightning_receive, row_to_movement};
+use super::convert::row_to_lightning_receive;
 
 /// Set read-only properties for the wallet
 ///
@@ -67,13 +68,13 @@ pub (crate) fn fetch_properties(conn: &Connection) -> anyhow::Result<Option<Wall
 	}
 }
 
-pub fn create_movement(conn: &Connection, kind: MovementKind, fees_sat: Option<Amount>) -> anyhow::Result<i32> {
+pub fn create_movement(conn: &Connection, kind: MovementKind, initial_state: MovementState) -> anyhow::Result<i32> {
 	// Store the vtxo
-	let query = "INSERT INTO bark_movement (kind, fees_sat) VALUES (:kind, :fees_sat) RETURNING *;";
+	let query = "INSERT INTO bark_movement (kind, state) VALUES (:kind, :state) RETURNING id;";
 	let mut statement = conn.prepare(query)?;
 	let movement_id = statement.query_row(named_params! {
 		":kind" : kind.as_str(),
-		":fees_sat" : fees_sat.unwrap_or(Amount::ZERO).to_sat()
+		":state" : initial_state.to_string(),
 	}, |row| row.get::<_, i32>(0))?;
 
 	Ok(movement_id)
@@ -115,11 +116,28 @@ pub fn get_paginated_movements(conn: &Connection, pagination: Pagination) -> any
 	let take = pagination.page_size;
 	let skip = pagination.page_index * take;
 
+	// Get the movement rows for the page
 	let query = "
-		SELECT * FROM movement_view
-		ORDER BY movement_view.created_at DESC
+		SELECT
+			m.id,
+			m.kind,
+			m.state,
+			m.created_at,
+			COALESCE(
+				JSON_GROUP_ARRAY(
+					JSON_OBJECT(
+						'recipient', br.recipient,
+						'amount_sat', br.amount_sat
+					)
+				) FILTER (WHERE br.recipient IS NOT NULL),
+				'[]'
+			) AS recipients
+		FROM bark_movement AS m
+		LEFT JOIN bark_recipient AS br ON br.movement = m.id
+		GROUP BY m.id, m.kind, m.state, m.created_at
+		ORDER BY m.created_at DESC
 		LIMIT :take
-		OFFSET :skip
+		OFFSET :skip;
 	";
 
 	let mut statement = conn.prepare(query)?;
@@ -130,7 +148,113 @@ pub fn get_paginated_movements(conn: &Connection, pagination: Pagination) -> any
 
 	let mut movements = Vec::with_capacity(take as usize);
 	while let Some(row) = rows.next()? {
-		movements.push(row_to_movement(row)?);
+		let id = row.get::<_, i32>("id")?;
+		let kind = MovementKind::from_str(&row.get::<_, String>("kind")?)?;
+		let state = MovementState::from_str(&row.get::<_, String>("state")?)?;
+		let recipients = serde_json::from_str::<Vec<MovementRecipient>>(&row.get::<_, String>("recipients")?)?;
+		let created_at = row.get::<_, String>("created_at")?;
+
+		movements.push(Movement {
+			id: id,
+			kind: kind,
+			state: state,
+			recipients: recipients,
+			created_at: created_at,
+			fees: None,
+			vtxo_states: HashMap::new(),
+			spends: Vec::new(),
+			receives: Vec::new(),
+		});
+	}
+
+	for m in movements.iter_mut() {
+		// Get the vtxo states for the current movement
+		let query = "
+			SELECT vs.state, vs.vtxo_id, vs.movement_id
+			FROM bark_vtxo_state AS vs
+			WHERE vs.movement_id = ?1
+			ORDER BY vs.created_at DESC
+		";
+
+		let mut statement = conn.prepare(query)?;
+		let mut rows = statement.query([m.id as i32])?;
+
+		let mut vtxo_states_by_vtxo_id = HashMap::new();
+		while let Some(row) = rows.next()? {
+			let state = serde_json::from_slice::<VtxoState>(&row.get::<_, Vec<u8>>("state")?)?;
+			let vtxo_id = VtxoId::from_str(&row.get::<_, String>("vtxo_id")?)?;
+			let movement_id = row.get::<_, i32>("movement_id")?;
+
+			vtxo_states_by_vtxo_id.entry(vtxo_id).or_insert(vec![]).push((state, movement_id));
+		}
+
+		// Get the vtxos for the fetched vtxo states
+		let query = "
+			SELECT v.raw_vtxo
+			FROM bark_vtxo AS v
+			WHERE v.id IN (SELECT atom FROM json_each(:vtxo_ids))
+		";
+
+		let vtxo_ids = vtxo_states_by_vtxo_id.keys().collect::<Vec<_>>();
+		let mut statement = conn.prepare(query)?;
+		let mut rows = statement.query(named_params! {
+			":vtxo_ids" : serde_json::to_string(&vtxo_ids)?,
+		})?;
+
+		let mut vtxo_by_id = HashMap::new();
+		while let Some(row) = rows.next()? {
+			let raw_vtxo = row.get::<_, Vec<u8>>("raw_vtxo")?;
+			let vtxo = Vtxo::deserialize(&raw_vtxo)?;
+			vtxo_by_id.insert(vtxo.id(), vtxo);
+		}
+
+		// Compute the spends and receives for the movement
+		let mut spends = Vec::new();
+		let mut receives = Vec::new();
+		for (vtxo_id, vtxo) in vtxo_by_id {
+			let vtxo_states = vtxo_states_by_vtxo_id.get(&vtxo_id)
+				.expect("vtxo state should exist");
+
+			let created_in_movement = vtxo_states.iter()
+				.any(|(s, _)| s.as_kind().is_vtxo_creation_state());
+			let spent_in_movement = vtxo_states.iter()
+				.any(|(s, _)| s.as_kind().is_vtxo_consumption_state());
+
+			if created_in_movement {
+				receives.push(vtxo.clone());
+			}
+			if spent_in_movement {
+				spends.push(vtxo.clone());
+			}
+		}
+
+		let total_spent = spends.iter().map(|v| v.amount()).sum::<Amount>();
+		let total_received = receives.iter().map(|v| v.amount()).sum::<Amount>();
+		let total_sent = m.recipients.iter().map(|v| v.amount).sum::<Amount>();
+
+		// Compute the fees for the movement
+		let fees = match m.state {
+			MovementState::Pending => None,
+			// When a movement is completed, fees are the difference between the total spent and the total received and sent
+			MovementState::Completed => {
+				Some(total_spent.checked_sub(total_received + total_sent).unwrap_or_default())
+			},
+			// If the movement failed, we should get back the total spent so it should be 0
+			MovementState::Failed => {
+				let fees = total_spent.checked_sub(total_received).unwrap_or_default();
+				debug_assert_eq!(fees, Amount::ZERO);
+				Some(fees)
+			},
+		};
+
+		let all_vtxo_states = vtxo_states_by_vtxo_id.into_iter()
+			.map(|(k, v)| (k, v.into_iter().map(|(s, _)| s).collect::<Vec<_>>()))
+			.collect::<HashMap<_, _>>();
+
+		m.fees = fees;
+		m.vtxo_states = all_vtxo_states;
+		m.spends = spends;
+		m.receives = receives;
 	}
 
 	Ok(movements)
@@ -144,23 +268,23 @@ pub fn store_vtxo_with_initial_state(
 ) -> anyhow::Result<()> {
 	// Store the ftxo
 	let q1 =
-		"INSERT INTO bark_vtxo (id, expiry_height, amount_sat, received_in, raw_vtxo)
-		VALUES (:vtxo_id, :expiry_height, :amount_sat, :received_in, :raw_vtxo);";
+		"INSERT INTO bark_vtxo (id, expiry_height, amount_sat, raw_vtxo)
+		VALUES (:vtxo_id, :expiry_height, :amount_sat, :raw_vtxo);";
 	let mut statement = tx.prepare(q1)?;
 	statement.execute(named_params! {
 		":vtxo_id" : vtxo.id().to_string(),
 		":expiry_height": vtxo.expiry_height(),
 		":amount_sat": vtxo.amount().to_sat(),
-		":received_in": movement_id,
 		":raw_vtxo": vtxo.serialize(),
 	})?;
 
 	// Store the initial state
 	let q2 =
-		"INSERT INTO bark_vtxo_state (vtxo_id, state_kind, state)
-		VALUES (:vtxo_id, :state_kind, :state);";
+		"INSERT INTO bark_vtxo_state (movement_id, vtxo_id, state_kind, state)
+		VALUES (:movement_id, :vtxo_id, :state_kind, :state);";
 	let mut statement = tx.prepare(q2)?;
 	statement.execute(named_params! {
+		":movement_id": movement_id,
 		":vtxo_id": vtxo.id().to_string(),
 		":state_kind": state.as_kind().as_str(),
 		":state": serde_json::to_vec(&state)?,
@@ -636,21 +760,6 @@ pub fn get_vtxo_state(
 	}
 }
 
-pub fn link_spent_vtxo_to_movement(
-	conn: &Connection,
-	id: VtxoId,
-	movement_id: i32
-) -> anyhow::Result<()> {
-	let query = "UPDATE bark_vtxo SET spent_in = :spent_in WHERE id = :vtxo_id";
-	let mut statement = conn.prepare(query)?;
-	statement.execute(named_params! {
-		":vtxo_id": id.to_string(),
-		":spent_in": movement_id
-	})?;
-
-	Ok(())
-}
-
 /// Updates the state of a VTXO from one of the
 /// values in `old_state` to `new_state`.
 ///
@@ -660,12 +769,13 @@ pub fn link_spent_vtxo_to_movement(
 /// If an error is reported the state will remain unchanged.
 pub fn update_vtxo_state_checked(
 	conn: &Connection,
+	movement_id: i32,
 	vtxo_id: VtxoId,
 	new_state: VtxoState,
 ) -> anyhow::Result<WalletVtxo> {
 	let query = r"
-		INSERT INTO bark_vtxo_state (vtxo_id, state_kind, state)
-		SELECT :vtxo_id, :state_kind, :state FROM most_recent_vtxo_state
+		INSERT INTO bark_vtxo_state (movement_id, vtxo_id, state_kind, state)
+		SELECT :movement_id, :vtxo_id, :state_kind, :state FROM most_recent_vtxo_state
 		WHERE
 			vtxo_id = :vtxo_id AND
 			state_kind IN (SELECT atom FROM json_each(:old_states))";
@@ -675,6 +785,7 @@ pub fn update_vtxo_state_checked(
 
 	let mut statement = conn.prepare(query)?;
 	let nb_inserted = statement.execute(named_params! {
+		":movement_id": movement_id,
 		":vtxo_id": vtxo_id.to_string(),
 		":state_kind": new_state.as_kind().as_str(),
 		":state": serde_json::to_vec(&new_state)?,
@@ -919,23 +1030,23 @@ mod test {
 		let vtxo_2 = &VTXO_VECTORS.arkoor_htlc_out_vtxo;
 		let vtxo_3 = &VTXO_VECTORS.round2_vtxo;
 
-		let movement_id = create_movement(&tx, MovementKind::Board, None).unwrap();
+		let movement_id = create_movement(&tx, MovementKind::Board, MovementState::Pending).unwrap();
 		store_vtxo_with_initial_state(&tx, &vtxo_1, movement_id, &VtxoState::UnregisteredBoard).unwrap();
 		store_vtxo_with_initial_state(&tx, &vtxo_2, movement_id, &VtxoState::UnregisteredBoard).unwrap();
 		store_vtxo_with_initial_state(&tx, &vtxo_3, movement_id, &VtxoState::UnregisteredBoard).unwrap();
 
-		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent).unwrap();
+		update_vtxo_state_checked(&tx, movement_id, vtxo_1.id(), VtxoState::Spent).unwrap();
 
 		// This update will fail because the current state is now Spent
 		// We only allow the state to switch from VtxoState::Spendable and VtxoState::UnregisteredBoard
-		update_vtxo_state_checked(&tx, vtxo_1.id(), VtxoState::Spent)
+		update_vtxo_state_checked(&tx, movement_id, vtxo_1.id(), VtxoState::Spent)
 			.expect_err("The vtxo isn't spendable and query should fail");
 
 		// Perform a state-update on vtxo_2
-		update_vtxo_state_checked(&tx, vtxo_2.id(), VtxoState::Spendable).unwrap();
+		update_vtxo_state_checked(&tx, movement_id, vtxo_2.id(), VtxoState::Spendable).unwrap();
 
 		// Perform a second state-update on vtxo_2
-		update_vtxo_state_checked(&tx, vtxo_2.id(), VtxoState::Spent).unwrap();
+		update_vtxo_state_checked(&tx, movement_id, vtxo_2.id(), VtxoState::Spent).unwrap();
 
 		// Ensure the state of vtxo_3 isn't modified
 		let state_2 = get_vtxo_state(&tx, vtxo_3.id()).unwrap().unwrap();

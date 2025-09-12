@@ -54,11 +54,21 @@ fn wallet_vtxo_to_json(vtxo: &WalletVtxo) -> primitives::WalletVtxoInfo {
 }
 
 fn movement_to_json(movement: &Movement) -> json::Movement {
+	let total_spent = movement.spends.iter().map(|v| v.amount()).sum::<Amount>()
+		.to_signed().expect("cannot exceed");
+	let total_received = movement.receives.iter().map(|v| v.amount())
+		.sum::<Amount>().to_signed().expect("cannot exceed");
+
 	json::Movement {
-		id: movement.id,
+		id: movement.id as u32,
 		fees: movement.fees,
-		spends: movement.spends.clone().into_iter().map(|v| v.into()).collect(),
-		receives: movement.receives.clone().into_iter().map(|v| v.into()).collect(),
+		balance: total_received - total_spent,
+		spent: movement.spends.iter().map(|v| v.id()).collect(),
+		received: movement.receives.iter().map(|v| json::MovementVtxo {
+			vtxo_id: v.id(),
+			amount: v.amount(),
+			state: movement.vtxo_states.get(&v.id()).map(|s| s.first().unwrap().as_kind().as_str().to_string()).unwrap(),
+		}).collect(),
 		recipients: movement.recipients.iter().map(|r| primitives::RecipientInfo {
 			recipient: r.recipient.clone(),
 			amount: r.amount,

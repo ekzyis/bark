@@ -3,7 +3,7 @@ use std::borrow::Borrow;
 use std::time::Duration;
 
 use bitcoin::secp256k1::PublicKey;
-use bitcoin::{Amount, FeeRate, Txid};
+use bitcoin::{Amount, FeeRate, SignedAmount, Txid};
 
 use ark::rounds::RoundId;
 use ark::VtxoId;
@@ -142,14 +142,25 @@ pub struct Board {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MovementVtxo {
+	pub vtxo_id: VtxoId,
+	pub state: String,
+	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
+	pub amount: Amount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Movement {
 	pub id: u32,
 	/// Fees paid for the movement
-	pub fees: Amount,
-	/// wallet's VTXOs spent in this movement
-	pub spends: Vtxos,
-	/// Received VTXOs from this movement
-	pub receives: Vtxos,
+	pub fees: Option<Amount>,
+	/// Movement balance
+	#[serde(rename = "balance_sat", with = "bitcoin::amount::serde::as_sat")]
+	pub balance: SignedAmount,
+	/// VTXOs spent in the movement
+	pub spent: Vec<VtxoId>,
+	/// VTXOs received in the movement
+	pub received: Vec<MovementVtxo>,
 	/// External recipients of the movement
 	pub recipients: Vec<RecipientInfo>,
 	/// Movement date

@@ -64,7 +64,7 @@ use server_rpc::{protos, ServerConnection};
 
 use crate::persist::models::StoredVtxoRequest;
 use crate::{ROUND_DEEPLY_CONFIRMED, SECP, Wallet};
-use crate::movement::{MovementArgs, MovementKind};
+use crate::movement::{RegisterMovementArgs, MovementKind};
 use crate::onchain::ChainSource;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
@@ -1448,16 +1448,15 @@ impl PendingConfirmationState {
 					AttemptError::DatabaseError(e.to_string())
 				})?;
 
-				let register_res = wallet.db.register_movement(MovementArgs {
+				let register_res = wallet.db.register_movement(RegisterMovementArgs {
 					kind: MovementKind::Refresh,
-					spends: &inputs.iter().map(|v| &v.vtxo).collect::<Vec<_>>(),
-					receives: &vtxos.iter()
-						.map(|v| (&v.vtxo, v.state.clone()))
+					state_updates: &inputs.iter().map(|v| (v.id(), VtxoState::Spent))
+						.collect::<Vec<_>>(),
+					new_vtxos: &vtxos.iter().map(|v| (&v.vtxo, v.state.clone()))
 						.collect::<Vec<_>>(),
 					recipients: &sent.iter()
 						.map(|(addr, amt)| (addr.as_str(), *amt))
 						.collect::<Vec<_>>(),
-					fees: None
 				}).context("failed to store OOR vtxo");
 
 				if let Err(e) = register_res {

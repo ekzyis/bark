@@ -34,7 +34,7 @@ use crate::{
 	Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties
 };
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
-use crate::movement::{Movement, MovementArgs, MovementKind};
+use crate::movement::{Movement, RegisterMovementArgs, MovementState};
 use crate::persist::BarkPersister;
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 
@@ -62,13 +62,6 @@ impl SqliteClient {
 			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))
 	}
 
-	/// Create a movement to link VTXOs to it
-	fn create_movement(&self, tx: &Transaction, kind: MovementKind, fees: Option<Amount>) -> anyhow::Result<i32> {
-		let movement_id = query::create_movement(&tx, kind, fees)?;
-
-		Ok(movement_id)
-	}
-
 	/// Stores a movement recipient
 	fn create_recipient(
 		&self,
@@ -78,13 +71,6 @@ impl SqliteClient {
 		amount: Amount,
 	) -> anyhow::Result<()> {
 		query::create_recipient(&tx, movement, recipient, amount)?;
-		Ok(())
-	}
-
-	/// Links a VTXO to a movement and marks it as spent, so its not used for a future send
-	fn mark_vtxo_as_spent(&self, tx: &Transaction, id: VtxoId, movement_id: i32) -> anyhow::Result<()> {
-		query::update_vtxo_state_checked(&tx, id, VtxoState::Spent)?;
-		query::link_spent_vtxo_to_movement(&tx, id, movement_id)?;
 		Ok(())
 	}
 }
@@ -129,18 +115,18 @@ impl BarkPersister for SqliteClient {
 		query::get_paginated_movements(&conn, pagination)
 	}
 
-	fn register_movement(&self, movement: MovementArgs) -> anyhow::Result<()> {
+	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<()> {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
 
-		let movement_id = self.create_movement(&tx, movement.kind, movement.fees)?;
+		let movement_id = query::create_movement(&tx, movement.kind, MovementState::Completed)?;
 
-		for v in movement.spends {
-			self.mark_vtxo_as_spent(&tx, v.id(), movement_id)
-				.context("Failed to mark vtxo as spent")?;
+		for (v, state) in movement.state_updates {
+			query::update_vtxo_state_checked(&tx, movement_id, *v, state.clone())
+				.context("Failed to update vtxo state")?;
 		}
 
-		for (v, s) in movement.receives {
+		for (v, s) in movement.new_vtxos {
 			query::store_vtxo_with_initial_state(&tx, v, movement_id, s)?;
 		}
 
@@ -333,15 +319,6 @@ impl BarkPersister for SqliteClient {
 		let conn = self.connect()?;
 		query::get_exit_child_tx(&conn, exit_txid)
 	}
-
-	fn update_vtxo_state_checked(
-		&self,
-		vtxo_id: VtxoId,
-		new_state: VtxoState,
-	) -> anyhow::Result<WalletVtxo> {
-		let conn = self.connect()?;
-		query::update_vtxo_state_checked(&conn, vtxo_id, new_state)
-	}
 }
 
 #[cfg(any(test, doc))]
@@ -351,7 +328,7 @@ pub mod helpers {
 
 	use rusqlite::Connection;
 
-	/// Creates an in-memory sqlite connection.
+	/// Creates an in-memory sqlite connection
 	///
 	/// It returns a [PathBuf] and a [Connection].
 	/// The user should ensure the [Connection] isn't dropped
@@ -386,6 +363,7 @@ mod test {
 
 	use ark::vtxo::test::VTXO_VECTORS;
 
+	use crate::movement::MovementKind;
 	use crate::persist::sqlite::helpers::in_memory_db;
 
 	use super::*;
@@ -401,20 +379,18 @@ mod test {
 		let (cs, conn) = in_memory_db();
 		let db = SqliteClient::open(cs).unwrap();
 
-		db.register_movement(MovementArgs {
+		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
-			spends: &[],
-			receives: &[(&vtxo_1, VtxoState::Spendable)],
+			state_updates: &[],
+			new_vtxos: &[(&vtxo_1, VtxoState::Spendable)],
 			recipients: &[],
-			fees: None,
 		}).unwrap();
 
-		db.register_movement(MovementArgs {
+		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
-			spends: &[],
-			receives: &[(&vtxo_2, VtxoState::Spendable)],
+			state_updates: &[],
+			new_vtxos: &[(&vtxo_2, VtxoState::Spendable)],
 			recipients: &[],
-			fees: None,
 		}).unwrap();
 
 		// Check that vtxo-1 can be retrieved from the database
@@ -432,26 +408,24 @@ mod test {
 		assert!(!vtxos.iter().any(|v| v.vtxo == *vtxo_3));
 
 		// Verify that we can mark a vtxo as spent
-		db.register_movement(MovementArgs {
+		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
-			spends: &[&vtxo_1],
-			receives: &[],
+			state_updates: &[(vtxo_1.id(), VtxoState::Spent)],
+			new_vtxos: &[],
 			recipients: &[
 				(&pk.to_string(), Amount::from_sat(501))
 			],
-			fees: None
 		}).unwrap();
 
 		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).unwrap();
 		assert_eq!(vtxos.len(), 1);
 
 		// Add the third entry to the database
-		db.register_movement(MovementArgs {
+		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
-			spends: &[],
-			receives: &[(&vtxo_3, VtxoState::Spendable)],
+			state_updates: &[],
+			new_vtxos: &[(&vtxo_3, VtxoState::Spendable)],
 			recipients: &[],
-			fees: None,
 		}).unwrap();
 
 		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).unwrap();

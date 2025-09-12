@@ -6,7 +6,7 @@ use ark::musig::{DangerousSecretNonce, SecretNonce};
 use ark::tree::signed::VtxoTreeSpec;
 use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::hex::FromHex;
-use bitcoin::{Amount, Transaction};
+use bitcoin::Transaction;
 use lightning_invoice::Bolt11Invoice;
 use rusqlite::types::FromSql;
 use rusqlite::{Row, RowIndex};
@@ -15,7 +15,6 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::{ProtocolEncoding, Vtxo};
 use ark::rounds::{RoundId, RoundSeq};
 
-use crate::movement::{Movement, MovementKind, MovementRecipient};
 use crate::persist::models::LightningReceive;
 use crate::round::{
 	AttemptStartedState,
@@ -47,40 +46,6 @@ pub trait RowExt<'a>: Borrow<Row<'a>> {
 }
 
 impl<'a> RowExt<'a> for Row<'a> {}
-
-pub (crate) fn row_to_movement(row: &Row<'_>) -> anyhow::Result<Movement> {
-	let fees: Amount = Amount::from_sat(row.get("fees_sat")?);
-
-	let kind = MovementKind::from_str(&row.get::<_, String>("kind")?)?;
-	let spends = serde_json::from_str::<Vec<String>>(&row.get::<_, String>("spends")?)?
-		.iter()
-		.map(|v| {
-			let bytes = Vec::<u8>::from_hex(v).expect("corrupt db");
-			Vtxo::deserialize(&bytes)
-		})
-		.collect::<Result<Vec<Vtxo>, _>>()?;
-
-	let receives = serde_json::from_str::<Vec<String>>(&row.get::<_, String>("receives")?)?
-		.iter()
-		.map(|v| {
-			let bytes = Vec::<u8>::from_hex(v).expect("corrupt db");
-			Vtxo::deserialize(&bytes)
-		})
-		.collect::<Result<Vec<Vtxo>, _>>()?;
-
-
-	let recipients = serde_json::from_str::<Vec<MovementRecipient>>(&row.get::<_, String>("recipients")?)?;
-
-	Ok(Movement {
-		id: row.get("id")?,
-		kind: kind,
-		fees: fees,
-		spends: spends,
-		receives: receives,
-		recipients: recipients,
-		created_at: row.get("created_at")?,
-	})
-}
 
 pub (crate) fn row_to_lightning_receive(row: &Row<'_>) -> anyhow::Result<LightningReceive> {
 	let invoice_str = row.get::<_, String>("invoice")?;

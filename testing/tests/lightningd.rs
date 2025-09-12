@@ -9,7 +9,7 @@ use cln_rpc as rpc;
 
 use log::{info, trace};
 
-use ark_testing::{btc, constants::BOARD_CONFIRMATIONS, daemon::captaind, sat, TestContext};
+use ark_testing::{btc, constants::BOARD_CONFIRMATIONS, daemon::captaind, sat, isat, TestContext};
 use ark_testing::util::{FutureExt};
 use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
 
@@ -520,23 +520,20 @@ async fn bark_can_receive_lightning() {
 	let [ln_claim_mvt, ln_round_mvt, board_mvt] = bark.list_movements().await
 		.try_into().expect("should have 4 movements");
 	assert!(
-		board_mvt.spends.is_empty() &&
-		board_mvt.fees == Amount::ZERO &&
-		board_mvt.receives[0].amount == board_amount &&
+		board_mvt.fees == Some(Amount::ZERO) &&
+		board_mvt.balance == board_amount.to_signed().unwrap() &&
 		board_mvt.recipients.is_empty()
 	);
 
 	assert!(
-		ln_round_mvt.spends.is_empty() &&
-		ln_round_mvt.fees == Amount::ZERO &&
-		ln_round_mvt.receives[0].amount == pay_amount &&
+		ln_round_mvt.fees == Some(Amount::ZERO) &&
+		ln_round_mvt.balance == isat(-(pay_amount.to_sat() as i64)) &&
 		ln_round_mvt.recipients.is_empty()
 	);
 
 	assert!(
-		ln_claim_mvt.spends[0].amount == pay_amount &&
-		ln_claim_mvt.fees == Amount::ZERO &&
-		ln_claim_mvt.receives[0].amount == pay_amount &&
+		ln_claim_mvt.fees == Some(Amount::ZERO) &&
+		ln_claim_mvt.balance == isat(0) &&
 		ln_claim_mvt.recipients.is_empty()
 	);
 

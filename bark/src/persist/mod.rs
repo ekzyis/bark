@@ -33,10 +33,10 @@ use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId};
 
-use crate::{Movement, MovementArgs, Pagination, RoundParticipation, WalletProperties};
+use crate::{Movement, RegisterMovementArgs, Pagination, RoundParticipation, WalletProperties};
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
-use crate::vtxo_state::{VtxoState, VtxoStateKind, WalletVtxo};
+use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
 
 /// Storage interface for Bark wallets.
 ///
@@ -146,17 +146,19 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// Register a movement of VTXOs atomically.
 	///
 	/// Side effects:
-	/// - Creates new VTXOs in `receives`.
-	/// - Marks VTXOs in `spends` as spent (with state checks).
-	/// - Optionally stores recipients and fees.
+	/// - Creates movement with initial state and kind.
+	/// - Updates VTXO states and links them to the movement.
+	/// - Creates provided new VTXOs and links their initial state to the movement.
+	/// - Stores movement external recipients.
 	///
 	/// Parameters:
-	/// - movement: [MovementArgs] including spends, receives, recipients and fees.
+	/// - movement: [RegisterMovementArgs] including movement kind, initial_state,
+	///   state_updates, new_vtxos, recipients.
 	///
 	/// Errors:
 	/// - Returns an error if any part of the operation fails; no partial state should be
 	///   committed in that case.
-	fn register_movement(&self, movement: MovementArgs) -> anyhow::Result<()>;
+	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<()>;
 
 	/// Create a new round attempt with the initial [AttemptStartedState].
 	///
@@ -482,10 +484,4 @@ pub trait BarkPersister: Send + Sync + 'static {
 		&self,
 		exit_txid: Txid,
 	) -> anyhow::Result<Option<(Transaction, ExitTxOrigin)>>;
-
-	fn update_vtxo_state_checked(
-		&self,
-		vtxo_id: VtxoId,
-		new_state: VtxoState,
-	) -> anyhow::Result<WalletVtxo>;
 }

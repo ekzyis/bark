@@ -11,8 +11,9 @@ use json::exit::states::{
 
 use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContext};
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
-use crate::movement::{MovementArgs, MovementKind};
+use crate::movement::{RegisterMovementArgs, MovementKind};
 use crate::onchain::ExitUnilaterally;
+use crate::vtxo_state::VtxoState;
 
 #[async_trait]
 impl ExitStateProgress for ExitState {
@@ -61,12 +62,11 @@ impl ExitStateProgress for ExitStartState {
 
 		// Register the coin movement in the database
 		let recipient = ctx.vtxo_recipient()?.to_string();
-		let movement = MovementArgs {
+		let movement = RegisterMovementArgs {
 			kind: MovementKind::Exit,
-			spends: &[ctx.vtxo],
-			receives: &[],
+			state_updates: &[(ctx.vtxo.id(), VtxoState::Spent)],
+			new_vtxos: &[],
 			recipients: &[(&recipient, ctx.vtxo.amount())],
-			fees: None,
 		};
 		debug!("Registering movement, spending VTXO: {}, recipient: {} to {}",
 			ctx.vtxo.id(), ctx.vtxo.amount(), recipient,
