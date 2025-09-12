@@ -152,6 +152,8 @@ pub struct MovementVtxo {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Movement {
 	pub id: u32,
+	/// Movement kind
+	pub kind: String,
 	/// Fees paid for the movement
 	pub fees: Option<Amount>,
 	/// Movement balance

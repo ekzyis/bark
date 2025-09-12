@@ -305,7 +305,7 @@ impl Exit {
 	///
 	/// This is a lower level primitive used as a buffer to mark vtxos for exit without having to
 	/// provide an onchain wallet. The actual exit process is started with [Exit::start_vtxo_exits].
-	pub fn mark_vtxos_for_exit(&mut self, vtxos: &[Vtxo]) -> () {
+	pub fn mark_vtxos_for_exit(&mut self, vtxos: &[Vtxo]) {
 		for vtxo in vtxos {
 			if self.exit_vtxos.iter().any(|ev| ev.id() == vtxo.id()) {
 				warn!("VTXO {} is already in the exit process", vtxo.id());

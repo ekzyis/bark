@@ -34,6 +34,12 @@ pub enum ExitError {
 	#[error("Database Retrieval Failure: Unable to get child tx: {error}")]
 	DatabaseChildRetrievalFailure { error: String },
 
+	#[error("Database Retrieval Failure: Unable to find VTXO {vtxo} in the database")]
+	DatabaseVtxoRetrievalFailure { vtxo: VtxoId, error: String },
+
+	#[error("Database Retrieval Failure: Unable to update movement {movement_id} in the database: {error}")]
+	DatabaseMovementUpdateFailure { movement_id: i32, error: String },
+
 	#[error("Dust Limit Error: The dust limit for a VTXO is {dust} but the balance is only {vtxo}")]
 	DustLimit { vtxo: Amount, dust: Amount },
 

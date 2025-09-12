@@ -61,6 +61,7 @@ fn movement_to_json(movement: &Movement) -> json::Movement {
 
 	json::Movement {
 		id: movement.id as u32,
+		kind: movement.kind.as_str().to_string(),
 		fees: movement.fees,
 		balance: total_received - total_spent,
 		spent: movement.spends.iter().map(|v| v.id()).collect(),

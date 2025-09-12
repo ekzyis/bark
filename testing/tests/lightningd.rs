@@ -9,7 +9,7 @@ use cln_rpc as rpc;
 
 use log::{info, trace};
 
-use ark_testing::{btc, constants::BOARD_CONFIRMATIONS, daemon::captaind, sat, isat, TestContext};
+use ark_testing::{btc, constants::BOARD_CONFIRMATIONS, daemon::captaind, sat, TestContext};
 use ark_testing::util::{FutureExt};
 use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
 
@@ -493,8 +493,8 @@ async fn bark_can_receive_lightning() {
 	let board_amount = btc(2);
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
-	let pay_amount = btc(1);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
+	let ln_receive_amount = btc(1);
+	let invoice_info = bark.bolt11_invoice(ln_receive_amount).await;
 	let invoice = Bolt11Invoice::from_str(&invoice_info.invoice).unwrap();
 	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
 
@@ -514,30 +514,23 @@ async fn bark_can_receive_lightning() {
 	res1.ready().await.unwrap();
 
 	let vtxos = bark.vtxos().await;
-	assert!(vtxos.iter().any(|v| v.amount == pay_amount), "should have received lightning amount");
+	assert!(vtxos.iter().any(|v| v.amount == ln_receive_amount), "should have received lightning amount");
 	assert!(vtxos.iter().any(|v| v.amount == board_amount));
 
-	let [ln_claim_mvt, ln_round_mvt, board_mvt] = bark.list_movements().await
+	let [ln_receive_mvt, board_mvt] = bark.list_movements().await
 		.try_into().expect("should have 4 movements");
-	assert!(
-		board_mvt.fees == Some(Amount::ZERO) &&
-		board_mvt.balance == board_amount.to_signed().unwrap() &&
-		board_mvt.recipients.is_empty()
-	);
 
-	assert!(
-		ln_round_mvt.fees == Some(Amount::ZERO) &&
-		ln_round_mvt.balance == isat(-(pay_amount.to_sat() as i64)) &&
-		ln_round_mvt.recipients.is_empty()
-	);
+	assert_eq!(board_mvt.kind, "board", "first mvt should be board");
+	assert_eq!(board_mvt.fees, Some(Amount::ZERO), "first mvt should have 0 fees");
+	assert_eq!(board_mvt.balance, board_amount.to_signed().unwrap(), "first mvt should have received the board amount");
+	assert!(board_mvt.recipients.is_empty(), "first mvt should have no recipients");
 
-	assert!(
-		ln_claim_mvt.fees == Some(Amount::ZERO) &&
-		ln_claim_mvt.balance == isat(0) &&
-		ln_claim_mvt.recipients.is_empty()
-	);
+	assert_eq!(ln_receive_mvt.kind, "lightning-receive", "second mvt should be lightning receive");
+	assert_eq!(ln_receive_mvt.balance, ln_receive_amount.to_signed().unwrap(), "second mvt should have received the lightning receive amount");
+	assert!(ln_receive_mvt.recipients.is_empty(), "second mvt should have no recipients");
+	assert_eq!(ln_receive_mvt.fees, Some(Amount::ZERO), "second mvt should have 0 fees");
 
-	assert_eq!(bark.offchain_balance().await, board_amount + pay_amount);
+	assert_eq!(bark.offchain_balance().await, board_amount + ln_receive_amount);
 
 	let receives = bark.list_lightning_receives().await;
 	assert_eq!(receives.len(), 1);

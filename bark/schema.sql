@@ -18,19 +18,6 @@ CREATE TABLE bark_vtxo_state (
 				state_kind TEXT NOT NULL,
 				state BLOB NOT NULL
 			, movement_id INTEGER REFERENCES bark_movement(id) NOT NULL);
-CREATE VIEW most_recent_vtxo_state
-				(id, last_updated_at, vtxo_id, state_kind, state)
-			AS
-			WITH most_recent AS (SELECT MAX(id) as id FROM bark_vtxo_state GROUP BY vtxo_id)
-			SELECT
-				most_recent.id,
-				vs.created_at,
-				vs.vtxo_id,
-				vs.state_kind,
-				vs.state
-			FROM most_recent JOIN bark_vtxo_state as vs
-				ON vs.id = most_recent.id
-/* most_recent_vtxo_state(id,last_updated_at,vtxo_id,state_kind,state) */;
 CREATE TABLE bark_properties (
 				id TEXT PRIMARY KEY,
 				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
@@ -122,6 +109,20 @@ CREATE VIEW round_view
 				) AS vtxo_forfeited_in_round
 			FROM bark_round_attempt as r
 /* round_view(id,round_seq,attempt_seq,status,round_txid,round_tx,payment_requests,offboard_requests,cosign_keys,secret_nonces,vtxos,vtxo_tree,updated_at,inputs,vtxo_forfeited_in_round) */;
+CREATE VIEW most_recent_vtxo_state
+				(id, last_updated_at, vtxo_id, state_kind, state, movement_id)
+			AS
+			WITH most_recent AS (SELECT MAX(id) as id FROM bark_vtxo_state GROUP BY vtxo_id)
+			SELECT
+				most_recent.id,
+				vs.created_at,
+				vs.vtxo_id,
+				vs.state_kind,
+				vs.state,
+				vs.movement_id
+			FROM most_recent JOIN bark_vtxo_state as vs
+				ON vs.id = most_recent.id
+/* most_recent_vtxo_state(id,last_updated_at,vtxo_id,state_kind,state,movement_id) */;
 CREATE VIEW vtxo_view
 			AS SELECT
 				v.id,
@@ -132,8 +133,9 @@ CREATE VIEW vtxo_view
 				v.locked_in_round_attempt_id,
 				vs.state,
 				vs.state_kind,
+				vs.movement_id as state_movement_id,
 				vs.last_updated_at
 			FROM bark_vtxo as v
 			JOIN most_recent_vtxo_state as vs
 				ON v.id = vs.vtxo_id
-/* vtxo_view(id,expiry_height,amount_sat,raw_vtxo,created_at,locked_in_round_attempt_id,state,state_kind,last_updated_at) */;
+/* vtxo_view(id,expiry_height,amount_sat,raw_vtxo,created_at,locked_in_round_attempt_id,state,state_kind,state_movement_id,last_updated_at) */;

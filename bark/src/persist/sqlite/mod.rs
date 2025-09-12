@@ -34,7 +34,7 @@ use crate::{
 	Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties
 };
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
-use crate::movement::{Movement, RegisterMovementArgs, MovementState};
+use crate::movement::{Movement, RegisterMovementArgs, UpdateMovementArgs};
 use crate::persist::BarkPersister;
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 
@@ -115,11 +115,11 @@ impl BarkPersister for SqliteClient {
 		query::get_paginated_movements(&conn, pagination)
 	}
 
-	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<()> {
+	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<i32> {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
 
-		let movement_id = query::create_movement(&tx, movement.kind, MovementState::Completed)?;
+		let movement_id = query::create_movement(&tx, movement.kind, movement.initial_state)?;
 
 		for (v, state) in movement.state_updates {
 			query::update_vtxo_state_checked(&tx, movement_id, *v, state.clone())
@@ -134,6 +134,25 @@ impl BarkPersister for SqliteClient {
 			self.create_recipient(&tx, movement_id, recipient, *amount)
 				.context("Failed to store change VTXOs")?
 		}
+		tx.commit()?;
+		Ok(movement_id)
+	}
+
+	fn update_movement(&self, movement: UpdateMovementArgs) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+
+		query::update_movement_state(&tx, movement.id, movement.state)?;
+
+		for (vtxo_id, state) in movement.state_updates {
+			query::update_vtxo_state_checked(&tx, movement.id, *vtxo_id, state.clone())
+				.context("Failed to update vtxo state")?;
+		}
+
+		for (v, s) in movement.new_vtxos {
+			query::store_vtxo_with_initial_state(&tx, v, movement.id, s)?;
+		}
+
 		tx.commit()?;
 		Ok(())
 	}
@@ -363,7 +382,7 @@ mod test {
 
 	use ark::vtxo::test::VTXO_VECTORS;
 
-	use crate::movement::MovementKind;
+	use crate::movement::{MovementKind, MovementState};
 	use crate::persist::sqlite::helpers::in_memory_db;
 
 	use super::*;
@@ -381,6 +400,7 @@ mod test {
 
 		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
+			initial_state: MovementState::Completed,
 			state_updates: &[],
 			new_vtxos: &[(&vtxo_1, VtxoState::Spendable)],
 			recipients: &[],
@@ -388,6 +408,7 @@ mod test {
 
 		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
+			initial_state: MovementState::Completed,
 			state_updates: &[],
 			new_vtxos: &[(&vtxo_2, VtxoState::Spendable)],
 			recipients: &[],
@@ -410,6 +431,7 @@ mod test {
 		// Verify that we can mark a vtxo as spent
 		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
+			initial_state: MovementState::Completed,
 			state_updates: &[(vtxo_1.id(), VtxoState::Spent)],
 			new_vtxos: &[],
 			recipients: &[
@@ -423,6 +445,7 @@ mod test {
 		// Add the third entry to the database
 		db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::Board,
+			initial_state: MovementState::Completed,
 			state_updates: &[],
 			new_vtxos: &[(&vtxo_3, VtxoState::Spendable)],
 			recipients: &[],

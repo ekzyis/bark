@@ -80,6 +80,18 @@ pub fn create_movement(conn: &Connection, kind: MovementKind, initial_state: Mov
 	Ok(movement_id)
 }
 
+pub fn update_movement_state(conn: &Connection, movement_id: i32, state: MovementState) -> anyhow::Result<()> {
+	// Store the vtxo
+	let query = "UPDATE bark_movement SET state = :state WHERE id = :movement_id;";
+	let mut statement = conn.prepare(query)?;
+	statement.execute(named_params! {
+		":state" : state.to_string(),
+		":movement_id" : movement_id,
+	})?;
+
+	Ok(())
+}
+
 pub fn create_recipient(
 	conn: &Connection,
 	movement: i32,
@@ -647,14 +659,15 @@ pub fn get_wallet_vtxo_by_id(
 	conn: &Connection,
 	id: VtxoId
 ) -> anyhow::Result<Option<WalletVtxo>> {
-	let query = "SELECT raw_vtxo, state FROM vtxo_view WHERE id = ?1";
+	let query = "SELECT raw_vtxo, state, state_movement_id FROM vtxo_view WHERE id = ?1";
 	let mut statement = conn.prepare(query)?;
 	let mut rows = statement.query([id.to_string()])?;
 
 	if let Some(row) = rows.next()? {
 		let vtxo = Vtxo::deserialize(&row.get::<_, Vec<u8>>("raw_vtxo")?)?;
 		let state = serde_json::from_slice::<VtxoState>(&row.get::<_, Vec<u8>>("state")?)?;
-		Ok(Some(WalletVtxo { vtxo, state }))
+		let movement_id = row.get::<_, i32>("state_movement_id")?;
+		Ok(Some(WalletVtxo { vtxo, state, movement_id }))
 	} else {
 		Ok(None)
 	}
@@ -665,7 +678,7 @@ pub fn get_vtxos_by_state(
 	state: &[VtxoStateKind]
 ) -> anyhow::Result<Vec<WalletVtxo>> {
 	let query = "
-		SELECT raw_vtxo, state
+		SELECT raw_vtxo, state, state_movement_id
 		FROM vtxo_view
 		WHERE state_kind IN (SELECT atom FROM json_each(?)) AND locked_in_round_attempt_id IS NULL
 		ORDER BY expiry_height ASC, amount_sat DESC";
@@ -686,14 +699,16 @@ pub fn get_vtxos_by_state(
 			serde_json::from_slice::<VtxoState>(&raw_state)?
 		};
 
-		result.push(WalletVtxo { vtxo, state });
+		let movement_id = row.get::<_, i32>("state_movement_id")?;
+
+		result.push(WalletVtxo { vtxo, state, movement_id });
 	}
 	Ok(result)
 }
 
 pub fn get_in_round_vtxos(conn: &Connection) -> anyhow::Result<Vec<WalletVtxo>> {
 	let query = "
-		SELECT raw_vtxo, state
+		SELECT raw_vtxo, state, state_movement_id
 		FROM vtxo_view
 		WHERE locked_in_round_attempt_id IS NOT NULL AND state_kind = ?1";
 
@@ -710,7 +725,9 @@ pub fn get_in_round_vtxos(conn: &Connection) -> anyhow::Result<Vec<WalletVtxo>> 
 			serde_json::from_slice::<VtxoState>(&raw_state)?
 		};
 
-		result.push(WalletVtxo { vtxo, state });
+		let movement_id = row.get::<_, i32>("state_movement_id")?;
+
+		result.push(WalletVtxo { vtxo, state, movement_id });
 	}
 	Ok(result)
 }

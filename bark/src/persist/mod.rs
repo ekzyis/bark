@@ -33,6 +33,7 @@ use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId};
 
+use crate::movement::UpdateMovementArgs;
 use crate::{Movement, RegisterMovementArgs, Pagination, RoundParticipation, WalletProperties};
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
@@ -158,7 +159,24 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// Errors:
 	/// - Returns an error if any part of the operation fails; no partial state should be
 	///   committed in that case.
-	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<()>;
+	fn register_movement(&self, movement: RegisterMovementArgs) -> anyhow::Result<i32>;
+
+	/// Update a movement of VTXOs atomically.
+	///
+	/// Side effects:
+	/// - Updates movement state.
+	/// - Updates VTXO states and links them to the movement.
+	/// - Creates provided new VTXOs and links their initial state to the movement.
+	/// - Optionally stores movement external recipients.
+	///
+	/// Parameters:
+	/// - movement: [UpdateMovementArgs] including movement id, updated state,
+	///   state_updates, new_vtxos, recipients.
+	///
+	/// Errors:
+	/// - Returns an error if any part of the operation fails; no partial state should be
+	///   committed in that case.
+	fn update_movement(&self, movement: UpdateMovementArgs) -> anyhow::Result<()>;
 
 	/// Create a new round attempt with the initial [AttemptStartedState].
 	///

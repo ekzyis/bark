@@ -133,6 +133,22 @@ pub struct Movement {
 pub struct RegisterMovementArgs<'a> {
 	/// The type of movement
 	pub kind: MovementKind,
+	/// Initial state of the movement
+	pub initial_state: MovementState,
+	/// State updates to add to the movement
+	pub state_updates: &'a [(VtxoId, VtxoState)],
+	/// New VTXOs to add to the movement
+	pub new_vtxos: &'a [(&'a Vtxo, VtxoState)],
+	/// External destinations of the movement
+	pub recipients: &'a [(&'a str, Amount)],
+}
+
+/// Arguments used to create a movement
+pub struct UpdateMovementArgs<'a> {
+	/// The id of the movement to update
+	pub id: MovementId,
+	/// Updated state of the movement
+	pub state: MovementState,
 	/// State updates to add to the movement
 	pub state_updates: &'a [(VtxoId, VtxoState)],
 	/// New VTXOs to add to the movement

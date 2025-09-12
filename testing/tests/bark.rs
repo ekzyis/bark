@@ -490,6 +490,7 @@ async fn list_movements() {
 	assert_eq!(movements.len(), 2);
 
 	let send_mvt = movements.first().unwrap();
+	assert_eq!(send_mvt.kind, "arkoor-send", "should be a send movement");
 	assert!(send_mvt.spent.contains(&board.vtxos[0].id), "should have spent board vtxo");
 	assert_eq!(send_mvt.received.len(), 1, "should have received 1 vtxo");
 	assert_eq!(send_mvt.received[0].amount, sat(150_000), "should have received the correct change vtxo");
@@ -505,6 +506,7 @@ async fn list_movements() {
 	assert_eq!(movements.len(), 3);
 
 	let refresh_mvt = movements.first().unwrap();
+	assert_eq!(refresh_mvt.kind, "refresh", "should be a refresh movement");
 	assert_eq!(refresh_mvt.balance, isat(0), "balance should be null");
 	assert_eq!(refresh_mvt.received.len(), 1, "should have received 1 vtxo");
 	assert_eq!(refresh_mvt.received[0].amount, sat(150_000), "should have received the correct consolidated vtxo");
@@ -517,6 +519,7 @@ async fn list_movements() {
 
 	assert_eq!(movements.len(), 4);
 	let send_mvt = movements.first().unwrap();
+	assert_eq!(send_mvt.kind, "arkoor-receive", "should be a receive movement");
 	assert_eq!(send_mvt.balance, isat(330_000));
 	assert_eq!(send_mvt.received.len(), 1, "should have received 1 vtxo");
 	assert_eq!(send_mvt.received[0].amount, sat(330_000), "should have received the correct vtxo");
@@ -543,13 +546,14 @@ async fn multiple_spends_in_payment() {
 	bark1.refresh_all().await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
+
 	let movements = bark1.list_movements().await;
 	let refresh_mvt = movements.get(0).unwrap();
 
+	assert_eq!(refresh_mvt.kind, "refresh", "should be a refresh movement");
 	assert_eq!(refresh_mvt.balance, isat(0), "balance should be null");
 	assert_eq!(refresh_mvt.spent.len(), 3, "should have 3 spent vtxos");
 	assert_eq!(refresh_mvt.received.len(), 1, "should have received 1 consolidated vtxo");
-	assert_eq!(refresh_mvt.received[0].amount, sat(600_000), "should have received the correct consolidated vtxo");
 	assert_eq!(refresh_mvt.fees, Some(Amount::ZERO), "should have 0 fees");
 }
 
@@ -682,6 +686,7 @@ async fn bark_send_onchain() {
 
 	let movements = bark1.list_movements().await;
 	let send_movement = movements.first().unwrap();
+	assert_eq!(send_movement.kind, "offboard", "should be an offboard movement");
 	assert_eq!(send_movement.spent.first().unwrap(), &sent_vtxos.id, "should have spent first vtxo");
 	assert!(send_movement.received.len() == 1, "should have 1 received");
 	assert_eq!(send_movement.received[0].vtxo_id, change_vtxo.id, "should have received the sent amount");

@@ -24,6 +24,22 @@ impl Migration for Migration0017 {
 			"ALTER TABLE bark_vtxo DROP COLUMN received_in;",
 			"ALTER TABLE bark_vtxo DROP COLUMN spent_in;",
 
+			"DROP VIEW IF EXISTS most_recent_vtxo_state;",
+			"CREATE VIEW most_recent_vtxo_state
+				(id, last_updated_at, vtxo_id, state_kind, state, movement_id)
+			AS
+			WITH most_recent AS (SELECT MAX(id) as id FROM bark_vtxo_state GROUP BY vtxo_id)
+			SELECT
+				most_recent.id,
+				vs.created_at,
+				vs.vtxo_id,
+				vs.state_kind,
+				vs.state,
+				vs.movement_id
+			FROM most_recent JOIN bark_vtxo_state as vs
+				ON vs.id = most_recent.id;
+			",
+
 			"CREATE VIEW vtxo_view
 			AS SELECT
 				v.id,
@@ -34,6 +50,7 @@ impl Migration for Migration0017 {
 				v.locked_in_round_attempt_id,
 				vs.state,
 				vs.state_kind,
+				vs.movement_id as state_movement_id,
 				vs.last_updated_at
 			FROM bark_vtxo as v
 			JOIN most_recent_vtxo_state as vs

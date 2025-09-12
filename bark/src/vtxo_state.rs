@@ -184,6 +184,8 @@ pub struct WalletVtxo {
 	pub vtxo: Vtxo,
 	/// The current tracked state for [WalletVtxo::vtxo].
 	pub state: VtxoState,
+	/// The id of the movement the current VTXO state is associated with
+	pub movement_id: i32,
 }
 
 impl Deref for WalletVtxo {

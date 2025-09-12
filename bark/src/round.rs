@@ -64,11 +64,11 @@ use server_rpc::{protos, ServerConnection};
 
 use crate::persist::models::StoredVtxoRequest;
 use crate::{ROUND_DEEPLY_CONFIRMED, SECP, Wallet};
-use crate::movement::{RegisterMovementArgs, MovementKind};
+use crate::movement::{RegisterMovementArgs, MovementKind, MovementState};
 use crate::onchain::ChainSource;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
-use crate::vtxo_state::{VtxoState, WalletVtxo};
+use crate::vtxo_state::VtxoState;
 
 /// Struct to communicate your desired round participation for an Ark round
 #[derive(Debug, Clone)]
@@ -1425,7 +1425,7 @@ impl PendingConfirmationState {
 						.find(|p| &p.request_policy == vtxo.policy() && p.amount == vtxo.amount());
 					// If the vtxo is not in the payment requests, we default to spendable
 					let state = req.map(|r| r.state.clone()).unwrap_or(VtxoState::Spendable);
-					WalletVtxo { vtxo, state }
+					(vtxo, state)
 				}).collect::<Vec<_>>();
 
 				let sent = self.participation.offboards.iter().map(|o| {
@@ -1450,9 +1450,10 @@ impl PendingConfirmationState {
 
 				let register_res = wallet.db.register_movement(RegisterMovementArgs {
 					kind: MovementKind::Refresh,
+					initial_state: MovementState::Completed,
 					state_updates: &inputs.iter().map(|v| (v.id(), VtxoState::Spent))
 						.collect::<Vec<_>>(),
-					new_vtxos: &vtxos.iter().map(|v| (&v.vtxo, v.state.clone()))
+					new_vtxos: &vtxos.iter().map(|(v, s)| (v, s.clone()))
 						.collect::<Vec<_>>(),
 					recipients: &sent.iter()
 						.map(|(addr, amt)| (addr.as_str(), *amt))

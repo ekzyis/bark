@@ -11,7 +11,7 @@ use json::exit::states::{
 
 use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContext};
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
-use crate::movement::{RegisterMovementArgs, MovementKind};
+use crate::movement::{MovementKind, MovementState, RegisterMovementArgs, UpdateMovementArgs};
 use crate::onchain::ExitUnilaterally;
 use crate::vtxo_state::VtxoState;
 
@@ -64,6 +64,7 @@ impl ExitStateProgress for ExitStartState {
 		let recipient = ctx.vtxo_recipient()?.to_string();
 		let movement = RegisterMovementArgs {
 			kind: MovementKind::Exit,
+			initial_state: MovementState::Completed,
 			state_updates: &[(ctx.vtxo.id(), VtxoState::Spent)],
 			new_vtxos: &[],
 			recipients: &[(&recipient, ctx.vtxo.amount())],
@@ -327,8 +328,26 @@ impl ExitStateProgress for ExitAwaitingDeltaState {
 		// Inform the user of any progress
 		if tip >= self.claimable_height {
 			info!("Exit for VTXO ({}) is spendable!", ctx.vtxo.id());
-			let spendable_block = ctx.get_block_ref(self.claimable_height).await?;
-			Ok(ExitState::new_claimable(tip, spendable_block, None))
+			let claimable_block = ctx.get_block_ref(self.claimable_height).await?;
+
+			let wallet_vtxo = ctx.persister.get_wallet_vtxo(ctx.vtxo.id())
+				.map_err(|e| ExitError::DatabaseVtxoRetrievalFailure {
+					vtxo: ctx.vtxo.id(),
+					error: e.to_string()
+				})?.expect("VTXO should be found");
+
+			ctx.persister.update_movement(UpdateMovementArgs {
+				id: wallet_vtxo.movement_id,
+				state: MovementState::Completed,
+				state_updates: &[],
+				new_vtxos: &[],
+				recipients: &[],
+			}).map_err(|e| ExitError::DatabaseMovementUpdateFailure {
+				movement_id: wallet_vtxo.movement_id,
+				error: e.to_string(),
+			})?;
+
+			Ok(ExitState::new_claimable(tip, claimable_block, None))
 		} else {
 			info!("Waiting for {} more confirmations until exit for VTXO ({}) is spendable...",
 				self.claimable_height - tip, ctx.vtxo.id(),
