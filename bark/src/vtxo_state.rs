@@ -31,23 +31,29 @@ const UNREGISTERED_BOARD : &'static str = "UnregisteredBoard";
 const SPENT: &'static str = "Spent";
 const PENDING_LIGHTNING_SEND: &'static str = "PendingLightningSend";
 const PENDING_LIGHTNING_RECV: &'static str = "PendingLightningRecv";
+const CANCELLED: &'static str = "Cancelled";
 
 /// A compact, serialization-friendly representation of a VTXO's state.
 ///
 /// Use [VtxoState::as_kind] to derive it from a richer [VtxoState].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VtxoStateKind {
-	/// The [Vtxo] is available and can be selected as an input for a new offboard/round.
-	Spendable,
 	/// The [Vtxo] was produced by a board but is not yet registered/acknowledged by the server.
 	/// The board may also not have sufficient confirmations, in which case it cannot be registered yet.
 	UnregisteredBoard,
-	/// The [Vtxo] has been consumed and is no longer part of the wallet's balance.
-	Spent,
+	/// The [Vtxo] is available and can be selected as an input for a new offboard/round.
+	Spendable,
 	/// The [Vtxo] is currently locked in an outgoing Lightning HTLC.
 	PendingLightningSend,
 	/// The [Vtxo] is currently locked for an incoming Lightning HTLC (awaiting claim).
 	PendingLightningRecv,
+	/// The [Vtxo] has been consumed and is no longer part of the wallet's balance.
+	Spent,
+	/// The [Vtxo] was first received but has been cancelled and is no longer part of the wallet's balance.
+	///
+	/// This state is used when a vtxo is cancelled because it was not possible or useless to exit it
+	/// For example, a htlc-recv vtxo that reached expiry but whose preimage was never revealed to server.
+	Cancelled,
 }
 
 impl VtxoStateKind {
@@ -59,6 +65,31 @@ impl VtxoStateKind {
 			VtxoStateKind::Spent => SPENT,
 			VtxoStateKind::PendingLightningSend => PENDING_LIGHTNING_SEND,
 			VtxoStateKind::PendingLightningRecv => PENDING_LIGHTNING_RECV,
+			VtxoStateKind::Cancelled => CANCELLED,
+		}
+	}
+
+	/// Returns true if the state is one of the states that create a vtxo
+	pub (crate) fn is_vtxo_creation_state(&self) -> bool {
+		match self {
+			VtxoStateKind::UnregisteredBoard => true,
+			VtxoStateKind::Spendable => true,
+			VtxoStateKind::PendingLightningSend => true,
+			VtxoStateKind::PendingLightningRecv => true,
+			VtxoStateKind::Spent => false,
+			VtxoStateKind::Cancelled => false,
+		}
+	}
+
+	/// Returns true if the state is one of the states that consume a vtxo
+	pub (crate) fn is_vtxo_consumption_state(&self) -> bool {
+		match self {
+			VtxoStateKind::UnregisteredBoard => false,
+			VtxoStateKind::Spendable => false,
+			VtxoStateKind::PendingLightningSend => false,
+			VtxoStateKind::PendingLightningRecv => false,
+			VtxoStateKind::Spent => true,
+			VtxoStateKind::Cancelled => true,
 		}
 	}
 }
@@ -70,13 +101,10 @@ impl VtxoStateKind {
 /// payment hash for an expected incoming HTLC.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VtxoState {
+	/// The [Vtxo] was produced by a board but is not yet registered/acknowledged by the server.
+	UnregisteredBoard,
 	/// The [Vtxo] is available and can be spent in a future round.
 	Spendable,
-	/// The [Vtxo] has been consumed.
-	Spent,
-	/// The [Vtxo] was produced by a board but is not yet registered/acknowledged by the server.
-	/// The board may also not have sufficient confirmations, in which case it cannot be registered yet.
-	UnregisteredBoard,
 	/// The current [Vtxo] is locked in an outgoing Lightning HTLC pending settlement.
 	///
 	/// The associated data identifies the Lightning [Invoice] being paid and the
@@ -95,6 +123,13 @@ pub enum VtxoState {
 	PendingLightningRecv {
 		payment_hash: PaymentHash,
 	},
+	/// The [Vtxo] has been consumed and is no longer part of the wallet's balance.
+	Spent,
+	/// The [Vtxo] was first received but has been cancelled and is no longer part of the wallet's balance.
+	///
+	/// This state is used when a vtxo is cancelled because it was not possible or useless to exit it
+	/// For example, a htlc-recv vtxo that reached expiry but whose preimage was never revealed to server.
+	Cancelled,
 }
 
 impl VtxoState {
@@ -103,9 +138,10 @@ impl VtxoState {
 		match self {
 			VtxoState::UnregisteredBoard => VtxoStateKind::UnregisteredBoard,
 			VtxoState::Spendable => VtxoStateKind::Spendable,
-			VtxoState::Spent => VtxoStateKind::Spent,
 			VtxoState::PendingLightningSend { .. } => VtxoStateKind::PendingLightningSend,
 			VtxoState::PendingLightningRecv { .. } => VtxoStateKind::PendingLightningRecv,
+			VtxoState::Spent => VtxoStateKind::Spent,
+			VtxoState::Cancelled => VtxoStateKind::Cancelled,
 		}
 	}
 
@@ -133,6 +169,7 @@ impl VtxoState {
 				VtxoStateKind::PendingLightningSend,
 				VtxoStateKind::PendingLightningRecv,
 			]),
+			VtxoState::Cancelled => HashSet::from([VtxoStateKind::PendingLightningRecv]),
 			VtxoState::PendingLightningRecv { .. } |
 			VtxoState::UnregisteredBoard |
 			VtxoState::PendingLightningSend { .. } => HashSet::new(),
@@ -169,11 +206,12 @@ mod test {
 			VtxoStateKind::UnregisteredBoard,
 			VtxoStateKind::PendingLightningSend,
 			VtxoStateKind::PendingLightningRecv,
+			VtxoStateKind::Cancelled,
 		];
 
 		assert_eq!(
 			serde_json::to_string(&states).unwrap(),
-			serde_json::to_string(&[SPENDABLE, SPENT, UNREGISTERED_BOARD, PENDING_LIGHTNING_SEND, PENDING_LIGHTNING_RECV]).unwrap(),
+			serde_json::to_string(&[SPENDABLE, SPENT, UNREGISTERED_BOARD, PENDING_LIGHTNING_SEND, PENDING_LIGHTNING_RECV, CANCELLED]).unwrap(),
 		);
 
 		// If a compiler error occurs,
@@ -184,6 +222,7 @@ mod test {
 			VtxoState::UnregisteredBoard => (),
 			VtxoState::PendingLightningSend { .. } => (),
 			VtxoState::PendingLightningRecv { .. } => (),
+			VtxoState::Cancelled => (),
 		}
 	}
 }
