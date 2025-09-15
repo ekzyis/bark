@@ -17,33 +17,43 @@ pub enum MovementKind {
 	LightningReceive,
 }
 
+const BOARD_MOVEMENT_KIND: &str = "board";
+const REFRESH_MOVEMENT_KIND: &str = "refresh";
+const OFFBOARD_MOVEMENT_KIND: &str = "offboard";
+const ARKOOR_SEND_MOVEMENT_KIND: &str = "arkoor-send";
+const ARKOOR_RECEIVE_MOVEMENT_KIND: &str = "arkoor-receive";
+const LIGHTNING_SEND_MOVEMENT_KIND: &str = "lightning-send";
+const LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND: &str = "lightning-send-revocation";
+const LIGHTNING_RECEIVE_MOVEMENT_KIND: &str = "lightning-receive";
+const EXIT_MOVEMENT_KIND: &str = "exit";
+
 impl MovementKind {
 	pub fn from_str(s: &str) -> anyhow::Result<Self> {
 		match s {
-			"onboard" => Ok(MovementKind::Board),
-			"refresh" => Ok(MovementKind::Refresh),
-			"offboard" => Ok(MovementKind::Offboard),
-			"arkoor-send" => Ok(MovementKind::ArkoorSend),
-			"arkoor-receive" => Ok(MovementKind::ArkoorReceive),
-			"lightning-send" => Ok(MovementKind::LightningSend),
-			"lightning-send-revocation" => Ok(MovementKind::LightningSendRevocation),
-			"lightning-receive" => Ok(MovementKind::LightningReceive),
-			"exit" => Ok(MovementKind::Exit),
+			BOARD_MOVEMENT_KIND => Ok(MovementKind::Board),
+			REFRESH_MOVEMENT_KIND => Ok(MovementKind::Refresh),
+			OFFBOARD_MOVEMENT_KIND => Ok(MovementKind::Offboard),
+			ARKOOR_SEND_MOVEMENT_KIND => Ok(MovementKind::ArkoorSend),
+			ARKOOR_RECEIVE_MOVEMENT_KIND => Ok(MovementKind::ArkoorReceive),
+			LIGHTNING_SEND_MOVEMENT_KIND => Ok(MovementKind::LightningSend),
+			LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND => Ok(MovementKind::LightningSendRevocation),
+			LIGHTNING_RECEIVE_MOVEMENT_KIND => Ok(MovementKind::LightningReceive),
+			EXIT_MOVEMENT_KIND => Ok(MovementKind::Exit),
 			_ => bail!("Invalid movement kind: {}", s),
 		}
 	}
 
 	pub fn as_str(&self) -> &str {
 		match self {
-			MovementKind::Board => "onboard",
-			MovementKind::Refresh => "refresh",
-			MovementKind::Offboard => "offboard",
-			MovementKind::ArkoorSend => "arkoor-send",
-			MovementKind::ArkoorReceive => "arkoor-receive",
-			MovementKind::LightningSend => "lightning-send",
-			MovementKind::LightningSendRevocation => "lightning-send-revocation",
-			MovementKind::LightningReceive => "lightning-receive",
-			MovementKind::Exit => "exit",
+			MovementKind::Board => BOARD_MOVEMENT_KIND,
+			MovementKind::Refresh => REFRESH_MOVEMENT_KIND,
+			MovementKind::Offboard => OFFBOARD_MOVEMENT_KIND,
+			MovementKind::ArkoorSend => ARKOOR_SEND_MOVEMENT_KIND,
+			MovementKind::ArkoorReceive => ARKOOR_RECEIVE_MOVEMENT_KIND,
+			MovementKind::LightningSend => LIGHTNING_SEND_MOVEMENT_KIND,
+			MovementKind::LightningSendRevocation => LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND,
+			MovementKind::LightningReceive => LIGHTNING_RECEIVE_MOVEMENT_KIND,
+			MovementKind::Exit => EXIT_MOVEMENT_KIND,
 		}
 	}
 }
