@@ -32,7 +32,7 @@ pub struct LightningReceive {
 
 /// Persistable view of an [ExitVtxo].
 ///
-/// `StoredExit` is a lightweight data transfer object tailored for storage backends. It captures 
+/// `StoredExit` is a lightweight data transfer object tailored for storage backends. It captures
 /// the VTXO ID, the current state, and the full history of the unilateral exit.
 pub struct StoredExit {
 	/// Identifier of the VTXO being exited.
@@ -89,7 +89,7 @@ mod test {
 
 	use json::exit::ExitState;
 	use json::exit::states::ExitTxOrigin;
-	use crate::movement::MovementRecipient;
+	use crate::movement::MovementDestination;
 	use crate::vtxo_state::VtxoState;
 
 	#[test]
@@ -121,8 +121,16 @@ mod test {
 		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
 
 		// Movement recipient
-		let serialised = r#"{"recipient":"03a4a6443868dbba406d03e43d7baf00d66809d57fba911616ccf90a4685de2bc1","amount_sat":150000}"#;
-		serde_json::from_str::<MovementRecipient>(serialised).unwrap();
+		let serialised = r#"{"recipient":"tb1pgp7jnzpx6sg5zvr3fl7sqs5knn9ggh60y0ft76drfxa842uxfrrqphwhyf","amount_sat":150000}"#;
+		serde_json::from_str::<MovementDestination>(serialised).unwrap();
+		let serialised = r#"{"recipient":"lnbcrt11p59rr6msp534kz2tahyrxl0rndcjrt8qpqvd0dynxxwfd28ea74rxjuj0tphfspp5nc0gf6vamuphaf4j49qzjvz2rg3del5907vdhncn686cj5yykvfsdqqcqzzs9qyysgqgalnpu3selnlgw8n66qmdpuqdjpqak900ru52v572742wk4mags8a8nec2unls57r5j95kkxxp4lr6wy9048uzgsvdhrz7dh498va2cq4t6qh8","amount_sat":150000}"#;
+		serde_json::from_str::<MovementDestination>(serialised).unwrap();
+		let serialised = r#"{"recipient":"lno1zr5qyugqgskrk70kqmuq7v3dnr2fnmhukps9n8hut48vkqpqnskt2svsqwjakp7k6pyhtkuxw7y2kqmsxlwruhzqv0zsnhh9q3t9xhx39suc6qsr07ekm5esdyum0w66mnx8vdquwvp7dp5jp7j3v5cp6aj0w329fnkqqv60q96sz5nkrc5r95qffx002q53tqdk8x9m2tmt85jtpmcycvfnrpx3lr45h2g7na3sec7xguctfzzcm8jjqtj5ya27te60j03vpt0vq9tm2n9yxl2hngfnmygesa25s4u4zlxewqpvp94xt7rur4rhxunwkthk9vly3lm5hh0pqv4aymcqejlgssnlpzwlggykkajp7yjs5jvr2agkyypcdlj280cy46jpynsezrcj2kwa2lyr8xvd6lfkph4xrxtk2xc3lpq","amount_sat":150000}"#;
+		serde_json::from_str::<MovementDestination>(serialised).unwrap();
+		let serialised = r#"{"recipient":"tark1pm6sr0fpzqqpj7fjqwqnphkjw0w02r4au09wgek22456llylae8w7yqeyd3s4a5gpqqdfhtks","amount_sat":150000}"#;
+		serde_json::from_str::<MovementDestination>(serialised).unwrap();
+		let serialised = r#"{"recipient":"exit","amount_sat":150000}"#;
+		serde_json::from_str::<MovementDestination>(serialised).unwrap();
 
 		// Vtxo state
 		let serialised = r#""Spendable""#;

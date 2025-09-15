@@ -26,6 +26,7 @@ mod config;
 mod lnurl;
 mod psbtext;
 mod round;
+mod serde_utils;
 
 use std::collections::{HashMap, HashSet};
 
@@ -62,7 +63,7 @@ use bitcoin_ext::{AmountExt, BlockHeight, P2TR_DUST};
 use round::{DesiredRoundParticipation, RoundParticipation, RoundResult};
 
 use crate::exit::Exit;
-use crate::movement::{RegisterMovementArgs, Movement, MovementKind, MovementState, UpdateMovementArgs};
+use crate::movement::{RegisterMovementArgs, Movement, MovementKind, MovementDestination, MovementState, MovementRecipient, UpdateMovementArgs};
 use crate::onchain::{ChainSource, PreparePsbt, ExitUnilaterally, Utxo, GetWalletTx, SignPsbt};
 use crate::persist::BarkPersister;
 use crate::persist::models::{LightningReceive, StoredVtxoRequest};
@@ -1479,6 +1480,11 @@ impl Wallet {
 			//NB we will continue to at least not lose our own change
 		}
 
+		let recipient = MovementDestination {
+			recipient: MovementRecipient::ArkAddress(destination.clone()),
+			amount: amount,
+		};
+
 		self.db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::ArkoorSend,
 			initial_state: MovementState::Completed,
@@ -1486,7 +1492,7 @@ impl Wallet {
 				.collect::<Vec<_>>(),
 			new_vtxos: &arkoor.change.iter().map(|v| (v, VtxoState::Spendable))
 				.collect::<Vec<_>>(),
-			recipients: &[(&destination.to_string(), amount)],
+			recipients: &[recipient],
 		}).context("failed to store arkoor vtxo")?;
 
 		Ok(arkoor.created)
@@ -1558,7 +1564,7 @@ impl Wallet {
 			bail!("Invoice is for wrong network: {}", invoice.network());
 		}
 
-		if self.db.check_recipient_exists(&invoice.to_string())? {
+		if self.db.check_recipient_exists(&MovementRecipient::Invoice(invoice.clone()))? {
 			bail!("Invoice has already been paid");
 		}
 
@@ -1653,6 +1659,11 @@ impl Wallet {
 			amount: amount,
 		};
 
+		let recipient = MovementDestination {
+			recipient: MovementRecipient::Invoice(invoice.clone()),
+			amount: amount,
+		};
+
 		let movement_id = self.db.register_movement(RegisterMovementArgs {
 			kind: MovementKind::LightningSend,
 			initial_state: MovementState::Pending,
@@ -1661,7 +1672,7 @@ impl Wallet {
 			new_vtxos: &htlc_vtxos.iter().map(|v| (v, pending_lightning_state.clone()))
 				.chain(change_vtxo.as_ref().map(|c| (c, VtxoState::Spendable)))
 				.collect::<Vec<_>>(),
-			recipients: &[(&invoice.to_string(), amount)],
+			recipients: &[recipient],
 		}).context("failed to store OOR vtxo")?;
 
 		let req = protos::SignedLightningPaymentDetails {

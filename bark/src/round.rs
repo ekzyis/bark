@@ -64,7 +64,7 @@ use server_rpc::{protos, ServerConnection};
 
 use crate::persist::models::StoredVtxoRequest;
 use crate::{ROUND_DEEPLY_CONFIRMED, SECP, Wallet};
-use crate::movement::{RegisterMovementArgs, MovementKind, MovementState};
+use crate::movement::{RegisterMovementArgs, MovementKind, MovementDestination, MovementState, MovementRecipient};
 use crate::onchain::ChainSource;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
@@ -1394,7 +1394,6 @@ impl PendingConfirmationState {
 		let params = Params::new(wallet.properties().unwrap().network);
 		let round_tx = self.round_tx.clone();
 
-
 		let tip = wallet.chain.tip().await.map_err(|e| {
 			error!("Could not get tip: {}", e);
 			AttemptError::StreamError(e)
@@ -1428,11 +1427,16 @@ impl PendingConfirmationState {
 					(vtxo, state)
 				}).collect::<Vec<_>>();
 
-				let sent = self.participation.offboards.iter().map(|o| {
-					let address = Address::from_script(&o.script_pubkey, &params)
-						.expect("script should be valid here");
-					(address.to_string(), o.amount)
-				}).collect::<Vec<_>>();
+				let recipients = self.participation.offboards.iter()
+					.map(|my_offb| {
+						let address = Address::from_script(&my_offb.script_pubkey, &params)
+							.expect("script should be valid here");
+						Ok(MovementDestination {
+							recipient: MovementRecipient::BitcoinAddress(address.as_unchecked().clone()),
+							amount: my_offb.amount,
+						})
+					})
+					.collect::<Result<Vec<_>, _>>()?;
 
 				debug_assert_eq!(self.round_txid, RoundId::from(round_tx.compute_txid()));
 				let state = RoundConfirmedState {
@@ -1455,9 +1459,7 @@ impl PendingConfirmationState {
 						.collect::<Vec<_>>(),
 					new_vtxos: &vtxos.iter().map(|(v, s)| (v, s.clone()))
 						.collect::<Vec<_>>(),
-					recipients: &sent.iter()
-						.map(|(addr, amt)| (addr.as_str(), *amt))
-						.collect::<Vec<_>>(),
+					recipients: &recipients,
 				}).context("failed to store OOR vtxo");
 
 				if let Err(e) = register_res {

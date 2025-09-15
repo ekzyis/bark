@@ -33,7 +33,7 @@ use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId};
 
-use crate::movement::UpdateMovementArgs;
+use crate::movement::{MovementRecipient, UpdateMovementArgs};
 use crate::{Movement, RegisterMovementArgs, Pagination, RoundParticipation, WalletProperties};
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
@@ -130,7 +130,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 	///
 	/// Errors:
 	/// - Returns an error if the lookup fails.
-	fn check_recipient_exists(&self, recipient: &str) -> anyhow::Result<bool>;
+	fn check_recipient_exists(&self, recipient: &MovementRecipient) -> anyhow::Result<bool>;
 
 	/// Return a paginated list of movements, see [Movement].
 	///

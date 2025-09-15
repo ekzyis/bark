@@ -18,11 +18,11 @@ use bdk_wallet::ChangeSet;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use bitcoin::{Amount, Txid};
+use bitcoin::Txid;
 use bitcoin::secp256k1::PublicKey;
 use lightning_invoice::Bolt11Invoice;
 use log::debug;
-use rusqlite::{Connection, Transaction};
+use rusqlite::Connection;
 
 use ark::lightning::{PaymentHash, Preimage};
 use ark::musig::SecretNonce;
@@ -34,7 +34,7 @@ use crate::{
 	Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties
 };
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState};
-use crate::movement::{Movement, RegisterMovementArgs, UpdateMovementArgs};
+use crate::movement::{Movement, MovementRecipient, RegisterMovementArgs, UpdateMovementArgs};
 use crate::persist::BarkPersister;
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 
@@ -60,18 +60,6 @@ impl SqliteClient {
 	fn connect(&self) -> anyhow::Result<Connection> {
 		rusqlite::Connection::open(&self.connection_string)
 			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))
-	}
-
-	/// Stores a movement recipient
-	fn create_recipient(
-		&self,
-		tx: &Transaction,
-		movement: i32,
-		recipient: &str,
-		amount: Amount,
-	) -> anyhow::Result<()> {
-		query::create_recipient(&tx, movement, recipient, amount)?;
-		Ok(())
 	}
 }
 
@@ -105,7 +93,7 @@ impl BarkPersister for SqliteClient {
 		Ok(query::fetch_properties(&conn)?)
 	}
 
-	fn check_recipient_exists(&self, recipient: &str) -> anyhow::Result<bool> {
+	fn check_recipient_exists(&self, recipient: &MovementRecipient) -> anyhow::Result<bool> {
 		let conn = self.connect()?;
 		query::check_recipient_exists(&conn, recipient)
 	}
@@ -130,10 +118,11 @@ impl BarkPersister for SqliteClient {
 			query::store_vtxo_with_initial_state(&tx, v, movement_id, s)?;
 		}
 
-		for (recipient, amount) in movement.recipients {
-			self.create_recipient(&tx, movement_id, recipient, *amount)
-				.context("Failed to store change VTXOs")?
+		for recipient in movement.recipients {
+			query::create_recipient(&tx, movement_id, recipient)
+				.context("Failed to store recipient")?;
 		}
+
 		tx.commit()?;
 		Ok(movement_id)
 	}
@@ -377,19 +366,22 @@ pub mod helpers {
 #[cfg(test)]
 mod test {
 
+	use std::str::FromStr;
+
 	use bdk_wallet::chain::DescriptorExt;
-	use bitcoin::bip32;
+	use bitcoin::{bip32, Address, Amount};
 
 	use ark::vtxo::test::VTXO_VECTORS;
 
-	use crate::movement::{MovementKind, MovementState};
+	use crate::movement::{MovementKind, MovementDestination, MovementState, MovementRecipient};
 	use crate::persist::sqlite::helpers::in_memory_db;
 
 	use super::*;
 
 	#[test]
 	fn test_add_and_retreive_vtxos() {
-		let pk: PublicKey = "024b859e37a3a4b22731c9c452b1b55e17e580fb95dac53472613390b600e1e3f0".parse().unwrap();
+		let addr = Address::from_str("tb1qqj77q9vz60t923a45jm5jmvsgy5hkuqc2uw0y2fpvtkwxxswkplqqqhcjk")
+			.unwrap().assume_checked();
 
 		let vtxo_1 = &VTXO_VECTORS.board_vtxo;
 		let vtxo_2 = &VTXO_VECTORS.arkoor_htlc_out_vtxo;
@@ -434,9 +426,10 @@ mod test {
 			initial_state: MovementState::Completed,
 			state_updates: &[(vtxo_1.id(), VtxoState::Spent)],
 			new_vtxos: &[],
-			recipients: &[
-				(&pk.to_string(), Amount::from_sat(501))
-			],
+			recipients: &[MovementDestination {
+				recipient: MovementRecipient::BitcoinAddress(addr.as_unchecked().clone()),
+				amount: Amount::from_sat(501),
+			}],
 		}).unwrap();
 
 		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).unwrap();

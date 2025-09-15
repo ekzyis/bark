@@ -11,7 +11,7 @@ use json::exit::states::{
 
 use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContext};
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
-use crate::movement::{MovementKind, MovementState, RegisterMovementArgs, UpdateMovementArgs};
+use crate::movement::{MovementDestination, MovementKind, MovementRecipient, MovementState, RegisterMovementArgs, UpdateMovementArgs};
 use crate::onchain::ExitUnilaterally;
 use crate::vtxo_state::VtxoState;
 
@@ -67,7 +67,10 @@ impl ExitStateProgress for ExitStartState {
 			initial_state: MovementState::Completed,
 			state_updates: &[(ctx.vtxo.id(), VtxoState::Spent)],
 			new_vtxos: &[],
-			recipients: &[(&recipient, ctx.vtxo.amount())],
+			recipients: &[MovementDestination {
+				recipient: MovementRecipient::Exit,
+				amount: ctx.vtxo.amount(),
+			}],
 		};
 		debug!("Registering movement, spending VTXO: {}, recipient: {} to {}",
 			ctx.vtxo.id(), ctx.vtxo.amount(), recipient,

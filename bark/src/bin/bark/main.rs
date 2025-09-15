@@ -71,7 +71,7 @@ fn movement_to_json(movement: &Movement) -> json::Movement {
 			state: movement.vtxo_states.get(&v.id()).map(|s| s.first().unwrap().as_kind().as_str().to_string()).unwrap(),
 		}).collect(),
 		recipients: movement.recipients.iter().map(|r| primitives::RecipientInfo {
-			recipient: r.recipient.clone(),
+			recipient: r.recipient.to_string(),
 			amount: r.amount,
 		}).collect(),
 		created_at: movement.created_at.to_string(),

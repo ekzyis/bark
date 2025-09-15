@@ -676,13 +676,15 @@ async fn bark_send_onchain() {
 	let [sent_vtxos] = bark1.vtxos().await.try_into().expect("should have one vtxo");
 	let addr = bark2.get_onchain_address().await;
 
+	let expected_change = sat(498_900);
+
 	// board vtxo
 	let sent_amount = sat(300_000);
 	bark1.send_onchain(&addr, sent_amount).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	let [change_vtxo] = bark1.vtxos().await.try_into().expect("should have one vtxo");
-	assert_eq!(change_vtxo.amount, sat(498_900));
+	assert_eq!(change_vtxo.amount, expected_change);
 
 	let movements = bark1.list_movements().await;
 	let send_movement = movements.first().unwrap();

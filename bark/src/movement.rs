@@ -2,10 +2,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
-use ark::{Vtxo, VtxoId};
+use bitcoin::address::NetworkUnchecked;
 use bitcoin::Amount;
 
+use ark::{self, Vtxo, VtxoId};
+use ark::lightning::{Offer, Invoice};
+
 use crate::vtxo_state::VtxoState;
+use crate::serde_utils;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MovementKind {
@@ -57,10 +61,56 @@ impl MovementKind {
 	}
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct MovementRecipient {
-	/// Can either be a publickey, spk or a bolt11 invoice
-	pub recipient: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MovementRecipient {
+	BitcoinAddress(bitcoin::Address<NetworkUnchecked>),
+	Invoice(Invoice),
+	Offer(Offer),
+	ArkAddress(ark::Address),
+	Exit,
+}
+
+impl FromStr for MovementRecipient {
+	type Err = anyhow::Error;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		if let Ok(address) = bitcoin::Address::from_str(s) {
+			Ok(MovementRecipient::BitcoinAddress(address))
+		} else if let Ok(invoice) = Invoice::from_str(s) {
+			Ok(MovementRecipient::Invoice(invoice))
+		} else if let Ok(offer) = Offer::from_str(s) {
+			Ok(MovementRecipient::Offer(offer))
+		} else if let Ok(ark_address) = ark::Address::from_str(s) {
+			Ok(MovementRecipient::ArkAddress(ark_address))
+		} else if s == "exit" {
+			Ok(MovementRecipient::Exit)
+		} else {
+			bail!("Invalid recipient: {}", s)
+		}
+	}
+}
+
+impl fmt::Display for MovementRecipient {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			MovementRecipient::BitcoinAddress(address) =>
+				write!(f, "{}", address.assume_checked_ref()),
+			MovementRecipient::Invoice(invoice) =>
+				write!(f, "{}", invoice),
+			MovementRecipient::Offer(offer) =>
+				write!(f, "{}", offer),
+			MovementRecipient::ArkAddress(ark_address) =>
+				write!(f, "{}", ark_address),
+			MovementRecipient::Exit => write!(f, "exit"),
+		}
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovementDestination {
+	/// Recipient kind
+	#[serde(with = "serde_utils::string")]
+	pub recipient: MovementRecipient,
 	/// Amount sent to the recipient
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount
@@ -120,7 +170,7 @@ pub struct Movement {
 	/// Received VTXOs from this movement
 	pub receives: Vec<Vtxo>,
 	/// External recipients of the movement
-	pub recipients: Vec<MovementRecipient>,
+	pub recipients: Vec<MovementDestination>,
 	/// Movement date
 	pub created_at: String,
 }
@@ -136,7 +186,7 @@ pub struct RegisterMovementArgs<'a> {
 	/// New VTXOs to add to the movement
 	pub new_vtxos: &'a [(&'a Vtxo, VtxoState)],
 	/// External destinations of the movement
-	pub recipients: &'a [(&'a str, Amount)],
+	pub recipients: &'a [MovementDestination],
 }
 
 /// Arguments used to create a movement
@@ -150,5 +200,5 @@ pub struct UpdateMovementArgs<'a> {
 	/// New VTXOs to add to the movement
 	pub new_vtxos: &'a [(&'a Vtxo, VtxoState)],
 	/// External destinations of the movement
-	pub recipients: &'a [(&'a str, Amount)],
+	pub recipients: &'a [MovementDestination],
 }

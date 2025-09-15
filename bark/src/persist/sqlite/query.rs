@@ -21,7 +21,7 @@ use json::exit::states::ExitTxOrigin;
 use crate::persist::sqlite::convert::{row_to_round_state, row_to_secret_nonces};
 use crate::{Pagination, RoundParticipation, Vtxo, VtxoId, VtxoState, WalletProperties};
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo};
-use crate::movement::{Movement, MovementKind, MovementRecipient, MovementState};
+use crate::movement::{Movement, MovementKind, MovementDestination, MovementState, MovementRecipient};
 use crate::persist::models::{LightningReceive, StoredExit, StoredVtxoRequest};
 use crate::round::{AttemptStartedState, PendingConfirmationState, RoundState, RoundStateKind};
 
@@ -95,8 +95,7 @@ pub fn update_movement_state(conn: &Connection, movement_id: i32, state: Movemen
 pub fn create_recipient(
 	conn: &Connection,
 	movement: i32,
-	recipient: &str,
-	amount: Amount,
+	recipient: &MovementDestination,
 ) -> anyhow::Result<i32> {
 	// Store the vtxo
 	let query = "
@@ -106,19 +105,19 @@ pub fn create_recipient(
 	let mut statement = conn.prepare(query)?;
 	let recipient_id = statement.query_row(named_params! {
 		":movement": movement,
-		":recipient" : recipient,
-		":amount_sat": amount.to_sat()
+		":recipient": recipient.recipient.to_string(),
+		":amount_sat": recipient.amount.to_sat()
 	}, |row| row.get::<_, i32>(0))?;
 
 	Ok(recipient_id)
 }
 
-pub fn check_recipient_exists(conn: &Connection, recipient: &str) -> anyhow::Result<bool> {
+pub fn check_recipient_exists(conn: &Connection, recipient: &MovementRecipient) -> anyhow::Result<bool> {
 	let query = "SELECT COUNT(*) FROM bark_recipient WHERE recipient = :recipient";
 
 	let mut statement = conn.prepare(query)?;
 	let exists = statement.query_row(named_params! {
-		":recipient" : recipient,
+		":recipient" : recipient.to_string(),
 	}, |row| Ok(row.get::<_, i32>(0)? > 0))?;
 
 	Ok(exists)
@@ -163,7 +162,7 @@ pub fn get_paginated_movements(conn: &Connection, pagination: Pagination) -> any
 		let id = row.get::<_, i32>("id")?;
 		let kind = MovementKind::from_str(&row.get::<_, String>("kind")?)?;
 		let state = MovementState::from_str(&row.get::<_, String>("state")?)?;
-		let recipients = serde_json::from_str::<Vec<MovementRecipient>>(&row.get::<_, String>("recipients")?)?;
+		let recipients = serde_json::from_str::<Vec<MovementDestination>>(&row.get::<_, String>("recipients")?)?;
 		let created_at = row.get::<_, String>("created_at")?;
 
 		movements.push(Movement {
