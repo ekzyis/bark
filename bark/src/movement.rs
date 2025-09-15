@@ -16,7 +16,6 @@ pub enum MovementKind {
 	ArkoorSend,
 	ArkoorReceive,
 	LightningSend,
-	LightningSendRevocation,
 	LightningReceive,
 }
 
@@ -26,7 +25,6 @@ const OFFBOARD_MOVEMENT_KIND: &str = "offboard";
 const ARKOOR_SEND_MOVEMENT_KIND: &str = "arkoor-send";
 const ARKOOR_RECEIVE_MOVEMENT_KIND: &str = "arkoor-receive";
 const LIGHTNING_SEND_MOVEMENT_KIND: &str = "lightning-send";
-const LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND: &str = "lightning-send-revocation";
 const LIGHTNING_RECEIVE_MOVEMENT_KIND: &str = "lightning-receive";
 const EXIT_MOVEMENT_KIND: &str = "exit";
 
@@ -39,7 +37,6 @@ impl MovementKind {
 			ARKOOR_SEND_MOVEMENT_KIND => Ok(MovementKind::ArkoorSend),
 			ARKOOR_RECEIVE_MOVEMENT_KIND => Ok(MovementKind::ArkoorReceive),
 			LIGHTNING_SEND_MOVEMENT_KIND => Ok(MovementKind::LightningSend),
-			LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND => Ok(MovementKind::LightningSendRevocation),
 			LIGHTNING_RECEIVE_MOVEMENT_KIND => Ok(MovementKind::LightningReceive),
 			EXIT_MOVEMENT_KIND => Ok(MovementKind::Exit),
 			_ => bail!("Invalid movement kind: {}", s),
@@ -54,7 +51,6 @@ impl MovementKind {
 			MovementKind::ArkoorSend => ARKOOR_SEND_MOVEMENT_KIND,
 			MovementKind::ArkoorReceive => ARKOOR_RECEIVE_MOVEMENT_KIND,
 			MovementKind::LightningSend => LIGHTNING_SEND_MOVEMENT_KIND,
-			MovementKind::LightningSendRevocation => LIGHTNING_SEND_REVOCATION_MOVEMENT_KIND,
 			MovementKind::LightningReceive => LIGHTNING_RECEIVE_MOVEMENT_KIND,
 			MovementKind::Exit => EXIT_MOVEMENT_KIND,
 		}
