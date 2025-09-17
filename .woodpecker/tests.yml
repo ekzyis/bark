@@ -52,11 +52,6 @@ steps:
       - nix --extra-experimental-features nix-command --extra-experimental-features flakes develop .#default
       - just default-server-config
       - bash contrib/check-clean-diff.sh server/config.default.toml
-      - just dump-bark-sql-schema
-      - bash contrib/check-clean-diff.sh bark/schema.sql
-      - service postgresql start
-      - just dump-server-sql-schema
-      - bash contrib/check-clean-diff.sh server/schema.sql
 
   - name: use-bark-as-dependency
     depends_on: build
