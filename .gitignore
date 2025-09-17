@@ -6,6 +6,9 @@ server-rpc/src/protos/intman.rs
 cln-rpc/src/cln.rs
 cln-rpc/src/plugins/hold.rs
 
+bark/schema.sql
+server/schema.sql
+
 debug/
 target/
 .direnv/
