@@ -20,16 +20,6 @@ steps:
       - just check-commits
       - git log --oneline | head -n 1
 
-  - name: test-unit
-    depends_on: check-commits
-    image: registry.2nd.dev/build:21
-    commands:
-      - git log --oneline | head -n 1
-      - >
-        nix --extra-experimental-features 'nix-command flakes' develop .#default --command bash -c "
-          cargo test --workspace --exclude ark-testing
-        "
-
   - name: build
     depends_on: check-commits
     image: registry.2nd.dev/build:21
@@ -38,24 +28,39 @@ steps:
     commands:
       - git log --oneline | head -n 1
       - >
-        nix --extra-experimental-features 'nix-command flakes' develop .#default --command bash -c "
-          cargo version &&
-          cargo build --workspace
+        nix develop .#default --command bash -c "
+          cargo version && cargo build --workspace
         "
 
-  - name: generated-static-files
+  - name: test-unit
+    depends_on: check-commits
+    image: registry.2nd.dev/build:21
+    commands:
+      - git log --oneline | head -n 1
+      - >
+        nix develop .#default --command bash -c "
+          cargo test --workspace --exclude ark-testing
+        "
+
+  - name: compare-static-files
     depends_on: build
     image: registry.2nd.dev/build:21
-    environment:
-      TEST_POSTGRES_HOST: localhost
     commands:
-      - nix --extra-experimental-features nix-command --extra-experimental-features flakes develop .#default
-      - just default-server-config
-      - bash contrib/check-clean-diff.sh server/config.default.toml
-      - just dump-bark-sql-schema
+      - >
+        nix develop .#default --command bash -c "
+          chmod 777 -R .
+          cargo run -p bark-wallet --example dump-sqlite-schema  > bark/schema.sql
+          cargo run -p bark-server --example dump-default-config > server/config.default.toml
+          cargo build -p ark-testing --example dump-server-postgres-schema
+          sudo -E -u postgres ./target/debug/examples/dump-server-postgres-schema > server/schema.sql
+          sed -i '/^-- Dumped by .*$/d'   server/schema.sql
+          sed -i '/^-- Dumped from .*$/d' server/schema.sql
+          chmod 644 bark/schema.sql
+          chmod 644 server/config.default.toml
+          chmod 644 server/schema.sql
+        "
       - bash contrib/check-clean-diff.sh bark/schema.sql
-      - service postgresql start
-      - just dump-server-sql-schema
+      - bash contrib/check-clean-diff.sh server/config.default.toml
       - bash contrib/check-clean-diff.sh server/schema.sql
 
   - name: use-bark-as-dependency
