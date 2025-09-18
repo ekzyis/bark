@@ -35,8 +35,11 @@ steps:
   - name: test-unit
     depends_on: check-commits
     image: registry.2nd.dev/build:21
+    environment:
+      CARGO_TARGET_DIR: ./target-unit
     commands:
       - git log --oneline | head -n 1
+      - cp -r ./target ./target-unit
       - >
         nix develop .#default --command bash -c "
           cargo test --workspace --exclude ark-testing
@@ -45,7 +48,10 @@ steps:
   - name: compare-static-files
     depends_on: build
     image: registry.2nd.dev/build:21
+    environment:
+      CARGO_TARGET_DIR: ./target-static
     commands:
+      - cp -r ./target ./target-static
       - >
         nix develop .#default --command bash -c "
           chmod 777 -R .
@@ -66,7 +72,10 @@ steps:
   - name: use-bark-as-dependency
     depends_on: build
     image: registry.2nd.dev/build:21
+    environment:
+      CARGO_TARGET_DIR: ./target-deps
     commands:
+      - cp -r ./target ./target-deps
       - >
         nix develop .#default --command bash -c "
           cargo init barktest &&
@@ -78,7 +87,10 @@ steps:
   - name: bark-as-libs
     depends_on: build
     image: registry.2nd.dev/build:21
+    environment:
+      CARGO_TARGET_DIR: ./target-libs
     commands:
+      - cp -r ./target ./target-libs
       - >
         nix develop .#default --command bash -c "
           cargo build -p bark-wallet      --no-default-features --features=\"\" &&
