@@ -1,2 +1,5 @@
 cln-rpc/src/cln.rs linguist-generated=true
 cln-rpc/src/plugins/hold.rs linguist-generated=true
+
+bark/schema.sql linguist-generated=true
+server/schema.sql linguist-generated=true
