@@ -54,8 +54,7 @@ steps:
       - bash contrib/check-clean-diff.sh server/config.default.toml
       - just dump-bark-sql-schema
       - bash contrib/check-clean-diff.sh bark/schema.sql
-      - service postgresql start
-      - just dump-server-sql-schema
+      - TEST_POSTGRES_HOST="" just dump-server-sql-schema
       - bash contrib/check-clean-diff.sh server/schema.sql
 
   - name: use-bark-as-dependency
