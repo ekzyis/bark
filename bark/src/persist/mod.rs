@@ -195,6 +195,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 	    round_seq: RoundSeq,
 		attempt_seq: usize,
 		round_participation: RoundParticipation,
+		movement_id: i32,
 	) -> anyhow::Result<AttemptStartedState>;
 
 	/// Transition a round to [PendingConfirmationState], persisting round tx and [Vtxo] effects.

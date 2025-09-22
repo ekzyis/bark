@@ -357,7 +357,8 @@ impl CaptaindHelper {
 	}
 
 	async fn try_is_ready(&self) -> anyhow::Result<()> {
-		let mut public = ArkClient::connect(self.ark_url()).await.context("public rpc")?;
+		let mut public = ArkClient::connect(self.ark_url()).await
+			.context(format!("public rpc: {}", self.ark_url()))?;
 		let req = protos::HandshakeRequest { bark_version: None };
 		let _ = public.handshake(req).await.context("handshake")?;
 

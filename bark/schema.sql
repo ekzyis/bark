@@ -77,38 +77,9 @@ CREATE TABLE IF NOT EXISTS "bark_round_attempt" (
 				vtxos BLOB,
 				vtxo_tree BLOB,
 				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
-				updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+				updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')), movement_id INTEGER REFERENCES bark_movement(id) NOT NULL,
 				UNIQUE(round_seq, attempt_seq)
 			);
-CREATE VIEW round_view
-			AS SELECT
-				r.id,
-				r.round_seq,
-				r.attempt_seq,
-				r.status,
-				r.round_txid,
-				r.round_tx,
-				r.payment_requests,
-				r.offboard_requests,
-				r.cosign_keys,
-				r.secret_nonces,
-				r.vtxos,
-				r.vtxo_tree,
-				r.updated_at,
-				(
-					SELECT JSON_GROUP_ARRAY(hex(bark_vtxo.raw_vtxo))
-					FROM bark_vtxo
-					WHERE bark_vtxo.locked_in_round_attempt_id = r.id
-				) AS inputs,
-				(
-					SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
-						'round_attempt_id', f.round_attempt_id,
-						'vtxo_id', f.vtxo_id,
-						'double_spend_txid', f.double_spend_txid
-					)) FROM vtxo_forfeited_in_round as f WHERE f.round_attempt_id = r.id
-				) AS vtxo_forfeited_in_round
-			FROM bark_round_attempt as r
-/* round_view(id,round_seq,attempt_seq,status,round_txid,round_tx,payment_requests,offboard_requests,cosign_keys,secret_nonces,vtxos,vtxo_tree,updated_at,inputs,vtxo_forfeited_in_round) */;
 CREATE VIEW most_recent_vtxo_state
 				(id, last_updated_at, vtxo_id, state_kind, state, movement_id)
 			AS
@@ -139,3 +110,33 @@ CREATE VIEW vtxo_view
 			JOIN most_recent_vtxo_state as vs
 				ON v.id = vs.vtxo_id
 /* vtxo_view(id,expiry_height,amount_sat,raw_vtxo,created_at,locked_in_round_attempt_id,state,state_kind,state_movement_id,last_updated_at) */;
+CREATE VIEW round_view
+			AS SELECT
+				r.id,
+				r.round_seq,
+				r.attempt_seq,
+				r.status,
+				r.round_txid,
+				r.round_tx,
+				r.payment_requests,
+				r.offboard_requests,
+				r.cosign_keys,
+				r.secret_nonces,
+				r.vtxos,
+				r.vtxo_tree,
+				r.updated_at,
+				r.movement_id,
+				(
+					SELECT JSON_GROUP_ARRAY(hex(bark_vtxo.raw_vtxo))
+					FROM bark_vtxo
+					WHERE bark_vtxo.locked_in_round_attempt_id = r.id
+				) AS inputs,
+				(
+					SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
+						'round_attempt_id', f.round_attempt_id,
+						'vtxo_id', f.vtxo_id,
+						'double_spend_txid', f.double_spend_txid
+					)) FROM vtxo_forfeited_in_round as f WHERE f.round_attempt_id = r.id
+				) AS vtxo_forfeited_in_round
+			FROM bark_round_attempt as r
+/* round_view(id,round_seq,attempt_seq,status,round_txid,round_tx,payment_requests,offboard_requests,cosign_keys,secret_nonces,vtxos,vtxo_tree,updated_at,movement_id,inputs,vtxo_forfeited_in_round) */;

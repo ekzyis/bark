@@ -117,6 +117,7 @@ fn row_to_vtxo_forfeited_in_round(row: &Row<'_>) -> anyhow::Result<Vec<VtxoForfe
 
 pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 	let round_attempt_id = row.need::<_, i64>("id")?;
+	let movement_id = row.need::<_, i32>("movement_id")?;
 
 	let round_seq = match row.get::<_, Option<i64>>("round_seq")? {
 		Some(round_seq) => Some(RoundSeq::new(TryFrom::try_from(round_seq)?)),
@@ -132,6 +133,7 @@ pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 				round_seq: round_seq.expect("round_seq should be present during round"),
 				attempt_seq: row_to_attempt_seq(row)?.expect("attempt_seq should be present during round"),
 				participation: row_to_participation(row)?,
+				movement_id,
 			}))
 		},
 		RoundStateKind::PaymentSubmitted => {
@@ -143,6 +145,7 @@ pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 				attempt_seq: row_to_attempt_seq(row)?.expect("attempt_seq should be present during round"),
 				participation,
 				cosign_keys,
+				movement_id,
 			}))
 		},
 		RoundStateKind::VtxoTreeSigned => {
@@ -157,6 +160,7 @@ pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 				round_txid,
 				unsigned_round_tx,
 				vtxo_tree,
+				movement_id,
 			}))
 		},
 		RoundStateKind::ForfeitSigned => {
@@ -177,6 +181,7 @@ pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 				round_txid,
 				unsigned_round_tx,
 				forfeited_vtxos,
+				movement_id,
 			}))
 		},
 		RoundStateKind::RoundCancelled => {
@@ -209,6 +214,7 @@ pub (crate) fn row_to_round_state(row: &Row<'_>) -> anyhow::Result<RoundState> {
 				round_tx,
 				vtxos,
 				forfeited_vtxos,
+				movement_id,
 			}))
 		},
 		RoundStateKind::RoundConfirmed => {

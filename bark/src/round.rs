@@ -64,7 +64,7 @@ use server_rpc::{protos, ServerConnection};
 
 use crate::persist::models::StoredVtxoRequest;
 use crate::{ROUND_DEEPLY_CONFIRMED, SECP, Wallet};
-use crate::movement::{RegisterMovementArgs, MovementKind, MovementDestination, MovementState, MovementRecipient};
+use crate::movement::{MovementDestination, MovementState, MovementRecipient, UpdateMovementArgs};
 use crate::onchain::ChainSource;
 use crate::persist::BarkPersister;
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter};
@@ -542,6 +542,7 @@ pub struct RoundContext {
 	pub round_seq: Option<RoundSeq>,
 	pub attempt_seq: Option<usize>,
 	pub participation: RoundParticipation,
+	pub movement_id: i32,
 }
 
 pub trait GetRoundContext {
@@ -573,7 +574,9 @@ pub trait StartNewAttempt: Sized + GetRoundContext + Into<RoundState> {
 		Ok(db.store_new_round_attempt(
 			round_context.round_seq.expect("round seq should be present"),
 			attempt_seq,
-			round_context.participation.clone())?)
+			round_context.participation.clone(),
+			round_context.movement_id,
+		)?)
 	}
 }
 
@@ -624,6 +627,7 @@ pub struct AttemptStartedState {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
 	pub participation: RoundParticipation,
+	pub movement_id: i32,
 }
 
 impl ToAbandoned for AttemptStartedState {}
@@ -635,6 +639,7 @@ impl GetRoundContext for AttemptStartedState {
 			round_seq: Some(self.round_seq),
 			attempt_seq: Some(self.attempt_seq),
 			participation: self.participation.clone(),
+			movement_id: self.movement_id,
 		}
 	}
 }
@@ -741,6 +746,7 @@ impl AttemptStartedState {
 			attempt_seq: self.attempt_seq,
 			participation: participation.clone(),
 			cosign_keys,
+			movement_id: self.movement_id,
 		};
 
 		let secret_nonces = cosign_nonces.into_iter().map(|(sec, _pub)| sec).collect();
@@ -777,6 +783,7 @@ pub struct PaymentSubmittedState {
 	pub attempt_seq: usize,
 	pub participation: RoundParticipation,
 	pub cosign_keys: Vec<Keypair>,
+	pub movement_id: i32,
 }
 
 impl StartNewAttempt for PaymentSubmittedState {}
@@ -789,6 +796,7 @@ impl GetRoundContext for PaymentSubmittedState {
 			round_seq: Some(self.round_seq),
 			attempt_seq: Some(self.attempt_seq),
 			participation: self.participation.clone(),
+			movement_id: self.movement_id,
 		}
 	}
 }
@@ -926,6 +934,7 @@ impl PaymentSubmittedState {
 			unsigned_round_tx: unsigned_round_tx.clone(),
 			round_txid: RoundId::from(unsigned_round_tx.compute_txid()),
 			vtxo_tree: vtxo_tree,
+			movement_id: self.movement_id,
 		};
 
 		let state = RoundState::VtxoTreeSigned(state);
@@ -960,6 +969,7 @@ pub struct VtxoTreeSignedState {
 	pub unsigned_round_tx: Transaction,
 	pub round_txid: RoundId,
 	pub vtxo_tree: VtxoTreeSpec,
+	pub movement_id: i32,
 }
 
 impl StartNewAttempt for VtxoTreeSignedState {}
@@ -972,6 +982,7 @@ impl GetRoundContext for VtxoTreeSignedState {
 			round_seq: Some(self.round_seq),
 			attempt_seq: Some(self.attempt_seq),
 			participation: self.participation.clone(),
+			movement_id: self.movement_id,
 		}
 	}
 }
@@ -1121,6 +1132,7 @@ impl VtxoTreeSignedState {
 			forfeited_vtxos,
 			unsigned_round_tx: self.unsigned_round_tx.clone(),
 			round_txid: RoundId::from(self.unsigned_round_tx.compute_txid()),
+			movement_id: self.movement_id,
 		};
 
 		// NB: we store ForfeitSignedState first, so that if server doesn't respond
@@ -1188,6 +1200,7 @@ pub struct ForfeitSignedState {
 	pub round_txid: RoundId,
 	pub vtxos: Vec<Vtxo>,
 	pub forfeited_vtxos: Vec<VtxoForfeitedInRound>,
+	pub movement_id: i32,
 }
 
 impl StartNewAttempt for ForfeitSignedState {}
@@ -1198,6 +1211,7 @@ impl GetRoundContext for ForfeitSignedState {
 			round_seq: Some(self.round_seq),
 			attempt_seq: Some(self.attempt_seq),
 			participation: self.participation.clone(),
+			movement_id: self.movement_id,
 		}
 	}
 }
@@ -1232,6 +1246,7 @@ impl ForfeitSignedState {
 			participation: self.participation.clone(),
 			forfeited_vtxos: self.forfeited_vtxos.clone(),
 			round_txid: self.round_txid,
+			movement_id: self.movement_id,
 			round_tx,
 			vtxos,
 		};
@@ -1360,6 +1375,7 @@ pub struct PendingConfirmationState {
 	pub vtxos: Vec<Vtxo>,
 	/// Forfeits involved in the round
 	pub forfeited_vtxos: Vec<VtxoForfeitedInRound>,
+	pub movement_id: i32,
 }
 
 impl GetRoundContext for PendingConfirmationState {
@@ -1369,6 +1385,7 @@ impl GetRoundContext for PendingConfirmationState {
 			round_seq: self.round_seq,
 			attempt_seq: self.attempt_seq,
 			participation: self.participation.clone(),
+			movement_id: self.movement_id,
 		}
 	}
 }
@@ -1393,6 +1410,7 @@ impl PendingConfirmationState {
 	{
 		let params = Params::new(wallet.properties().unwrap().network);
 		let round_tx = self.round_tx.clone();
+		let movement_id = self.movement_id;
 
 		let tip = wallet.chain.tip().await.map_err(|e| {
 			error!("Could not get tip: {}", e);
@@ -1452,9 +1470,10 @@ impl PendingConfirmationState {
 					AttemptError::DatabaseError(e.to_string())
 				})?;
 
-				let register_res = wallet.db.register_movement(RegisterMovementArgs {
-					kind: MovementKind::Refresh,
-					initial_state: MovementState::Completed,
+				// TODO: maybe update movement earlier and use a new VtxoState::PendingRoundOut here?
+				let register_res = wallet.db.update_movement(UpdateMovementArgs {
+					id: movement_id,
+					state: MovementState::Completed,
 					state_updates: &inputs.iter().map(|v| (v.id(), VtxoState::Spent))
 						.collect::<Vec<_>>(),
 					new_vtxos: &vtxos.iter().map(|(v, s)| (v, s.clone()))
@@ -1674,6 +1693,7 @@ impl Wallet {
 	pub(crate) async fn participate_round(
 		&self,
 		participation: DesiredRoundParticipation,
+		movement_id: i32,
 	) -> anyhow::Result<RoundResult> {
 		let mut srv = self.require_server()?;
 
@@ -1728,7 +1748,7 @@ impl Wallet {
 			let (mut updated, mut challenge)= match events.next().await.context("events stream broke")?? {
 				RoundEvent::Attempt(attempt) if attempt.round_seq == round_info.round_seq => {
 					let round_state = self.db.store_new_round_attempt(
-						round_info.round_seq, attempt.attempt_seq, participation.clone(),
+						round_info.round_seq, attempt.attempt_seq, participation.clone(), movement_id,
 					)?;
 					(round_state, attempt.challenge)
 				},

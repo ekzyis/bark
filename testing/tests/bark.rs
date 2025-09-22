@@ -588,6 +588,7 @@ async fn offboard_all() {
 
 	let movements = bark1.list_movements().await;
 	let offb_movement = movements.first().unwrap();
+	assert_eq!(offb_movement.kind, "offboard", "should be a offboard movement");
 	assert_eq!(offb_movement.balance, isat(-830_000), "all vtxos should be spent in movement");
 	assert_eq!(
 		offb_movement.recipients.first(),
@@ -646,6 +647,7 @@ async fn offboard_vtxos() {
 
 	let movements = bark1.list_movements().await;
 	let offb_movement = movements.first().unwrap();
+	assert_eq!(offb_movement.kind, "offboard", "should be a offboard movement");
 	assert_eq!(offb_movement.spent.first().unwrap(), &vtxo_to_offboard.id, "should have spent provided vtxo to offboard");
 	assert!(offb_movement.received.is_empty(), "should have 0 received");
 	assert_eq!(offb_movement.balance, isat(-(vtxo_to_offboard.amount.to_sat() as i64)));

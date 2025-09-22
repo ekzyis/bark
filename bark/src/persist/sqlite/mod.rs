@@ -142,17 +142,26 @@ impl BarkPersister for SqliteClient {
 			query::store_vtxo_with_initial_state(&tx, v, movement.id, s)?;
 		}
 
+		for recipient in movement.recipients {
+			query::create_recipient(&tx, movement.id, recipient)
+				.context("Failed to store recipient")?;
+		}
+
 		tx.commit()?;
 		Ok(())
 	}
 
-	fn store_new_round_attempt(&self, round_seq: RoundSeq, attempt_seq: usize, round_participation: RoundParticipation)
-		-> anyhow::Result<AttemptStartedState>
-	{
+	fn store_new_round_attempt(
+		&self,
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		round_participation: RoundParticipation,
+		movement_id: i32
+	) -> anyhow::Result<AttemptStartedState> {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
 		let round = query::store_new_round_attempt(
-			&tx, round_seq, attempt_seq, round_participation)?;
+			&tx, round_seq, attempt_seq, round_participation, movement_id)?;
 		tx.commit()?;
 		Ok(round)
 	}

@@ -309,7 +309,7 @@ pub fn get_round_attempt_by_id(conn: &Connection, round_attempt_id: i64) -> anyh
 	let query = "
 		SELECT id, round_seq, attempt_seq, status, inputs, payment_requests,
 			offboard_requests, round_txid, round_tx, vtxos, cosign_keys,
-			vtxo_forfeited_in_round, vtxo_tree
+			vtxo_forfeited_in_round, vtxo_tree, movement_id
 		FROM round_view
 		WHERE id = :round_attempt_id";
 	let mut statement = conn.prepare(query)?;
@@ -330,7 +330,7 @@ pub fn get_round_attempt_by_round_txid(
 	let query = "
 		SELECT id, round_seq, attempt_seq, status, inputs, payment_requests,
 			offboard_requests, round_txid, round_tx, vtxos, cosign_keys,
-			vtxo_forfeited_in_round, vtxo_tree
+			vtxo_forfeited_in_round, vtxo_tree, movement_id
 		FROM round_view
 		WHERE round_txid = :round_id";
 	let mut statement = conn.prepare(query)?;
@@ -357,7 +357,7 @@ pub fn list_pending_rounds(conn: &Connection)
 	let query = "
 		SELECT  id, round_seq, attempt_seq, status, inputs, payment_requests,
 			offboard_requests, round_txid, round_tx, vtxos, cosign_keys,
-			vtxo_forfeited_in_round, vtxo_tree
+			vtxo_forfeited_in_round, vtxo_tree, movement_id
 		FROM round_view
 		WHERE status IN (SELECT atom FROM json_each(?))";
 	let mut statement = conn.prepare(query)?;
@@ -376,11 +376,12 @@ pub fn store_new_round_attempt(
 	round_seq: RoundSeq,
 	attempt_seq: usize,
 	participation: RoundParticipation,
+	movement_id: i32,
 ) -> anyhow::Result<AttemptStartedState> {
 	// Store the round
 	let mut statement = tx.prepare("
-		INSERT INTO bark_round_attempt (round_seq, attempt_seq, payment_requests, offboard_requests, status)
-		VALUES (:round_seq, :attempt_seq, :payment_requests, :offboard_requests, :status)
+		INSERT INTO bark_round_attempt (round_seq, attempt_seq, payment_requests, offboard_requests, status, movement_id)
+		VALUES (:round_seq, :attempt_seq, :payment_requests, :offboard_requests, :status, :movement_id)
 		RETURNING id;
 	")?;
 
@@ -390,6 +391,7 @@ pub fn store_new_round_attempt(
 		":attempt_seq": attempt_seq,
 		":payment_requests": serde_json::to_vec(&participation.outputs)?,
 		":offboard_requests": serde_json::to_vec(&participation.offboards)?,
+		":movement_id": movement_id,
 	}, |row| row.get::<_, i64>("id"))?;
 
 	// Lock vtxos
@@ -405,7 +407,7 @@ pub fn store_new_round_attempt(
 		})?;
 	}
 
-	Ok(AttemptStartedState { round_attempt_id, round_seq, attempt_seq, participation })
+	Ok(AttemptStartedState { round_attempt_id, round_seq, attempt_seq, participation, movement_id })
 }
 
 pub fn store_round_state_update(

@@ -24,6 +24,8 @@ impl Migration for Migration0017 {
 			"ALTER TABLE bark_vtxo DROP COLUMN received_in;",
 			"ALTER TABLE bark_vtxo DROP COLUMN spent_in;",
 
+			"ALTER TABLE bark_round_attempt ADD COLUMN movement_id INTEGER REFERENCES bark_movement(id) NOT NULL;",
+
 			"DROP VIEW IF EXISTS most_recent_vtxo_state;",
 			"CREATE VIEW most_recent_vtxo_state
 				(id, last_updated_at, vtxo_id, state_kind, state, movement_id)
@@ -56,6 +58,37 @@ impl Migration for Migration0017 {
 			JOIN most_recent_vtxo_state as vs
 				ON v.id = vs.vtxo_id;
 			",
+
+			"DROP VIEW IF EXISTS round_view;",
+			"CREATE VIEW round_view
+			AS SELECT
+				r.id,
+				r.round_seq,
+				r.attempt_seq,
+				r.status,
+				r.round_txid,
+				r.round_tx,
+				r.payment_requests,
+				r.offboard_requests,
+				r.cosign_keys,
+				r.secret_nonces,
+				r.vtxos,
+				r.vtxo_tree,
+				r.updated_at,
+				r.movement_id,
+				(
+					SELECT JSON_GROUP_ARRAY(hex(bark_vtxo.raw_vtxo))
+					FROM bark_vtxo
+					WHERE bark_vtxo.locked_in_round_attempt_id = r.id
+				) AS inputs,
+				(
+					SELECT JSON_GROUP_ARRAY(JSON_OBJECT(
+						'round_attempt_id', f.round_attempt_id,
+						'vtxo_id', f.vtxo_id,
+						'double_spend_txid', f.double_spend_txid
+					)) FROM vtxo_forfeited_in_round as f WHERE f.round_attempt_id = r.id
+				) AS vtxo_forfeited_in_round
+			FROM bark_round_attempt as r",
 		];
 
 		for query in queries {

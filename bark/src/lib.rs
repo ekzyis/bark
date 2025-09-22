@@ -1199,8 +1199,16 @@ impl Wallet {
 			bail!("no VTXO to offboard");
 		}
 
+		let movement_id = self.db.register_movement(RegisterMovementArgs {
+			kind: MovementKind::Offboard,
+			initial_state: MovementState::Pending,
+			state_updates: &[],
+			new_vtxos: &[],
+			recipients: &[],
+		}).context("failed to store offboard movement")?;
+
 		let participation = DesiredRoundParticipation::Offboard { vtxos, destination };
-		let RoundResult { round_id, .. } = self.participate_round(participation).await
+		let RoundResult { round_id, .. } = self.participate_round(participation, movement_id).await
 			.context("round failed")?;
 
 		Ok(Offboard { round: round_id })
@@ -1263,7 +1271,16 @@ impl Wallet {
 			outputs: vec![StoredVtxoRequest::from_parts(req.clone(), VtxoState::Spendable)],
 			offboards: Vec::new(),
 		});
-		let RoundResult { round_id, .. } = self.participate_round(participation).await
+
+		let movement_id = self.db.register_movement(RegisterMovementArgs {
+			kind: MovementKind::Refresh,
+			initial_state: MovementState::Pending,
+			state_updates: &[],
+			new_vtxos: &[],
+			recipients: &[],
+		}).context("failed to store refresh movement")?;
+
+		let RoundResult { round_id, .. } = self.participate_round(participation, movement_id).await
 			.context("round failed")?;
 
 		Ok(Some(round_id))
@@ -2134,7 +2151,16 @@ impl Wallet {
 			destination: addr.script_pubkey(),
 			amount: amount,
 		};
-		let RoundResult { round_id, .. } = self.participate_round(participation).await
+
+		let movement_id = self.db.register_movement(RegisterMovementArgs {
+			kind: MovementKind::Offboard,
+			initial_state: MovementState::Pending,
+			new_vtxos: &[],
+			state_updates: &[],
+			recipients: &[],
+		}).context("failed to store offboard movement")?;
+
+		let RoundResult { round_id, .. } = self.participate_round(participation, movement_id).await
 			.context("round failed")?;
 
 		Ok(SendOnchain { round: round_id })
