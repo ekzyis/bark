@@ -7,7 +7,7 @@ use crate::vtxo_state::VtxoState;
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MovementKind {
 	Board,
-	Round,
+	Refresh,
 	Offboard,
 	Exit,
 	ArkoorSend,
@@ -21,7 +21,7 @@ impl MovementKind {
 	pub fn from_str(s: &str) -> anyhow::Result<Self> {
 		match s {
 			"onboard" => Ok(MovementKind::Board),
-			"round" => Ok(MovementKind::Round),
+			"refresh" => Ok(MovementKind::Refresh),
 			"offboard" => Ok(MovementKind::Offboard),
 			"arkoor-send" => Ok(MovementKind::ArkoorSend),
 			"arkoor-receive" => Ok(MovementKind::ArkoorReceive),
@@ -36,7 +36,7 @@ impl MovementKind {
 	pub fn as_str(&self) -> &str {
 		match self {
 			MovementKind::Board => "onboard",
-			MovementKind::Round => "round",
+			MovementKind::Refresh => "refresh",
 			MovementKind::Offboard => "offboard",
 			MovementKind::ArkoorSend => "arkoor-send",
 			MovementKind::ArkoorReceive => "arkoor-receive",

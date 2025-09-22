@@ -1449,7 +1449,7 @@ impl PendingConfirmationState {
 				})?;
 
 				let register_res = wallet.db.register_movement(MovementArgs {
-					kind: MovementKind::Round,
+					kind: MovementKind::Refresh,
 					spends: &inputs.iter().map(|v| &v.vtxo).collect::<Vec<_>>(),
 					receives: &vtxos.iter()
 						.map(|v| (&v.vtxo, v.state.clone()))
