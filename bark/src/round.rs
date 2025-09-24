@@ -58,7 +58,7 @@ use ark::{OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, Vt
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
-	RoundEvent, RoundId, RoundInfo, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS,
+	RoundEvent, RoundId, RoundInfo, RoundSeq, RoundAttemptChallenge, MIN_ROUND_TX_OUTPUTS,
 	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
 use ark::tree::signed::VtxoTreeSpec;
@@ -163,7 +163,7 @@ pub enum AttemptResult {
 	/// dropped out during the round.
 	///
 	/// Includes the updated round state to let caller process it.
-	NewAttemptStarted((AttemptStartedState, VtxoOwnershipChallenge)),
+	NewAttemptStarted((AttemptStartedState, RoundAttemptChallenge)),
 
 	/// The attempt was successfully processed and its transaction is now
 	/// pending confirmations. Should be sync regularly to check when movement
@@ -182,7 +182,7 @@ pub enum ProgressResult<S> {
 	Progress { state: S },
 	WaitNewRound,
 	NewRoundStarted(RoundInfo),
-	NewAttemptStarted((AttemptStartedState, VtxoOwnershipChallenge)),
+	NewAttemptStarted((AttemptStartedState, RoundAttemptChallenge)),
 	Wait(S),
 }
 
@@ -389,7 +389,7 @@ impl RoundState {
 		event: Option<RoundEvent>,
 		srv: &mut ServerConnection,
 		wallet: &Wallet,
-		challenge: VtxoOwnershipChallenge,
+		challenge: RoundAttemptChallenge,
 		participation: &RoundParticipation,
 	) -> Option<Result<ProgressResult<Self>, AttemptError>> {
 		match self {
@@ -662,7 +662,7 @@ impl AttemptStartedState {
 		self,
 		srv: &'a mut ServerConnection,
 		wallet: &'a Wallet,
-		challenge: VtxoOwnershipChallenge,
+		challenge: RoundAttemptChallenge,
 		participation: &'a RoundParticipation,
 	) -> anyhow::Result<ProgressResult<PaymentSubmittedState>, AttemptError> {
 		// Assign cosign pubkeys to the payment requests.
@@ -702,8 +702,8 @@ impl AttemptStartedState {
 				protos::InputVtxo {
 					vtxo_id: vtxo.id().to_bytes().to_vec(),
 					ownership_proof: {
-						let sig = challenge
-							.sign_with(vtxo.id(), &vtxo_reqs, &participation.offboards, keypair);
+						let message = challenge.create_ownership_proof_message(vtxo.id(), &vtxo_reqs, &participation.offboards);
+						let sig = SECP.sign_schnorr(&message, &keypair);
 						sig.serialize().to_vec()
 					},
 				}
@@ -1631,7 +1631,7 @@ impl Wallet {
 	async fn new_round_attempt<S: Stream<Item = anyhow::Result<RoundEvent>> + Unpin>(
 		&self,
 		events: &mut S,
-		challenge: VtxoOwnershipChallenge,
+		challenge: RoundAttemptChallenge,
 		round_state: AttemptStartedState,
 		participation: &RoundParticipation,
 	) -> Result<AttemptResult, AttemptError> {

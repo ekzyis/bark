@@ -7,10 +7,10 @@ use std::str::FromStr;
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
-use bitcoin::{key::Keypair, FeeRate, Transaction, Txid};
-use bitcoin::secp256k1::{self, schnorr, Message};
+use bitcoin::{FeeRate, Transaction, Txid};
+use bitcoin::secp256k1::{schnorr, Message};
 
-use crate::{musig, OffboardRequest, SECP, SignedVtxoRequest, Vtxo, VtxoId};
+use crate::{musig, OffboardRequest, SignedVtxoRequest, VtxoId};
 use crate::encode::ProtocolEncoding;
 use crate::tree::signed::VtxoTreeSpec;
 
@@ -24,9 +24,9 @@ pub const ROUND_TX_VTXO_TREE_VOUT: u32 = 0;
 pub const ROUND_TX_CONNECTOR_VOUT: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VtxoOwnershipChallenge([u8; 32]);
+pub struct RoundAttemptChallenge([u8; 32]);
 
-impl VtxoOwnershipChallenge {
+impl RoundAttemptChallenge {
 	const CHALENGE_MESSAGE_PREFIX: &'static [u8; 32] = b"Ark round input ownership proof ";
 
 	pub fn new(value: [u8; 32]) -> Self {
@@ -41,10 +41,10 @@ impl VtxoOwnershipChallenge {
 		self.0
 	}
 
-	/// Combines [VtxoOwnershipChallenge] and [VtxoId] in a signable message
+	/// Combines [RoundAttemptChallenge] and [VtxoId] in a signable message
 	///
 	/// Note: because we use [`VtxoId`] in the message, there is no
-	fn as_signable_message(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest]) -> Message {
+	pub fn create_ownership_proof_message(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest]) -> Message {
 		let mut engine = sha256::Hash::engine();
 		engine.write_all(Self::CHALENGE_MESSAGE_PREFIX).unwrap();
 		engine.write_all(&self.0).unwrap();
@@ -63,24 +63,6 @@ impl VtxoOwnershipChallenge {
 		}
 		let hash = sha256::Hash::from_engine(engine).to_byte_array();
 		Message::from_digest(hash)
-	}
-
-	pub fn sign_with(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest], vtxo_keypair: Keypair) -> schnorr::Signature {
-		SECP.sign_schnorr(&self.as_signable_message(vtxo_id, vtxo_reqs, offboard_reqs), &vtxo_keypair)
-	}
-
-	pub fn verify_input_vtxo_sig(
-		&self,
-		vtxo: &Vtxo,
-		vtxo_reqs: &[SignedVtxoRequest],
-		offboard_reqs: &[OffboardRequest],
-		sig: &schnorr::Signature,
-	) -> Result<(), secp256k1::Error> {
-		SECP.verify_schnorr(
-			sig,
-			&self.as_signable_message(vtxo.id(), vtxo_reqs, offboard_reqs),
-			&vtxo.user_pubkey().x_only_public_key().0,
-		)
 	}
 }
 
@@ -218,7 +200,7 @@ pub struct RoundInfo {
 pub struct RoundAttempt {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub challenge: VtxoOwnershipChallenge,
+	pub challenge: RoundAttemptChallenge,
 }
 
 #[derive(Debug, Clone)]

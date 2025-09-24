@@ -10,7 +10,7 @@ use ark::{musig, ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse};
 use ark::board::BoardCosignResponse;
 use ark::lightning::{PaymentHash, Preimage};
-use ark::rounds::{RoundId, VtxoOwnershipChallenge};
+use ark::rounds::{RoundId, RoundAttemptChallenge};
 use ark::tree::signed::VtxoTreeSpec;
 
 use crate::protos;
@@ -248,7 +248,7 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 				ark::rounds::RoundEvent::Attempt(ark::rounds::RoundAttempt {
 					round_seq: m.round_seq.into(),
 					attempt_seq: m.attempt_seq as usize,
-					challenge: VtxoOwnershipChallenge::new(
+					challenge: RoundAttemptChallenge::new(
 						m.vtxo_ownership_challenge.try_into().map_err(|_| "invalid challenge")?
 					),
 				})
