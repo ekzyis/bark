@@ -41,9 +41,8 @@ impl RoundAttemptChallenge {
 		self.0
 	}
 
-	/// Combines [RoundAttemptChallenge] and [VtxoId] in a signable message
-	///
-	/// Note: because we use [`VtxoId`] in the message, there is no
+	/// Combines [RoundAttemptChallenge] with [VtxoId], a set of [SignedVtxoRequest]
+	/// and a set of [OffboardRequest] in a signable message to prove ownership of a vtxo.
 	pub fn create_ownership_proof_message(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest]) -> Message {
 		let mut engine = sha256::Hash::engine();
 		engine.write_all(Self::CHALENGE_MESSAGE_PREFIX).unwrap();
@@ -63,6 +62,23 @@ impl RoundAttemptChallenge {
 		}
 		let hash = sha256::Hash::from_engine(engine).to_byte_array();
 		Message::from_digest(hash)
+	}
+
+	/// Combines [RoundAttemptChallenge] with a cosigner's [PublicKey] and a set of
+	/// [musig::PublicNonce] in a signable message to authenticate the cosigner during
+	/// a round.
+	pub fn create_cosigner_auth_message(&self, cosigner_pubkey: PublicKey, pub_nonces: &[musig::PublicNonce]) -> Message {
+		let mut engine = sha256::Hash::engine();
+		engine.write_all(Self::CHALENGE_MESSAGE_PREFIX).unwrap();
+		engine.write_all(&self.0).unwrap();
+		engine.write_all(&cosigner_pubkey.serialize()).unwrap();
+		engine.write_all(&pub_nonces.len().to_be_bytes()).unwrap();
+		for nonce in pub_nonces {
+			engine.write_all(&nonce.serialize()).unwrap();
+		}
+		let hash = sha256::Hash::from_engine(engine).to_byte_array();
+		Message::from_digest(hash)
+
 	}
 }
 
