@@ -890,6 +890,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "cosigner"
+version = "0.0.0-alpha"
+dependencies = [
+ "anyhow",
+ "ark-lib",
+ "bark-server-rpc",
+ "bip39",
+ "bitcoin",
+ "chrono",
+ "clap",
+ "env_logger",
+ "futures",
+ "home",
+ "http",
+ "http-body",
+ "hyper",
+ "lazy_static",
+ "log",
+ "serde",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml 0.8.23",
+ "tonic",
+ "tonic-prost-build",
+ "tower",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
