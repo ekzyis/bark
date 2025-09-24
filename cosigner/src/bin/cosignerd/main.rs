@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use bitcoin::bip32;
@@ -8,6 +9,7 @@ use bitcoin::bip32;
 use anyhow::bail;
 use anyhow::Context;
 use clap::Parser;
+use log::info;
 
 use server_rpc::ServerConnection;
 use cosigner::{Cosigner, CosignerConfig};
@@ -68,6 +70,8 @@ enum Command {
 }
 
 async fn create_or_load_cosigner(datadir: &PathBuf, cfg: &ConfigOpts) -> anyhow::Result<(Cosigner, bip39::Mnemonic)> {
+	info!("Using cosigner datadir at {}", datadir.display());
+
 	let config_path = datadir.join(CONFIG_FILE);
 	let (config, server) = if let Some(config_str) = fs::read_to_string(&config_path).ok() {
 		if cfg.ark.is_some() { bail!("ark address is already set"); }
@@ -99,8 +103,10 @@ async fn create_or_load_cosigner(datadir: &PathBuf, cfg: &ConfigOpts) -> anyhow:
 
 	let mnemonic_path = datadir.join(MNEMONIC_FILE);
 	let mnemonic = if let Some(mnemonic_str) = fs::read_to_string(&mnemonic_path).ok() {
+		info!("Loading mnemonic from {}", &mnemonic_path.display());
 		bip39::Mnemonic::from_str(&mnemonic_str).unwrap()
 	} else {
+		info!("No mnemonic file found at {}, creating new cosignerd mnemonic", &mnemonic_path.display());
 		let mnemonic = bip39::Mnemonic::generate(12).unwrap();
 		fs::write(mnemonic_path, mnemonic.to_string()).unwrap();
 		mnemonic
@@ -114,12 +120,94 @@ async fn create_or_load_cosigner(datadir: &PathBuf, cfg: &ConfigOpts) -> anyhow:
 	Ok((cosigner, mnemonic))
 }
 
+struct SplitLogger {
+	log1: env_logger::Logger,
+	log2: env_logger::Logger,
+}
+
+impl SplitLogger {
+	fn init(log1: env_logger::Logger, log2: env_logger::Logger) {
+		log::set_boxed_logger(Box::new(SplitLogger {
+			log1: log1,
+			log2: log2,
+		})).expect("error initializing split logger");
+	}
+}
+
+impl log::Log for SplitLogger {
+	fn enabled(&self, m: &log::Metadata) -> bool {
+	    self.log1.enabled(m) || self.log2.enabled(m)
+	}
+
+	fn flush(&self) {
+	    self.log1.flush();
+		self.log2.flush();
+	}
+
+	fn log(&self, rec: &log::Record) {
+		self.log1.log(rec);
+		self.log2.log(rec);
+	}
+}
+
+fn init_logging(datadir: &Path) {
+	let env = env_logger::Env::new().filter("BARK_LOG");
+
+	let terminal = {
+		let mut logger = env_logger::Builder::new();
+
+		// We first set the default and then let the env_logger
+		// env overwrite it.
+		logger.filter_level(log::LevelFilter::Info);
+
+		logger.parse_env(env)
+			.format(move |out, rec| {
+				let now = chrono::Local::now();
+				let ts = now.format("%Y-%m-%d %H:%M:%S.%3f");
+				let lvl = rec.level();
+				let msg = rec.args();
+				writeln!(out, "[{ts} {lvl: >5}] {msg}")
+			})
+			.target(env_logger::Target::Stderr);
+		Some(logger)
+	};
+
+	let logfile = if datadir.exists() {
+		let path = datadir.join("debug.log");
+		if let Ok(mut file) = std::fs::File::options().append(true).open(path) {
+			// try write a newline into the file to separate commands
+			let _ = file.write_all("\n\n".as_bytes());
+			let mut logger = env_logger::Builder::new();
+			logger
+				.filter_level(log::LevelFilter::Trace)
+				.format_timestamp_millis()
+				.format_module_path(true)
+				.format_file(true)
+				.format_line_number(true)
+				.target(env_logger::Target::Pipe(Box::new(file)));
+			Some(logger)
+		} else {
+			None
+		}
+	} else {
+		None
+	};
+
+	match (terminal, logfile) {
+		(Some(mut l1), Some(mut l2)) => SplitLogger::init(l1.build(), l2.build()),
+		(Some(mut l), None) => l.init(),
+		(None, Some(mut l)) => l.init(),
+		(None, None) => {},
+	}
+}
+
 
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
 	let cli = Cli::parse();
 
 	let datadir = PathBuf::from_str(&cli.datadir).unwrap();
+	init_logging(&datadir);
 
 	let (cosigner, mnemonic) = create_or_load_cosigner(&datadir, &cli.config).await?;
 
@@ -128,10 +216,10 @@ pub async fn main() -> anyhow::Result<()> {
 			todo!("start cosigning rounds");
 		}
 		Command::PrintPubkey => {
-			println!("{}", cosigner.auth_pubkey());
+			info!("{}", cosigner.auth_pubkey());
 		}
 		Command::PrintMnemonic => {
-			println!("{}", mnemonic);
+			info!("{}", mnemonic);
 		}
 	};
 
