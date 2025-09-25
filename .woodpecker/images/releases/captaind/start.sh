@@ -26,10 +26,10 @@ sleep 2s
 if [ ! -f "/data/captaind/mnemonic" ]; then
   psql -U postgres -c "ALTER USER postgres WITH ENCRYPTED PASSWORD 'postgres';"
   echo "Creating new config at /data/captaind/ using ${CONFIG_PATH}"
-  /usr/local/bin/captaind --config "${CONFIG_PATH}" create
+  /bin/captaind --config "${CONFIG_PATH}" create
   sleep 2s
 fi
 
 cat /var/lib/postgresql/log.log
 echo "Booting"
-/usr/local/bin/captaind --config "${CONFIG_PATH}" start
+/bin/captaind --config "${CONFIG_PATH}" start
