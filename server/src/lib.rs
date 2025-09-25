@@ -736,6 +736,23 @@ impl Server {
 		Ok(())
 	}
 
+	/// Validate all arkoor inputs have sufficient blocks before expiry.
+	/// We only check the expiry of vtxos against a threshold block height for arkoor payments.
+	/// This check is not required for Lightning payments as we swap the vtxo for a HTLC with the server.
+	fn validate_arkoor_inputs_expiry<V: Borrow<Vtxo>>(
+		&self,
+		inputs: impl IntoIterator<Item = V>,
+	) -> anyhow::Result<()> {
+		let block_height = self.sync_manager.chain_tip().height;
+		for input in inputs {
+			if input.borrow().expiry_height() <= block_height {
+				return badarg!("cannot spend expired vtxo: {}", input.borrow().id());
+			}
+		}
+
+		Ok(())
+	}
+
 	/// Perform the arkoor cosign from the builder.
 	/// Assumes that sanity checks on the input have been performed.
 	/// Will lock the input vtxo in flux.
@@ -784,6 +801,8 @@ impl Server {
 			.collect::<anyhow::Result<Vec<_>>>()?;
 
 		self.check_vtxos_not_exited(&input_vtxos).await?;
+
+		self.validate_arkoor_inputs_expiry(&input_vtxos)?;
 
 		let builder = ArkoorPackageBuilder::from_arkoors(arkoors)
 			.badarg("error creating arkoor package")?;
