@@ -63,13 +63,15 @@
 						targets.armv7-unknown-linux-gnueabihf.latest.rust-std
           ];
 
-				postgresql = pkgs.postgresql.overrideAttrs (old: {
-					version = "${postgresVersion}";
-					src = pkgs.fetchurl {
-						url = "https://ftp.postgresql.org/pub/source/v${postgresVersion}/postgresql-${postgresVersion}.tar.bz2";
-						hash = "sha256-B8APuCTfCgwpXySfRGkbhuMmZ1OzgMlvYzwzEeEL0AU=";
-					};
-        });
+				postgresql = pkgs.postgresql_16;
+#				postgresql = pkgs.postgresql.overrideAttrs (old: {
+#					version = "${postgresVersion}";
+#					src = pkgs.fetchurl {
+#						url = "https://ftp.postgresql.org/pub/source/v${postgresVersion}/postgresql-${postgresVersion}.tar.bz2";
+#						hash = "sha256-B8APuCTfCgwpXySfRGkbhuMmZ1OzgMlvYzwzEeEL0AU=";
+#					};
+#					configureFlags = old.configureFlags ++ [ "--disable-jit" ];
+#        });
 
         craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
         commonBuildSettings = {

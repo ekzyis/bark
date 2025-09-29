@@ -68,6 +68,8 @@ steps:
           cargo run --example dump-server-postgres-schema > server/schema.sql
           sed -i '/^-- Dumped by .*$/d'   server/schema.sql
           sed -i '/^-- Dumped from .*$/d' server/schema.sql
+          sed -i '/^.restrict.*$/d'       server/schema.sql
+          sed -i '/^.unrestrict.*$/d'     server/schema.sql
           chmod 644 bark/schema.sql
           chmod 644 server/config.default.toml
           chmod 644 server/schema.sql
@@ -112,10 +114,12 @@ steps:
     image: registry.2nd.dev/build:22
     volumes:
       - /data:/host/data
+      - tmpfs:/dev/shm:rw
     environment:
       CHAIN_SOURCE: esplora
       TEST_DIRECTORY: ./test/esplora
       RUST_TEST_THREADS: 4
+    privileged: true
     commands:
       - git log --oneline | head -n 1
       - export CAPTAIND_EXEC=${CI_WORKSPACE}/target/debug/captaind
@@ -127,10 +131,12 @@ steps:
     image: registry.2nd.dev/build:22
     volumes:
       - /data:/host/data
+      - tmpfs:/dev/shm:rw
     environment:
       CHAIN_SOURCE: mempool
       TEST_DIRECTORY: ./test/mempool
       RUST_TEST_THREADS: 4
+    privileged: true
     commands:
       - git log --oneline | head -n 1
       - export CAPTAIND_EXEC=${CI_WORKSPACE}/target/debug/captaind
@@ -142,9 +148,11 @@ steps:
     image: registry.2nd.dev/build:22
     volumes:
       - /data:/host/data
+      - tmpfs:/dev/shm:rw
     environment:
       TEST_DIRECTORY: ./test/btc29
       RUST_TEST_THREADS: 4
+    privileged: true
     commands:
       - git log --oneline | head -n 1
       - export CAPTAIND_EXEC=${CI_WORKSPACE}/target/debug/captaind
