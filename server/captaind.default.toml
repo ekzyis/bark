@@ -26,6 +26,10 @@ vtxo_exit_delta = 144
 # The maximum transaction depth of the arkoor part of VTXOs that server cosigns
 max_arkoor_depth = 5
 
+# Minimum number of blocks before expiry required to allow arkoor spends.
+# If a VTXO expires in fewer blocks than this threshold, server will not cosign.
+arkoor_spend_expiry_threshold = 144
+
 # Number of confirmation required for a board tx to be accepted as a VTXO
 required_board_confirmations = 3
 

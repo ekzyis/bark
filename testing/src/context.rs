@@ -251,6 +251,7 @@ impl TestContext {
 			round_tx_untrusted_input_confirmations: 1,
 			max_vtxo_amount: None,
 			max_arkoor_depth: 5,
+			arkoor_spend_expiry_threshold: 50,
 			rpc_rich_errors: true,
 			txindex_check_interval: Duration::from_millis(500),
 			handshake_psa: None,

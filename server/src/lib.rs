@@ -692,9 +692,18 @@ impl Server {
 		inputs: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<()> {
 		let block_height = self.tip_fetcher.tip().height;
+		let threshold = self.config.arkoor_spend_expiry_threshold as u32;
 		for input in inputs {
-			if input.borrow().expiry_height() <= block_height {
-				return badarg!("cannot spend expired vtxo: {}", input.borrow().id());
+			let expiry_height = input.borrow().expiry_height();
+			let blocks_until_expiry = expiry_height.saturating_sub(block_height);
+
+			if blocks_until_expiry <= threshold {
+				return badarg!(
+					"vtxo {} expires too soon (in {} blocks, threshold is {})",
+					input.borrow().id(),
+					blocks_until_expiry,
+					threshold
+				);
 			}
 		}
 
