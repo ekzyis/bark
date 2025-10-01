@@ -53,6 +53,10 @@
 				release = import ./nix/release.nix {
 					inherit pkgs lib rev crane rustToolchain;
 				};
+
+				dockerImages = import ./nix/docker-images.nix {
+					inherit pkgs lib;
+				};
 			in
 			{
 				packages = {
@@ -61,6 +65,12 @@
 
 					server-x86_64-unknown-linux-gnu = release.server-x86_64-unknown-linux-gnu;
 					server = release.server-x86_64-unknown-linux-gnu;
+
+					# docker images
+					docker-server-x86_64-unknown-linux-gnu-server = dockerImages.server-x86_64-unknown-linux-gnu-server;
+					docker-bark-x86_64-unknown-linux-gnu = dockerImages.bark-x86_64-unknown-linux-gnu;
+					docker-bark-aarch64-unknown-linux-gnu = dockerImages.bark-aarch64-unknown-linux-gnu;
+					docker-bark-armv7-unknown-linux-gnueabihf = dockerImages.bark-armv7-unknown-linux-gnueabihf;
 				};
 
 				devShells.default = import ./nix/dev-shell.nix {
