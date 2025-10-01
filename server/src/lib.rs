@@ -252,6 +252,7 @@ impl Server {
 			min_board_amount: self.config.min_board_amount,
 			offboard_feerate: self.config.round_tx_feerate,
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: self.config.arkoor_spend_expiry_threshold,
 		}
 	}
 

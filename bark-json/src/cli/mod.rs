@@ -69,6 +69,9 @@ pub struct ArkInfo {
 	/// provide a VTXO ownership proof, or a lightning receive token
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
+	/// Minimum number of blocks before expiry required to allow arkoor spends.
+	/// If a VTXO expires in fewer blocks than this threshold, server will not cosign.
+	pub arkoor_spend_expiry_threshold: u16,
 }
 
 impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
@@ -90,6 +93,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			min_board_amount: v.min_board_amount,
 			offboard_feerate_sat_per_kvb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: v.arkoor_spend_expiry_threshold,
 		}
 	}
 }
@@ -400,7 +404,7 @@ pub enum PaymentMethod {
 }
 
 #[cfg(feature = "utoipa")]
-impl utoipa::PartialSchema for PaymentMethod { 
+impl utoipa::PartialSchema for PaymentMethod {
 	fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
 		use utoipa::openapi::schema;
 
@@ -655,6 +659,7 @@ mod test {
 				min_board_amount: j.min_board_amount,
 				offboard_feerate: FeeRate::from_sat_per_kwu(j.offboard_feerate_sat_per_kvb / 4),
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,
+				arkoor_spend_expiry_threshold: j.arkoor_spend_expiry_threshold,
 			}
 		}
 	}

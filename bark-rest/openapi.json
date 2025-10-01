@@ -1655,9 +1655,16 @@
           "max_user_invoice_cltv_delta",
           "min_board_amount_sat",
           "offboard_feerate_sat_per_kvb",
-          "ln_receive_anti_dos_required"
+          "ln_receive_anti_dos_required",
+          "arkoor_spend_expiry_threshold"
         ],
         "properties": {
+          "arkoor_spend_expiry_threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum number of blocks before expiry required to allow arkoor spends.\nIf a VTXO expires in fewer blocks than this threshold, server will not cosign.",
+            "minimum": 0
+          },
           "htlc_expiry_delta": {
             "$ref": "#/components/schemas/u16",
             "description": "The number of blocks to keep between Lightning and Ark HTLCs expiries"
