@@ -2274,3 +2274,65 @@ async fn test_register_board() {
 	let err = rpc.register_board_vtxo(register_request).await.unwrap_err();
 	assert!(err.message().contains("server pubkey"), "err: {err}");
 }
+
+#[tokio::test]
+async fn reject_arkoor_spend_with_insufficient_expiry_blocks() {
+	let ctx = TestContext::new("server/reject_arkoor_spend_with_insufficient_expiry_blocks").await;
+
+	let srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
+		cfg.vtxo_lifetime = 200;
+		cfg.arkoor_spend_expiry_threshold = 150;
+	}).await;
+	ctx.fund_captaind(&srv, btc(10)).await;
+
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+	let bark2 = ctx.new_bark("bark2", &srv).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+
+	let addr2 = bark2.address().await;
+
+	ctx.generate_blocks(60).await;
+
+	// Wait for server's TipFetcher to update (polls every 1 second)
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// Bark should refuse to send expiring VTXO
+	let err = bark1.try_send_oor(&addr2, sat(100_000), false).await.unwrap_err();
+	assert!(
+		err.to_string().contains("Insufficient money available. Needed 0.00100000 BTC but 0 BTC is available"),
+		"Expected error about expiry threshold, got: {err}"
+	);
+
+	// Let's bypass bark to see if server rejects the request
+	let bark_client = bark1.client().await;
+	let [vtxo] = bark_client.vtxos().await.unwrap().try_into().unwrap();
+	let vtxo_keypair = bark_client.get_vtxo_key(&vtxo.vtxo).await.unwrap();
+
+	let send_policy = VtxoPolicy::new_pubkey(*RANDOM_PK);
+
+	let n1 = musig::nonce_pair(&vtxo_keypair);
+	let n2 = musig::nonce_pair(&vtxo_keypair);
+
+	let request = protos::CheckpointedPackageCosignRequest {
+		parts: vec![
+			protos::CheckpointedCosignRequest {
+				input_vtxo_id: vtxo.id().serialize(),
+				outputs: vec![
+					protos::VtxoRequest { amount: vtxo.amount().to_sat(), policy: send_policy.serialize()},
+				],
+				user_pub_nonces: vec![n1.1.serialize().to_vec(), n2.1.serialize().to_vec()],
+				dust_outputs: vec![],
+				use_checkpoint: true,
+			}
+		]
+	};
+
+	let mut public_rpc = srv.get_public_rpc().await;
+	let err = public_rpc.checkpointed_cosign_oor(request).await.unwrap_err();
+
+	assert!(
+		err.to_string().contains("expires too soon") && err.to_string().contains("threshold is 150"),
+		"Expected error about expiry threshold, got: {err}"
+	);
+}
