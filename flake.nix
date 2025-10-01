@@ -9,9 +9,10 @@
 			url = "github:nix-community/fenix";
 			inputs.nixpkgs.follows = "nixpkgs";
 		};
+		crane.url = "github:ipetkov/crane";
 	};
 
-	outputs = { self, nixpkgs, nixpkgs-master, flake-utils, fenix }:
+	outputs = { self, nixpkgs, nixpkgs-master, flake-utils, crane, fenix }:
 		flake-utils.lib.eachDefaultSystem (system:
 			let
 				rustVersion = "1.90.0";
@@ -44,8 +45,24 @@
 					rustToolchain.llvm-tools
 					rustToolchain.rust-std
 				];
+
+				rev = if self ? rev then self.rev
+					else if self ? dirtyRev then self.dirtyRev
+					else "dirty";
+
+				release = import ./nix/release.nix {
+					inherit pkgs lib rev crane rustToolchain;
+				};
 			in
 			{
+				packages = {
+					bark-x86_64-unknown-linux-gnu = release.bark-x86_64-unknown-linux-gnu;
+					bark = release.bark-x86_64-unknown-linux-gnu;
+
+					server-x86_64-unknown-linux-gnu = release.server-x86_64-unknown-linux-gnu;
+					server = release.server-x86_64-unknown-linux-gnu;
+				};
+
 				devShells.default = import ./nix/dev-shell.nix {
 					inherit pkgs masterPkgs lib rustToolchain rustBuildToolchain;
 				};
