@@ -2305,3 +2305,34 @@ async fn server_can_use_vtxo_pool_change_for_next_receive() {
 
 	assert_eq!(balance, first_pay_amount + second_pay_amount + board_amount);
 }
+
+#[tokio::test]
+async fn reject_arkoor_spend_with_insufficient_expiry_blocks() {
+	let ctx = TestContext::new("server/reject_arkoor_spend_with_insufficient_expiry_blocks").await;
+
+	let srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
+		cfg.vtxo_lifetime = 200;
+		cfg.arkoor_spend_expiry_threshold = 150;
+	}).await;
+	ctx.fund_captaind(&srv, btc(10)).await;
+
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+	let bark2 = ctx.new_bark("bark2", &srv).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+
+	let addr2 = bark2.address().await;
+
+	bark1.send_oor(&addr2, sat(100_000)).await;
+
+	ctx.generate_blocks(60).await;
+
+	// Wait for server's TipFetcher to update (polls every 1 second)
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	let err = bark1.try_send_oor(&addr2, sat(100_000), false).await.unwrap_err();
+	assert!(
+		err.to_string().contains("expires too soon") && err.to_string().contains("threshold is 150"),
+		"Expected error about expiry threshold, got: {err}"
+	);
+}
