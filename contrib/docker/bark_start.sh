@@ -33,12 +33,12 @@ if [ -d /root/.bark ]; then
   echo "Bark already created"
 else
   if [ -n "$ESPLORA_ADDRESS" ]; then
-  	/usr/local/bin/bark create --regtest --ark "${SERVER_URL}" --esplora "${ESPLORA_ADDRESS}"
+  	/bin/bark create --regtest --ark "${SERVER_URL}" --esplora "${ESPLORA_ADDRESS}"
   else
-  	/usr/local/bin/bark create --regtest --ark "${SERVER_URL}" \
+  	/bin/bark create --regtest --ark "${SERVER_URL}" \
       --bitcoind "${BITCOIND_RPC_URL}" --bitcoind-user "${BITCOIND_RPC_USER}" --bitcoind-pass "${BITCOIND_RPC_PASS}"
   fi
   sleep 2s
 fi
 
-/usr/local/bin/bark "$@"
+/bin/bark "$@"
