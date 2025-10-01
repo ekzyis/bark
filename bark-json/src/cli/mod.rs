@@ -72,6 +72,9 @@ pub struct ArkInfo {
 	/// provide a VTXO ownership proof, or a lightning receive token
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
+	/// Minimum number of blocks before expiry required to allow arkoor spends.
+	/// If a VTXO expires in fewer blocks than this threshold, server will not cosign.
+	pub arkoor_spend_expiry_threshold: u16,
 }
 
 impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
@@ -94,6 +97,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			offboard_feerate_sat_per_kvb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			offboard_fixed_fee_vb: v.offboard_fixed_fee_vb,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: v.arkoor_spend_expiry_threshold,
 		}
 	}
 }
@@ -656,6 +660,7 @@ mod test {
 				offboard_feerate: FeeRate::from_sat_per_kwu(j.offboard_feerate_sat_per_kvb / 4),
 				offboard_fixed_fee_vb: j.offboard_fixed_fee_vb,
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,
+				arkoor_spend_expiry_threshold: j.arkoor_spend_expiry_threshold,
 			}
 		}
 	}

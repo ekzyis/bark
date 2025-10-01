@@ -4,6 +4,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
+**arkoor_spend_expiry_threshold** | **i32** | Minimum number of blocks before expiry required to allow arkoor spends. If a VTXO expires in fewer blocks than this threshold, server will not cosign. | 
 **htlc_expiry_delta** | **i32** |  | 
 **htlc_send_expiry_delta** | **i32** |  | 
 **ln_receive_anti_dos_required** | **bool** | Indicates whether the Ark server requires clients to either provide a VTXO ownership proof, or a lightning receive token when preparing a lightning claim. | 

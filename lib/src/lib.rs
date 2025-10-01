@@ -90,6 +90,9 @@ pub struct ArkInfo {
 	/// provide a VTXO ownership proof, or a lightning receive token
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
+	/// Minimum number of blocks before expiry required to allow arkoor spends.
+	/// If a VTXO expires in fewer blocks than this threshold, server will not cosign.
+	pub arkoor_spend_expiry_threshold: u16,
 }
 
 /// Input of a round
