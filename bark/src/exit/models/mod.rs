@@ -3,8 +3,8 @@ mod error;
 mod package;
 mod states;
 
-pub use self::package::{ExitTransactionPackage, TransactionInfo, ChildTransactionInfo};
 pub use self::error::ExitError;
+pub use self::package::{ChildTransactionInfo, ExitTransactionPackage, FeeInfo, TransactionInfo};
 pub use self::states::{
 	ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
 	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState,
@@ -177,4 +177,5 @@ pub struct ExitChildStatus {
 	pub txid: Txid,
 	pub status: TxStatus,
 	pub origin: ExitTxOrigin,
+	pub fee_info: Option<FeeInfo>,
 }

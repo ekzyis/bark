@@ -1,4 +1,4 @@
-use bitcoin::{Amount, FeeRate, Txid};
+use bitcoin::{Amount, FeeRate, Transaction, Txid};
 
 /// Returned by the bark API when creating a P2A CPFP transaction fails.
 #[derive(Debug, thiserror::Error)]
@@ -19,7 +19,7 @@ pub enum CpfpError {
 	StoreError(String),
 }
 
-/// Indicates how fees should be handled by when creating a CPFP [bitcoin::Transaction].
+/// Indicates how fees should be handled by when creating a CPFP [Transaction].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MakeCpfpFees {
 	/// Create a normal transaction with the given effective fee rate. If the new transaction spends
@@ -32,12 +32,16 @@ pub enum MakeCpfpFees {
 	/// See [BIP125](https://github.com/bitcoin/bips/blob/master/bip-0125.mediawiki#implementation-details)
 	/// for more details.
 	Rbf {
-		/// This represents the effective fee rate of the current transaction/package in the
-		/// mempool. This must be exceeded by a new transaction. This also does not include bumping
-		/// fees.
+		/// The transaction ID of the currently broadcast P2A-spending child transaction. This may
+		/// or may not belong to the current wallet.
+		broadcast_txid: Option<Txid>,
+		/// This is the effective fee rate of the transaction (including CPFP ancestors) and must
+		/// be exceeded.
 		min_effective_fee_rate: FeeRate,
-		/// The current fee paid by the transaction/package to be replaced in the mempool. This must
-		/// be exceeded by the new transaction.
+		/// This is the sum of each unconfirmed ancestor's fee amount and the fee of the transaction
+		/// being queried. To replace this transaction, you must add this amount to value of
+		/// `mintxrelayfee` (typically 0.1 sat/vB) multiplied by the weight of the replacement
+		/// transaction.
 		current_package_fee: Amount,
 	},
 }
@@ -49,4 +53,21 @@ impl MakeCpfpFees {
 			MakeCpfpFees::Rbf { min_effective_fee_rate, .. } => *min_effective_fee_rate,
 		}
 	}
+
+	pub fn broadcast_txid(&self) -> Option<Txid> {
+		match self {
+			MakeCpfpFees::Effective(..) => None,
+			MakeCpfpFees::Rbf { broadcast_txid, .. } => *broadcast_txid,
+		}
+	}
+}
+
+/// Represents the result of creating a Child-Pays-For-Parent (CPFP) transaction.
+pub struct MakeCpfpResult {
+	/// The new child transaction which spends a specific parent transaction.
+	pub tx: Transaction,
+	/// The total fee paid for the CPFP transaction package, including the parents and child.
+	pub package_fee: Amount,
+	/// The fee rate for the package as a whole (both parents and the child).
+	pub fee_rate: FeeRate,
 }

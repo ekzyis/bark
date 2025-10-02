@@ -286,8 +286,6 @@ impl ChainSource {
 	pub async fn mempool_ancestor_info(&self, txid: Txid) -> anyhow::Result<MempoolAncestorInfo> {
 		let mut result = MempoolAncestorInfo::new(txid);
 
-		// TODO: Determine if any line of descendant transactions increase the effective fee rate
-		//		 of the target txid.
 		match self.inner() {
 			ChainSourceClient::Bitcoind(bitcoind) => {
 				let entry = bitcoind.get_mempool_entry(&txid)?;

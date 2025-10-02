@@ -1,4 +1,3 @@
-use std::iter;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -13,17 +12,17 @@ use ark::lightning::{Invoice, PaymentHash};
 use ark::vtxo::{VtxoId, VtxoPolicyKind};
 use bark_json::cli::{MovementDestination, MovementStatus, PaymentMethod};
 use bark_json::exit::ExitState;
-use bark_json::exit::states::ExitStartState;
+use bark_json::exit::error::ExitError;
+use bark_json::exit::states::{ExitStartState, ExitTxStatus};
 use bark_json::primitives::VtxoStateInfo;
 use bitcoin_ext::TaprootSpendInfoExt;
 use bitcoin_ext::rpc::BitcoinRpcExt;
 use server_rpc::protos::{self, lightning_payment_status};
 
-use ark_testing::{btc, sat, signed_sat, Bark, TestContext};
+use ark_testing::{btc, sat, signed_sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient};
-use ark_testing::exit::complete_exit;
-
+use ark_testing::exit::{await_exit_propagation, complete_exit, verify_wallet_exit_rbf};
 
 #[tokio::test]
 async fn simple_exit() {
@@ -871,24 +870,10 @@ async fn exit_oor_ping_pong_then_rbf_tx() {
 	bark2.start_exit_all().await;
 
 	// Progress once so we have transactions stuck in the mempool
-	async fn await_propagation(ctx: &TestContext, primary: &Bark, secondary: &Bark) {
-		// We have to use the no-sync variant until we track the fee-rate of packages built
-		// from the onchain wallet and those broadcast by a third party. Else the syncing process
-		// will download a lower fee-rate package from the mempool until esplora syncs the higher
-		// fee-rate package.
-		let child_txs = primary.list_exits_with_details_no_sync().await.into_iter().flat_map(|s| {
-			s.transactions.into_iter().filter_map(|package| package.child)
-		});
-		ctx.await_transactions_across_nodes(
-			child_txs.into_iter().map(|child_tx| child_tx.info.txid),
-			iter::once(secondary).filter_map(|b| b.bitcoind()),
-		).await;
-	}
-
 	bark1.progress_exit().await;
-	await_propagation(&ctx, &bark1, &bark2).await;
+	await_exit_propagation(&ctx, &bark1, &bark2).await;
 	bark2.progress_exit().await;
-	await_propagation(&ctx, &bark2, &bark1).await;
+	await_exit_propagation(&ctx, &bark2, &bark1).await;
 	assert_eq!(bark1.list_exits_with_details().await.len(), 1, "We should have one exit");
 	assert_eq!(bark2.list_exits_with_details().await.len(), 2, "We have two exits");
 
@@ -1019,4 +1004,124 @@ async fn bark_should_exit_a_htlc_recv_that_server_refuse_to_cosign() {
 	assert_eq!(exit_movement.exited_vtxos.len(), 0);
 	assert_eq!(exit_movement.time.completed_at.is_some(), true);
 	assert_eq!(exit_movement.metadata.is_none(), true);
+}
+#[tokio::test]
+async fn exit_bump_wallet_tx_not_enough_funds() {
+	let ctx = TestContext::new("exit/exit_bump_wallet_tx_not_enough_funds").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark = ctx.try_new_bark_with_cfg("bark", &srv, |cfg| {
+		cfg.fallback_fee_rate = Some(FeeRate::from_sat_per_vb(1).unwrap());
+	}).await.unwrap();
+
+	// Give the bark some funds
+	ctx.fund_bark(&bark, sat(1_000_000)).await;
+	bark.board_and_confirm_and_register(&ctx, sat(980_000)).await;
+	assert_eq!(bark.onchain_utxos().await.len(), 1);
+	assert_eq!(bark.vtxos().await.len(), 1);
+
+	// Start the exit process
+	srv.stop().await.unwrap();
+	bark.start_exit_all().await;
+	assert_eq!(bark.list_exits().await.len(), 1);
+
+	// Progress to create an exit transaction, then RBF with such a high fee rate that we inevitably
+	// fail to construct a new transaction. This will test the eviction behavior to ensure the old
+	// transaction doesn't get lost.
+	let r = bark.progress_exit().await;
+	let exit = r.exits.first().unwrap();
+	assert_eq!(exit.error, None);
+	let child_txid = match &exit.state {
+		ExitState::Processing(s) => {
+			let exit_tx = s.transactions.first().unwrap();
+			match exit_tx.status {
+				ExitTxStatus::BroadcastWithCpfp { child_txid, .. } => child_txid,
+				_ => panic!("Should be a broadcast with cpfp"),
+			}
+		},
+		s => panic!("Should be processing: {:?}", s),
+	};
+	ctx.await_transaction(child_txid).await;
+
+	// If we progress again without producing a block we should RBF due to the high fee rate.
+	let r = bark.progress_exit_with_fee_rate(FeeRate::from_sat_per_vb(100_000).unwrap()).await;
+	let exit = r.exits.first().unwrap();
+	assert!(matches!(exit.error, Some(ExitError::InsufficientConfirmedFunds { .. })));
+	let transactions = bark.onchain_transactions_no_sync().await;
+	assert!(transactions.iter().any(|tx| tx.txid == child_txid));
+
+	// Complete and claim the funds, the original exit package should confirm.
+	complete_exit(&ctx, &bark).await;
+	bark.claim_all_exits(bark.get_onchain_address().await).await;
+	ctx.generate_blocks(1).await;
+	assert_eq!(bark.onchain_balance().await, sat(999_439));
+	assert_eq!(bark.onchain_utxos().await.len(), 2);
+}
+
+#[tokio::test]
+async fn exit_bump_wallet_tx_single_utxo() {
+	let ctx = TestContext::new("exit/exit_bump_wallet_tx_single_utxo").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark = ctx.new_bark("bark", &srv).await;
+
+	// Give the bark some funds
+	ctx.fund_bark(&bark, sat(1_000_000)).await;
+	bark.board_and_confirm_and_register(&ctx, sat(900_000)).await;
+	assert_eq!(bark.onchain_utxos().await.len(), 1);
+	assert_eq!(bark.vtxos().await.len(), 1);
+
+	// Start the exit process
+	srv.stop().await.unwrap();
+	bark.start_exit_all().await;
+	assert_eq!(bark.list_exits().await.len(), 1);
+
+	// Check RBF works properly
+	verify_wallet_exit_rbf(
+		&ctx,
+		&bark,
+		FeeRate::from_sat_per_vb(1).unwrap(),
+		FeeRate::from_sat_per_vb(5).unwrap(),
+		FeeRate::from_sat_per_vb(100).unwrap(),
+	).await;
+
+	// Complete and claim the funds
+	complete_exit(&ctx, &bark).await;
+	bark.claim_all_exits(bark.get_onchain_address().await).await;
+	ctx.generate_blocks(1).await;
+	assert_eq!(bark.onchain_balance().await, sat(970_958));
+	assert_eq!(bark.onchain_utxos().await.len(), 2);
+}
+
+#[tokio::test]
+async fn exit_bump_wallet_tx_extra_utxo() {
+	let ctx = TestContext::new("exit/exit_bump_wallet_tx_extra_utxo").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark = ctx.new_bark("bark", &srv).await;
+
+	// Give the bark some funds
+	ctx.fund_bark(&bark, sat(1_000_000)).await;
+	bark.board_and_confirm_and_register(&ctx, sat(980_000)).await;
+	ctx.fund_bark(&bark, sat(20_000)).await;
+	assert_eq!(bark.onchain_utxos().await.len(), 2);
+	assert_eq!(bark.vtxos().await.len(), 1);
+
+	// Start the exit process
+	srv.stop().await.unwrap();
+	bark.start_exit_all().await;
+	assert_eq!(bark.list_exits().await.len(), 1);
+
+	// Check RBF works properly
+	verify_wallet_exit_rbf(
+		&ctx,
+		&bark,
+		FeeRate::from_sat_per_vb(1).unwrap(),
+		FeeRate::from_sat_per_vb(5).unwrap(),
+		FeeRate::from_sat_per_vb(100).unwrap(),
+	).await;
+
+	// Complete and claim the funds
+	complete_exit(&ctx, &bark).await;
+	bark.claim_all_exits(bark.get_onchain_address().await).await;
+	ctx.generate_blocks(1).await;
+	assert_eq!(bark.onchain_balance().await, sat(985_208));
+	assert_eq!(bark.onchain_utxos().await.len(), 2, "We should have consumed at least one UTXO");
 }

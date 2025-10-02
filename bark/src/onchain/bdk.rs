@@ -16,7 +16,7 @@ use log::{debug, error, info, trace, warn};
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, BlockRef};
 use bitcoin_ext::bdk::{CpfpInternalError, WalletExt};
-use bitcoin_ext::cpfp::CpfpError;
+use bitcoin_ext::cpfp::{CpfpError, MakeCpfpResult};
 use bitcoin_ext::rpc::RpcApi;
 
 use crate::chain::{ChainSource, ChainSourceClient};
@@ -188,7 +188,7 @@ impl MakeCpfp for BdkWallet {
 		&mut self,
 		tx: &Transaction,
 		fees: MakeCpfpFees,
-	) -> Result<Transaction, CpfpError> {
+	) -> Result<MakeCpfpResult, CpfpError> {
 		 WalletExt::make_signed_p2a_cpfp(self, tx, fees)
 			 .inspect_err(|e| error!("Error creating signed P2A CPFP: {}", e))
 			 .map_err(|e| match e {
@@ -272,7 +272,7 @@ impl MakeCpfp for OnchainWallet {
 		&mut self,
 		tx: &Transaction,
 		fees: MakeCpfpFees,
-	) -> Result<Transaction, CpfpError> {
+	) -> Result<MakeCpfpResult, CpfpError> {
 		MakeCpfp::make_signed_p2a_cpfp(&mut self.inner, tx, fees)
 	}
 

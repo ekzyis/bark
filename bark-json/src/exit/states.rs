@@ -27,16 +27,27 @@ pub enum ExitTxStatus {
 	},
 	NeedsSignedPackage,
 	NeedsReplacementPackage {
+		/// The transaction ID of the currently broadcast P2A-spending child transaction. This may
+		/// or may not belong to the current wallet.
+		#[serde(skip_serializing_if = "Option::is_none")]
+		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+		broadcast_txid: Option<Txid>,
+		/// This is the effective fee rate of the transaction (including CPFP ancestors) and must
+		/// be exceeded.
 		#[serde(rename = "min_fee_rate_kwu")]
 		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
 		min_fee_rate: FeeRate,
+		/// This is the sum of each unconfirmed ancestor's fee amount and the fee of the transaction
+		/// being queried. To replace this transaction, you must add this amount to value of
+		/// `mintxrelayfee` (typically 0.1 sat/vB) multiplied by the weight of the replacement
+		/// transaction.
+		#[serde(rename = "package_fee_sat", with = "bitcoin::amount::serde::as_sat")]
 		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
-		min_fee: Amount,
+		package_fee: Amount,
 	},
 	NeedsBroadcasting {
 		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 		child_txid: Txid,
-		origin: ExitTxOrigin,
 	},
 	BroadcastWithCpfp {
 		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
@@ -70,11 +81,13 @@ impl From<bark::exit::ExitTxStatus> for ExitTxStatus {
 			bark::exit::ExitTxStatus::NeedsSignedPackage => {
 				ExitTxStatus::NeedsSignedPackage
 			},
-			bark::exit::ExitTxStatus::NeedsReplacementPackage { min_fee_rate, min_fee } => {
-				ExitTxStatus::NeedsReplacementPackage { min_fee_rate, min_fee }
+			bark::exit::ExitTxStatus::NeedsReplacementPackage {
+				broadcast_txid, min_fee_rate, package_fee,
+			} => {
+				ExitTxStatus::NeedsReplacementPackage { broadcast_txid, min_fee_rate, package_fee }
 			},
-			bark::exit::ExitTxStatus::NeedsBroadcasting { child_txid, origin } => {
-				ExitTxStatus::NeedsBroadcasting { child_txid, origin: origin.into() }
+			bark::exit::ExitTxStatus::NeedsBroadcasting { child_txid } => {
+				ExitTxStatus::NeedsBroadcasting { child_txid }
 			},
 			bark::exit::ExitTxStatus::BroadcastWithCpfp { child_txid, origin } => {
 				ExitTxStatus::BroadcastWithCpfp { child_txid, origin: origin.into() }
@@ -91,22 +104,27 @@ impl From<bark::exit::ExitTxStatus> for ExitTxStatus {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ExitTxOrigin {
 	Wallet {
+		/// The block a transaction was confirmed in, if any.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
-		confirmed_in: Option<BlockRef>
+		confirmed_in: Option<BlockRef>,
 	},
-	Mempool {
-		/// This is the effective fee rate of the transaction (including CPFP ancestors)
-		#[serde(rename = "fee_rate_kwu")]
-		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
-		fee_rate: FeeRate,
-		/// This includes the fees of the CPFP ancestors
-		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
-		total_fee: Amount,
-	},
+	Mempool,
 	Block {
+		/// The block a transaction was confirmed in.
 		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 		confirmed_in: BlockRef
 	},
+}
+
+impl ExitTxOrigin {
+	pub fn confirmed_in(&self) -> Option<BlockRef> {
+		match self {
+			ExitTxOrigin::Wallet { confirmed_in, .. } => *confirmed_in,
+			ExitTxOrigin::Mempool { .. } => None,
+			ExitTxOrigin::Block { confirmed_in } => Some(*confirmed_in),
+		}
+	}
 }
 
 impl fmt::Display for ExitTxOrigin {
@@ -121,9 +139,7 @@ impl From<bark::exit::ExitTxOrigin> for ExitTxOrigin {
 			bark::exit::ExitTxOrigin::Wallet { confirmed_in } => {
 				ExitTxOrigin::Wallet { confirmed_in }
 			},
-			bark::exit::ExitTxOrigin::Mempool { fee_rate, total_fee } => {
-				ExitTxOrigin::Mempool { fee_rate, total_fee }
-			},
+			bark::exit::ExitTxOrigin::Mempool => ExitTxOrigin::Mempool,
 			bark::exit::ExitTxOrigin::Block { confirmed_in } => {
 				ExitTxOrigin::Block { confirmed_in }
 			},
