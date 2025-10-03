@@ -568,8 +568,9 @@ impl ForfeitWatcher {
 		proc.load_state_from_db().await.context("error loading state from db")?;
 
 		// Fetch all forfeited vtxos and register their exit txs.
-		let mut forfeited_vtxos = Box::pin(db.fetch_all_forfeited_vtxos().await
-			.context("db: failed to fetch forfeited vtxos")?);
+		let forfeited_vtxos = db.fetch_all_forfeited_vtxos().await
+			.context("db: failed to fetch forfeited vtxos")?;
+		tokio::pin!(forfeited_vtxos);
 		while let Some(res) = forfeited_vtxos.next().await {
 			let vtxo = res.context("db: error fetching forfeited vtxo")?;
 			proc.register_vtxo(&vtxo).await

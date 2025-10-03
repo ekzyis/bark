@@ -282,16 +282,22 @@ impl Db {
 	/// Fetch all vtxos that have been forfeited.
 	pub async fn fetch_all_forfeited_vtxos(
 		&self,
-	) -> anyhow::Result<impl Stream<Item = anyhow::Result<Vtxo>> + '_> {
-		let conn = self.pool.get().await?;
-		let stmt = conn.prepare("
-			SELECT vtxo FROM vtxo WHERE forfeit_state IS NOT NULL AND board_swept_at IS NULL;
-		").await?;
+	) -> anyhow::Result<impl Stream<Item = anyhow::Result<Vtxo>>> {
+		let pool = self.pool.clone();
+		Ok(async_stream::try_stream! {
+			let conn = pool.get().await?;
+			let stmt = conn.prepare("
+				SELECT vtxo
+				FROM vtxo
+				WHERE forfeit_state IS NOT NULL AND board_swept_at IS NULL;
+			").await?;
+			let stream = conn.query_raw(&stmt, NOARG).await?;
 
-		Ok(conn.query_raw(&stmt, NOARG).await?
-			.err_into()
-			.map_ok(|row| Vtxo::deserialize(row.get("vtxo")).expect("corrupt db: vtxo"))
-		)
+			for await row in stream {
+				let row = row?;
+				yield Vtxo::deserialize(row.get("vtxo")).expect("corrupt db: vtxo");
+			}
+		})
 	}
 
 	/// Returns [None] if all the ids were not previously marked as signed
