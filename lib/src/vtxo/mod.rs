@@ -1219,8 +1219,8 @@ pub mod test {
 	use crate::arkoor::ArkoorBuilder;
 	use crate::board::BoardBuilder;
 	use crate::encode::test::encoding_roundtrip;
-	use crate::tree::signed::VtxoTreeSpec;
-	use crate::{SECP, SignedVtxoRequest, VtxoRequest};
+	use crate::tree::signed::{VtxoLeafSpec, VtxoTreeSpec};
+	use crate::{SECP, VtxoRequest};
 
 	use super::*;
 
@@ -1359,7 +1359,7 @@ pub mod test {
 		let round1_user_key = Keypair::from_str("0a832e9574070c94b5b078600a18639321c880c830c5ba2f2a96850c7dcc4725").unwrap();
 		let round1_cosign_key = Keypair::from_str("e14bfc3199842c76816eec1d93c9da00b850c4ed19e414e246d07e845e465a2b").unwrap();
 		println!("round1_cosign_key: {}", round1_cosign_key.public_key());
-		let round1_req = SignedVtxoRequest {
+		let round1_req = VtxoLeafSpec {
 			vtxo: VtxoRequest {
 				amount: Amount::from_sat(10_000),
 				policy: VtxoPolicy::new_pubkey(round1_user_key.public_key()),
@@ -1372,7 +1372,7 @@ pub mod test {
 		let round2_cosign_key = Keypair::from_str("628789cd7b7e02766d184ecfecc433798c9640349e41822df7996c66a56fc633").unwrap();
 		println!("round2_cosign_key: {}", round2_cosign_key.public_key());
 		let round2_payment_hash = PaymentHash::from(sha256::Hash::hash("round2".as_bytes()).to_byte_array());
-		let round2_req = SignedVtxoRequest {
+		let round2_req = VtxoLeafSpec {
 			vtxo: VtxoRequest {
 				amount: Amount::from_sat(10_000),
 				policy: VtxoPolicy::new_server_htlc_recv(
@@ -1398,7 +1398,7 @@ pub mod test {
 		for k in others {
 			let user_key = Keypair::from_str(k).unwrap();
 			let cosign_key = Keypair::from_seckey_slice(&SECP, &sha256::Hash::hash(k.as_bytes())[..]).unwrap();
-			other_reqs.push(SignedVtxoRequest {
+			other_reqs.push(VtxoLeafSpec {
 				vtxo: VtxoRequest {
 					amount: Amount::from_sat(5_000),
 					policy: VtxoPolicy::new_pubkey(user_key.public_key()),

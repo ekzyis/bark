@@ -93,20 +93,9 @@ pub struct VtxoRequest {
 	pub policy: VtxoPolicy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SignedVtxoRequest {
-	/// The actual VTXO request.
-	pub vtxo: VtxoRequest,
-	/// The public key used by the client to cosign the transaction tree
-	/// The client SHOULD forget this key after signing it
-	pub cosign_pubkey: Option<PublicKey>,
-}
-
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("invalid offboard request: {0}")]
 pub struct InvalidOffboardRequestError(&'static str);
-
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct OffboardRequest {

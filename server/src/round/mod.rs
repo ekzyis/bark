@@ -21,7 +21,7 @@ use tracing::info_span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use ark::{
-	OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoIdInput, VtxoPolicy,
+	OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoIdInput, VtxoPolicy,
 	VtxoRequest,
 };
 use ark::connectors::ConnectorChain;
@@ -29,9 +29,9 @@ use ark::musig::{self, DangerousSecretNonce, PublicNonce, SecretNonce};
 use ark::rounds::{
 	RoundAttempt, RoundEvent, RoundFinished, RoundInfo, RoundProposal, RoundSeq, VtxoOwnershipChallenge, VtxoProposal, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT
 };
-use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
+use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoLeafSpec, VtxoTreeSpec};
 use server_log::{LogMsg, RoundVtxoCreated};
-use server_rpc::protos;
+use server_rpc::{protos, TryFromBytes};
 
 use crate::{telemetry, Server, SECP};
 use crate::database::forfeits::ForfeitState;
@@ -115,29 +115,24 @@ fn validate_forfeit_sigs(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VtxoParticipant {
-	pub req: SignedVtxoRequest,
+	pub req: VtxoLeafSpec,
 	pub nonces: Vec<PublicNonce>,
 }
 
-impl TryFrom<protos::SignedVtxoRequest> for VtxoParticipant {
-	type Error = anyhow::Error;
-	fn try_from(v: protos::SignedVtxoRequest) -> Result<Self, Self::Error> {
-		let vtxo = v.vtxo.context("incomplete message")?;
+impl VtxoParticipant {
+	pub fn new(req: protos::SignedVtxoRequest) -> anyhow::Result<VtxoParticipant> {
+		let vtxo = req.vtxo.context("incomplete message")?;
 		Ok(VtxoParticipant {
-			req: SignedVtxoRequest {
+			req: VtxoLeafSpec {
 				vtxo: VtxoRequest {
 					amount: Amount::from_sat(vtxo.amount),
-					policy: VtxoPolicy::deserialize(&vtxo.policy)
-						.badarg("invalid VtxoPolicy")?,
+					policy: VtxoPolicy::from_bytes(&vtxo.policy)?,
 				},
-				cosign_pubkey: Some(PublicKey::from_slice(&v.cosign_pubkey)
-					.badarg("malformed cosign pubkey")?),
+				cosign_pubkey: Some(PublicKey::from_bytes(&req.cosign_pubkey)?),
 			},
-			nonces: v.public_nonces.into_iter().map(|n| {
-				TryFrom::try_from(&n[..]).ok()
-					.and_then(|b| musig::PublicNonce::from_byte_array(&b).ok())
-					.badarg("invalid public nonce")
-			}).collect::<Result<Vec<_>, _>>()?,
+			nonces: req.public_nonces.into_iter()
+				.map(|n| musig::PublicNonce::from_bytes(n))
+				.collect::<Result<_, _>>()?,
 		})
 	}
 }
@@ -541,7 +536,7 @@ impl CollectingPayments {
 				}
 				(secs, pubs)
 			};
-			let req = SignedVtxoRequest {
+			let req = VtxoLeafSpec {
 				vtxo: VtxoRequest {
 					policy: VtxoPolicy::new_pubkey(*UNSPENDABLE),
 					amount: P2WSH_DUST,
@@ -1702,7 +1697,6 @@ mod tests {
 	use bitcoin::Amount;
 	use bitcoin::secp256k1::{schnorr, PublicKey, Secp256k1};
 
-	use ark::SignedVtxoRequest;
 	use ark::vtxo::test::VTXO_VECTORS;
 
 	use crate::flux::VtxosInFlux;
@@ -1727,7 +1721,7 @@ mod tests {
 		};
 
 		VtxoParticipant {
-			req: SignedVtxoRequest {
+			req: VtxoLeafSpec {
 				vtxo: VtxoRequest {
 					policy: VtxoPolicy::new_pubkey(generate_pubkey()),
 					amount: Amount::from_sat(amount),

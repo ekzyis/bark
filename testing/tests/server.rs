@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ark::tree::signed::VtxoLeafSpec;
 use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin::hex::FromHex;
 use bitcoin::{absolute, transaction, Amount, Network, OutPoint, Transaction};
@@ -20,7 +21,7 @@ use log::{error, info, trace};
 use server::vtxopool::VtxoTarget;
 use tokio::sync::{mpsc, Mutex};
 
-use ark::{musig, OffboardRequest, ProtocolEncoding, SECP, SignedVtxoRequest, VtxoId, VtxoPolicy, VtxoRequest};
+use ark::{musig, OffboardRequest, ProtocolEncoding, SECP, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::rounds::VtxoOwnershipChallenge;
 use ark::tree::signed::builder::SignedTreeBuilder;
 use bark::Wallet;
@@ -738,7 +739,7 @@ async fn bad_round_input() {
 	// build some legit params
 	let key = Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng());
 	let key2 = Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng());
-	let vtxo_req = SignedVtxoRequest {
+	let vtxo_req = VtxoLeafSpec {
 		vtxo: VtxoRequest {
 			amount: Amount::from_sat(1000),
 			policy: VtxoPolicy::new_pubkey(key.public_key()),
@@ -1123,7 +1124,7 @@ async fn reject_dust_vtxo_request() {
 
 			let mut vtxo_requests = Vec::with_capacity(req.vtxo_requests.len());
 			for r in &req.vtxo_requests {
-				vtxo_requests.push(ark::SignedVtxoRequest {
+				vtxo_requests.push(VtxoLeafSpec {
 					vtxo: r.vtxo.clone().unwrap().try_into().unwrap(),
 					cosign_pubkey: Some(PublicKey::from_slice(&r.cosign_pubkey).unwrap()),
 				});
@@ -1802,7 +1803,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 
 			let mut vtxo_requests = Vec::with_capacity(req.vtxo_requests.len());
 			for r in &req.vtxo_requests {
-				vtxo_requests.push(ark::SignedVtxoRequest {
+				vtxo_requests.push(VtxoLeafSpec {
 					vtxo: r.vtxo.clone().unwrap().try_into().unwrap(),
 					cosign_pubkey: Some(PublicKey::from_slice(&r.cosign_pubkey).unwrap()),
 				});

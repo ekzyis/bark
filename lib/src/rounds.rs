@@ -10,9 +10,9 @@ use bitcoin::secp256k1::PublicKey;
 use bitcoin::{key::Keypair, FeeRate, Transaction, Txid};
 use bitcoin::secp256k1::{self, schnorr, Message};
 
-use crate::{musig, OffboardRequest, SECP, SignedVtxoRequest, Vtxo, VtxoId};
+use crate::{musig, OffboardRequest, SECP, Vtxo, VtxoId};
 use crate::encode::ProtocolEncoding;
-use crate::tree::signed::VtxoTreeSpec;
+use crate::tree::signed::{VtxoLeafSpec, VtxoTreeSpec};
 
 /// A round tx must have at least vtxo tree and connector chain outputs.
 /// Can also have several offboard outputs on next indices.
@@ -44,7 +44,7 @@ impl VtxoOwnershipChallenge {
 	/// Combines [VtxoOwnershipChallenge] and [VtxoId] in a signable message
 	///
 	/// Note: because we use [`VtxoId`] in the message, there is no
-	fn as_signable_message(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest]) -> Message {
+	fn as_signable_message(&self, vtxo_id: VtxoId, vtxo_reqs: &[VtxoLeafSpec], offboard_reqs: &[OffboardRequest]) -> Message {
 		let mut engine = sha256::Hash::engine();
 		engine.write_all(Self::CHALENGE_MESSAGE_PREFIX).unwrap();
 		engine.write_all(&self.0).unwrap();
@@ -65,14 +65,14 @@ impl VtxoOwnershipChallenge {
 		Message::from_digest(hash)
 	}
 
-	pub fn sign_with(&self, vtxo_id: VtxoId, vtxo_reqs: &[SignedVtxoRequest], offboard_reqs: &[OffboardRequest], vtxo_keypair: Keypair) -> schnorr::Signature {
+	pub fn sign_with(&self, vtxo_id: VtxoId, vtxo_reqs: &[VtxoLeafSpec], offboard_reqs: &[OffboardRequest], vtxo_keypair: Keypair) -> schnorr::Signature {
 		SECP.sign_schnorr(&self.as_signable_message(vtxo_id, vtxo_reqs, offboard_reqs), &vtxo_keypair)
 	}
 
 	pub fn verify_input_vtxo_sig(
 		&self,
 		vtxo: &Vtxo,
-		vtxo_reqs: &[SignedVtxoRequest],
+		vtxo_reqs: &[VtxoLeafSpec],
 		offboard_reqs: &[OffboardRequest],
 		sig: &schnorr::Signature,
 	) -> Result<(), secp256k1::Error> {

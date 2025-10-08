@@ -54,14 +54,14 @@ use log::{debug, error, info, trace, warn};
 use tokio_stream::StreamExt;
 use tonic::Code;
 
-use ark::{OffboardRequest, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
+use ark::{OffboardRequest, ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
 	RoundEvent, RoundId, RoundInfo, RoundSeq, VtxoOwnershipChallenge, MIN_ROUND_TX_OUTPUTS,
 	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
-use ark::tree::signed::VtxoTreeSpec;
+use ark::tree::signed::{VtxoLeafSpec, VtxoTreeSpec};
 use server_rpc::{protos, ServerConnection};
 
 use crate::persist::models::StoredVtxoRequest;
@@ -670,7 +670,7 @@ impl AttemptStartedState {
 			.take(participation.outputs.len())
 			.collect::<Vec<_>>();
 		let vtxo_reqs = participation.outputs.iter().zip(cosign_keys.iter()).map(|(p, ck)| {
-			SignedVtxoRequest { vtxo: p.to_vtxo_request(), cosign_pubkey: Some(ck.public_key()) }
+			VtxoLeafSpec { vtxo: p.to_vtxo_request(), cosign_pubkey: Some(ck.public_key()) }
 		}).collect::<Vec<_>>();
 
 		// Prepare round participation info.
@@ -837,7 +837,7 @@ impl PaymentSubmittedState {
 		let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
 
 		let my_vtxos = self.participation.outputs.iter().zip(self.cosign_keys.iter())
-			.map(|(r, k)| SignedVtxoRequest {
+			.map(|(r, k)| VtxoLeafSpec {
 				vtxo: VtxoRequest {
 					amount: r.amount,
 					policy: r.request_policy.clone(),

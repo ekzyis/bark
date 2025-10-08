@@ -14,7 +14,7 @@ use secp256k1_musig::musig::{AggregatedNonce, PartialSignature, PublicNonce, Sec
 use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt, TransactionExt, TxOutExt};
 
 use crate::error::IncorrectSigningKeyError;
-use crate::{musig, scripts, SECP, SignedVtxoRequest, Vtxo, VtxoPolicy, VtxoRequest};
+use crate::{musig, scripts, SECP, Vtxo, VtxoPolicy, VtxoRequest};
 use crate::encode::{ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt};
 use crate::tree::{self, Tree};
 use crate::vtxo::{self, GenesisItem, GenesisTransition};
@@ -39,10 +39,19 @@ pub fn cosign_taproot(
 		.finalize(&SECP, agg_pk).unwrap()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VtxoLeafSpec {
+	/// The actual VTXO request.
+	pub vtxo: VtxoRequest,
+	/// The public key used by the client to cosign the transaction tree
+	/// The client SHOULD forget this key after signing it
+	pub cosign_pubkey: Option<PublicKey>,
+}
+
 /// All the information that uniquely specifies a VTXO tree before it has been signed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VtxoTreeSpec {
-	pub vtxos: Vec<SignedVtxoRequest>,
+	pub vtxos: Vec<VtxoLeafSpec>,
 	pub expiry_height: BlockHeight,
 	pub server_pubkey: PublicKey,
 	pub exit_delta: BlockDelta,
@@ -51,7 +60,7 @@ pub struct VtxoTreeSpec {
 
 impl VtxoTreeSpec {
 	pub fn new(
-		vtxos: Vec<SignedVtxoRequest>,
+		vtxos: Vec<VtxoLeafSpec>,
 		server_pubkey: PublicKey,
 		expiry_height: BlockHeight,
 		exit_delta: BlockDelta,
@@ -69,12 +78,12 @@ impl VtxoTreeSpec {
 		Tree::nb_nodes_for_leaves(self.nb_leaves())
 	}
 
-	pub fn iter_vtxos(&self) -> impl Iterator<Item = &SignedVtxoRequest> {
+	pub fn iter_vtxos(&self) -> impl Iterator<Item = &VtxoLeafSpec> {
 		self.vtxos.iter()
 	}
 
 	/// Get the leaf index of the given vtxo request.
-	pub fn leaf_idx_of(&self, vtxo_request: &SignedVtxoRequest) -> Option<usize> {
+	pub fn leaf_idx_of(&self, vtxo_request: &VtxoLeafSpec) -> Option<usize> {
 		self.vtxos.iter().position(|e| e == vtxo_request)
 	}
 
@@ -434,7 +443,7 @@ impl UnsignedVtxoTree {
 	pub fn verify_branch_cosign_partial_sigs(
 		&self,
 		cosign_agg_nonces: &[AggregatedNonce],
-		request: &SignedVtxoRequest,
+		request: &VtxoLeafSpec,
 		cosign_pub_nonces: &[PublicNonce],
 		cosign_part_sigs: &[PartialSignature],
 	) -> Result<(), String> {
@@ -772,7 +781,8 @@ pub mod builder {
 	use bitcoin::secp256k1::{Keypair, PublicKey};
 	use bitcoin_ext::{BlockDelta, BlockHeight};
 
-	use crate::{musig, SignedVtxoRequest, VtxoRequest};
+	use crate::tree::signed::VtxoLeafSpec;
+use crate::{musig, VtxoRequest};
 	use crate::error::IncorrectSigningKeyError;
 
 	use super::{CosignSignatureError, SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
@@ -903,7 +913,7 @@ pub mod builder {
 			exit_delta: BlockDelta,
 		) -> VtxoTreeSpec {
 			let reqs = vtxos.into_iter()
-				.map(|vtxo| SignedVtxoRequest { cosign_pubkey: None, vtxo })
+				.map(|vtxo| VtxoLeafSpec { cosign_pubkey: None, vtxo })
 				.collect::<Vec<_>>();
 			VtxoTreeSpec::new(
 				reqs,
@@ -1148,7 +1158,7 @@ impl ProtocolEncoding for VtxoTreeSpec {
 				let output = VtxoPolicy::decode(r)?;
 				let amount = Amount::from_sat(r.read_u64()?);
 				let cosign_pk = PublicKey::decode(r)?;
-				vtxos.push(SignedVtxoRequest {
+				vtxos.push(VtxoLeafSpec {
 					vtxo: VtxoRequest { policy: output, amount },
 					cosign_pubkey: Some(cosign_pk),
 				});
@@ -1181,7 +1191,7 @@ impl ProtocolEncoding for VtxoTreeSpec {
 			let output = VtxoPolicy::decode(r)?;
 			let amount = Amount::from_sat(r.read_u64()?);
 			let cosign_pubkey = Option::<PublicKey>::decode(r)?;
-			vtxos.push(SignedVtxoRequest { vtxo: VtxoRequest { policy: output, amount }, cosign_pubkey });
+			vtxos.push(VtxoLeafSpec { vtxo: VtxoRequest { policy: output, amount }, cosign_pubkey });
 		}
 
 		Ok(VtxoTreeSpec { vtxos, expiry_height, server_pubkey, exit_delta, global_cosign_pubkeys })
@@ -1284,8 +1294,8 @@ mod test {
 			amount: Amount,
 		}
 		impl Req {
-			fn to_vtxo(&self) -> SignedVtxoRequest {
-				SignedVtxoRequest {
+			fn to_vtxo(&self) -> VtxoLeafSpec {
+				VtxoLeafSpec {
 					vtxo: VtxoRequest {
 						amount: self.amount,
 						policy: VtxoPolicy::new_pubkey(self.key.public_key()),
