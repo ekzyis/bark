@@ -145,6 +145,18 @@ let
 		"hold" = "${hold-invoice}/bin/hold";
 	};
 
+	# command to push the built dev shell to the attic binary cache
+	# This only works if you have a push token for the cache.
+	attic-push-dev-shell = pkgs.writeShellApplication {
+		name = "attic-push-dev-shell";
+		text = ''
+			nix develop .#devShells.x86_64-linux.default --profile /tmp/bark-dev-shell -c true
+			REALIZED=$(readlink -f /tmp/bark-dev-shell)
+			attic push second $(nix path-info -r "$REALIZED")
+		'';
+		excludeShellChecks = [ "SC2046" ];
+	};
+
 	env = buildShell.env // {
 		POSTGRES_BINS = "${postgresql}/bin";
 		BITCOIND_EXEC = "${bitcoin}/bin/bitcoind";
@@ -173,7 +185,9 @@ in {
 				rustTargets.wasm32-unknown-unknown.stable.rust-std
 			])
 
+			# our own shell commands
 			slog-tools
+			attic-push-dev-shell
 
 			# for bark
 			pkgs.sqlite
