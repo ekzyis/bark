@@ -21,7 +21,7 @@
 use std::ops::Deref;
 
 use ark::vtxo::VtxoRef;
-use bitcoin::Amount;
+use bitcoin::{Amount, Transaction};
 
 use ark::Vtxo;
 use ark::lightning::{Invoice, PaymentHash};
@@ -86,7 +86,11 @@ pub enum VtxoState {
 	Cancelled,
 	/// The [Vtxo] was produced by a board but is not yet registered/acknowledged by the server.
 	/// The board may also not have sufficient confirmations, in which case it cannot be registered yet.
-	UnregisteredBoard,
+	UnregisteredBoard {
+		/// The funding transaction of the board.
+		#[serde(with = "bitcoin::consensus::serde::With::<bitcoin::consensus::serde::Hex>")]
+		funding_tx: Transaction,
+	},
 	/// The current [Vtxo] is locked in an outgoing Lightning HTLC pending settlement.
 	///
 	/// The associated data identifies the Lightning [Invoice] being paid and the
@@ -111,7 +115,7 @@ impl VtxoState {
 	/// Returns the compact [VtxoStateKind] discriminator for this rich state.
 	pub fn as_kind(&self) -> VtxoStateKind {
 		match self {
-			VtxoState::UnregisteredBoard => VtxoStateKind::UnregisteredBoard,
+			VtxoState::UnregisteredBoard { .. } => VtxoStateKind::UnregisteredBoard,
 			VtxoState::Spendable => VtxoStateKind::Spendable,
 			VtxoState::Spent => VtxoStateKind::Spent,
 			VtxoState::Cancelled => VtxoStateKind::Cancelled,
@@ -184,7 +188,7 @@ mod test {
 			VtxoState::Spendable => {},
 			VtxoState::Spent => {},
 			VtxoState::Cancelled => (),
-			VtxoState::UnregisteredBoard => (),
+			VtxoState::UnregisteredBoard { .. } => (),
 			VtxoState::PendingLightningSend { .. } => (),
 			VtxoState::PendingLightningRecv { .. } => (),
 		}

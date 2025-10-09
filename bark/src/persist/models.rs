@@ -32,7 +32,7 @@ pub struct LightningReceive {
 
 /// Persistable view of an [ExitVtxo].
 ///
-/// `StoredExit` is a lightweight data transfer object tailored for storage backends. It captures 
+/// `StoredExit` is a lightweight data transfer object tailored for storage backends. It captures
 /// the VTXO ID, the current state, and the full history of the unilateral exit.
 pub struct StoredExit {
 	/// Identifier of the VTXO being exited.
@@ -129,9 +129,8 @@ mod test {
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
 		let serialised = r#""Spent""#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
-		let serialised = r#""UnregisteredBoard""#;
+		let serialised = r#"{"UnregisteredBoard":{"funding_tx":"02000000000101b180afab35e6abe415e3b9d8dd8bb26548ab1132d01f58724d858f5792de88970000000000fdffffff02c802010000000000160014bdb7bbec65b7a0ea2251c7291ffa6cad1d1c0c040000000000000000156a5d1214011400ff7f818cec82d08bc0a88281d2150247304402206c8e0ab080788a7009cbe756546b1df0d7a54226c38f613cde1f8f115398565902205cb072f45ee309c0110975658c93b7e2fdeaa599020404d2b122108b1dd241c5012102381c3838c3cb6b2a078a193f1a0acd3fa02f52fa2d9d1a6b1dc824a56cbb02f700000000"}}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
-
 		let serialised = r#"{"PendingLightningSend":{"invoice":{"Bolt11":"lnbcrt11p59rr6msp534kz2tahyrxl0rndcjrt8qpqvd0dynxxwfd28ea74rxjuj0tphfspp5nc0gf6vamuphaf4j49qzjvz2rg3del5907vdhncn686cj5yykvfsdqqcqzzs9qyysgqgalnpu3selnlgw8n66qmdpuqdjpqak900ru52v572742wk4mags8a8nec2unls57r5j95kkxxp4lr6wy9048uzgsvdhrz7dh498va2cq4t6qh8"},"amount":300000}}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
 		let serialised = r#"{"PendingLightningRecv":{"payment_hash":"0000000000000000000000000000000000000000000000000000000000000000"}}"#;

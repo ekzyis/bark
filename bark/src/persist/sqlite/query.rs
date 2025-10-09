@@ -889,6 +889,8 @@ pub fn get_exit_child_tx(
 #[cfg(test)]
 mod test {
 	use ark::vtxo::test::VTXO_VECTORS;
+	use bitcoin::consensus::encode::deserialize_hex;
+	use bitcoin::{Transaction};
 
 	use crate::persist::sqlite::helpers::in_memory_db;
 	use crate::persist::sqlite::migrations::MigrationContext;
@@ -905,10 +907,21 @@ mod test {
 		let vtxo_2 = &VTXO_VECTORS.arkoor_htlc_out_vtxo;
 		let vtxo_3 = &VTXO_VECTORS.round2_vtxo;
 
+		let funding_tx = deserialize_hex::<Transaction>("02000000000101b180afab35e6abe415e3b9d8dd8bb26548ab1132d01f58724d858f5792de88970000000000fdffffff02c802010000000000160014bdb7bbec65b7a0ea2251c7291ffa6cad1d1c0c040000000000000000156a5d1214011400ff7f818cec82d08bc0a88281d2150247304402206c8e0ab080788a7009cbe756546b1df0d7a54226c38f613cde1f8f115398565902205cb072f45ee309c0110975658c93b7e2fdeaa599020404d2b122108b1dd241c5012102381c3838c3cb6b2a078a193f1a0acd3fa02f52fa2d9d1a6b1dc824a56cbb02f700000000").unwrap();
+
 		let movement_id = create_movement(&tx, MovementKind::Board, None).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_1, movement_id, &VtxoState::UnregisteredBoard).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_2, movement_id, &VtxoState::UnregisteredBoard).unwrap();
-		store_vtxo_with_initial_state(&tx, &vtxo_3, movement_id, &VtxoState::UnregisteredBoard).unwrap();
+		store_vtxo_with_initial_state(
+			&tx, &vtxo_1, movement_id,
+			&VtxoState::UnregisteredBoard { funding_tx: funding_tx.clone() }
+		).unwrap();
+		store_vtxo_with_initial_state(
+			&tx, &vtxo_2, movement_id,
+			&VtxoState::UnregisteredBoard { funding_tx: funding_tx.clone() }
+		).unwrap();
+		store_vtxo_with_initial_state(
+			&tx, &vtxo_3, movement_id,
+			&VtxoState::UnregisteredBoard { funding_tx: funding_tx.clone() }
+		).unwrap();
 
 		// This update will fail because the current state is UnregisteredBoard
 		// We only allow the state to switch from VtxoState::Spendable
@@ -923,8 +936,8 @@ mod test {
 
 		// Ensure the state of vtxo_2 and vtxo_3 isn't modified
 		let state_2 = get_vtxo_state(&tx, vtxo_2.id()).unwrap().unwrap();
-		assert_eq!(state_2, VtxoState::UnregisteredBoard);
+		assert_eq!(state_2, VtxoState::UnregisteredBoard { funding_tx: funding_tx.clone() });
 		let state_2 = get_vtxo_state(&tx, vtxo_3.id()).unwrap().unwrap();
-		assert_eq!(state_2, VtxoState::UnregisteredBoard);
+		assert_eq!(state_2, VtxoState::UnregisteredBoard { funding_tx: funding_tx.clone() });
 	}
 }

@@ -972,15 +972,16 @@ impl Wallet {
 		// Store vtxo first before we actually make the on-chain tx.
 		let vtxo = builder.build_vtxo(&cosign_resp, &user_keypair)?;
 
+		let tx = wallet.finish_tx(board_psbt)?;
+
+		let board_state = VtxoState::UnregisteredBoard { funding_tx: tx.clone() };
 		self.db.register_movement(MovementArgs {
 			kind: MovementKind::Board,
 			spends: &[],
-			receives: &[(&vtxo, VtxoState::UnregisteredBoard)],
+			receives: &[(&vtxo, board_state)],
 			recipients: &[],
 			fees: None,
 		}).context("db error storing vtxo")?;
-
-		let tx = wallet.finish_tx(board_psbt)?;
 
 		trace!("Broadcasting board tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
 		self.chain.broadcast_tx(&tx).await?;
