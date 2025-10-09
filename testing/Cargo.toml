@@ -32,6 +32,7 @@ toml.workspace = true
 bitcoin.workspace = true
 bip39.workspace = true
 bdk_esplora.workspace = true
+bdk_wallet.workspace = true
 log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true

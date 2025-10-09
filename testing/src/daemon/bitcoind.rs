@@ -179,6 +179,11 @@ impl Bitcoind {
 		let client = self.sync_client();
 		client.get_received_by_address(address, Some(1)).unwrap()
 	}
+
+	pub async fn broadcast(&self, tx: &Transaction) {
+		let client = self.sync_client();
+		client.send_raw_transaction(tx).unwrap();
+	}
 }
 
 impl BitcoindHelper {

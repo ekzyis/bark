@@ -1,4 +1,5 @@
 
+use bark::persist::BarkPersister;
 pub use bark_json::cli as json;
 
 use std::{env, fmt};
@@ -34,6 +35,10 @@ use crate::util::resolve_path;
 
 const COMMAND_LOG_FILE: &str = "commands.log";
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+
+const MNEMONIC_FILE: &str = "mnemonic";
+const DB_FILE: &str = "db.sqlite";
+const CONFIG_FILE: &str = "config.toml";
 
 #[derive(Debug)]
 pub struct BarkConfig {
@@ -144,9 +149,6 @@ impl Bark {
 	}
 
 	pub async fn try_client(&self) -> anyhow::Result<bark::Wallet> {
-		const MNEMONIC_FILE: &str = "mnemonic";
-		const DB_FILE: &str = "db.sqlite";
-		const CONFIG_FILE: &str = "config.toml";
 
 		// read mnemonic file
 		let mnemonic_path = self.config.datadir.join(MNEMONIC_FILE);
@@ -166,8 +168,26 @@ impl Bark {
 		Ok(bark::Wallet::open(&mnemonic, Arc::new(db), config).await?)
 	}
 
+	pub async fn try_onchain_client(&self) -> anyhow::Result<bark::onchain::OnchainWallet> {
+		// read mnemonic file
+		let mnemonic_path = self.config.datadir.join(MNEMONIC_FILE);
+		let mnemonic_str = fs::read_to_string(&mnemonic_path).await
+			.with_context(|| format!("failed to read mnemonic file at {}", mnemonic_path.display()))?;
+		let mnemonic = bip39::Mnemonic::from_str(&mnemonic_str).context("broken mnemonic")?;
+		let seed = mnemonic.to_seed("");
+
+		let db = bark::SqliteClient::open(self.config.datadir.join(DB_FILE))?;
+		let properties = db.read_properties()?.context("failed to read properties")?;
+
+		Ok(bark::onchain::OnchainWallet::load_or_create(properties.network, seed, Arc::new(db))?)
+	}
+
 	pub async fn client(&self) -> bark::Wallet {
 		self.try_client().await.expect("failed to create bark::Wallet client")
+	}
+
+	pub async fn onchain_client(&self) -> bark::onchain::OnchainWallet {
+		self.try_onchain_client().await.expect("failed to create bark::onchain::OnchainWallet client")
 	}
 
 	pub fn bitcoind(&self) -> Option<&Bitcoind> {

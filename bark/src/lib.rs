@@ -58,7 +58,7 @@ use ark::rounds::RoundId;
 use ark::tree::signed::{CachedSignedVtxoTree, SignedVtxoTreeSpec};
 use ark::vtxo::{VtxoRef, PubkeyVtxoPolicy, VtxoPolicyKind};
 use server_rpc::{self as rpc, protos, ServerConnection, TryFromBytes};
-use bitcoin_ext::{AmountExt, BlockHeight, P2TR_DUST};
+use bitcoin_ext::{AmountExt, BlockHeight, TxStatus, P2TR_DUST};
 
 use crate::exit::Exit;
 use crate::movement::{Movement, MovementArgs, MovementKind};
@@ -204,7 +204,7 @@ impl VtxoSeed {
 ///     - [Wallet::sync]: Syncs network fee-rates, ark rounds and arkoor payments,
 ///     - [Wallet::sync_exits]: Updates the status of unilateral exits,
 ///     - [Wallet::sync_pending_lightning_vtxos]: Updates the status of pending lightning payments,
-///     - [Wallet::register_all_confirmed_boards]: Registers boards which are available for use
+///     - [Wallet::sync_pending_boards]: Registers boards which are available for use
 ///       in offchain payments
 ///
 /// Key capabilities
@@ -285,7 +285,7 @@ impl VtxoSeed {
 /// // wallet state and use `maintenance_refresh` where necessary to refresh VTXOs.
 /// wallet.sync().await?;
 /// wallet.sync_pending_lightning_vtxos().await?;
-/// wallet.register_all_confirmed_boards(&mut onchain_wallet).await?;
+/// wallet.sync_pending_boards(&mut onchain_wallet).await?;
 /// wallet.sync_exits(&mut onchain_wallet).await?;
 /// wallet.maintenance_refresh().await?;
 ///
@@ -699,7 +699,7 @@ impl Wallet {
 	/// Queries the database for any VTXO that is an unregistered board. There is a lag time between
 	/// when a board is created and when it becomes spendable.
 	///
-	/// See [ArkInfo::required_board_confirmations] and [Wallet::register_all_confirmed_boards].
+	/// See [ArkInfo::required_board_confirmations] and [Wallet::sync_pending_boards].
 	pub fn pending_board_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
 		let boards = self.db.get_vtxos_by_state(&[VtxoStateKind::UnregisteredBoard])?
 			.into_iter()
@@ -717,9 +717,14 @@ impl Wallet {
 		Ok(self.spendable_vtxos_with(&filter)?)
 	}
 
-	/// Attempts to register all pendings boards with the Ark server. A board transaction must have
-	/// sufficient confirmations before it will be registered. For more details see
-	/// [ArkInfo::required_board_confirmations].
+	/// Syncs pending boards with the Ark server.
+	///
+	/// If the funding transaction has sufficient confirmations, the
+	/// board will be registered with the Ark server. For more details
+	/// see [ArkInfo::required_board_confirmations].
+	///
+	/// If another transaction spends one of the funding transaction's
+	/// inputs, the board will be marked as cancelled.
 	pub async fn sync_pending_boards(&self) -> anyhow::Result<()> {
 		let ark_info = self.require_server()?.info;
 		let current_height = self.chain.tip().await?;
@@ -733,18 +738,36 @@ impl Wallet {
 		trace!("Attempting registration of sufficiently confirmed boards");
 
 		for board in unregistered_boards {
-			let anchor = board.vtxo.chain_anchor();
-			if let Some(confirmed_at) = self.chain.tx_confirmed(anchor.txid).await? {
-				let required = ark_info.required_board_confirmations as u32;
-				if current_height + 1 >= confirmed_at + required {
-					if let Err(e) = self.register_board(board.vtxo.id()).await {
-						warn!("Failed to register board {}: {}", board.vtxo.id(), e);
-					} else {
-						info!("Registered board {}", board.vtxo.id());
-						registered_boards += 1;
+			let funding_txid = board.vtxo.chain_anchor().txid;
+
+			match self.chain.tx_status(funding_txid).await? {
+				TxStatus::Confirmed(confirmed_at) => {
+					if current_height + 1 >= confirmed_at.height + (ark_info.required_board_confirmations as u32) {
+						if let Err(e) = self.register_board(board.vtxo.id()).await {
+							warn!("Failed to register board {}: {}", board.vtxo.id(), e);
+						} else {
+							info!("Registered board {}", board.vtxo.id());
+							registered_boards += 1;
+						}
 					}
 				}
-			}
+				TxStatus::NotFound => {
+					let funding_tx = board.state.as_unregistered_board()
+						.expect("queried unregistered boards");
+
+					warn!("Board {} funding transaction not found in mempool or chain", board.vtxo.id());
+					if let Err(e) = self.chain.broadcast_tx(&funding_tx).await {
+						warn!("Failed to re-broadcast board {} funding transaction: {}. Dropping board", board.vtxo.id(), e);
+						self.db.update_vtxo_state_checked(
+							board.vtxo.id(),
+							VtxoState::Cancelled,
+							&[VtxoStateKind::UnregisteredBoard]
+						)?;
+						continue;
+					}
+				}
+				TxStatus::Mempool => {}
+			};
 		};
 
 		if registered_boards > 0 {

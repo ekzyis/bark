@@ -133,6 +133,15 @@ impl VtxoState {
 			_ => None,
 		}
 	}
+
+	/// If the [Vtxo] is [VtxoStateKind::UnregisteredBoard], returns the funding transaction.
+	/// Otherwise returns `None`.
+	pub fn as_unregistered_board(&self) -> Option<&Transaction> {
+		match self {
+			VtxoState::UnregisteredBoard { funding_tx} => Some(funding_tx),
+			_ => None,
+		}
+	}
 }
 
 /// A wallet-owned [Vtxo] paired with its current tracked state.

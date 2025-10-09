@@ -150,6 +150,7 @@ dependencies = [
  "bark-server-rpc",
  "bark-wallet",
  "bdk_esplora",
+ "bdk_wallet",
  "bip39",
  "bitcoin",
  "bitcoincore-rpc",

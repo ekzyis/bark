@@ -5,11 +5,12 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use bark_json::RecipientInfo;
-use bitcoin::Amount;
+use bip39::Mnemonic;
+use bitcoin::{Amount, FeeRate};
 use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
 use bitcoincore_rpc::RpcApi;
 use futures::future::join_all;
-use log::info;
+use log::{info, debug};
 use tokio::fs;
 
 use ark::{ProtocolEncoding, Vtxo};
@@ -172,6 +173,59 @@ async fn board_all_bark() {
 		board_tx.output.last().unwrap().value,
 	);
 	assert_eq!(bark1.onchain_balance().await, Amount::ZERO);
+}
+
+#[tokio::test]
+async fn bark_cancel_board_on_double_spend() {
+	let ctx = TestContext::new("bark/bark_cancel_board_on_double_spend").await;
+
+	let srv = ctx.new_captaind("server", None).await;
+	let bark1 = ctx.new_bark("bark1", &srv).await;
+
+	let mnemonic = Mnemonic::generate(12).unwrap().to_string();
+
+	let bark2 = ctx.try_new_bark_with_create_args(
+		"bark2", &srv, None, ["--mnemonic", &mnemonic, "--birthday-height", "0"]
+	).await.unwrap();
+
+	// NB: we need to fund the wallet before creating the duplicated wallet to ensure fullscan is triggered
+	ctx.fund_bark(&bark2, btc(1)).await;
+
+	// duplicated wallet to create a double-spend
+	let bark2_b = ctx.try_new_bark_with_create_args(
+		"bark2_b", &srv, None, ["--mnemonic", &mnemonic, "--birthday-height", "0"]
+	).await.unwrap();
+
+	let [utxo] = bark2_b.utxos().await.try_into().expect("should have utxo");
+
+	// Send to bark1 to use as board
+	bark2.onchain_send(bark1.get_onchain_address().await, sat(950_000)).await;
+
+	bark1.onchain_balance().await;
+	debug!("bark1 onchain balance: {}", bark1.onchain_balance().await);
+
+	let board = bark1.board_all().await;
+	let [vtxo] = bark1.vtxos().await.try_into().expect("should have board vtxo");
+	assert_eq!(board.vtxos[0].id, vtxo.id);
+	assert_eq!(vtxo.state, "UnregisteredBoard");
+
+	// Double-spend board's grand child utxo with bark2_b
+	let mut onchain_client = bark2_b.onchain_client().await;
+	let mut builder = onchain_client.inner.build_tx();
+	builder.add_recipient(ctx.bitcoind().get_new_address(), sat(800_000));
+	builder.add_utxo(utxo.outpoint).unwrap();
+	builder.fee_rate(FeeRate::from_sat_per_vb(20).unwrap());
+	let mut psbt = builder.finish().unwrap();
+	onchain_client.inner.sign(&mut psbt, bdk_wallet::SignOptions::default()).unwrap();
+	ctx.bitcoind().broadcast(&psbt.extract_tx().unwrap()).await;
+
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Sync pending boards
+	bark1.maintain().await;
+
+	// Check if the boarding tx's output value is the same as our off-chain balance
+	assert_eq!(bark1.vtxos().await.len(), 0, "board vtxo should be cancelled");
 }
 
 #[tokio::test]
