@@ -29,6 +29,7 @@ use ark::lightning::{Invoice, PaymentHash};
 const SPENDABLE: &'static str = "Spendable";
 const UNREGISTERED_BOARD : &'static str = "UnregisteredBoard";
 const SPENT: &'static str = "Spent";
+const CANCELLED: &'static str = "Cancelled";
 const PENDING_LIGHTNING_SEND: &'static str = "PendingLightningSend";
 const PENDING_LIGHTNING_RECV: &'static str = "PendingLightningRecv";
 
@@ -44,6 +45,10 @@ pub enum VtxoStateKind {
 	UnregisteredBoard,
 	/// The [Vtxo] has been consumed and is no longer part of the wallet's balance.
 	Spent,
+	/// The [Vtxo] was previously created with a pending state but
+	/// it cannot be made spendable or changed against one spendable
+	/// anymore.
+	Cancelled,
 	/// The [Vtxo] is currently locked in an outgoing Lightning HTLC.
 	PendingLightningSend,
 	/// The [Vtxo] is currently locked for an incoming Lightning HTLC (awaiting claim).
@@ -57,6 +62,7 @@ impl VtxoStateKind {
 			VtxoStateKind::UnregisteredBoard => UNREGISTERED_BOARD,
 			VtxoStateKind::Spendable => SPENDABLE,
 			VtxoStateKind::Spent => SPENT,
+			VtxoStateKind::Cancelled => CANCELLED,
 			VtxoStateKind::PendingLightningSend => PENDING_LIGHTNING_SEND,
 			VtxoStateKind::PendingLightningRecv => PENDING_LIGHTNING_RECV,
 		}
@@ -74,6 +80,10 @@ pub enum VtxoState {
 	Spendable,
 	/// The [Vtxo] has been consumed.
 	Spent,
+	/// The [Vtxo] was previously created with a pending state but
+	/// it cannot be made spendable or changed against one spendable
+	/// anymore.
+	Cancelled,
 	/// The [Vtxo] was produced by a board but is not yet registered/acknowledged by the server.
 	/// The board may also not have sufficient confirmations, in which case it cannot be registered yet.
 	UnregisteredBoard,
@@ -104,6 +114,7 @@ impl VtxoState {
 			VtxoState::UnregisteredBoard => VtxoStateKind::UnregisteredBoard,
 			VtxoState::Spendable => VtxoStateKind::Spendable,
 			VtxoState::Spent => VtxoStateKind::Spent,
+			VtxoState::Cancelled => VtxoStateKind::Cancelled,
 			VtxoState::PendingLightningSend { .. } => VtxoStateKind::PendingLightningSend,
 			VtxoState::PendingLightningRecv { .. } => VtxoStateKind::PendingLightningRecv,
 		}
@@ -156,6 +167,7 @@ mod test {
 		let states = [
 			VtxoStateKind::Spendable,
 			VtxoStateKind::Spent,
+			VtxoStateKind::Cancelled,
 			VtxoStateKind::UnregisteredBoard,
 			VtxoStateKind::PendingLightningSend,
 			VtxoStateKind::PendingLightningRecv,
@@ -163,7 +175,7 @@ mod test {
 
 		assert_eq!(
 			serde_json::to_string(&states).unwrap(),
-			serde_json::to_string(&[SPENDABLE, SPENT, UNREGISTERED_BOARD, PENDING_LIGHTNING_SEND, PENDING_LIGHTNING_RECV]).unwrap(),
+			serde_json::to_string(&[SPENDABLE, SPENT, CANCELLED, UNREGISTERED_BOARD, PENDING_LIGHTNING_SEND, PENDING_LIGHTNING_RECV]).unwrap(),
 		);
 
 		// If a compiler error occurs,
@@ -171,6 +183,7 @@ mod test {
 		match VtxoState::Spent {
 			VtxoState::Spendable => {},
 			VtxoState::Spent => {},
+			VtxoState::Cancelled => (),
 			VtxoState::UnregisteredBoard => (),
 			VtxoState::PendingLightningSend { .. } => (),
 			VtxoState::PendingLightningRecv { .. } => (),
