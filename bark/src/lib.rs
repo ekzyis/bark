@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::convert::TryFrom;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{bail, Context};
 use bip39::Mnemonic;
@@ -1923,14 +1924,24 @@ impl Wallet {
 	/// * The invoice must contain an explicit amount specified in milli-satoshis.
 	/// * The HTLC expiry height is calculated by adding the servers' HTLC expiry delta to the
 	///   current chain tip.
-	pub async fn finish_lightning_receive(&self, invoice: &Bolt11Invoice) -> anyhow::Result<()> {
+	pub async fn finish_lightning_receive(&self, invoice: &Bolt11Invoice, timeout: Option<Duration>) -> anyhow::Result<()> {
 		let mut srv = self.require_server()?;
 
 		info!("Waiting for payment...");
 		let payment_hash = ark::lightning::PaymentHash::from(invoice);
-		let sub = srv.client.subscribe_lightning_receive(protos::SubscribeLightningReceiveRequest {
-			payment_hash: payment_hash.to_byte_array().to_vec(),
-		}).await?.into_inner();
+		
+		let sub = if let Some(duration) = timeout {
+			match tokio::time::timeout(duration, srv.client.subscribe_lightning_receive(protos::SubscribeLightningReceiveRequest {
+				payment_hash: payment_hash.to_byte_array().to_vec(),
+			})).await {
+				Ok(result) => result?.into_inner(),
+				Err(_) => bail!("timeout waiting for payment"),
+			}
+		} else {
+			srv.client.subscribe_lightning_receive(protos::SubscribeLightningReceiveRequest {
+				payment_hash: payment_hash.to_byte_array().to_vec(),
+			}).await?.into_inner()
+		};
 
 		let status = protos::LightningReceiveStatus::try_from(sub.status)
 			.with_context(|| format!("unknown payment status: {}", sub.status))?;
@@ -2023,7 +2034,7 @@ impl Wallet {
 	pub async fn claim_all_open_invoices(&self) -> anyhow::Result<()> {
 		// Asynchronously attempts to claim all pending receive by converting the list into a stream
 		tokio_stream::iter(self.pending_lightning_receives()?).for_each_concurrent(3, |receive| async move {
-			if let Err(e) = self.finish_lightning_receive(&receive.invoice).await {
+			if let Err(e) = self.finish_lightning_receive(&receive.invoice, None).await {
 				error!("Error claiming invoice: {}", e);
 			}
 		}).await;

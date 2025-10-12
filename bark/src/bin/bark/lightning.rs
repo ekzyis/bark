@@ -41,6 +41,9 @@ pub enum LightningCommand {
 		/// Wait for the incoming payment to settle
 		#[arg(long)]
 		wait: bool,
+		/// Timeout in seconds when waiting for payment (only used with --wait)
+		#[arg(long)]
+		timeout_secs: Option<u64>,
 	},
 	/// get the status of an invoice
 	#[command()]
@@ -66,6 +69,9 @@ pub enum LightningCommand {
 	Claim {
 		/// If `Some`, the invoice to claim; else claim all invoices
 		invoice: Option<String>,
+		/// Timeout in seconds when waiting for payment
+		#[arg(long)]
+		timeout_secs: Option<u64>,
 	},
 }
 
@@ -95,11 +101,12 @@ pub async fn execute_lightning_command(
 				bail!("argument is not a valid bolt11 invoice, bolt12 offer or lightning address");
 			}
 		},
-		LightningCommand::Invoice { amount, wait } => {
+		LightningCommand::Invoice { amount, wait, timeout_secs } => {
 			let invoice = wallet.bolt11_invoice(amount).await?;
 			output_json(&InvoiceInfo { invoice: invoice.to_string() });
 			if wait {
-				wallet.finish_lightning_receive(&invoice).await?;
+				let timeout = timeout_secs.map(std::time::Duration::from_secs);
+				wallet.finish_lightning_receive(&invoice, timeout).await?;
 			}
 		},
 		LightningCommand::Status { filter, preimage } => {
@@ -124,10 +131,11 @@ pub async fn execute_lightning_command(
 			let receives = wallet.lightning_receives(pagination)?;
 			output_json(&receives);
 		},
-		LightningCommand::Claim { invoice } => {
+		LightningCommand::Claim { invoice, timeout_secs } => {
 			if let Some(invoice) = invoice {
 				let invoice = Bolt11Invoice::from_str(&invoice).context("invalid invoice")?;
-				wallet.finish_lightning_receive(&invoice).await?;
+				let timeout = timeout_secs.map(std::time::Duration::from_secs);
+				wallet.finish_lightning_receive(&invoice, timeout).await?;
 			} else {
 				info!("no invoice provided, trying to claim all open invoices");
 				wallet.claim_all_open_invoices().await?;
