@@ -1929,7 +1929,7 @@ impl Wallet {
 
 		info!("Waiting for payment...");
 		let payment_hash = ark::lightning::PaymentHash::from(invoice);
-		
+
 		let sub = if let Some(duration) = timeout {
 			match tokio::time::timeout(duration, srv.client.subscribe_lightning_receive(protos::SubscribeLightningReceiveRequest {
 				payment_hash: payment_hash.to_byte_array().to_vec(),
