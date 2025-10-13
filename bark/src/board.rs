@@ -115,9 +115,9 @@ impl Wallet {
 	}
 
 	/// Registers a board to the Ark server
-	pub async fn register_board(
+	async fn register_board(
 		&self,
-		wallet: &mut impl GetWalletTx,
+		wallet: & impl GetWalletTx,
 		vtxo_id: VtxoId,
 	) -> anyhow::Result<Board> {
 		trace!("Attempting to register board {} to server", vtxo_id);
@@ -153,7 +153,7 @@ impl Wallet {
 	/// [ArkInfo::required_board_confirmations].
 	pub async fn register_all_confirmed_boards(
 		&self,
-		onchain: &mut impl GetWalletTx,
+		onchain: &impl GetWalletTx,
 	) -> anyhow::Result<()> {
 		let ark_info = self.require_server()?.info;
 		let current_height = self.chain.tip().await?;
