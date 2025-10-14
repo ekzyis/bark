@@ -90,6 +90,9 @@ impl Config {
 			ret.vtxo_refresh_expiry_threshold = 12;
 			ret.fallback_fee_rate = Some(FeeRate::from_sat_per_vb_unchecked(1));
 		}
+		if network == Network::Signet {
+			ret.fallback_fee_rate = FeeRate::from_sat_per_vb(2);
+		}
 		ret
 	}
 }
