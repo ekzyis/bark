@@ -21,6 +21,7 @@ pub mod vtxo_selection;
 pub use self::config::Config;
 pub use self::persist::sqlite::SqliteClient;
 pub use self::vtxo_state::WalletVtxo;
+use ark::board::state::Preparing;
 pub use bark_json::primitives::UtxoInfo;
 pub use bark_json::cli::{Offboard, Board, SendOnchain};
 
@@ -36,7 +37,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context};
 use bip39::Mnemonic;
-use bitcoin::{Amount, FeeRate, Network, OutPoint, ScriptBuf, Transaction};
+use bitcoin::{Amount, FeeRate, Network, OutPoint, Psbt, ScriptBuf, Transaction};
 use bitcoin::bip32::{self, Fingerprint};
 use bitcoin::consensus::deserialize;
 use bitcoin::hashes::Hash;
@@ -62,7 +63,7 @@ use bitcoin_ext::{AmountExt, BlockHeight, TxStatus, P2TR_DUST};
 
 use crate::exit::Exit;
 use crate::movement::{Movement, MovementArgs, MovementKind};
-use crate::onchain::{ChainSource, PreparePsbt, ExitUnilaterally, Utxo, GetWalletTx, SignPsbt};
+use crate::onchain::{ChainSource, ExitUnilaterally, GetWalletTx, PrepareFeeBumpPsbt, PreparePsbt, SignPsbt, Utxo};
 use crate::persist::BarkPersister;
 use crate::persist::models::{LightningReceive, StoredVtxoRequest};
 use crate::round::{DesiredRoundParticipation, RoundParticipation, RoundResult};
@@ -945,7 +946,7 @@ impl Wallet {
 		amount: Option<Amount>,
 		user_keypair: Keypair,
 	) -> anyhow::Result<Board> {
-		let mut srv = self.require_server()?;
+		let srv = self.require_server()?;
 		let properties = self.db.read_properties()?.context("Missing config")?;
 		let current_height = self.chain.tip().await?;
 
@@ -964,26 +965,89 @@ impl Wallet {
 
 		// We create the board tx template, but don't sign it yet.
 		let fee_rate = self.chain.fee_rates().await.regular;
-		let (board_psbt, amount) = if let Some(amount) = amount {
-			let psbt = wallet.prepare_tx([(addr, amount)], fee_rate)?;
-			(psbt, amount)
+		let board_psbt = if let Some(amount) = amount {
+			wallet.prepare_tx([(addr, amount)], fee_rate)?
 		} else {
-			let psbt = wallet.prepare_drain_tx(addr, fee_rate)?;
-			assert_eq!(psbt.unsigned_tx.output.len(), 1);
-			let amount = psbt.unsigned_tx.output[0].value;
-			(psbt, amount)
+			wallet.prepare_drain_tx(addr, fee_rate)?
 		};
 
-		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), BOARD_FUNDING_TX_VTXO_VOUT);
+		self.build_board_with_funding_tx(
+			wallet,
+			user_keypair,
+			builder,
+			board_psbt,
+		).await
+	}
+
+	/// Bump the fees of a board [Vtxo]
+	///
+	/// This will create a new board [Vtxo] with bumped fees and cancel the original one.
+	/// It will then return the new board vtxo.
+	///
+	/// This is useful to unblock a board stuck in the mempool due to low fees.
+	pub async fn bump_board_fees<W: PrepareFeeBumpPsbt + SignPsbt + GetWalletTx>(
+		&mut self,
+		wallet: &mut W,
+		vtxo: WalletVtxo,
+		fee_rate: Option<FeeRate>,
+	) -> anyhow::Result<Board> {
+		let user_keypair = self.get_vtxo_key(&vtxo.vtxo)?;
+
+		let builder = BoardBuilder::new(
+			vtxo.user_pubkey(), vtxo.expiry_height(), vtxo.server_pubkey(), vtxo.exit_delta(),
+		);
+
+		let funding_tx = vtxo.state.as_unregistered_board().context("vtxo is not a board")?;
+		let fee_rate = match fee_rate {
+			Some(fee_rate) => fee_rate,
+			None => self.chain.fee_rates().await.regular,
+		};
+
+		let fee_bumped_board_psbt = wallet.prepare_fee_bump_tx(&funding_tx, fee_rate)?;
+
+		let result = self.build_board_with_funding_tx(
+			wallet,
+			user_keypair,
+			builder,
+			fee_bumped_board_psbt,
+		).await?;
+
+		info!("New board vtxo created with bumped fees, cancelling original one");
+		self.db.update_vtxo_state_checked(
+			vtxo.id(),
+			VtxoState::Cancelled,
+			&[VtxoStateKind::UnregisteredBoard]
+		)?;
+
+		Ok(result)
+	}
+
+	/// Finish building a board [Vtxo] from a funding [Psbt] and user
+	/// [Keypair].
+	async fn build_board_with_funding_tx<W: SignPsbt>(
+		&self,
+		wallet: &mut W,
+		user_keypair: Keypair,
+		builder: BoardBuilder<Preparing>,
+		funding_psbt: Psbt,
+	) -> anyhow::Result<Board> {
+		let mut srv = self.require_server()?;
+
+		let amount = funding_psbt.unsigned_tx.output
+			.get(BOARD_FUNDING_TX_VTXO_VOUT as usize)
+			.expect("board funding output not found").value;
+		let utxo = OutPoint::new(funding_psbt.unsigned_tx.compute_txid(), BOARD_FUNDING_TX_VTXO_VOUT);
 		let builder = builder
 			.set_funding_details(amount, utxo)
 			.generate_user_nonces();
 
+		debug_assert_eq!(builder.user_pubkey(), user_keypair.public_key());
+
 		let cosign_resp = srv.client.request_board_cosign(protos::BoardCosignRequest {
 			amount: amount.to_sat(),
 			utxo: bitcoin::consensus::serialize(&utxo), //TODO(stevenroose) change to own
-			expiry_height: expiry_height,
-			user_pubkey: user_keypair.public_key().serialize().to_vec(),
+			expiry_height: builder.expiry_height(),
+			user_pubkey: builder.user_pubkey().serialize().to_vec(),
 			pub_nonce: builder.user_pub_nonce().serialize().to_vec(),
 		}).await.context("error requesting board cosign")?
 			.into_inner().try_into().context("invalid cosign response from server")?;
@@ -995,7 +1059,7 @@ impl Wallet {
 		// Store vtxo first before we actually make the on-chain tx.
 		let vtxo = builder.build_vtxo(&cosign_resp, &user_keypair)?;
 
-		let tx = wallet.finish_tx(board_psbt)?;
+		let tx = wallet.finish_tx(funding_psbt)?;
 
 		let board_state = VtxoState::UnregisteredBoard { funding_tx: tx.clone() };
 		self.db.register_movement(MovementArgs {

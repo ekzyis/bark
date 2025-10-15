@@ -125,6 +125,14 @@ pub trait PreparePsbt {
 	) -> anyhow::Result<Psbt>;
 }
 
+pub trait PrepareFeeBumpPsbt {
+	fn prepare_fee_bump_tx(
+		&mut self,
+		tx: &Transaction,
+		fee_rate: FeeRate,
+	) -> anyhow::Result<Psbt>;
+}
+
 /// Ability to find wallet-local spends of a specific [OutPoint].
 ///
 /// This helps identify if the wallet has already spent an exit or parent [Transaction].

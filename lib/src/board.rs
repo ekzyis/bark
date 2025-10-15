@@ -344,6 +344,14 @@ impl BoardBuilder<state::CanFinish> {
 			point: OutPoint::new(exit_txid, BOARD_FUNDING_TX_VTXO_VOUT),
 		})
 	}
+
+	pub fn expiry_height(&self) -> BlockHeight {
+		self.expiry_height
+	}
+
+	pub fn user_pubkey(&self) -> PublicKey {
+		self.user_pubkey
+	}
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

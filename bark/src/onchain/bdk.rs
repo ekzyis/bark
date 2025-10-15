@@ -24,8 +24,7 @@ use json::exit::ExitState;
 
 use crate::exit::ExitVtxo;
 use crate::onchain::{
-	ChainSource, LocalUtxo, GetBalance, GetSpendingTx, GetWalletTx, MakeCpfp, MakeCpfpFees,
-	PreparePsbt, SignPsbt, Utxo,
+	ChainSource, GetBalance, GetSpendingTx, GetWalletTx, LocalUtxo, MakeCpfp, MakeCpfpFees, PrepareFeeBumpPsbt, PreparePsbt, SignPsbt, Utxo
 };
 use crate::onchain::chain::ChainSourceClient;
 use crate::persist::BarkPersister;
@@ -150,6 +149,18 @@ impl <W: DerefMut<Target = BdkWallet>> PreparePsbt for W {
 		b.fee_rate(fee_rate);
 		b.drain_wallet();
 		b.finish().context("error building tx")
+	}
+}
+
+impl <W: DerefMut<Target = BdkWallet>> PrepareFeeBumpPsbt for W {
+	fn prepare_fee_bump_tx(
+		&mut self,
+		tx: &Transaction,
+		fee_rate: FeeRate,
+	) -> anyhow::Result<Psbt> {
+		let mut b = self.deref_mut().build_fee_bump(tx.compute_txid())?;
+		b.fee_rate(fee_rate);
+		b.finish().context("error building fee bump tx")
 	}
 }
 
