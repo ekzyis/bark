@@ -1,7 +1,7 @@
 { pkgs, masterPkgs, lib, rustToolchain, rustBuildToolchain, slog-tools }:
 let
 	bitcoinVersion = "29.1";
-	lightningVersion = "25.09";
+	lightningVersion = "25.09.1";
 	esploraElectrsRevision = "9a4175d68ff8a098a05676e774c46aba0c9e558d";
 	mempoolElectrsRevision = "v3.2.0";
 
