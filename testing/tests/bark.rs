@@ -229,6 +229,95 @@ async fn bark_cancel_board_on_double_spend() {
 }
 
 #[tokio::test]
+async fn bump_board_amount_fees() {
+	let ctx = TestContext::new("bark/bump_board_amount_fees").await;
+
+	let srv = ctx.new_captaind("server", None).await;
+	let bark1 = ctx.new_bark("bark1", &srv).await;
+
+	// Get the bark-address and fund it
+	ctx.fund_bark(&bark1, btc(1)).await;
+	assert_eq!(bark1.onchain_balance().await, btc(1));
+
+	let board = bark1.board(sat(100_000)).await;
+
+	let [pending_board] = bark1.list_pending_board_vtxos().await.try_into()
+		.expect("should have only one pending board vtxo");
+	assert_eq!(board.vtxos[0].id, pending_board.id);
+	assert_eq!(pending_board.state, "UnregisteredBoard");
+
+	let bumped = bark1.bump_board(pending_board.id, Some(20)).await;
+	let [bumped_pending_board] = bark1.list_pending_board_vtxos().await.try_into()
+		.expect("should have only one pending board vtxo");
+	assert_eq!(bumped.vtxos[0].id, bumped_pending_board.id);
+	assert_eq!(bumped_pending_board.state, "UnregisteredBoard");
+
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Sync pending boards
+	bark1.maintain().await;
+
+	assert_eq!(bark1.offchain_balance().await, sat(100_000), "board completed");
+}
+
+#[tokio::test]
+async fn bump_board_all_fees() {
+	let ctx = TestContext::new("bark/bump_board_all_fees").await;
+
+	let srv = ctx.new_captaind("server", None).await;
+	let bark1 = ctx.new_bark("bark1", &srv).await;
+
+	// Get the bark-address and fund it
+	ctx.fund_bark(&bark1, sat(100_000)).await;
+	assert_eq!(bark1.onchain_balance().await, sat(100_000));
+
+	let board = bark1.board_all().await;
+
+	let [pending_board] = bark1.list_pending_board_vtxos().await.try_into()
+		.expect("should have only one pending board vtxo");
+	assert_eq!(board.vtxos[0].id, pending_board.id);
+	assert_eq!(pending_board.state, "UnregisteredBoard");
+
+	let bumped = bark1.bump_board(pending_board.id, Some(20)).await;
+	let [bumped_pending_board] = bark1.list_pending_board_vtxos().await.try_into()
+		.expect("should have only one pending board vtxo");
+	assert_eq!(bumped.vtxos[0].id, bumped_pending_board.id);
+	assert_eq!(bumped_pending_board.state, "UnregisteredBoard");
+
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Sync pending boards
+	bark1.maintain().await;
+
+	assert_eq!(bark1.offchain_balance().await, sat(97_775), "board completed");
+}
+
+
+#[tokio::test]
+async fn bump_board_all_fees_insufficient_funds() {
+	let ctx = TestContext::new("bark/bump_board_all_fees_insufficient_funds").await;
+
+	let srv = ctx.new_captaind("server", None).await;
+	let bark1 = ctx.new_bark("bark1", &srv).await;
+
+	// Get the bark-address and fund it
+	ctx.fund_bark(&bark1, sat(100_000)).await;
+	assert_eq!(bark1.onchain_balance().await, sat(100_000));
+
+	let board = bark1.board_all().await;
+
+	let [pending_board] = bark1.list_pending_board_vtxos().await.try_into()
+		.expect("should have only one pending board vtxo");
+	assert_eq!(board.vtxos[0].id, pending_board.id);
+	assert_eq!(pending_board.state, "UnregisteredBoard");
+
+	let bumped = bark1.try_bump_board(pending_board.id, Some(2000)).await.unwrap_err();
+
+	assert!(bumped.to_string().contains("Insufficient funds"), "error: {}", bumped);
+}
+
+
+#[tokio::test]
 async fn bark_rejects_boarding_subdust_amount() {
 	let ctx = TestContext::new("bark/bark_rejects_boarding_subdust_amount").await;
 	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;

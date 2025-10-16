@@ -416,20 +416,44 @@ impl Bark {
 
 	pub async fn try_board(&self, amount: Amount) -> anyhow::Result<json::Board> {
 		info!("{}: Board {}", self.name, amount);
-		self.try_run_json(["board", &amount.to_string()]).await
+		self.try_run_json(["board", "start", &amount.to_string()]).await
 	}
 
 	pub async fn board(&self, amount: Amount) -> json::Board {
-		self.try_board(amount).await.expect("board command failed")
-	}
-
-	pub async fn board_all(&self) -> json::Board {
-		self.try_board_all().await.expect("board command failed")
+		self.try_board(amount).await.expect("board start command failed")
 	}
 
 	pub async fn try_board_all(&self) -> anyhow::Result<json::Board> {
 		info!("{}: Boarding all on-chain funds", self.name);
-		self.try_run_json(["board", "--all"]).await
+		self.try_run_json(["board", "start", "--all"]).await
+	}
+
+	pub async fn board_all(&self) -> json::Board {
+		self.try_board_all().await.expect("board start command failed")
+	}
+
+	pub async fn try_list_pending_board_vtxos(&self) -> anyhow::Result<json::WalletVtxos> {
+		self.try_run_json(["board", "list"]).await
+	}
+
+	pub async fn list_pending_board_vtxos(&self) -> json::WalletVtxos {
+		self.try_list_pending_board_vtxos().await.expect("board list command failed")
+	}
+
+	pub async fn try_bump_board(&self, vtxo: impl fmt::Display, fee_rate: Option<u64>) -> anyhow::Result<json::Board> {
+		let mut command : Vec<String> = ["board", "bump", &vtxo.to_string(), "--verbose"]
+			.iter().map(|s| s.to_string()).collect();
+
+		if let Some(fee_rate) = fee_rate {
+			command.push("--fee-rate".to_string());
+			command.push(fee_rate.to_string());
+		}
+
+		self.try_run_json(command).await
+	}
+
+	pub async fn bump_board(&self, vtxo: impl fmt::Display, fee_rate: Option<u64>) -> json::Board {
+		self.try_bump_board(vtxo, fee_rate).await.expect("board bump command failed")
 	}
 
 	pub async fn maintain(&self) {

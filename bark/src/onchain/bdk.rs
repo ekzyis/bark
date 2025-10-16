@@ -3,8 +3,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Arc;
 
 use anyhow::Context;
+use ark::board::BOARD_FUNDING_TX_VTXO_VOUT;
 use bdk_esplora::EsploraAsyncExt;
 use bdk_wallet::chain::{ChainPosition, CheckPoint};
+use bdk_wallet::error::CreateTxError;
 use bdk_wallet::Wallet as BdkWallet;
 use bdk_wallet::coin_selection::DefaultCoinSelectionAlgorithm;
 use bdk_wallet::{Balance, KeychainKind, LocalOutput, SignOptions, TxBuilder, TxOrdering};
@@ -158,9 +160,29 @@ impl <W: DerefMut<Target = BdkWallet>> PrepareFeeBumpPsbt for W {
 		tx: &Transaction,
 		fee_rate: FeeRate,
 	) -> anyhow::Result<Psbt> {
+		let output = tx.output.get(BOARD_FUNDING_TX_VTXO_VOUT as usize)
+			.expect("should have board funding output");
+
 		let mut b = self.deref_mut().build_fee_bump(tx.compute_txid())?;
 		b.fee_rate(fee_rate);
-		b.finish().context("error building fee bump tx")
+
+		match b.finish() {
+			Ok(b) => Ok(b),
+			// If we can't build the tx, try to build a new one with a smaller amount
+			Err(e) => match e {
+				CreateTxError::CoinSelection(e) => {
+					let mut b = self.deref_mut().build_fee_bump(tx.compute_txid())?;
+					b.fee_rate(fee_rate);
+
+					let difference = e.needed.checked_sub(e.available).expect("should be positive");
+					if difference > output.value { return Err(e).context("error building fee bump tx") }
+
+					b.set_recipients(vec![(output.script_pubkey.clone(), output.value - difference)]);
+					Ok(b.finish().context("error building fee bump tx")?)
+				}
+				_ => Err(e).context("error building fee bump tx"),
+			}
+		}
 	}
 }
 

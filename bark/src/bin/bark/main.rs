@@ -14,7 +14,7 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use bark::movement::Movement;
-use bark::vtxo_state::WalletVtxo;
+use bark::vtxo_state::{VtxoStateKind, WalletVtxo};
 use bitcoin::{Amount, FeeRate};
 use clap::builder::BoolishValueParser;
 use clap::Parser;
@@ -185,6 +185,47 @@ impl ConfigOpts {
 }
 
 #[derive(clap::Subcommand)]
+enum BoardCommand {
+	/// Board from the onchain wallet into the Ark
+	#[command()]
+	Start {
+		/// Optional amount of on-chain funds to board.
+		///
+		/// Provided value must match format `<amount> <unit>`, where unit can be any amount denomination. Example: `250000 sats`.
+		///
+		/// Either this or --all should be provided.
+		amount: Option<Amount>,
+		/// Whether or not all funds in on-chain wallet should be boarded
+		#[arg(long)]
+		all: bool,
+		/// Skip syncing wallet before board
+		#[arg(long)]
+		no_sync: bool,
+	},
+
+	/// List all pending boards
+	#[command()]
+	List {
+		/// Skip syncing wallet before listing boards
+		#[arg(long)]
+		no_sync: bool,
+	},
+
+	/// Bump the fees of a board VTXO
+	#[command()]
+	Bump {
+		/// ID of the VTXO to bump fees for
+		vtxo: VtxoId,
+		/// new fee rate in sat/vB, if not provided, the default fast fee rate will be used
+		#[arg(long)]
+		fee_rate: Option<u64>,
+		/// Skip syncing wallet before bumping fees
+		#[arg(long)]
+		sync: bool,
+	}
+}
+
+#[derive(clap::Subcommand)]
 enum Command {
 	/// Create a new wallet
 	///
@@ -262,21 +303,8 @@ enum Command {
 	},
 
 	/// Board from the onchain wallet into the Ark
-	#[command()]
-	Board {
-		/// Optional amount of on-chain funds to board.
-		///
-		/// Provided value must match format `<amount> <unit>`, where unit can be any amount denomination. Example: `250000 sats`.
-		///
-		/// Either this or --all should be provided.
-		amount: Option<Amount>,
-		/// Whether or not all funds in on-chain wallet should be boarded
-		#[arg(long)]
-		all: bool,
-		/// Skip syncing wallet before board
-		#[arg(long)]
-		no_sync: bool,
-	},
+	#[command(subcommand)]
+	Board(BoardCommand),
 
 	/// Send money using Ark
 	#[command()]
@@ -603,26 +631,56 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			};
 			output_json(&refresh_output);
 		},
-		Command::Board { amount, all, no_sync } => {
-			if !no_sync {
-				info!("Syncing onchain wallet...");
-				if let Err(e) = onchain.sync(&wallet.chain).await {
-					warn!("Sync error: {}", e)
-				}
-			}
-			let board = match (amount, all) {
-				(Some(a), false) => {
-					info!("Boarding {}...", a);
-					wallet.board_amount(&mut onchain, a).await?
+		Command::Board(cmd) => {
+			match cmd {
+				BoardCommand::Start { amount, all, no_sync } => {
+					if !no_sync {
+						info!("Syncing onchain wallet...");
+						if let Err(e) = onchain.sync(&wallet.chain).await {
+							warn!("Sync error: {}", e)
+						}
+					}
+					let board = match (amount, all) {
+						(Some(a), false) => {
+							info!("Boarding {}...", a);
+							wallet.board_amount(&mut onchain, a).await?
 
+						},
+						(None, true) => {
+							info!("Boarding total balance...");
+							wallet.board_all(&mut onchain).await?
+						},
+						_ => bail!("please provide either an amount or --all"),
+					};
+					output_json(&board);
 				},
-				(None, true) => {
-					info!("Boarding total balance...");
-					wallet.board_all(&mut onchain).await?
+				BoardCommand::List { no_sync } => {
+					if !no_sync {
+						info!("Syncing wallet...");
+						wallet.sync().await;
+					}
+
+					let boards = wallet.vtxos_with(&VtxoStateKind::UnregisteredBoard)?.into_iter()
+						.map(|v| wallet_vtxo_to_json(&v)).collect::<Vec<_>>();
+
+					output_json(&boards);
 				},
-				_ => bail!("please provide either an amount or --all"),
-			};
-			output_json(&board);
+				BoardCommand::Bump { vtxo, fee_rate, sync } => {
+					if !sync {
+						info!("Syncing wallet...");
+						wallet.sync().await;
+					}
+
+					let vtxo = wallet.get_vtxo_by_id(vtxo)?;
+					let fee_rate = match fee_rate {
+						Some(f) => Some(FeeRate::from_sat_per_vb(f).context("invalid fee rate")?),
+						None => None,
+					};
+
+					let board = wallet.bump_board_fees(&mut onchain, vtxo, fee_rate).await?;
+					output_json(&board);
+				},
+			}
 		},
 		Command::Send { destination, amount, comment, no_sync } => {
 			if let Ok(addr) = ark::Address::from_str(&destination) {
