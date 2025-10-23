@@ -6,6 +6,7 @@ members = [
   "bark",
   "bark-cli",
   "bark-json",
+  "bark-web",
   "server",
   "server-log",
   "server-rpc",
