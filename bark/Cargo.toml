@@ -20,11 +20,6 @@ rand = ["dep:rand", "bitcoin/rand", "bip39/rand"]
 name = "bark"
 path = "src/lib.rs"
 
-[[bin]]
-name = "bark"
-path = "src/bin/bark/main.rs"
-required-features = ["cli"]
-
 [dependencies]
 
 # OWN

@@ -291,7 +291,26 @@ name = "bark-cli"
 version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
+ "ark-lib",
+ "bark-bitcoin-ext",
+ "bark-json",
+ "bark-server-rpc",
+ "bark-wallet",
+ "bip39",
+ "bitcoin",
+ "chrono",
+ "clap",
+ "env_logger",
+ "home",
+ "lightning",
+ "lightning-invoice 0.33.2",
+ "lnurl-rs",
+ "log",
+ "serde",
+ "serde_json",
  "tokio",
+ "toml 0.8.23",
+ "tonic",
 ]
 
 [[package]]
