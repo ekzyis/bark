@@ -1,0 +1,19 @@
+[package]
+name = "bark-cli"
+version = "0.1.0-beta.1"
+edition = "2024"
+authors = ["hello@second.tech"]
+
+[[bin]]
+name = "bark"
+path = "src/bin/bark/main.rs"
+
+[[bin]]
+name = "barkd"
+path = "src/bin/barkd/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
+
