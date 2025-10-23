@@ -312,7 +312,7 @@ impl BarkPersister for Dummy {
 			confirmed_in: Some(BlockRef {
 				height: 0,
 				hash: BlockHash::all_zeros(),
-			}),
+			}.into()),
 		})))
 	}
 

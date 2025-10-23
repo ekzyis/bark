@@ -13,7 +13,8 @@ use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::ArkInfo;
+use bark::json::cli::{ArkInfo, Balance};
+use crate::api::v1::ArkAddressResponse;
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -21,8 +22,10 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 #[openapi(
     paths(
 		api::v1::ark_info,
+		api::v1::address,
+		api::v1::balance,
 	),
-    components(schemas(ArkInfo)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -43,11 +46,14 @@ pub struct BarkWebState {
 pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<()> {
 	let state = BarkWebState { wallet };
 
-	// Build our application with routes
-	let app = Router::new()
-	.route("/api/v1/ark-info", get(api::v1::ark_info))
-	.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
-	.with_state(state);
+    // Build our application with routes
+    let app = Router::new()
+		.route("/api/v1/ark-info", get(api::v1::ark_info))
+		.route("/api/v1/address", get(api::v1::address))
+		.route("/api/v1/balance", get(api::v1::balance))
+        .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .layer(CorsLayer::permissive())
+        .with_state(state);
 
 	// Run the server
 	let socket_addr = cfg.socket_addr();
