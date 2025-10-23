@@ -5,10 +5,12 @@ use ark::lightning::{PaymentHash, Preimage};
 use bitcoin::{Amount, OutPoint};
 use bitcoin::secp256k1::PublicKey;
 
+use utoipa::ToSchema;
+
 use ark::{Vtxo, VtxoId};
 use ark::vtxo::VtxoPolicyKind;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct InvoiceInfo {
 	pub invoice: String,
 }
@@ -23,12 +25,14 @@ pub struct InvoiceInfo {
 ///
 /// * The `amount` field is serialized and deserialized with a custom function from the `bitcoin`
 ///   crate that ensures the value is interpreted as satoshis with the name `amount_sat`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct UtxoInfo {
+	#[schema(value_type = String)]
 	/// Contains the reference to the specific transaction output via transaction ID and index.
 	pub outpoint: OutPoint,
 	/// The value of the UTXO in satoshis.
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
+	#[schema(value_type = u64)]
 	pub amount: Amount,
 	/// An optional field that specifies the block height at which the transaction was confirmed. If
 	/// the transaction is unconfirmed, this value will be `None`.
@@ -36,16 +40,23 @@ pub struct UtxoInfo {
 }
 
 /// Struct representing information about a VTXO.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct VtxoInfo {
+	#[schema(value_type = String)]
 	pub id: VtxoId,
+	/// The value of the VTXO in satoshis.
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
+	#[schema(value_type = u64)]
 	pub amount: Amount,
+	#[schema(value_type = String)]
 	pub policy_type: VtxoPolicyKind,
+	#[schema(value_type = String)]
 	pub user_pubkey: PublicKey,
+	#[schema(value_type = String)]
 	pub server_pubkey: PublicKey,
 	pub expiry_height: u32,
 	pub exit_delta: u16,
+	#[schema(value_type = String)]
 	pub chain_anchor: OutPoint,
 	pub exit_depth: u16,
 	pub arkoor_depth: u16,
@@ -75,7 +86,7 @@ impl From<Vtxo> for VtxoInfo {
 }
 
 /// Same as [VtxoInfo], but with the current VTXO state.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct WalletVtxoInfo {
 	#[serde(flatten)]
 	pub vtxo: VtxoInfo,
@@ -90,11 +101,12 @@ impl Deref for WalletVtxoInfo {
 	}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct RecipientInfo {
 	/// Can either be a publickey, spk or a bolt11 invoice
 	pub recipient: String,
 	#[serde(rename = "amount_sat", with = "bitcoin::amount::serde::as_sat")]
+	#[schema(value_type = u64)]
 	pub amount: Amount
 }
 

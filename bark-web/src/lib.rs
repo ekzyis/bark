@@ -3,10 +3,7 @@ pub mod config;
 pub mod models;
 
 use anyhow;
-use axum::{
-    routing::{get, post, put, delete},
-    Router,
-};
+use axum::{routing::get, Router};
 use tower_http::cors::CorsLayer;
 use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
@@ -42,7 +39,7 @@ pub async fn serve(cfg: &Config) -> anyhow::Result<()> {
     // Run the server
 	let socket_addr = cfg.socket_addr();
     tracing::info!("Server running on http://{}", socket_addr);
-    
+
 
     let listener = tokio::net::TcpListener::bind(socket_addr).await.expect("Failed to bind to address");
     axum::serve(listener, app).await.expect("Failed to serve");

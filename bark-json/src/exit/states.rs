@@ -2,32 +2,38 @@ use std::collections::HashSet;
 use std::fmt;
 
 use bitcoin::{Amount, FeeRate, Txid};
+use utoipa::ToSchema;
 
 use bitcoin_ext::{BlockHeight, BlockRef};
 
 use crate::exit::ExitState;
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitTx {
 	pub txid: Txid,
 	pub status: ExitTxStatus,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ExitTxStatus {
 	#[default]
 	VerifyInputs,
-	AwaitingInputConfirmation { txids: HashSet<Txid> },
+	AwaitingInputConfirmation { #[schema(value_type = Vec<String>)] txids: HashSet<Txid> },
 	NeedsSignedPackage,
 	NeedsReplacementPackage {
 		#[serde(rename = "min_fee_rate_kwu")]
 		min_fee_rate: FeeRate,
 		min_fee: Amount,
 	},
-	NeedsBroadcasting { child_txid: Txid, origin: ExitTxOrigin, },
-	BroadcastWithCpfp { child_txid: Txid, origin: ExitTxOrigin, },
-	Confirmed { child_txid: Txid, block: BlockRef, origin: ExitTxOrigin, },
+	NeedsBroadcasting { #[schema(value_type = String)] child_txid: Txid, origin: ExitTxOrigin, },
+	BroadcastWithCpfp { #[schema(value_type = String)] child_txid: Txid, origin: ExitTxOrigin, },
+	Confirmed { 
+		#[schema(value_type = String)]
+		child_txid: Txid,
+		block: BlockRef, 
+		origin: ExitTxOrigin,
+	},
 }
 
 impl ExitTxStatus {
@@ -54,15 +60,17 @@ impl fmt::Display for ExitTxStatus {
 	}
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ExitTxOrigin {
 	Wallet { confirmed_in: Option<BlockRef> },
 	Mempool {
 		/// This is the effective fee rate of the transaction (including CPFP ancestors)
 		#[serde(rename = "fee_rate_kwu")]
+		#[schema(value_type = u64)]
 		fee_rate: FeeRate,
 		/// This includes the fees of the CPFP ancestors
+		#[schema(value_type = u64)]
 		total_fee: Amount,
 	},
 	Block { confirmed_in: BlockRef },
@@ -84,41 +92,52 @@ impl fmt::Display for ExitTxOrigin {
 	}
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitStartState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitProcessingState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
+	#[schema(value_type = Vec<ExitTx>)]
 	pub transactions: Vec<ExitTx>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitAwaitingDeltaState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
 	pub confirmed_block: BlockRef,
+	#[schema(value_type = u32)]
 	pub claimable_height: BlockHeight,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitClaimableState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
 	pub claimable_since: BlockRef,
+	#[schema(value_type = Option<BlockRef>)]
 	pub last_scanned_block: Option<BlockRef>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitClaimInProgressState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
 	pub claimable_since: BlockRef,
+	#[schema(value_type = String)]
 	pub claim_txid: Txid,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitClaimedState {
+	#[schema(value_type = u32)]
 	pub tip_height: BlockHeight,
+	#[schema(value_type = String)]
 	pub txid: Txid,
 	pub block: BlockRef,
 }
