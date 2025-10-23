@@ -15,7 +15,7 @@ tokio.workspace = true
 tracing.workspace = true
 tower.workspace = true
 
-axum = "0.7"
+axum = { version = "0.7.0", features = ["macros"] }
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 utoipa = { version = "4.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "6.0", features = ["axum"] }

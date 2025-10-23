@@ -1,20 +1,30 @@
 pub mod wallet;
 
-use axum::Json;
+use axum::http::StatusCode;
+use axum::{extract::State, Json};
+use axum::debug_handler;
+use bark::json::cli::ArkInfo;
 
 use crate::models::PingResponse;
+use crate::BarkWebState;
 
-/// Ping handler to check API health
 #[utoipa::path(
     get,
-    path = "/api/v1/ping",
+    path = "/api/v1/ark-info",
     responses(
-        (status = 200, description = "API is healthy", body = PingResponse)
+        (status = 200, description = "Returns the Ark info", body = ArkInfo),
+        (status = 404, description = "No ark info found")
     ),
-    tag = "health"
+    tag = "ark"
 )]
-pub async fn ping() -> Json<PingResponse> {
-    axum::Json(PingResponse {
-        message: "pong".to_string(),
-    })
+#[debug_handler]
+pub async fn ark_info(State(state): State<BarkWebState>) -> Result<Json<ArkInfo>, (StatusCode, String)> {
+    let wallet_lock = state.wallet.lock().await;
+    match wallet_lock.ark_info() {
+        Some(ark_info) => Ok(axum::Json(ark_info.into())),
+        None => Err((
+            StatusCode::NOT_FOUND,
+            "No ark info found".to_string(),
+        )),
+    }
 }
