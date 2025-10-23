@@ -154,6 +154,9 @@ in pkgs.mkShell {
 		# for bark
 		pkgs.sqlite
 
+		# to generate client libraries
+		pkgs.openapi-generator-cli
+
 		# for development
 		rustToolchain.rust-docs
 		rustToolchain.rust-analyzer
