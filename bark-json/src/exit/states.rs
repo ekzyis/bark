@@ -4,12 +4,14 @@ use std::fmt;
 use bitcoin::{Amount, FeeRate, Txid};
 use utoipa::ToSchema;
 
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::{BlockHeight};
 
 use crate::exit::ExitState;
+use crate::primitives::BlockRef;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct ExitTx {
+	#[schema(value_type = String)]
 	pub txid: Txid,
 	pub status: ExitTxStatus,
 }
@@ -23,15 +25,17 @@ pub enum ExitTxStatus {
 	NeedsSignedPackage,
 	NeedsReplacementPackage {
 		#[serde(rename = "min_fee_rate_kwu")]
+		#[schema(value_type = u64)]
 		min_fee_rate: FeeRate,
+		#[schema(value_type = u64)]
 		min_fee: Amount,
 	},
 	NeedsBroadcasting { #[schema(value_type = String)] child_txid: Txid, origin: ExitTxOrigin, },
 	BroadcastWithCpfp { #[schema(value_type = String)] child_txid: Txid, origin: ExitTxOrigin, },
-	Confirmed { 
+	Confirmed {
 		#[schema(value_type = String)]
 		child_txid: Txid,
-		block: BlockRef, 
+		block: BlockRef,
 		origin: ExitTxOrigin,
 	},
 }

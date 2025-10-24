@@ -282,7 +282,7 @@ impl BarkPersister for Dummy {
 				vtxo_id: VtxoId::from_bytes([])?,
 				state: ExitState::Claimable(ExitClaimableState {
 					tip_height: 0,
-					claimable_since: BlockRef {
+					claimable_since: bark_json::BlockRef {
 						height: 0,
 						hash: BlockHash::all_zeros(),
 					},

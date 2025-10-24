@@ -328,7 +328,7 @@ impl ExitStateProgress for ExitAwaitingDeltaState {
 		if tip >= self.claimable_height {
 			info!("Exit for VTXO ({}) is spendable!", ctx.vtxo.id());
 			let spendable_block = ctx.get_block_ref(self.claimable_height).await?;
-			Ok(ExitState::new_claimable(tip, spendable_block, None))
+			Ok(ExitState::new_claimable(tip, spendable_block.into(), None))
 		} else {
 			info!("Waiting for {} more confirmations until exit for VTXO ({}) is spendable...",
 				self.claimable_height - tip, ctx.vtxo.id(),
@@ -350,7 +350,7 @@ impl ExitStateProgress for ExitClaimableState {
 		// We should verify the current block hasn't been reorganized.
 		let spendable_block = ctx.get_block_ref(self.claimable_since.height).await?;
 		if spendable_block.hash != self.claimable_since.hash {
-			return Ok(ExitState::new_claimable(tip, spendable_block, None));
+			return Ok(ExitState::new_claimable(tip, spendable_block.into(), None));
 		}
 
 		// We can avoid scanning the whole chain provided there hasn't been a re-org
@@ -381,7 +381,7 @@ impl ExitStateProgress for ExitClaimableState {
 			match status {
 				TxStatus::Confirmed(block) => {
 					debug!("Tx {} has successfully claimed VTXO {}", txid, ctx.vtxo.id());
-					Ok(ExitState::new_claimed(tip, txid.clone(), *block))
+					Ok(ExitState::new_claimed(tip, txid.clone(), (*block).into()))
 				},
 				TxStatus::Mempool => {
 					debug!("Tx {} is attempting to claim VTXO {}", txid, ctx.vtxo.id());
@@ -393,7 +393,7 @@ impl ExitStateProgress for ExitClaimableState {
 			// Make sure the wallet is aware of the exit
 			debug!("VTXO is still spendable: {}", ctx.vtxo.id());
 			let tip_block = Some(ctx.get_block_ref(tip).await?);
-			Ok(ExitState::new_claimable(tip, self.claimable_since, tip_block))
+			Ok(ExitState::new_claimable(tip, self.claimable_since, tip_block.map(|b| b.into())))
 		}
 	}
 }
@@ -410,7 +410,7 @@ impl ExitStateProgress for ExitClaimInProgressState {
 		match ctx.tx_manager.tx_status(self.claim_txid).await? {
 			TxStatus::Confirmed(block) => {
 				debug!("Tx {} has successfully spent VTXO {}", self.claim_txid, ctx.vtxo.id());
-				Ok(ExitState::new_claimed(tip, self.claim_txid, block))
+				Ok(ExitState::new_claimed(tip, self.claim_txid, block.into()))
 			},
 			TxStatus::Mempool => {
 				trace!("Still waiting for TX {} to be confirmed", self.claim_txid);

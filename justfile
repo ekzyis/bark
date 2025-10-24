@@ -6,6 +6,7 @@ export BARK_EXEC := CARGO_TARGET / "debug" / "bark"
 
 SERVER_SQL_SCHEMA_PATH := "server/schema.sql"
 BARK_SQL_SCHEMA_PATH := "bark/schema.sql"
+BARK_OPENAPI_SCHEMA_PATH := "bark-web/openapi.json"
 
 precheck CHECK:
 	bash contrib/prechecks.sh {{CHECK}}
@@ -155,6 +156,9 @@ dump-bark-sql-schema:
 	cargo run --example dump-sqlite-schema > {{BARK_SQL_SCHEMA_PATH}}
 	echo "bark SQL schema written to {{BARK_SQL_SCHEMA_PATH}}"
 
-generate-static-files: dump-server-sql-schema dump-bark-sql-schema
+dump-bark-openapi-schema:
+	cargo run --package bark-web --example dump_api_docs > {{BARK_OPENAPI_SCHEMA_PATH}}
+
+generate-static-files: dump-server-sql-schema dump-bark-sql-schema dump-bark-openapi-schema
 
 

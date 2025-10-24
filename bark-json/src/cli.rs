@@ -114,6 +114,7 @@ pub struct Config {
 	#[schema(value_type = u32)]
 	pub vtxo_refresh_expiry_threshold: BlockHeight,
 	#[serde(rename = "fallback_fee_rate_kvb", with = "serde_utils::fee_rate_sats_per_kvb")]
+	#[schema(value_type = u64)]
 	pub fallback_fee_rate: Option<FeeRate>,
 }
 
@@ -253,6 +254,7 @@ pub struct Refresh {
 	/// will be set to [false] and otherwise [true]
 	pub participate_round: bool,
 	/// The [RoundId] of the round if the client participated in a round
+	#[schema(value_type = String)]
 	pub round: Option<RoundId>,
 }
 

@@ -1,0 +1,14 @@
+.gitignore
+.openapi-generator-ignore
+.travis.yml
+Cargo.toml
+README.md
+docs/HealthApi.md
+docs/PingResponse.md
+git_push.sh
+src/apis/configuration.rs
+src/apis/health_api.rs
+src/apis/mod.rs
+src/lib.rs
+src/models/mod.rs
+src/models/ping_response.rs

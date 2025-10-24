@@ -2,8 +2,9 @@
 use std::ops::Deref;
 
 use ark::lightning::{PaymentHash, Preimage};
-use bitcoin::{Amount, OutPoint};
+use bitcoin::{Amount, BlockHash, OutPoint};
 use bitcoin::secp256k1::PublicKey;
+use bitcoin_ext::BlockHeight;
 
 use utoipa::ToSchema;
 
@@ -13,6 +14,32 @@ use ark::vtxo::VtxoPolicyKind;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct InvoiceInfo {
 	pub invoice: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct BlockRef {
+	#[schema(value_type = String)]
+	pub hash: BlockHash,
+	#[schema(value_type = u32)]
+	pub height: BlockHeight,
+}
+
+impl From<bitcoin_ext::BlockRef> for BlockRef {
+	fn from(block_ref: bitcoin_ext::BlockRef) -> Self {
+		Self {
+			hash: block_ref.hash,
+			height: block_ref.height,
+		}
+	}
+}
+
+impl From<BlockRef> for bitcoin_ext::BlockRef {
+	fn from(block_ref: BlockRef) -> Self {
+		Self {
+			hash: block_ref.hash,
+			height: block_ref.height,
+		}
+	}
 }
 
 /// Struct representing information about an Unspent Transaction Output (UTXO).
