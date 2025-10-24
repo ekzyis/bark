@@ -149,7 +149,7 @@ pub struct OnchainTransactionsRequest {
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitStatusRequest {
 	/// The VTXO to check the exit status of
 	pub vtxo: String,
@@ -167,7 +167,7 @@ pub struct ExitListRequest {
 	pub transactions: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitStartRequest {
 	/// The ID of VTXOs to unilaterally exit
 	pub vtxos: Option<Vec<String>>,
@@ -175,12 +175,12 @@ pub struct ExitStartRequest {
 	pub all: Option<bool>,
 }
 
-#[derive(Serialize,Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitStartResponse {
 	pub message: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitProgressRequest {
 	/// Wait until the exit is completed
 	pub wait: Option<bool>,
@@ -188,7 +188,7 @@ pub struct ExitProgressRequest {
 	pub fee_rate: Option<u64>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitClaimRequest {
 	/// The destination Bitcoin address
 	pub destination: String,
@@ -200,7 +200,7 @@ pub struct ExitClaimRequest {
 	pub all: Option<bool>,
 }
 
-#[derive(Serialize,Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ExitClaimResponse {
 	pub message: String,
 }
