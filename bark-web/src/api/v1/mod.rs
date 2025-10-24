@@ -1,15 +1,15 @@
 pub mod wallet;
 
-use ark::lightning::Offer;
+use ark::lightning::{Offer, PaymentHash, Preimage};
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
 use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board, SendOnchain, Offboard};
-use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
+use bark::json::primitives::{WalletVtxoInfo, RecipientInfo, InvoiceInfo};
 use bark::lightning_invoice::Bolt11Invoice;
 use bark::lnurllib::lightning_address::LightningAddress;
 use bitcoin::Amount;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use anyhow::Context;
 use tracing::info;
 use std::str::FromStr;
@@ -496,7 +496,193 @@ pub async fn offboard(
 		_ => return Err(anyhow::anyhow!("Either vtxos or all argument must be provided to offboard").into()),
 	};
 
+	Ok(axum::Json(result))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LightningInvoiceRequest {
+	/// The amount to create invoice for (in satoshis)
+	amount_sat: u64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/lightning/invoice",
+    request_body = LightningInvoiceRequest,
+    responses(
+        (status = 200, description = "Returns the created invoice", body = InvoiceInfo),
+        (status = 400, description = "Bad request - invalid parameters"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "lightning"
+)]
+#[debug_handler]
+pub async fn lightning_invoice(
+    State(state): State<BarkWebState>,
+    Json(params): Json<LightningInvoiceRequest>,
+) -> HandlerResult<Json<InvoiceInfo>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let amount = Amount::from_sat(params.amount_sat);
+    let invoice = wallet_lock.bolt11_invoice(amount).await
+        .context("Failed to create invoice")?;
+
+    Ok(axum::Json(InvoiceInfo {
+        invoice: invoice.to_string(),
+    }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LightningStatusRequest {
+	/// Payment hash or invoice string
+	filter: Option<String>,
+	/// Filter by preimage
+	preimage: Option<String>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct LightningStatusResponse {
+	/// The payment hash of the invoice
+	pub payment_hash: PaymentHash,
+	/// The preimage that was used to pay the invoice
+	pub payment_preimage: Preimage,
+	/// The invoice that was paid
+	pub invoice: Bolt11Invoice,
+	/// The time the preimage was revealed
+	pub preimage_revealed_at: Option<u64>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/lightning/status",
+    request_body = LightningStatusRequest,
+    responses(
+        (status = 200, description = "Returns the lightning receive status"),
+        (status = 400, description = "Bad request - invalid parameters"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "lightning"
+)]
+#[debug_handler]
+pub async fn lightning_status(
+    State(state): State<BarkWebState>,
+    Json(params): Json<LightningStatusRequest>,
+) -> HandlerResult<Json<LightningStatusResponse>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    wallet_lock.sync().await;
+
+    let payment_hash = match (params.filter, params.preimage) {
+        (Some(filter), None) => {
+            if let Ok(h) = ark::lightning::PaymentHash::from_str(&filter) {
+                h
+            } else if let Ok(i) = Bolt11Invoice::from_str(&filter) {
+                i.into()
+            } else {
+                return Err(anyhow::anyhow!("filter is not valid payment hash nor invoice").into());
+            }
+        },
+        (None, Some(p)) => {
+            ark::lightning::PaymentHash::from_str(&p)
+                .context("Invalid preimage")?
+        },
+        (None, None) => return Err(anyhow::anyhow!("need to provide a filter").into()),
+        (Some(_), Some(_)) => return Err(anyhow::anyhow!("cannot provide both filter and preimage").into()),
+    };
+
+    if let Some(status) = wallet_lock.lightning_receive_status(payment_hash)
+        .context("Failed to get lightning receive status")? {
+
+        Ok(axum::Json(LightningStatusResponse {
+            payment_hash: status.payment_hash,
+            payment_preimage: status.payment_preimage,
+            invoice: status.invoice,
+            preimage_revealed_at: status.preimage_revealed_at,
+        }))
+    } else {
+		return Err(anyhow::anyhow!("No invoice found").into());
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/lightning/invoices",
+    responses(
+        (status = 200, description = "Returns all lightning invoices"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "lightning"
+)]
+#[debug_handler]
+pub async fn lightning_invoices(
+    State(state): State<BarkWebState>,
+) -> HandlerResult<Json<serde_json::Value>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let mut receives = wallet_lock.lightning_receives()
+        .context("Failed to get lightning receives")?;
+    // receives are ordered from newest to oldest, so we reverse them so last terminal item is newest
+    receives.reverse();
+
+    let result = serde_json::to_value(receives)
+        .context("Failed to serialize lightning receives")?;
+
     Ok(axum::Json(result))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LightningClaimRequest {
+	/// Payment hash or invoice to claim; claiming all pending payments if absent
+	payment: Option<String>,
+	/// Wait for the incoming payment to settle
+	wait: Option<bool>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct LightningClaimResponse {
+	message: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/lightning/claim",
+    request_body = LightningClaimRequest,
+    responses(
+        (status = 200, description = "Returns claim result"),
+        (status = 400, description = "Bad request - invalid parameters"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "lightning"
+)]
+#[debug_handler]
+pub async fn lightning_claim(
+    State(state): State<BarkWebState>,
+    Json(params): Json<LightningClaimRequest>,
+) -> HandlerResult<Json<LightningClaimResponse>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    wallet_lock.sync().await;
+
+    if let Some(payment) = params.payment {
+        let payment_hash = match ark::lightning::PaymentHash::from_str(&payment) {
+            Ok(h) => h,
+            Err(_) => match Bolt11Invoice::from_str(&payment) {
+                Ok(i) => i.into(),
+                Err(_) => return Err(anyhow::anyhow!("invalid invoice or payment hash").into()),
+            }
+        };
+
+        wallet_lock.check_and_claim_ln_receive(payment_hash, params.wait.unwrap_or(false)).await
+            .context("Failed to claim payment")?;
+    } else {
+        info!("no invoice provided, trying to claim all open invoices");
+        wallet_lock.check_and_claim_all_open_ln_receives(params.wait.unwrap_or(false)).await
+            .context("Failed to claim all open invoices")?;
+    }
+
+    Ok(axum::Json(LightningClaimResponse {
+        message: "Claim successful".to_string(),
+    }))
 }
 
 // 404 handler for unmatched routes

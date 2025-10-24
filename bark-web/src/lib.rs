@@ -17,8 +17,8 @@ use utoipa::OpenApi;
 
 use crate::config::Config;
 use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, SendOnchain, Offboard};
-use bark::json::primitives::WalletVtxoInfo;
-use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest};
+use bark::json::primitives::{WalletVtxoInfo, InvoiceInfo};
+use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest};
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -35,8 +35,12 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::send,
 		api::v1::send_onchain,
 		api::v1::offboard,
+		api::v1::lightning_invoice,
+		api::v1::lightning_status,
+		api::v1::lightning_invoices,
+		api::v1::lightning_claim,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -70,6 +74,10 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>, onchain: Arc<Mutex<
 		.route("/api/v1/send", post(api::v1::send))
 		.route("/api/v1/send-onchain", post(api::v1::send_onchain))
 		.route("/api/v1/offboard", post(api::v1::offboard))
+		.route("/api/v1/lightning/invoice", post(api::v1::lightning_invoice))
+		.route("/api/v1/lightning/status", post(api::v1::lightning_status))
+		.route("/api/v1/lightning/invoices", get(api::v1::lightning_invoices))
+		.route("/api/v1/lightning/claim", post(api::v1::lightning_claim))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)
