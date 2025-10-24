@@ -53,7 +53,8 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<(
 		.route("/api/v1/balance", get(api::v1::balance))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
-        .with_state(state);
+        .with_state(state)
+        .fallback(api::v1::not_found);
 
 	// Run the server
 	let socket_addr = cfg.socket_addr();

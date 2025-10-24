@@ -22,8 +22,8 @@ pub struct ArkAddressResponse {
 
 // Custom error response type
 #[derive(serde::Serialize)]
-struct ErrorResponse {
-    error: String,
+pub struct ErrorResponse {
+    pub error: String,
 }
 
 // Custom error type that wraps anyhow::Error
@@ -129,5 +129,13 @@ pub async fn balance(State(state): State<BarkWebState>) -> HandlerResult<Json<Ba
         pending_exit: balance.pending_exit,
         pending_board: balance.pending_board,
     }))
+}
+
+// 404 handler for unmatched routes
+pub async fn not_found() -> (axum::http::StatusCode, Json<ErrorResponse>) {
+    let error_response = ErrorResponse {
+        error: "Route not found".to_string(),
+    };
+    (axum::http::StatusCode::NOT_FOUND, Json(error_response))
 }
 
