@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
 use bark::json::cli::{ArkInfo, Balance};
+use bark::json::primitives::WalletVtxoInfo;
 use serde::Deserialize;
 use anyhow::Context;
 
@@ -129,6 +130,49 @@ pub async fn balance(State(state): State<BarkWebState>) -> HandlerResult<Json<Ba
         pending_exit: balance.pending_exit,
         pending_board: balance.pending_board,
     }))
+}
+
+#[derive(Deserialize)]
+pub struct VtxosQuery {
+    /// Return all VTXOs regardless of their state (including spent ones)
+    all: Option<bool>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/vtxos",
+    params(
+        ("all" = Option<bool>, Query, description = "Return all VTXOs regardless of their state. If not provided, returns only non-spent VTXOs.")
+    ),
+    responses(
+        (status = 200, description = "Returns the wallet VTXOs", body = Vec<WalletVtxoInfo>),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "vtxos"
+)]
+#[debug_handler]
+pub async fn vtxos(
+    State(state): State<BarkWebState>,
+    Query(params): Query<VtxosQuery>,
+) -> HandlerResult<Json<Vec<WalletVtxoInfo>>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let wallet_vtxos = if params.all.unwrap_or(false) {
+        wallet_lock.all_vtxos()
+            .context("Failed to get all VTXOs")?
+    } else {
+        wallet_lock.vtxos()
+            .context("Failed to get VTXOs")?
+    };
+
+    let vtxo_infos = wallet_vtxos.iter().map(|vtxo| {
+        WalletVtxoInfo {
+            vtxo: vtxo.vtxo.clone().into(),
+            state: vtxo.state.as_kind().as_str().to_string(),
+        }
+    }).collect::<Vec<_>>();
+
+    Ok(axum::Json(vtxo_infos))
 }
 
 // 404 handler for unmatched routes
