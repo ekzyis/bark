@@ -168,7 +168,11 @@ generate-rust-api: dump-bark-openapi-schema
 		-o {{BARK_CLIENT_DIR}}/rust \
 		--package-name bark-openapi \
 		--artifact-version "0.1.0-beta.1" \
-		--additional-properties packageVersion="0.1.0-beta.1"
+		--additional-properties packageVersion="0.1.0-beta.1" \
+		--type-mappings "models::ArkInfo=bark_json::primitives::ArkInfo" \
+		--schema-mappings "models::ArkInfo=bark_json::primitives::ArkInfo" 
+	cargo add --package bark-openapi --path bark-json
+	cp clients/helpers/models.rs {{BARK_CLIENT_DIR}}/rust/src/models/mod.rs
 
 generate-static-files: dump-server-sql-schema dump-bark-sql-schema dump-bark-openapi-schema
 

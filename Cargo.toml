@@ -2,6 +2,7 @@
 [workspace]
 members = [
   "bitcoin-ext",
+  "clients/rust",
   "lib",
   "bark",
   "bark-cli",

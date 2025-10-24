@@ -14,23 +14,25 @@
     "version": "0.1.0-beta.1"
   },
   "paths": {
-    "/api/v1/ping": {
+    "/api/v1/ark-info": {
       "get": {
         "tags": [
-          "health"
+          "ark"
         ],
-        "summary": "Ping handler to check API health",
-        "operationId": "ping",
+        "operationId": "ark_info",
         "responses": {
           "200": {
-            "description": "API is healthy",
+            "description": "Returns the Ark info",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PingResponse"
+                  "$ref": "#/components/schemas/ArkInfo"
                 }
               }
             }
+          },
+          "404": {
+            "description": "No ark info found"
           }
         }
       }
@@ -38,16 +40,75 @@
   },
   "components": {
     "schemas": {
-      "PingResponse": {
+      "ArkInfo": {
         "type": "object",
-        "description": "Ping response",
         "required": [
-          "message"
+          "network",
+          "server_pubkey",
+          "round_interval",
+          "nb_round_nonces",
+          "vtxo_exit_delta",
+          "vtxo_expiry_delta",
+          "htlc_send_expiry_delta",
+          "max_vtxo_amount",
+          "max_arkoor_depth",
+          "required_board_confirmations"
         ],
         "properties": {
-          "message": {
+          "htlc_send_expiry_delta": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of blocks after which an HTLC-send VTXO expires once granted.",
+            "minimum": 0
+          },
+          "max_arkoor_depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum number of OOR transition after VTXO tree leaf",
+            "minimum": 0
+          },
+          "max_vtxo_amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Maximum amount of a VTXO",
+            "minimum": 0
+          },
+          "nb_round_nonces": {
+            "type": "integer",
+            "description": "Number of nonces per round",
+            "minimum": 0
+          },
+          "network": {
             "type": "string",
-            "description": "Message returned by ping endpoint"
+            "description": "The bitcoin network the server operates on"
+          },
+          "required_board_confirmations": {
+            "type": "integer",
+            "description": "The number of confirmations required to register a board vtxo",
+            "minimum": 0
+          },
+          "round_interval": {
+            "type": "string",
+            "description": "The interval between each round"
+          },
+          "server_pubkey": {
+            "type": "string",
+            "description": "The Ark server pubkey"
+          },
+          "vtxo_exit_delta": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Delta between exit confirmation and coins becoming spendable",
+            "minimum": 0
+          },
+          "vtxo_expiry_delta": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Expiration delta of the VTXO",
+            "minimum": 0
           }
         }
       }
