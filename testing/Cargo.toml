@@ -42,5 +42,7 @@ tonic.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 tokio-postgres.workspace = true
-semver.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+semver.workspace = true

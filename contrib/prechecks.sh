@@ -82,6 +82,7 @@ unused_server_logs() {
 	exit $ok
 }
 
+
 # Check if the function exists and execute it
 if command -v "$1" > /dev/null 2>&1; then
 	"$@"

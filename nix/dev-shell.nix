@@ -160,6 +160,7 @@ in pkgs.mkShell {
 		hal
 		pkgs.jq
 		pkgs.just
+		pkgs.cargo-udeps
 
 		# for integration tests
 		postgresql

@@ -19,6 +19,9 @@ check:
 
 checks: prechecks check
 
+check-unused-deps:
+	bash contrib/check-unused-deps.sh
+
 check-commits:
 	bash contrib/check-commits.sh
 
@@ -121,7 +124,7 @@ rustdocs ARG="":
 		--target-dir $(echo "{{JUSTFILE_DIR}}" | sed 's|\\\\|/|g' | sed 's|^\([a-zA-Z]\):|/\L\1|')/rustdocs
 	echo "Open Rust docs at file://$(echo "{{JUSTFILE_DIR}}" | sed 's|\\\\|/|g' | sed 's|^\([a-zA-Z]\):|/\L\1|')/rustdocs/doc/{{DEFAULT_DOCS_PATH}}"
 
-rustdocs-internal: 
+rustdocs-internal:
 	@just rustdocs --document-private-items
 
 

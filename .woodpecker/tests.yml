@@ -21,8 +21,16 @@ steps:
       - nix develop .#default --command bash -c "just check-commits"
       - git log --oneline | head -n 1
 
+  - name: check-unused-deps
+    image: registry.2nd.dev/build:24
+    commands:
+      - sudo chown -R nixuser:nixbld /woodpecker
+      - git log --oneline | head -n 1
+      - nix develop .#default --command bash -c "just check-unused-deps"
+      - git log --oneline | head -n 1
+
   - name: build
-    depends_on: check-commits
+    depends_on: [check-commits, check-unused-deps]
     image: registry.2nd.dev/build:24
     volumes:
       - /data:/host/data
