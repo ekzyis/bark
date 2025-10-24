@@ -25,3 +25,5 @@ utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }
 ark-lib = { path="../lib" }
 bark-wallet = { path = "../bark" }
 
+hal = { version = "=0.10.0", default-features = false }
+

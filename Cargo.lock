@@ -508,6 +508,7 @@ dependencies = [
  "bark-wallet",
  "bitcoin",
  "chrono",
+ "hal",
  "serde",
  "serde_json",
  "tokio",

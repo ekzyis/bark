@@ -18,7 +18,7 @@ use utoipa::OpenApi;
 use crate::config::Config;
 use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, SendOnchain, Offboard};
 use bark::json::primitives::{WalletVtxoInfo, InvoiceInfo};
-use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest};
+use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest};
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -39,8 +39,15 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::lightning_status,
 		api::v1::lightning_invoices,
 		api::v1::lightning_claim,
+		api::v1::onchain_balance,
+		api::v1::onchain_address,
+		api::v1::onchain_send,
+		api::v1::onchain_send_many,
+		api::v1::onchain_drain,
+		api::v1::onchain_utxos,
+		api::v1::onchain_transactions,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -78,6 +85,13 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>, onchain: Arc<Mutex<
 		.route("/api/v1/lightning/status", post(api::v1::lightning_status))
 		.route("/api/v1/lightning/invoices", get(api::v1::lightning_invoices))
 		.route("/api/v1/lightning/claim", post(api::v1::lightning_claim))
+		.route("/api/v1/onchain/balance", get(api::v1::onchain_balance))
+		.route("/api/v1/onchain/address", get(api::v1::onchain_address))
+		.route("/api/v1/onchain/send", post(api::v1::onchain_send))
+		.route("/api/v1/onchain/send-many", post(api::v1::onchain_send_many))
+		.route("/api/v1/onchain/drain", post(api::v1::onchain_drain))
+		.route("/api/v1/onchain/utxos", get(api::v1::onchain_utxos))
+		.route("/api/v1/onchain/transactions", get(api::v1::onchain_transactions))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)
