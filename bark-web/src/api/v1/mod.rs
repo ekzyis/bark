@@ -3,8 +3,9 @@ pub mod wallet;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
-use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board};
 use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
+use bitcoin::Amount;
 use serde::Deserialize;
 use anyhow::{bail, Context};
 use std::str::FromStr;
@@ -282,6 +283,47 @@ pub async fn refresh(
     };
 
     Ok(axum::Json(refresh_output))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct BoardRequest {
+    /// Amount of on-chain funds to board (in satoshis)
+    amount_sat: Option<u64>,
+    /// Whether to board all funds in the on-chain wallet
+    all: Option<bool>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/board",
+    request_body = BoardRequest,
+    responses(
+        (status = 200, description = "Returns the board result", body = Board),
+        (status = 400, description = "Bad request - exactly one parameter must be provided"),
+        (status = 501, description = "Not implemented - board requires onchain wallet integration"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "board"
+)]
+#[debug_handler]
+pub async fn board(
+    State(state): State<BarkWebState>,
+    Json(params): Json<BoardRequest>,
+) -> HandlerResult<Json<Board>> {
+	let wallet_lock = state.wallet.lock().await;
+	let mut onchain_lock = state.onchain.lock().await;
+
+	let board = match (params.amount_sat, params.all) {
+		(Some(a), None) => {
+			wallet_lock.board_amount(&mut *onchain_lock, Amount::from_sat(a)).await?
+		},
+		(None, Some(true)) => {
+			wallet_lock.board_all(&mut *onchain_lock).await?
+		},
+		_ => return Err(anyhow::anyhow!("please provide either an amount or --all").into()),
+	};
+
+	Ok(axum::Json(board))
 }
 
 // 404 handler for unmatched routes

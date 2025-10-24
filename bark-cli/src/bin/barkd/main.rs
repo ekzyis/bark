@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()>{
 
 	let (mut wallet, mut onchain) = open_wallet(&datadir).await?;
 
-	serve(&cfg, Arc::new(Mutex::new(wallet))).await?;
+	serve(&cfg, Arc::new(Mutex::new(wallet)), Arc::new(Mutex::new(onchain))).await?;
 	Ok(())
 }
 

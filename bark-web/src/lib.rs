@@ -7,16 +7,16 @@ use std::sync::Arc;
 use anyhow;
 use axum::routing::{get, post};
 use axum::Router;
-use bark::Wallet;
+use bark::{onchain::OnchainWallet, Wallet};
 use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board};
 use bark::json::primitives::WalletVtxoInfo;
-use crate::api::v1::ArkAddressResponse;
+use crate::api::v1::{ArkAddressResponse, RefreshRequest, BoardRequest};
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -29,8 +29,9 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::vtxos,
 		api::v1::movements,
 		api::v1::refresh,
+		api::v1::board,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -46,10 +47,11 @@ pub struct ApiDoc;
 #[derive(Clone)]
 pub struct BarkWebState {
     wallet: Arc<Mutex<Wallet>>,
+    onchain: Arc<Mutex<OnchainWallet>>,
 }
 
-pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<()> {
-	let state = BarkWebState { wallet };
+pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>, onchain: Arc<Mutex<OnchainWallet>>) -> anyhow::Result<()> {
+	let state = BarkWebState { wallet, onchain };
 
     // Build our application with routes
     let app = Router::new()
@@ -59,6 +61,7 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<(
 		.route("/api/v1/vtxos", get(api::v1::vtxos))
 		.route("/api/v1/movements", get(api::v1::movements))
 		.route("/api/v1/refresh", post(api::v1::refresh))
+		.route("/api/v1/board", post(api::v1::board))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)
