@@ -27,6 +27,7 @@ pub struct ArkInfo {
 	pub server_pubkey: PublicKey,
 	/// The interval between each round
 	#[serde(with = "serde_utils::duration")]
+	#[schema(value_type = String)]
 	pub round_interval: Duration,
 	/// Number of nonces per round
 	pub nb_round_nonces: usize,
@@ -113,6 +114,7 @@ pub struct Config {
 	/// How many blocks before VTXO expiration before preemptively refreshing them
 	#[schema(value_type = u32)]
 	pub vtxo_refresh_expiry_threshold: BlockHeight,
+	#[schema(value_type = Option<u64>, nullable = true)]
 	#[serde(rename = "fallback_fee_rate_kvb", with = "serde_utils::fee_rate_sats_per_kvb")]
 	#[schema(value_type = u64)]
 	pub fallback_fee_rate: Option<FeeRate>,
@@ -254,7 +256,7 @@ pub struct Refresh {
 	/// will be set to [false] and otherwise [true]
 	pub participate_round: bool,
 	/// The [RoundId] of the round if the client participated in a round
-	#[schema(value_type = String)]
+	#[schema(value_type = Option<String>, nullable = true)]
 	pub round: Option<RoundId>,
 }
 

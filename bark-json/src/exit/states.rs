@@ -24,6 +24,7 @@ pub enum ExitTxStatus {
 	AwaitingInputConfirmation { #[schema(value_type = Vec<String>)] txids: HashSet<Txid> },
 	NeedsSignedPackage,
 	NeedsReplacementPackage {
+		#[schema(value_type = u64)]
 		#[serde(rename = "min_fee_rate_kwu")]
 		#[schema(value_type = u64)]
 		min_fee_rate: FeeRate,
