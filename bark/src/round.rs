@@ -209,7 +209,7 @@ async fn check_round_cancelled<T: ToCancelled>(
 
 	let confirmed_round_double_spend = spent_outpoints.map.values().find(|(_, status)| {
 		if let TxStatus::Confirmed(block_ref) = status {
-			tip - block_ref.height - 1 > ROUND_DEEPLY_CONFIRMED
+			tip - block_ref.height() - 1 > ROUND_DEEPLY_CONFIRMED
 		} else {
 			false
 		}

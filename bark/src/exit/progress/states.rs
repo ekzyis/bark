@@ -120,9 +120,9 @@ impl ExitStateProgress for ExitProcessingState {
 			let conf_block = transactions
 				.iter()
 				.filter_map(|exit| exit.status.confirmed_in())
-				.max_by(|a, b| a.height.cmp(&b.height))
+				.max_by(|a, b| a.height().cmp(&b.height()))
 				.unwrap();
-			let spendable = conf_block.height + BlockHeight::from(ctx.vtxo.exit_delta());
+			let spendable = conf_block.height() + BlockHeight::from(ctx.vtxo.exit_delta());
 			return Ok(ExitState::new_awaiting_delta(tip, *conf_block, spendable));
 		}
 		if now_confirmed != prev_confirmed {
@@ -276,7 +276,7 @@ async fn progress_exit_tx<W: ExitUnilaterally>(
 			let new_status = ctx.get_exit_child_status(exit, *child_txid).await?;
 			match new_status {
 				ExitTxStatus::Confirmed { block, .. } => {
-					debug!("Exit tx {} confirmed at height {}", exit.txid, block.height);
+					debug!("Exit tx {} confirmed at height {}", exit.txid, block.height());
 				}
 				_ => {}
 			}
@@ -290,13 +290,13 @@ async fn progress_exit_tx<W: ExitUnilaterally>(
 					if new_block != block || new_txid != child_txid {
 						warn!("Exit transaction {} was confirmed with block {} but it has been \
 							replaced by {} in block {}",
-							exit.txid, block.hash, new_txid, new_block.hash
+							exit.txid, block.hash(), new_txid, new_block.hash()
 						);
 					}
 				},
 				_ => {
 					warn!("Exit transaction {} was confirmed at height {} but it's now unconfirmed",
-						exit.txid, block.height
+						exit.txid, block.height()
 					);
 				},
 			}
@@ -348,21 +348,21 @@ impl ExitStateProgress for ExitClaimableState {
 		let tip = ctx.tip_height().await?;
 
 		// We should verify the current block hasn't been reorganized.
-		let spendable_block = ctx.get_block_ref(self.claimable_since.height).await?;
-		if spendable_block.hash != self.claimable_since.hash {
+		let spendable_block = ctx.get_block_ref(self.claimable_since.height()).await?;
+		if spendable_block.hash() != self.claimable_since.hash() {
 			return Ok(ExitState::new_claimable(tip, spendable_block, None));
 		}
 
 		// We can avoid scanning the whole chain provided there hasn't been a re-org
 		let scan_height = if let Some(block) = &self.last_scanned_block {
 			// Double check we haven't had a re-org since the last scan
-			if ctx.get_block_ref(block.height).await?.hash == block.hash {
-				block.height
+			if ctx.get_block_ref(block.height()).await?.hash() == block.hash() {
+				block.height()
 			} else {
-				self.claimable_since.height
+				self.claimable_since.height()
 			}
 		} else {
-			self.claimable_since.height
+			self.claimable_since.height()
 		};
 
 		// Check if the VTXO exit has been spent

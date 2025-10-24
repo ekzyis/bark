@@ -53,7 +53,7 @@ impl ExitState {
 		confirmed_block: BlockRef,
 		claimable_height: BlockHeight
 	) -> Self {
-		assert!(claimable_height >= confirmed_block.height);
+		assert!(claimable_height >= confirmed_block.height());
 		ExitState::AwaitingDelta(ExitAwaitingDeltaState {
 			tip_height: tip,
 			confirmed_block,
@@ -138,8 +138,8 @@ impl ExitState {
 	pub fn claimable_height(&self) -> Option<BlockHeight> {
 		match self {
 			ExitState::AwaitingDelta(s) => Some(s.claimable_height),
-			ExitState::Claimable(s) => Some(s.claimable_since.height),
-			ExitState::ClaimInProgress(s) => Some(s.claimable_since.height),
+			ExitState::Claimable(s) => Some(s.claimable_since.height()),
+			ExitState::ClaimInProgress(s) => Some(s.claimable_since.height()),
 			_ => None,
 		}
 	}

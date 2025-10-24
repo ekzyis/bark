@@ -250,7 +250,7 @@ impl TxIndexData {
 			// If the transaction was in a higher block it has been
 			// evicted and we kick it.
 			else if let TxStatus::ConfirmedIn(b) = *status {
-				if b.height >= block.block_ref.height {
+				if b.height() >= block.block_ref.height() {
 					*status = TxStatus::MempoolSince(block.observed_at)
 				}
 			}
@@ -430,7 +430,7 @@ impl Process {
 	async fn update_blocks(&self) -> anyhow::Result<()> {
 		let bitcoind_tip = self.bitcoind.tip().context("Failed to get tip from bitcoind")?;
 
-		let index_start = self.data.block_index.read().await.first().height;
+		let index_start = self.data.block_index.read().await.first().height();
 		let index_tip = self.data.block_index.read().await.tip();
 
 		// Nothing to do
@@ -444,10 +444,10 @@ impl Process {
 		// The chain has a new tip
 		// This is potentially a re-org or multiple blocks
 		// have been found at the same time.
-		for height in (index_start..=bitcoind_tip.height).rev() {
+		for height in (index_start..=bitcoind_tip.height()).rev() {
 			let block_hash = self.bitcoind.get_block_hash(height as u64)?;
 			let block_info = self.bitcoind.get_block_info(&block_hash)?;
-			let block_ref  = BlockRef { height, hash: block_hash};
+			let block_ref  = BlockRef::new(block_hash, height);
 			let prev_hash = block_info.previousblockhash.unwrap();
 
 			new_blocks.push(block_info);
@@ -460,7 +460,7 @@ impl Process {
 		// Add all the blocks to the index one-by-one
 		for block in new_blocks.into_iter().rev() {
 			let data = block::BlockData {
-				block_ref: BlockRef { height: block.height as BlockHeight, hash: block.hash},
+				block_ref: BlockRef::new(block.hash, block.height as BlockHeight),
 				prev_hash: block.previousblockhash.unwrap(),
 				txids: block.tx,
 				observed_at: chrono::Local::now(),
@@ -588,7 +588,7 @@ mod test {
 		let t2 = chrono::Local::now();
 		index.process_block(BlockData {
 			block_ref: block_ref_a1,
-			prev_hash: block_ref_a0.hash,
+			prev_hash: block_ref_a0.hash(),
 			txids: vec![tx_a1_1.txid, tx_a1_2.txid],
 			observed_at: t2,
 		}).await.unwrap();
@@ -596,7 +596,7 @@ mod test {
 		let t3 = chrono::Local::now();
 		index.process_block(BlockData {
 			block_ref: block_ref_a2,
-			prev_hash: block_ref_a1.hash,
+			prev_hash: block_ref_a1.hash(),
 			txids: vec![tx_a2_1.txid, tx_a2_2.txid],
 			observed_at: t3,
 		}).await.unwrap();
@@ -604,7 +604,7 @@ mod test {
 		let t4 = chrono::Local::now();
 		index.process_block(BlockData {
 			block_ref: block_ref_a3,
-			prev_hash: block_ref_a2.hash,
+			prev_hash: block_ref_a2.hash(),
 			txids: vec![tx_a3_1.txid, tx_a3_2.txid],
 			observed_at: t4,
 		}).await.unwrap();
@@ -619,7 +619,7 @@ mod test {
 		let t5 = chrono::Local::now();
 		index.process_block(BlockData {
 			block_ref: block_ref_b2,
-			prev_hash: block_ref_a1.hash,
+			prev_hash: block_ref_a1.hash(),
 			txids: vec![tx_b2_1.txid, tx_a2_1.txid, tx_a3_1.txid],
 			observed_at: t5,
 		}).await.unwrap();

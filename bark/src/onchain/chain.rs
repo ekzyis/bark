@@ -253,11 +253,11 @@ impl ChainSource {
 		match self.inner() {
 			ChainSourceClient::Bitcoind(bitcoind) => {
 				let hash = bitcoind.get_block_hash(height as u64)?;
-				Ok(BlockRef { height, hash })
+				Ok(BlockRef::new(hash, height))
 			},
 			ChainSourceClient::Esplora(client) => {
 				let hash = client.get_block_hash(height).await?;
-				Ok(BlockRef { height, hash })
+				Ok(BlockRef::new(hash, height))
 			},
 		}
 	}
@@ -352,8 +352,8 @@ impl ChainSource {
 				let start = block_scan_start.saturating_sub(1);
 				let block_ref = self.block_ref(start).await?;
 				let cp = CheckPoint::new(BlockId {
-					height: block_ref.height,
-					hash: block_ref.hash,
+					height: block_ref.height(),
+					hash: block_ref.hash(),
 				});
 
 				let mut emitter = bdk_bitcoind_rpc::Emitter::new(
@@ -373,9 +373,9 @@ impl ChainSource {
 								res.add(
 									txin.previous_output.clone(),
 									tx.compute_txid(),
-									TxStatus::Confirmed(BlockRef {
-										height: em.block_height(), hash: em.block.block_hash().clone()
-									})
+									TxStatus::Confirmed(
+										BlockRef::new(em.block_hash(), em.block_height())
+									)
 								);
 								// We can stop early if we've found a spending tx for each outpoint
 								if res.map.len() == outpoint_set.len() {
@@ -415,10 +415,10 @@ impl ChainSource {
 							let tx_status = {
 								let status = output_status.status.expect("Status should be valid if an outpoint is spent");
 								if status.confirmed {
-									TxStatus::Confirmed(BlockRef {
-										height: status.block_height.expect("Confirmed transaction missing block_height"),
-										hash: status.block_hash.expect("Confirmed transaction missing block_hash"),
-									})
+									TxStatus::Confirmed(BlockRef::new(
+										status.block_hash.expect("Confirmed transaction missing block_hash"),
+										status.block_height.expect("Confirmed transaction missing block_height"),
+									))
 								} else {
 									TxStatus::Mempool
 								}
@@ -525,10 +525,7 @@ impl ChainSource {
 			ChainSourceClient::Esplora(esplora) => {
 				match esplora.get_tx_info(&txid).await? {
 					Some(info) => match (info.status.block_height, info.status.block_hash) {
-						(Some(block_height), Some(block_hash)) => Ok(TxStatus::Confirmed(BlockRef {
-							height: block_height,
-							hash: block_hash,
-						} )),
+						(Some(block_height), Some(block_hash)) => Ok(TxStatus::Confirmed(BlockRef::new(block_hash, block_height))),
 						_ => Ok(TxStatus::Mempool),
 					},
 					None => Ok(TxStatus::NotFound),

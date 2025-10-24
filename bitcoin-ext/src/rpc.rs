@@ -318,14 +318,14 @@ pub trait BitcoinRpcExt: RpcApi {
 	fn tip(&self) -> Result<BlockRef, Error> {
 		let height = self.get_block_count()?;
 		let hash = self.get_block_hash(height)?;
-		Ok(BlockRef { height: height as BlockHeight, hash })
+		Ok(BlockRef::new(hash, height as BlockHeight))
 	}
 
 	fn deep_tip(&self) -> Result<BlockRef, Error> {
 		let tip = self.get_block_count()?;
 		let height = tip.saturating_sub(DEEPLY_CONFIRMED as u64);
 		let hash = self.get_block_hash(height)?;
-		Ok(BlockRef { height: height as BlockHeight, hash })
+		Ok(BlockRef::new(hash, height as BlockHeight))
 	}
 
 	fn tx_status(&self, txid: &bitcoin::Txid) -> Result<TxStatus, Error> {
@@ -334,7 +334,7 @@ pub trait BitcoinRpcExt: RpcApi {
 				Some(hash) => {
 					let block = self.get_block_header_info(&hash)?;
 					if block.confirmations > 0 {
-						Ok(TxStatus::Confirmed(BlockRef { height: block.height as BlockHeight, hash: block.hash }))
+						Ok(TxStatus::Confirmed(BlockRef::new(block.hash, block.height as BlockHeight)))
 					} else {
 						Ok(TxStatus::Mempool)
 					}

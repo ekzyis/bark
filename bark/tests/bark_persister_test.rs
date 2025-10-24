@@ -253,10 +253,7 @@ impl BarkPersister for Dummy {
 				vtxo_id: VtxoId::from_bytes([])?,
 				state: ExitState::Claimable(ExitClaimableState {
 					tip_height: 0,
-					claimable_since: BlockRef {
-						height: 0,
-						hash: BlockHash::all_zeros(),
-					},
+					claimable_since: BlockRef::new(BlockHash::all_zeros(), 0),
 					last_scanned_block: None,
 				}),
 				history: Vec::<ExitState>::new(),
@@ -280,10 +277,7 @@ impl BarkPersister for Dummy {
 		Ok(Some((
 			Transaction::from_bytes([])?,
 			ExitTxOrigin::Wallet {
-			confirmed_in: Some(BlockRef {
-				height: 0,
-				hash: BlockHash::all_zeros(),
-			}),
+			confirmed_in: Some(BlockRef::new(BlockHash::all_zeros(), 0)),
 		})))
 	}
 

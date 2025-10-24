@@ -592,7 +592,7 @@ impl Process {
 			for txid in txs {
 				let tx = self.pending_txs.get(txid).expect("broken: utxo but no tx");
 				if let Some(block) = tx.status().confirmed_in() {
-					return Some((block.height, tx.txid));
+					return Some((block.height(), tx.txid));
 				}
 			}
 		}
@@ -724,7 +724,7 @@ impl Process {
 			}
 
 			if let Some(block) = tx.status().confirmed_in() {
-				if tip.height - block.height >= 2 * DEEPLY_CONFIRMED {
+				if tip.height() - block.height() >= 2 * DEEPLY_CONFIRMED {
 					slog!(SweepTxFullyConfirmed, txid: *txid);
 					self.db.confirm_pending_sweep(txid).await?;
 				} else {

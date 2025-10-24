@@ -391,7 +391,7 @@ impl Process {
 		for (tx, vtxo) in &self.exit_txs {
 			let status = tx.status();
 			if let Some(block_ref) = status.confirmed_in() {
-				slog!(ForfeitedExitConfirmed, vtxo: *vtxo, exit_tx: tx.txid, block_height: block_ref.height);
+				slog!(ForfeitedExitConfirmed, vtxo: *vtxo, exit_tx: tx.txid, block_height: block_ref.height());
 				new_confirmed.insert(*vtxo);
 			} else if status.seen() {
 				slog!(ForfeitedExitInMempool, vtxo: *vtxo, exit_tx: tx.txid);
@@ -438,7 +438,7 @@ impl Process {
 					.expect("In index").status().confirmed_in()
 					.expect("connector tx should be confirmed"),
 			};
-			slog!(ConnectorConfirmed, connector_txid: claim.connector.txid, vtxo: claim.vtxo, block_height: block_ref.height);
+			slog!(ConnectorConfirmed, connector_txid: claim.connector.txid, vtxo: claim.vtxo, block_height: block_ref.height());
 
 			// Let's broadcast the forfeit then finally.
 			//TODO(stevenroose) use fee estimationi here

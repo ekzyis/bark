@@ -576,8 +576,8 @@ impl Server {
 
 		//TODO(stevenroose) make this more robust
 		let tip = self.chain_tip();
-		if expiry_height < tip.height {
-			bail!("vtxo already expired: {} (tip = {})", expiry_height, tip.height);
+		if expiry_height < tip.height() {
+			bail!("vtxo already expired: {} (tip = {})", expiry_height, tip.height());
 		}
 
 		let builder = BoardBuilder::new_for_cosign(

@@ -69,7 +69,7 @@ impl BlockIndex {
 	}
 
 	pub fn get_by_height(&self, height: BlockHeight) -> Option<BlockRef> {
-		let first_height = self.first().height;
+		let first_height = self.first().height();
 		if height < first_height {
 			None
 		} else if height >= first_height + self.blocks.len() as BlockHeight {
@@ -77,7 +77,7 @@ impl BlockIndex {
 		} else {
 			let idx = height - first_height;
 			let result = self.blocks[idx as usize];
-			assert_eq!(result.height, height);
+			assert_eq!(result.height(), height);
 			Some(self.blocks[idx as usize])
 		}
 	}
@@ -98,32 +98,32 @@ impl BlockIndex {
 		prev_hash: BlockHash,
 	) -> Result<(), BlockInsertionError> {
 		// If the new block is too early it will be refused
-		let first_height = self.first().height;
-		if block.height <= first_height  {
+		let first_height = self.first().height();
+		if block.height() <= first_height  {
 			return Err(BlockInsertionError::BeforeStartIndex)
 		}
 
 		// If the new block doesn't correctly add on the chan
 		// it will be refused
-		if block.height > self.tip().height + 1 {
+		if block.height() > self.tip().height() + 1 {
 			return Err(BlockInsertionError::PreviousBlockNotInIndex)
 		}
 
-		let prev_block = self.get_by_height(block.height -1).expect("Height is in index");
-		if prev_block.hash != prev_hash {
+		let prev_block = self.get_by_height(block.height() -1).expect("Height is in index");
+		if prev_block.hash() != prev_hash {
 			return Err(BlockInsertionError::PreviousBlockNotInIndex)
 		}
 
 		// If the block is already indexed we continue
 		// like nothing ever happened
-		if let Some(indexed_block) = self.get_by_height(block.height) {
+		if let Some(indexed_block) = self.get_by_height(block.height()) {
 			if indexed_block == block {
 				return Ok(())
 			}
 		}
 
 		// Add the new block
-		let drain_from = (block.height - first_height) as usize;
+		let drain_from = (block.height() - first_height) as usize;
 		self.blocks.drain(drain_from..);
 		self.blocks.push(block);
 
@@ -132,29 +132,29 @@ impl BlockIndex {
 
 	#[allow(unused)]
 	pub fn contains(&self, block_ref: BlockRef) -> bool {
-		let first_height = self.first().height;
-		if block_ref.height < first_height {
+		let first_height = self.first().height();
+		if block_ref.height() < first_height {
 			panic!("We should never hit this code-path")
 		}
 
-		match self.get_by_height(block_ref.height) {
+		match self.get_by_height(block_ref.height()) {
 			Some(expected_ref) => block_ref == expected_ref,
 			None => false,
 		}
 	}
 
 	pub fn would_accept(&self, block_ref: BlockRef, prev_hash: BlockHash) -> bool {
-		let first_height = self.first().height;
-		if block_ref.height <= first_height {
+		let first_height = self.first().height();
+		if block_ref.height() <= first_height {
 			return false
 		}
 
-		if block_ref.height > first_height + self.blocks.len() as BlockHeight {
+		if block_ref.height() > first_height + self.blocks.len() as BlockHeight {
 			return false
 		}
 
-		let prev_block = self.get_by_height(block_ref.height - 1).expect("Height is in index");
-		if prev_block.hash != prev_hash {
+		let prev_block = self.get_by_height(block_ref.height() - 1).expect("Height is in index");
+		if prev_block.hash() != prev_hash {
 			return false
 		}
 
@@ -167,6 +167,7 @@ impl BlockIndex {
 pub mod test {
 
 	use super::*;
+	use std::str::FromStr;
 
 	// The index doesn't really care about validity of the hashes
 	pub fn dummy_block(
@@ -174,19 +175,16 @@ pub mod test {
 		height: BlockHeight,
 	) -> BlockRef {
 		let hash = format!("{:02x}000000000000000000000000000000000000000000000000000000{:08x}", fork, height);
-		BlockRef {
-			height,
-			hash: hash.parse().expect("Valid BlockHash"),
-		}
+		BlockRef::new(BlockHash::from_str(&hash).expect("Valid BlockHash"), height)
 	}
 
 	#[test]
 	fn test_dummy_block() {
 		let dummy = dummy_block(0xFF, 0xABCDEF);
 
-		assert_eq!(dummy.height, 0xABCDEF);
+		assert_eq!(dummy.height(), 0xABCDEF);
 		assert_eq!(
-			dummy.hash.to_string(),
+			dummy.hash().to_string(),
 			"ff00000000000000000000000000000000000000000000000000000000abcdef",
 		);
 	}
@@ -209,10 +207,10 @@ pub mod test {
 		// Create the index and add all blocks
 		// from the A-fork
 		let mut index = BlockIndex::from_base(a0);
-		index.try_insert(a1, a0.hash).expect("Block can be added");
-		index.try_insert(a2, a1.hash).expect("Block can be added");
-		index.try_insert(a3, a2.hash).expect("Block can be added");
-		index.try_insert(a4, a3.hash).expect("Block can be added");
+		index.try_insert(a1, a0.hash()).expect("Block can be added");
+		index.try_insert(a2, a1.hash()).expect("Block can be added");
+		index.try_insert(a3, a2.hash()).expect("Block can be added");
+		index.try_insert(a4, a3.hash()).expect("Block can be added");
 
 		// Verify that all blocks are in the index
 		assert_eq!(index.get_by_height(0).unwrap(), a0);
@@ -227,9 +225,9 @@ pub mod test {
 		//
 		// The API-user should walk down the chain until
 		// it can find a transaction that isn't in the chain
-		index.try_insert(b5, b4.hash).expect_err("Block refused");
-		index.try_insert(b4, b3.hash).expect_err("Block refused");
-		index.try_insert(b3, a2.hash).expect("Accepted");
+		index.try_insert(b5, b4.hash()).expect_err("Block refused");
+		index.try_insert(b4, b3.hash()).expect_err("Block refused");
+		index.try_insert(b3, a2.hash()).expect("Accepted");
 
 		// Block a3 and a4 have been forked out of the chain
 		assert_eq!(index.tip(), b3, "The tip of the chain is b3");
@@ -243,8 +241,8 @@ pub mod test {
 		assert_eq!(index.tip(), b3);
 
 		// We can now complete the insertion of the full fork of b
-		index.try_insert(b4, b3.hash).unwrap();
-		index.try_insert(b5, b4.hash).unwrap();
+		index.try_insert(b4, b3.hash()).unwrap();
+		index.try_insert(b5, b4.hash()).unwrap();
 
 		assert_eq!(index.tip(), b5);
 
@@ -268,8 +266,8 @@ pub mod test {
 		let a2 = dummy_block(0x0a, 2);
 
 		let mut index = BlockIndex::from_base(a0);
-		assert!(!index.would_accept(a2, a1.hash));
-		let err = index.try_insert(a2, a1.hash).expect_err("Block should be refused");
+		assert!(!index.would_accept(a2, a1.hash()));
+		let err = index.try_insert(a2, a1.hash()).expect_err("Block should be refused");
 		assert_eq!(err, BlockInsertionError::PreviousBlockNotInIndex);
 	}
 
@@ -282,9 +280,9 @@ pub mod test {
 
 		let mut index = BlockIndex::from_base(a07);
 		index.get_by_height(7).expect("Can query first");
-		index.try_insert(a08, a07.hash).expect("Can be inserted");
-		index.try_insert(a09, a08.hash).expect("Can be inserted");
-		index.try_insert(a10, a09.hash).expect("Can be inserted");
+		index.try_insert(a08, a07.hash()).expect("Can be inserted");
+		index.try_insert(a09, a08.hash()).expect("Can be inserted");
+		index.try_insert(a10, a09.hash()).expect("Can be inserted");
 
 		assert_eq!(index.get_by_height(09).unwrap(), a09);
 		assert_eq!(index.get_by_height(10).unwrap(), a10);

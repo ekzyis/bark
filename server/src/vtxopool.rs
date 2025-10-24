@@ -368,7 +368,7 @@ impl Process {
 			ret
 		};
 
-		let expiry = self.srv.chain_tip().height + self.config.vtxo_lifetime as BlockHeight;
+		let expiry = self.srv.chain_tip().height() + self.config.vtxo_lifetime as BlockHeight;
 
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());
 		let server_cosign_key = self.srv.generate_ephemeral_cosign_key(Duration::from_secs(600)).await?;
@@ -488,7 +488,7 @@ impl Process {
 
 	/// Check the status of the pool
 	async fn check_maybe_issue_vtxos(&self) -> anyhow::Result<()> {
-		let tip = self.srv.chain_tip().height;
+		let tip = self.srv.chain_tip().height();
 		let threshold = tip + self.config.vtxo_pre_expiry as BlockHeight;
 
 		// NB this needs to be a different method because otherwise borrowck complains

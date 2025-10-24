@@ -56,8 +56,8 @@ impl Process {
 				let mut lock = self.tip.lock();
 				if tip!= *lock {
 					*lock = tip;
-					telemetry::set_block_height(tip.height);
-					slog!(TipUpdated, height: tip.height, hash: tip.hash);
+					telemetry::set_block_height(tip.height());
+					slog!(TipUpdated, height: tip.height(), hash: tip.hash());
 				}
 			}
 			Err(e) => {
