@@ -1,16 +1,20 @@
 pub mod wallet;
 
+use ark::lightning::Offer;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
 use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board};
 use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
+use bark::lightning_invoice::Bolt11Invoice;
+use bark::lnurllib::lightning_address::LightningAddress;
 use bitcoin::Amount;
 use serde::Deserialize;
-use anyhow::{bail, Context};
+use anyhow::Context;
+use tracing::info;
 use std::str::FromStr;
 
-use crate::BarkWebState;
+use crate::{lightning, BarkWebState};
 
 
 /// ----------------------------------- TO move to bark json
@@ -324,6 +328,64 @@ pub async fn board(
 	};
 
 	Ok(axum::Json(board))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct SendRequest {
+    /// The destination can be an Ark address, a BOLT11-invoice, LNURL or a lightning address
+    destination: String,
+    /// The amount to send (in satoshis). Optional for bolt11 invoices
+    amount_sat: Option<u64>,
+	/// An optional comment, only supported when paying to lightning addresses
+	comment: Option<String>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct SendResponse {
+    /// Success message
+    message: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/send",
+    request_body = SendRequest,
+    responses(
+        (status = 200, description = "Returns the send result", body = SendResponse),
+        (status = 400, description = "Bad request - invalid destination or missing amount"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "send"
+)]
+#[debug_handler]
+pub async fn send(
+    State(state): State<BarkWebState>,
+    Json(params): Json<SendRequest>,
+) -> HandlerResult<Json<SendResponse>> {
+	let mut wallet_lock = state.wallet.lock().await;
+
+	let amount = params.amount_sat.map(|a| Amount::from_sat(a));
+
+	if let Ok(addr) = ark::Address::from_str(&params.destination) {
+		let amount = amount.context("amount missing")?;
+
+		info!("Sending arkoor payment of {} to address {}", amount, addr);
+		wallet_lock.send_arkoor_payment(&addr, amount).await?;
+	} else if let Ok(inv) = Bolt11Invoice::from_str(&params.destination) {
+		lightning::pay_invoice(inv, amount, &mut *wallet_lock).await?;
+	} else if let Ok(offer) = Offer::from_str(&params.destination) {
+		lightning::pay_offer(offer, amount, &mut *wallet_lock).await?;
+	} else if let Ok(addr) = LightningAddress::from_str(&params.destination) {
+		lightning::pay_lnaddr(addr, amount, params.comment.as_ref().map(|c| c.as_str()), &mut *wallet_lock).await?;
+	} else {
+		return Err(anyhow::anyhow!("Argument is not a valid destination. Supported are: \
+			VTXO pubkeys, bolt11 invoices, bolt12 offers and lightning addresses",
+		).into());
+	}
+
+	Ok(axum::Json(SendResponse {
+		message: "Payment sent successfully".to_string(),
+	}))
 }
 
 // 404 handler for unmatched routes
