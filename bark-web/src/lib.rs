@@ -15,6 +15,8 @@ use utoipa::OpenApi;
 use crate::config::Config;
 use bark::json::cli::ArkInfo;
 
+const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
@@ -26,7 +28,7 @@ use bark::json::cli::ArkInfo;
     ),
     info(
         title = "Barkd API",
-        version = "1.0.0",
+        version = CRATE_VERSION,
         description = "A simple REST API for Barkd"
     )
 )]
@@ -41,19 +43,18 @@ pub struct BarkWebState {
 pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<()> {
 	let state = BarkWebState { wallet };
 
-    // Build our application with routes
-    let app = Router::new()
-		.route("/api/v1/ark-info", get(api::v1::ark_info))
-        .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
-        .layer(CorsLayer::permissive())
-        .with_state(state);
+	// Build our application with routes
+	let app = Router::new()
+	.route("/api/v1/ark-info", get(api::v1::ark_info))
+	.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+	.with_state(state);
 
-    // Run the server
+	// Run the server
 	let socket_addr = cfg.socket_addr();
-    tracing::info!("Server running on http://{}", socket_addr);
+	tracing::info!("Server running on http://{}", socket_addr);
 
 
-    let listener = tokio::net::TcpListener::bind(socket_addr).await.expect("Failed to bind to address");
-    axum::serve(listener, app).await.expect("Failed to serve");
+	let listener = tokio::net::TcpListener::bind(socket_addr).await.expect("Failed to bind to address");
+	axum::serve(listener, app).await.expect("Failed to serve");
 	Ok(())
 }

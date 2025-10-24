@@ -116,7 +116,6 @@ pub struct Config {
 	pub vtxo_refresh_expiry_threshold: BlockHeight,
 	#[schema(value_type = Option<u64>, nullable = true)]
 	#[serde(rename = "fallback_fee_rate_kvb", with = "serde_utils::fee_rate_sats_per_kvb")]
-	#[schema(value_type = u64)]
 	pub fallback_fee_rate: Option<FeeRate>,
 }
 

@@ -1,0 +1,61 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Barkd API",
+    "description": "A simple REST API for Barkd",
+    "contact": {
+      "name": "Second Team",
+      "email": "hello@second.tech"
+    },
+    "license": {
+      "name": ""
+    },
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/ping": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Ping handler to check API health",
+        "operationId": "ping",
+        "responses": {
+          "200": {
+            "description": "API is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PingResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PingResponse": {
+        "type": "object",
+        "description": "Ping response",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message returned by ping endpoint"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "barkd",
+      "description": "Barkd API endpoints"
+    }
+  ]
+}
