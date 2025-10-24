@@ -619,8 +619,10 @@ async fn bark_pay_twice_ln_offer() {
 
 	let offer = lightning.receiver.offer(None, Some("A test payment")).await;
 
+	lightning.sync().await;
 	bark_1.send_lightning(offer.clone(), Some(btc(1))).await;
 	assert_eq!(bark_1.offchain_balance().await, btc(4));
+
 
 	bark_1.send_lightning(offer, Some(btc(2))).await;
 	assert_eq!(bark_1.offchain_balance().await, btc(2));
