@@ -13,7 +13,7 @@ use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::{ArkInfo, Balance};
+use bark::json::cli::{ArkInfo, Balance, Movement};
 use bark::json::primitives::WalletVtxoInfo;
 use crate::api::v1::ArkAddressResponse;
 
@@ -26,8 +26,9 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::address,
 		api::v1::balance,
 		api::v1::vtxos,
+		api::v1::movements,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -54,6 +55,7 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<(
 		.route("/api/v1/address", get(api::v1::address))
 		.route("/api/v1/balance", get(api::v1::balance))
 		.route("/api/v1/vtxos", get(api::v1::vtxos))
+		.route("/api/v1/movements", get(api::v1::movements))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)

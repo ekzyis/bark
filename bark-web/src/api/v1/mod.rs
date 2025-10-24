@@ -3,8 +3,8 @@ pub mod wallet;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
-use bark::json::cli::{ArkInfo, Balance};
-use bark::json::primitives::WalletVtxoInfo;
+use bark::json::cli::{ArkInfo, Balance, Movement};
+use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
 use serde::Deserialize;
 use anyhow::Context;
 
@@ -173,6 +173,39 @@ pub async fn vtxos(
     }).collect::<Vec<_>>();
 
     Ok(axum::Json(vtxo_infos))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/movements",
+    responses(
+        (status = 200, description = "Returns the wallet movements", body = Vec<Movement>),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "movements"
+)]
+#[debug_handler]
+pub async fn movements(State(state): State<BarkWebState>) -> HandlerResult<Json<Vec<Movement>>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let movements = wallet_lock.movements()
+        .context("Failed to get movements")?;
+
+    let json_movements: Vec<Movement> = movements.iter().map(|movement| {
+        Movement {
+            id: movement.id,
+            fees: movement.fees,
+            spends: movement.spends.clone().into_iter().map(|v| v.into()).collect(),
+            receives: movement.receives.clone().into_iter().map(|v| v.into()).collect(),
+            recipients: movement.recipients.iter().map(|r| RecipientInfo {
+                recipient: r.recipient.clone(),
+                amount: r.amount,
+            }).collect(),
+            created_at: movement.created_at.to_string(),
+        }
+    }).collect::<Vec<_>>();
+
+    Ok(axum::Json(json_movements))
 }
 
 // 404 handler for unmatched routes
