@@ -1,0 +1,250 @@
+use axum::{
+    extract::{Query, State},
+    routing::{get, post},
+    Json, Router,
+};
+use axum::debug_handler;
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
+use bark::json::web::{
+    ArkAddressResponse,
+    RefreshRequest,
+};
+use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
+use serde::Deserialize;
+use anyhow::Context;
+use std::str::FromStr;
+
+use crate::{BarkWebState};
+use super::HandlerResult;
+
+pub fn router() -> Router<BarkWebState> {
+    Router::new()
+        .route("/ark-info", get(ark_info))
+        .route("/address", get(address))
+        .route("/balance", get(balance))
+        .route("/vtxos", get(vtxos))
+        .route("/movements", get(movements))
+        .route("/refresh", post(refresh))
+}
+
+#[derive(Deserialize)]
+pub struct AddressQuery {
+    index: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct VtxosQuery {
+    /// Return all VTXOs regardless of their state (including spent ones)
+    all: Option<bool>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ark-info",
+    responses(
+        (status = 200, description = "Returns the Ark info", body = ArkInfo),
+        (status = 404, description = "No ark info found"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "ark"
+)]
+#[debug_handler]
+pub async fn ark_info(State(state): State<BarkWebState>) -> HandlerResult<Json<ArkInfo>> {
+    let wallet_lock = state.wallet.lock().await;
+    let ark_info = wallet_lock.ark_info()
+        .ok_or_else(|| anyhow::anyhow!("No ark info found"))?;
+
+    Ok(axum::Json(ark_info.into()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/address",
+    params(
+        ("index" = Option<u32>, Query, description = "Optional index for the address. If not provided, generates a new address.")
+    ),
+    responses(
+        (status = 200, description = "Returns the Ark address", body = ArkAddressResponse),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "address"
+)]
+#[debug_handler]
+pub async fn address(
+    State(state): State<BarkWebState>,
+    Query(params): Query<AddressQuery>,
+) -> HandlerResult<Json<ArkAddressResponse>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let ark_address = match params.index {
+        Some(index) => {
+            wallet_lock.peak_address(index)
+                .with_context(|| format!("Failed to get address at index {}", index))?
+        },
+        None => {
+            wallet_lock.new_address()
+                .context("Failed to generate new address")?
+        }
+    };
+
+    Ok(axum::Json(ArkAddressResponse {
+        address: ark_address.to_string(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/balance",
+    responses(
+        (status = 200, description = "Returns the wallet balance", body = Balance),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "balance"
+)]
+#[debug_handler]
+pub async fn balance(State(state): State<BarkWebState>) -> HandlerResult<Json<Balance>> {
+    let wallet_lock = state.wallet.lock().await;
+    let balance = wallet_lock.balance()
+        .context("Failed to get wallet balance")?;
+
+    Ok(axum::Json(Balance {
+        spendable: balance.spendable,
+        pending_in_round: balance.pending_in_round,
+        pending_lightning_send: balance.pending_lightning_send,
+        pending_exit: balance.pending_exit,
+        pending_board: balance.pending_board,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/vtxos",
+    params(
+        ("all" = Option<bool>, Query, description = "Return all VTXOs regardless of their state. If not provided, returns only non-spent VTXOs.")
+    ),
+    responses(
+        (status = 200, description = "Returns the wallet VTXOs", body = Vec<WalletVtxoInfo>),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "vtxos"
+)]
+#[debug_handler]
+pub async fn vtxos(
+    State(state): State<BarkWebState>,
+    Query(params): Query<VtxosQuery>,
+) -> HandlerResult<Json<Vec<WalletVtxoInfo>>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let wallet_vtxos = if params.all.unwrap_or(false) {
+        wallet_lock.all_vtxos()
+            .context("Failed to get all VTXOs")?
+    } else {
+        wallet_lock.vtxos()
+            .context("Failed to get VTXOs")?
+    };
+
+    let vtxo_infos = wallet_vtxos.iter().map(|vtxo| {
+        WalletVtxoInfo {
+            vtxo: vtxo.vtxo.clone().into(),
+            state: vtxo.state.as_kind().as_str().to_string(),
+        }
+    }).collect::<Vec<_>>();
+
+    Ok(axum::Json(vtxo_infos))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/movements",
+    responses(
+        (status = 200, description = "Returns the wallet movements", body = Vec<Movement>),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "movements"
+)]
+#[debug_handler]
+pub async fn movements(State(state): State<BarkWebState>) -> HandlerResult<Json<Vec<Movement>>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    let movements = wallet_lock.movements()
+        .context("Failed to get movements")?;
+
+    let json_movements: Vec<Movement> = movements.iter().map(|movement| {
+        Movement {
+            id: movement.id,
+            fees: movement.fees,
+            spends: movement.spends.clone().into_iter().map(|v| v.into()).collect(),
+            receives: movement.receives.clone().into_iter().map(|v| v.into()).collect(),
+            recipients: movement.recipients.iter().map(|r| RecipientInfo {
+                recipient: r.recipient.clone(),
+                amount: r.amount,
+            }).collect(),
+            created_at: movement.created_at.to_string(),
+        }
+    }).collect::<Vec<_>>();
+
+    Ok(axum::Json(json_movements))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/refresh",
+    request_body = RefreshRequest,
+    responses(
+        (status = 200, description = "Returns the refresh result", body = Refresh),
+        (status = 400, description = "Bad request - exactly one parameter must be provided"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "refresh"
+)]
+#[debug_handler]
+pub async fn refresh(
+    State(state): State<BarkWebState>,
+    Json(params): Json<RefreshRequest>,
+) -> HandlerResult<Json<Refresh>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    // Determine which VTXOs to refresh (same logic as CLI)
+    let vtxos = if let Some(vtxo_ids) = params.vtxos {
+        if vtxo_ids.is_empty() {
+            return Err(anyhow::anyhow!("No VTXO IDs provided").into());
+        }
+
+        // Specific VTXO IDs
+        let vtxos = vtxo_ids.iter()
+            .map(|s| {
+                let id = ark::VtxoId::from_str(s)?;
+                Ok(wallet_lock.get_vtxo_by_id(id)?)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .context("Invalid vtxo_id")?;
+        vtxos
+    } else if let Some(threshold_blocks) = params.threshold_blocks {
+        // Threshold in blocks
+        wallet_lock.get_expiring_vtxos(threshold_blocks).await
+            .context("Failed to get expiring VTXOs")?
+    } else if let Some(threshold_hours) = params.threshold_hours {
+        // Threshold in hours (convert to blocks: 1 hour = 6 blocks)
+        wallet_lock.get_expiring_vtxos(threshold_hours * 6).await
+            .context("Failed to get expiring VTXOs")?
+    } else if params.all.unwrap_or(false) {
+        // All spendable VTXOs
+        wallet_lock.spendable_vtxos()
+            .context("Failed to get spendable VTXOs")?
+    } else {
+        return Err(anyhow::anyhow!("Exactly one parameter must be provided: vtxos, threshold_blocks, threshold_hours, or all").into());
+    };
+
+    let vtxo_ids = vtxos.into_iter().map(|v| v.id()).collect::<Vec<_>>();
+
+    // Refresh the VTXOs
+    let round_id = wallet_lock.refresh_vtxos(vtxo_ids).await
+        .context("Failed to refresh VTXOs")?;
+
+    let refresh_output = Refresh {
+        participate_round: round_id.is_some(),
+        round: round_id,
+    };
+
+    Ok(axum::Json(refresh_output))
+}

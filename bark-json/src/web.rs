@@ -1,5 +1,6 @@
 use ark::lightning::{Bolt11Invoice, PaymentHash, Preimage};
 use bitcoin::{address, Address, Amount, Txid, Wtxid};
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ArkAddressResponse {
@@ -88,6 +89,27 @@ pub struct LightningStatusResponse {
 	pub invoice: Bolt11Invoice,
 	/// The time the preimage was revealed
 	pub preimage_revealed_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+pub struct LightningPayRequest {
+	/// The invoice, offer, or lightning address to pay
+	pub destination: String,
+	/// The amount to send (in satoshis). Optional for bolt11 invoices with amount
+	pub amount_sat: Option<u64>,
+	/// An optional comment, only supported when paying to lightning addresses
+	pub comment: Option<String>,
+	/// Skip syncing wallet before payment
+	pub no_sync: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+pub struct LightningPayResponse {
+	/// Success message
+	pub message: String,
+	/// The payment preimage (for successful payments)
+	#[schema(value_type = String)]
+	pub preimage: Option<Preimage>,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]

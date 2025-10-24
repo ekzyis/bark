@@ -18,7 +18,7 @@ async fn main() -> anyhow::Result<()>{
 
 	let datadir = PathBuf::from_str("./test/barkd-sig").unwrap();
 
-	let (mut wallet, mut onchain) = open_wallet(&datadir).await?;
+	let (wallet, onchain) = open_wallet(&datadir).await?;
 
 	serve(&cfg, Arc::new(Mutex::new(wallet)), Arc::new(Mutex::new(onchain))).await?;
 	Ok(())
