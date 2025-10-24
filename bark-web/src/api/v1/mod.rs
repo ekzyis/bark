@@ -1,34 +1,43 @@
 pub mod wallet;
 
-use ark::lightning::{Offer, PaymentHash, Preimage};
+use ark::lightning::Offer;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
 use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board, SendOnchain, Offboard};
+use bark::json::web::{
+	ArkAddressResponse,
+	BoardRequest,
+	SendRequest,
+	SendResponse,
+	SendOnchainRequest,
+	OffboardRequest,
+	LightningInvoiceRequest,
+	LightningStatusRequest,
+	LightningClaimRequest,
+	OnchainBalanceRequest,
+	OnchainSendRequest,
+	OnchainSendManyRequest,
+	OnchainDrainRequest,
+	OnchainUtxosRequest,
+	OnchainTransactionsRequest,
+	LightningStatusResponse,
+	LightningClaimResponse,
+	TransactionInfo,
+	RefreshRequest
+};
 use bark::json::primitives::{WalletVtxoInfo, RecipientInfo, InvoiceInfo};
+use bark::json::{InputInfo, InputScriptInfo, OutputInfo, OutputScriptInfo};
 use bark::lightning_invoice::Bolt11Invoice;
 use bark::lnurllib::lightning_address::LightningAddress;
 use bark::UtxoInfo;
 use bitcoin::Amount;
-use bitcoin::hashes::Hash;
-use hal::tx::TransactionInfo;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize};
 use anyhow::Context;
 use tracing::{info, warn};
 use std::str::FromStr;
 
 use crate::{lightning, BarkWebState};
-
-
-/// ----------------------------------- TO move to bark json
-
-#[derive(serde::Serialize, utoipa::ToSchema)]
-pub struct ArkAddressResponse {
-    #[schema(value_type = String)]
-    pub address: String,
-}
-
-/// -----------------------------------
 
 // Custom error response type
 #[derive(serde::Serialize)]
@@ -217,18 +226,6 @@ pub async fn movements(State(state): State<BarkWebState>) -> HandlerResult<Json<
     Ok(axum::Json(json_movements))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct RefreshRequest {
-    /// List of VTXO IDs to refresh
-    vtxos: Option<Vec<String>>,
-    /// Refresh VTXOs that expire within this amount of blocks
-    threshold_blocks: Option<u32>,
-    /// Refresh VTXOs that expire within this number of hours
-    threshold_hours: Option<u32>,
-    /// Force refresh all VTXOs regardless of expiry height
-    all: Option<bool>,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/refresh",
@@ -292,14 +289,6 @@ pub async fn refresh(
     Ok(axum::Json(refresh_output))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct BoardRequest {
-    /// Amount of on-chain funds to board (in satoshis)
-    amount_sat: Option<u64>,
-    /// Whether to board all funds in the on-chain wallet
-    all: Option<bool>,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/board",
@@ -331,22 +320,6 @@ pub async fn board(
 	};
 
 	Ok(axum::Json(board))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct SendRequest {
-    /// The destination can be an Ark address, a BOLT11-invoice, LNURL or a lightning address
-    destination: String,
-    /// The amount to send (in satoshis). Optional for bolt11 invoices
-    amount_sat: Option<u64>,
-	/// An optional comment, only supported when paying to lightning addresses
-	comment: Option<String>,
-}
-
-#[derive(serde::Serialize, utoipa::ToSchema)]
-pub struct SendResponse {
-    /// Success message
-    message: String,
 }
 
 #[utoipa::path(
@@ -391,14 +364,6 @@ pub async fn send(
 	}))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct SendOnchainRequest {
-    /// The destination Bitcoin address
-    destination: String,
-    /// The amount to send (in satoshis)
-    amount_sat: u64,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/send-onchain",
@@ -430,16 +395,6 @@ pub async fn send_onchain(
         .context("Failed to send onchain payment")?;
 
     Ok(axum::Json(result))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OffboardRequest {
-    /// Optional Bitcoin address to send to. If not provided, uses the onchain wallet's address
-    address: Option<String>,
-    /// List of VTXO IDs to offboard
-    vtxos: Option<Vec<String>>,
-    /// Whether to offboard all funds
-    all: Option<bool>,
 }
 
 #[utoipa::path(
@@ -502,12 +457,6 @@ pub async fn offboard(
 	Ok(axum::Json(result))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct LightningInvoiceRequest {
-	/// The amount to create invoice for (in satoshis)
-	amount_sat: u64,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/lightning/invoice",
@@ -533,29 +482,6 @@ pub async fn lightning_invoice(
     Ok(axum::Json(InvoiceInfo {
         invoice: invoice.to_string(),
     }))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct LightningStatusRequest {
-	/// Payment hash or invoice string
-	filter: Option<String>,
-	/// Filter by preimage
-	preimage: Option<String>,
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct LightningStatusResponse {
-	/// The payment hash of the invoice
-	#[schema(value_type = String)]
-	pub payment_hash: PaymentHash,
-	/// The preimage that was used to pay the invoice
-	#[schema(value_type = String)]
-	pub payment_preimage: Preimage,
-	/// The invoice that was paid
-	#[schema(value_type = String)]
-	pub invoice: Bolt11Invoice,
-	/// The time the preimage was revealed
-	pub preimage_revealed_at: Option<u64>,
 }
 
 #[utoipa::path(
@@ -636,19 +562,6 @@ pub async fn lightning_invoices(
     Ok(axum::Json(result))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct LightningClaimRequest {
-	/// Payment hash or invoice to claim; claiming all pending payments if absent
-	payment: Option<String>,
-	/// Wait for the incoming payment to settle
-	wait: Option<bool>,
-}
-
-#[derive(serde::Serialize, utoipa::ToSchema)]
-pub struct LightningClaimResponse {
-	message: String,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/lightning/claim",
@@ -689,12 +602,6 @@ pub async fn lightning_claim(
 	Ok(axum::Json(LightningClaimResponse {
 		message: "Claim successful".to_string(),
 	}))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainBalanceRequest {
-	/// Skip syncing before computing balance
-	no_sync: Option<bool>,
 }
 
 #[utoipa::path(
@@ -760,16 +667,6 @@ pub async fn onchain_address(
     }))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainSendRequest {
-	/// The destination Bitcoin address
-	destination: String,
-	/// The amount to send (in satoshis)
-	amount_sat: u64,
-	/// Skip syncing wallet
-	no_sync: Option<bool>,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/onchain/send",
@@ -808,16 +705,6 @@ pub async fn onchain_send(
         .context("Failed to send onchain payment")?;
 
     Ok(axum::Json(bark::json::cli::onchain::Send { txid }))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainSendManyRequest {
-	/// List of destinations in format "address:amount"
-	destinations: Vec<String>,
-	/// Sends the transaction immediately instead of waiting
-	immediate: Option<bool>,
-	/// Skip syncing wallet
-	no_sync: Option<bool>,
 }
 
 #[utoipa::path(
@@ -885,14 +772,6 @@ pub async fn onchain_send_many(
     Ok(axum::Json(bark::json::cli::onchain::Send { txid }))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainDrainRequest {
-	/// The destination Bitcoin address
-	destination: String,
-	/// Skip syncing wallet
-	no_sync: Option<bool>,
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/onchain/drain",
@@ -932,12 +811,6 @@ pub async fn onchain_drain(
     Ok(axum::Json(bark::json::cli::onchain::Send { txid }))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainUtxosRequest {
-	/// Skip syncing before fetching UTXOs
-	no_sync: Option<bool>,
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/onchain/utxos",
@@ -973,12 +846,6 @@ pub async fn onchain_utxos(
     Ok(axum::Json(utxos))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct OnchainTransactionsRequest {
-	/// Skip syncing before fetching transactions
-	no_sync: Option<bool>,
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/onchain/transactions",
@@ -1011,7 +878,36 @@ pub async fn onchain_transactions(
     // transactions are ordered from newest to oldest, so we reverse them so last terminal item is newest
     transactions.reverse();
 
-    Ok(axum::Json(transactions))
+    Ok(axum::Json(transactions.into_iter().map(|tx| TransactionInfo {
+        txid: tx.txid,
+        wtxid: tx.wtxid,
+        size: tx.size,
+        weight: tx.weight,
+        vsize: tx.vsize,
+        version: tx.version,
+        locktime: tx.locktime,
+        inputs: tx.inputs.map(|i| i.into_iter().map(|i| InputInfo {
+            prevout: i.prevout,
+            txid: i.txid,
+            vout: i.vout,
+            script_sig: i.script_sig.map(|s| InputScriptInfo {
+                hex: s.hex.map(|h| h.bytes().to_vec()),
+                asm: s.asm,
+            }),
+            sequence: i.sequence,
+            witness: i.witness.map(|w| w.into_iter().map(|w| w.bytes().to_vec()).collect()),
+        }).collect()),
+        outputs: tx.outputs.map(|o| o.into_iter().map(|o| OutputInfo {
+            value: o.value,
+            script_pub_key: o.script_pub_key.map(|s| OutputScriptInfo {
+                hex: s.hex.map(|h| h.bytes().to_vec()),
+                asm: s.asm,
+                type_: s.type_,
+                address: s.address.map(|a| a.into_unchecked()),
+            }),
+        }).collect()),
+        total_output_value: tx.total_output_value,
+    }).collect()))
 }
 
 // 404 handler for unmatched routes

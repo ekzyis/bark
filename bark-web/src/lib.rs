@@ -16,9 +16,33 @@ use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, SendOnchain, Offboard};
+use bark::json::cli::{
+	ArkInfo,
+	Balance,
+	Movement,
+	Refresh,
+	SendOnchain,
+	Offboard
+};
+use bark::json::web::{
+	ArkAddressResponse,
+	BoardRequest,
+	SendRequest,
+	SendResponse,
+	SendOnchainRequest,
+	OffboardRequest,
+	LightningInvoiceRequest,
+	LightningStatusRequest,
+	LightningClaimRequest,
+	OnchainBalanceRequest,
+	OnchainSendRequest,
+	OnchainSendManyRequest,
+	OnchainDrainRequest,
+	OnchainUtxosRequest,
+	OnchainTransactionsRequest,
+	RefreshRequest,
+};
 use bark::json::primitives::{WalletVtxoInfo, InvoiceInfo};
-use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest};
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -47,7 +71,7 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::onchain_utxos,
 		api::v1::onchain_transactions,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
