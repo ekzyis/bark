@@ -215,7 +215,7 @@ impl<'a> ProgressContext<'a> {
 				},
 				TxStatus::Confirmed(b) => Ok(ExitTxStatus::Confirmed {
 					child_txid: child.txid,
-					block: b,
+					block: b.into(),
 					origin: child.origin,
 				})
 			}

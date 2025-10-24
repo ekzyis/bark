@@ -3,8 +3,9 @@ use std::fmt;
 
 use bitcoin::{Amount, FeeRate, Txid};
 
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::BlockHeight;
 
+use crate::primitives::BlockRef;
 use crate::exit::ExitState;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

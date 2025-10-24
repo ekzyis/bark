@@ -1,11 +1,37 @@
 
 use std::ops::Deref;
 
-use bitcoin::{Amount, OutPoint};
+use bitcoin::{Amount, BlockHash, OutPoint};
 use bitcoin::secp256k1::PublicKey;
+
+use bitcoin_ext::BlockHeight;
 
 use ark::{Vtxo, VtxoId};
 use ark::vtxo::VtxoPolicyKind;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BlockRef {
+	pub height: BlockHeight,
+	pub hash: BlockHash,
+}
+
+impl From<bitcoin_ext::BlockRef> for BlockRef {
+	fn from(b: bitcoin_ext::BlockRef) -> Self {
+		BlockRef {
+			height: b.height,
+			hash: b.hash,
+		}
+	}
+}
+
+impl From<BlockRef> for bitcoin_ext::BlockRef {
+	fn from(b: BlockRef) -> Self {
+		bitcoin_ext::BlockRef {
+			height: b.height,
+			hash: b.hash,
+		}
+	}
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct InvoiceInfo {

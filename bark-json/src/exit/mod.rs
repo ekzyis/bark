@@ -4,8 +4,9 @@ pub mod states;
 
 use bitcoin::Txid;
 
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::BlockHeight;
 
+use crate::primitives::BlockRef;
 use crate::exit::states::{
 	ExitAwaitingDeltaState, ExitProcessingState, ExitClaimInProgressState, ExitClaimableState,
 	ExitClaimedState, ExitStartState, ExitTx, ExitTxStatus

@@ -82,7 +82,7 @@ impl ExitTransactionManager {
 			None => (TxStatus::NotFound, None),
 			Some(child) => {
 				if let Some(block) = child.origin.confirmed_in() {
-					(TxStatus::Confirmed(block), Some(child.info.txid))
+					(TxStatus::Confirmed(block.into()), Some(child.info.txid))
 				}
 				else {
 					(TxStatus::Mempool, Some(child.info.txid))
@@ -306,7 +306,7 @@ impl ExitTransactionManager {
 					txid: child_txid,
 					tx: (*child_tx).clone(),
 				},
-				origin: ExitTxOrigin::Wallet { confirmed_in: block},
+				origin: ExitTxOrigin::Wallet { confirmed_in: block.map(|b| b.into())},
 			}))
 		} else {
 			Ok(None)
@@ -364,7 +364,7 @@ impl ExitTransactionManager {
 					trace!("Updating block confirmation for wallet child tx {}: {:?}",
 						child.info.txid, status.confirmed_in(),
 					);
-					child.origin = ExitTxOrigin::Wallet { confirmed_in: status.confirmed_in() };
+					child.origin = ExitTxOrigin::Wallet { confirmed_in: status.confirmed_in().map(|b| b.into()) };
 					return Ok(status.clone());
 				}
 				Some(child.info.txid)
@@ -389,7 +389,7 @@ impl ExitTransactionManager {
 
 			// Update the transaction we store in the database
 			let origin = if status.confirmed_in().is_some() {
-				ExitTxOrigin::Block { confirmed_in: status.confirmed_in().unwrap() }
+				ExitTxOrigin::Block { confirmed_in: status.confirmed_in().unwrap().into() }
 			} else {
 				debug!("Getting mempool ancestor information for exit {}", txid);
 				let info = self.chain_source

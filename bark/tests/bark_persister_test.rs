@@ -24,7 +24,7 @@ use bark::round::{
 use bark::vtxo_state::{VtxoState, VtxoStateKind};
 use bark_json::exit::ExitState;
 use bark_json::exit::states::{ExitClaimableState, ExitTxOrigin};
-use bitcoin_ext::{BlockHeight, BlockRef};
+use bitcoin_ext::BlockHeight;
 use server_rpc::TryFromBytes;
 
 struct Dummy;
@@ -253,7 +253,7 @@ impl BarkPersister for Dummy {
 				vtxo_id: VtxoId::from_bytes([])?,
 				state: ExitState::Claimable(ExitClaimableState {
 					tip_height: 0,
-					claimable_since: BlockRef {
+					claimable_since: bark_json::primitives::BlockRef {
 						height: 0,
 						hash: BlockHash::all_zeros(),
 					},
@@ -280,7 +280,7 @@ impl BarkPersister for Dummy {
 		Ok(Some((
 			Transaction::from_bytes([])?,
 			ExitTxOrigin::Wallet {
-			confirmed_in: Some(BlockRef {
+			confirmed_in: Some(bark_json::primitives::BlockRef {
 				height: 0,
 				hash: BlockHash::all_zeros(),
 			}),
