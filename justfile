@@ -7,6 +7,7 @@ export BARK_EXEC := CARGO_TARGET / "debug" / "bark"
 SERVER_SQL_SCHEMA_PATH := "server/schema.sql"
 BARK_SQL_SCHEMA_PATH := "bark/schema.sql"
 BARK_OPENAPI_SCHEMA_PATH := "bark-web/openapi.json"
+BARK_CLIENT_DIR := "clients"
 
 precheck CHECK:
 	bash contrib/prechecks.sh {{CHECK}}
@@ -158,6 +159,16 @@ dump-bark-sql-schema:
 
 dump-bark-openapi-schema:
 	cargo run --package bark-web --example dump_api_docs > {{BARK_OPENAPI_SCHEMA_PATH}}
+
+generate-rust-api: dump-bark-openapi-schema
+	rm -rf {{BARK_CLIENT_DIR}}/rust
+	openapi-generator-cli generate \
+		-i {{BARK_OPENAPI_SCHEMA_PATH}} \
+		-g rust \
+		-o {{BARK_CLIENT_DIR}}/rust \
+		--package-name bark-openapi \
+		--artifact-version "0.1.0-beta.1" \
+		--additional-properties packageVersion="0.1.0-beta.1"
 
 generate-static-files: dump-server-sql-schema dump-bark-sql-schema dump-bark-openapi-schema
 
