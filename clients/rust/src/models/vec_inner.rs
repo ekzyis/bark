@@ -11,27 +11,46 @@
 use crate::models;
 use serde::{Deserialize, Serialize};
 
-/// VecInner : Struct representing information about an Unspent Transaction Output (UTXO).  This structure provides details about a UTXO, which includes the outpoint (transaction ID and index), the associated amount in satoshis, and the block height at which the transaction was confirmed (if available).  # Serde Behavior  * The `amount` field is serialized and deserialized with a custom function from the `bitcoin`   crate that ensures the value is interpreted as satoshis with the name `amount_sat`.
+/// VecInner : Struct representing information about a VTXO.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VecInner {
-    /// The value of the UTXO in satoshis.
+    /// The value of the VTXO in satoshis.
     #[serde(rename = "amount_sat")]
     pub amount_sat: i64,
-    /// An optional field that specifies the block height at which the transaction was confirmed. If the transaction is unconfirmed, this value will be `None`.
-    #[serde(rename = "confirmation_height", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub confirmation_height: Option<Option<i32>>,
-    /// Contains the reference to the specific transaction output via transaction ID and index.
-    #[serde(rename = "outpoint")]
-    pub outpoint: String,
+    #[serde(rename = "arkoor_depth")]
+    pub arkoor_depth: i32,
+    #[serde(rename = "chain_anchor")]
+    pub chain_anchor: String,
+    #[serde(rename = "exit_delta")]
+    pub exit_delta: i32,
+    #[serde(rename = "exit_depth")]
+    pub exit_depth: i32,
+    #[serde(rename = "expiry_height")]
+    pub expiry_height: i32,
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "policy_type")]
+    pub policy_type: String,
+    #[serde(rename = "server_pubkey")]
+    pub server_pubkey: String,
+    #[serde(rename = "user_pubkey")]
+    pub user_pubkey: String,
 }
 
 impl VecInner {
-    /// Struct representing information about an Unspent Transaction Output (UTXO).  This structure provides details about a UTXO, which includes the outpoint (transaction ID and index), the associated amount in satoshis, and the block height at which the transaction was confirmed (if available).  # Serde Behavior  * The `amount` field is serialized and deserialized with a custom function from the `bitcoin`   crate that ensures the value is interpreted as satoshis with the name `amount_sat`.
-    pub fn new(amount_sat: i64, outpoint: String) -> VecInner {
+    /// Struct representing information about a VTXO.
+    pub fn new(amount_sat: i64, arkoor_depth: i32, chain_anchor: String, exit_delta: i32, exit_depth: i32, expiry_height: i32, id: String, policy_type: String, server_pubkey: String, user_pubkey: String) -> VecInner {
         VecInner {
             amount_sat,
-            confirmation_height: None,
-            outpoint,
+            arkoor_depth,
+            chain_anchor,
+            exit_delta,
+            exit_depth,
+            expiry_height,
+            id,
+            policy_type,
+            server_pubkey,
+            user_pubkey,
         }
     }
 }

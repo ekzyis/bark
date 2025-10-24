@@ -824,7 +824,7 @@ pub async fn onchain_drain(
         ("no_sync" = Option<bool>, Query, description = "Skip syncing before fetching UTXOs")
     ),
     responses(
-        (status = 200, description = "Returns the onchain UTXOs", body = bark::json::cli::onchain::Utxos),
+        (status = 200, description = "Returns the onchain UTXOs", body = Vec<bark::json::primitives::UtxoInfo>),
         (status = 500, description = "Internal server error")
     ),
     tag = "onchain"
@@ -833,7 +833,7 @@ pub async fn onchain_drain(
 pub async fn onchain_utxos(
     State(state): State<BarkWebState>,
     Query(params): Query<OnchainUtxosRequest>,
-) -> HandlerResult<Json<bark::json::cli::onchain::Utxos>> {
+) -> HandlerResult<Json<Vec<bark::json::primitives::UtxoInfo>>> {
     let wallet_lock = state.wallet.lock().await;
     let mut onchain_lock = state.onchain.lock().await;
 
@@ -847,7 +847,7 @@ pub async fn onchain_utxos(
 	let utxos = onchain_lock.utxos()
 		.into_iter()
 		.map(UtxoInfo::from)
-		.collect::<bark::json::cli::onchain::Utxos>();
+		.collect::<Vec<_>>();
 
     Ok(axum::Json(utxos))
 }

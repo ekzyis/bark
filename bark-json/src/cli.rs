@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use crate::exit::ExitState;
 use crate::exit::error::ExitError;
 use crate::exit::package::ExitTransactionPackage;
-use crate::primitives::{UtxoInfo, VtxoInfo, RecipientInfo};
+use crate::primitives::{VtxoInfo, RecipientInfo};
 use crate::{serde_utils, WalletVtxoInfo};
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -205,8 +205,6 @@ pub mod onchain {
 		#[schema(value_type = String)]
 		pub address: bitcoin::Address<bitcoin::address::NetworkUnchecked>,
 	}
-
-	pub type Utxos = Vec<UtxoInfo>;
 
 	#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 	pub struct OnchainBalance {

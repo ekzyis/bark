@@ -181,7 +181,7 @@ No authorization required
 
 ## onchain_utxos
 
-> Vec<models::VecInner> onchain_utxos(no_sync)
+> Vec<models::UtxoInfo> onchain_utxos(no_sync)
 
 
 ### Parameters
@@ -193,7 +193,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**Vec<models::VecInner>**](Vec_inner.md)
+[**Vec<models::UtxoInfo>**](UtxoInfo.md)
 
 ### Authorization
 

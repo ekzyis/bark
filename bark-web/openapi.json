@@ -138,6 +138,181 @@
         }
       }
     },
+    "/api/v1/exit/claim": {
+      "post": {
+        "tags": [
+          "exit"
+        ],
+        "operationId": "exit_claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExitClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exit claimed successfully"
+          },
+          "400": {
+            "description": "Bad request - invalid parameters"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v1/exit/list": {
+      "get": {
+        "tags": [
+          "exit"
+        ],
+        "operationId": "exit_list",
+        "parameters": [
+          {
+            "name": "history",
+            "in": "query",
+            "description": "Whether to include the detailed history of the exit process",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "transactions",
+            "in": "query",
+            "description": "Whether to include the exit transactions and their CPFP children",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns all exit statuses"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v1/exit/progress": {
+      "post": {
+        "tags": [
+          "exit"
+        ],
+        "operationId": "exit_progress",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExitProgressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the exit progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExitProgressResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v1/exit/start": {
+      "post": {
+        "tags": [
+          "exit"
+        ],
+        "operationId": "exit_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExitStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exit started successfully"
+          },
+          "400": {
+            "description": "Bad request - no VTXOs specified"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v1/exit/status": {
+      "get": {
+        "tags": [
+          "exit"
+        ],
+        "operationId": "exit_status",
+        "parameters": [
+          {
+            "name": "vtxo",
+            "in": "query",
+            "description": "The VTXO to check the exit status of",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "description": "Whether to include the detailed history of the exit process",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "transactions",
+            "in": "query",
+            "description": "Whether to include the exit transactions and their CPFP children",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the exit status"
+          },
+          "404": {
+            "description": "VTXO not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/v1/lightning/claim": {
       "post": {
         "tags": [
@@ -525,7 +700,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Vec"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UtxoInfo"
+                  }
                 }
               }
             }
@@ -817,6 +995,23 @@
           }
         }
       },
+      "BlockRef": {
+        "type": "object",
+        "required": [
+          "hash",
+          "height"
+        ],
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "Board": {
         "type": "object",
         "description": "Describes a completed transition of funds from onchain to offchain.",
@@ -855,6 +1050,1185 @@
             "minimum": 0
           }
         }
+      },
+      "ExitAwaitingDeltaState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "confirmed_block",
+          "claimable_height"
+        ],
+        "properties": {
+          "claimable_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "confirmed_block": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitClaimInProgressState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "claimable_since",
+          "claim_txid"
+        ],
+        "properties": {
+          "claim_txid": {
+            "type": "string"
+          },
+          "claimable_since": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitClaimRequest": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "all": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Claim all exited VTXOs"
+          },
+          "destination": {
+            "type": "string",
+            "description": "The destination Bitcoin address"
+          },
+          "no_sync": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Skip syncing wallet"
+          },
+          "vtxos": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The ID of an exited VTXO to be claimed"
+          }
+        }
+      },
+      "ExitClaimableState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "claimable_since"
+        ],
+        "properties": {
+          "claimable_since": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "last_scanned_block": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockRef"
+              }
+            ]
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitClaimedState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "txid",
+          "block"
+        ],
+        "properties": {
+          "block": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "txid": {
+            "type": "string"
+          }
+        }
+      },
+      "ExitError": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ancestor-retrieval-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "height",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "block-retrieval-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "claim-missing-inputs"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "needed",
+              "output",
+              "type"
+            ],
+            "properties": {
+              "needed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "output": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "claim-fee-exceeds-output"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "claim-signing-error"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vtxo",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "cyclic-exit-transactions"
+                ]
+              },
+              "vtxo": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vtxo_id",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "database-vtxo-store-failure"
+                ]
+              },
+              "vtxo_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "database-child-retrieval-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vtxo",
+              "dust",
+              "type"
+            ],
+            "properties": {
+              "dust": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "dust-limit"
+                ]
+              },
+              "vtxo": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "exit-package-broadcast-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "exit-package-finalize-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "exit-package-store-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "needed",
+              "available",
+              "type"
+            ],
+            "properties": {
+              "available": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "needed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "insufficient-confirmed-funds"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "balance",
+              "total_fee",
+              "fee_rate_kwu",
+              "type"
+            ],
+            "properties": {
+              "balance": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "fee_rate_kwu": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "total_fee": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "insufficient-fee-to-start"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "internal-error"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "status",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/ExitTxStatus"
+              },
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "invalid-exit-transaction-status"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "invalid-wallet-state"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "type"
+            ],
+            "properties": {
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "missing-anchor-output"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "type"
+            ],
+            "properties": {
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "missing-exit-transaction"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "movement-registration-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tip-retrieval-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "txid": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "transaction-retrieval-failure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vtxo",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "vtxo-not-claimable"
+                ]
+              },
+              "vtxo": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "vtxo-script-pub-key-invalid"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ExitListRequest": {
+        "type": "object",
+        "properties": {
+          "history": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to include the detailed history of the exit process"
+          },
+          "transactions": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to include the exit transactions and their CPFP children"
+          }
+        }
+      },
+      "ExitProcessingState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "transactions"
+        ],
+        "properties": {
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExitTx"
+            }
+          }
+        }
+      },
+      "ExitProgressRequest": {
+        "type": "object",
+        "properties": {
+          "fee_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sets the desired fee-rate in sats/kvB to use broadcasting exit transactions",
+            "minimum": 0
+          },
+          "wait": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Wait until the exit is completed"
+          }
+        }
+      },
+      "ExitProgressResponse": {
+        "type": "object",
+        "required": [
+          "exits",
+          "done"
+        ],
+        "properties": {
+          "claimable_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Block height at which all exit outputs will be spendable",
+            "minimum": 0
+          },
+          "done": {
+            "type": "boolean",
+            "description": "Whether all transactions have been confirmed"
+          },
+          "exits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExitProgressStatus"
+            },
+            "description": "Status of each pending exit transaction"
+          }
+        }
+      },
+      "ExitProgressStatus": {
+        "type": "object",
+        "required": [
+          "vtxo_id",
+          "state"
+        ],
+        "properties": {
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExitError",
+                "description": "Any error that occurred during the exit process"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExitState",
+            "description": "The current state of the exit transaction"
+          },
+          "vtxo_id": {
+            "type": "string",
+            "description": "The ID of the VTXO that is being unilaterally exited"
+          }
+        }
+      },
+      "ExitStartRequest": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to exit all VTXOs"
+          },
+          "vtxos": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The ID of VTXOs to unilaterally exit"
+          }
+        }
+      },
+      "ExitStartState": {
+        "type": "object",
+        "required": [
+          "tip_height"
+        ],
+        "properties": {
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitState": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitStartState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "start"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitProcessingState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "processing"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitAwaitingDeltaState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "awaiting-delta"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitClaimableState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "claimable"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitClaimInProgressState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "claim-in-progress"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitClaimedState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "claimed"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "A utility type to wrap ExitState children so they can be easily serialized. This also helps with\ndebugging a lot!"
+      },
+      "ExitStatusRequest": {
+        "type": "object",
+        "required": [
+          "vtxo"
+        ],
+        "properties": {
+          "history": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to include the detailed history of the exit process"
+          },
+          "transactions": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to include the exit transactions and their CPFP children"
+          },
+          "vtxo": {
+            "type": "string",
+            "description": "The VTXO to check the exit status of"
+          }
+        }
+      },
+      "ExitTx": {
+        "type": "object",
+        "required": [
+          "txid",
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ExitTxStatus"
+          },
+          "txid": {
+            "type": "string"
+          }
+        }
+      },
+      "ExitTxOrigin": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "confirmed_in": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/BlockRef"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "wallet"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "fee_rate_kwu",
+              "total_fee",
+              "type"
+            ],
+            "properties": {
+              "fee_rate_kwu": {
+                "type": "integer",
+                "format": "int64",
+                "description": "This is the effective fee rate of the transaction (including CPFP ancestors)",
+                "minimum": 0
+              },
+              "total_fee": {
+                "type": "integer",
+                "format": "int64",
+                "description": "This includes the fees of the CPFP ancestors",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "mempool"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "confirmed_in",
+              "type"
+            ],
+            "properties": {
+              "confirmed_in": {
+                "$ref": "#/components/schemas/BlockRef"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "block"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ExitTxStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "verify-inputs"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txids",
+              "type"
+            ],
+            "properties": {
+              "txids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "awaiting-input-confirmation"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "needs-signed-package"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "min_fee_rate_kwu",
+              "min_fee",
+              "type"
+            ],
+            "properties": {
+              "min_fee": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "min_fee_rate_kwu": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "needs-replacement-package"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "child_txid",
+              "origin",
+              "type"
+            ],
+            "properties": {
+              "child_txid": {
+                "type": "string"
+              },
+              "origin": {
+                "$ref": "#/components/schemas/ExitTxOrigin"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "needs-broadcasting"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "child_txid",
+              "origin",
+              "type"
+            ],
+            "properties": {
+              "child_txid": {
+                "type": "string"
+              },
+              "origin": {
+                "$ref": "#/components/schemas/ExitTxOrigin"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "broadcast-with-cpfp"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "child_txid",
+              "block",
+              "origin",
+              "type"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/BlockRef"
+              },
+              "child_txid": {
+                "type": "string"
+              },
+              "origin": {
+                "$ref": "#/components/schemas/ExitTxOrigin"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "confirmed"
+                ]
+              }
+            }
+          }
+        ]
       },
       "InvoiceInfo": {
         "type": "object",
@@ -1324,34 +2698,93 @@
           }
         }
       },
+      "UtxoInfo": {
+        "type": "object",
+        "description": "Struct representing information about an Unspent Transaction Output (UTXO).\n\nThis structure provides details about a UTXO, which includes the outpoint (transaction ID and\nindex), the associated amount in satoshis, and the block height at which the transaction was\nconfirmed (if available).\n\n# Serde Behavior\n\n* The `amount` field is serialized and deserialized with a custom function from the `bitcoin`\n  crate that ensures the value is interpreted as satoshis with the name `amount_sat`.",
+        "required": [
+          "outpoint",
+          "amount_sat"
+        ],
+        "properties": {
+          "amount_sat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The value of the UTXO in satoshis.",
+            "minimum": 0
+          },
+          "confirmation_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "An optional field that specifies the block height at which the transaction was confirmed. If\nthe transaction is unconfirmed, this value will be `None`.",
+            "minimum": 0
+          },
+          "outpoint": {
+            "type": "string",
+            "description": "Contains the reference to the specific transaction output via transaction ID and index."
+          }
+        }
+      },
       "Vec": {
         "type": "array",
         "items": {
           "type": "object",
-          "description": "Struct representing information about an Unspent Transaction Output (UTXO).\n\nThis structure provides details about a UTXO, which includes the outpoint (transaction ID and\nindex), the associated amount in satoshis, and the block height at which the transaction was\nconfirmed (if available).\n\n# Serde Behavior\n\n* The `amount` field is serialized and deserialized with a custom function from the `bitcoin`\n  crate that ensures the value is interpreted as satoshis with the name `amount_sat`.",
+          "description": "Struct representing information about a VTXO.",
           "required": [
-            "outpoint",
-            "amount_sat"
+            "id",
+            "amount_sat",
+            "policy_type",
+            "user_pubkey",
+            "server_pubkey",
+            "expiry_height",
+            "exit_delta",
+            "chain_anchor",
+            "exit_depth",
+            "arkoor_depth"
           ],
           "properties": {
             "amount_sat": {
               "type": "integer",
               "format": "int64",
-              "description": "The value of the UTXO in satoshis.",
+              "description": "The value of the VTXO in satoshis.",
               "minimum": 0
             },
-            "confirmation_height": {
-              "type": [
-                "integer",
-                "null"
-              ],
+            "arkoor_depth": {
+              "type": "integer",
               "format": "int32",
-              "description": "An optional field that specifies the block height at which the transaction was confirmed. If\nthe transaction is unconfirmed, this value will be `None`.",
               "minimum": 0
             },
-            "outpoint": {
-              "type": "string",
-              "description": "Contains the reference to the specific transaction output via transaction ID and index."
+            "chain_anchor": {
+              "type": "string"
+            },
+            "exit_delta": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "exit_depth": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "expiry_height": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "id": {
+              "type": "string"
+            },
+            "policy_type": {
+              "type": "string"
+            },
+            "server_pubkey": {
+              "type": "string"
+            },
+            "user_pubkey": {
+              "type": "string"
             }
           }
         }

@@ -115,6 +115,7 @@ pub mod address_api;
 pub mod ark_api;
 pub mod balance_api;
 pub mod board_api;
+pub mod exit_api;
 pub mod lightning_api;
 pub mod movements_api;
 pub mod offboard_api;

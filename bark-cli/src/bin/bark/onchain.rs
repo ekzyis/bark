@@ -206,7 +206,7 @@ pub async fn execute_onchain_command(onchain_command: OnchainCommand, wallet: &m
 			let utxos = onchain.utxos()
 				.into_iter()
 				.map(UtxoInfo::from)
-				.collect::<json::onchain::Utxos>();
+				.collect::<Vec<bark_json::primitives::UtxoInfo>>();
 
 			output_json(&utxos);
 		},

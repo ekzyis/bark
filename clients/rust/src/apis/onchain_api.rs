@@ -287,7 +287,7 @@ pub async fn onchain_transactions(configuration: &configuration::Configuration, 
     }
 }
 
-pub async fn onchain_utxos(configuration: &configuration::Configuration, no_sync: Option<bool>) -> Result<Vec<models::VecInner>, Error<OnchainUtxosError>> {
+pub async fn onchain_utxos(configuration: &configuration::Configuration, no_sync: Option<bool>) -> Result<Vec<models::UtxoInfo>, Error<OnchainUtxosError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_no_sync = no_sync;
 
@@ -316,8 +316,8 @@ pub async fn onchain_utxos(configuration: &configuration::Configuration, no_sync
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::VecInner&gt;`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::VecInner&gt;`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::UtxoInfo&gt;`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::UtxoInfo&gt;`")))),
         }
     } else {
         let content = resp.text().await?;

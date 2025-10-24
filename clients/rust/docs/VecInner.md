@@ -4,9 +4,16 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**amount_sat** | **i64** | The value of the UTXO in satoshis. | 
-**confirmation_height** | Option<**i32**> | An optional field that specifies the block height at which the transaction was confirmed. If the transaction is unconfirmed, this value will be `None`. | [optional]
-**outpoint** | **String** | Contains the reference to the specific transaction output via transaction ID and index. | 
+**amount_sat** | **i64** | The value of the VTXO in satoshis. | 
+**arkoor_depth** | **i32** |  | 
+**chain_anchor** | **String** |  | 
+**exit_delta** | **i32** |  | 
+**exit_depth** | **i32** |  | 
+**expiry_height** | **i32** |  | 
+**id** | **String** |  | 
+**policy_type** | **String** |  | 
+**server_pubkey** | **String** |  | 
+**user_pubkey** | **String** |  | 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 
