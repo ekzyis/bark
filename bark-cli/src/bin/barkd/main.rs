@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()>{
 pub fn configure_tracing() {
 	// Ensures all logs of trace or higher are printed to the console
 	let subscriber = tracing_subscriber::fmt::Subscriber::builder()
-		.with_max_level(tracing::Level::TRACE)
+		.with_env_filter("trace,h2=info,tower=info,tonic=info,hyper_util=info")
 		.finish();
 	tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
 }
