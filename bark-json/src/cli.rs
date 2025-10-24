@@ -209,7 +209,7 @@ pub mod onchain {
 	pub type Utxos = Vec<UtxoInfo>;
 
 	#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-	pub struct Balance {
+	pub struct OnchainBalance {
 		/// All of them combined.
 		#[serde(rename="total_sat", with="bitcoin::amount::serde::as_sat")]
 		#[schema(value_type = u64)]
