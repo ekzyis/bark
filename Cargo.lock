@@ -505,6 +505,7 @@ dependencies = [
  "anyhow",
  "ark-lib",
  "axum",
+ "bark-bitcoin-ext",
  "bark-wallet",
  "bitcoin",
  "chrono",

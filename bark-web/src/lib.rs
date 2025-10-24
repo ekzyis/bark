@@ -41,6 +41,11 @@ use bark::json::web::{
 	OnchainUtxosRequest,
 	OnchainTransactionsRequest,
 	RefreshRequest,
+	ExitStatusRequest,
+	ExitListRequest,
+	ExitStartRequest,
+	ExitProgressRequest,
+	ExitClaimRequest,
 };
 use bark::json::primitives::{WalletVtxoInfo, InvoiceInfo};
 
@@ -70,8 +75,13 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::onchain_drain,
 		api::v1::onchain_utxos,
 		api::v1::onchain_transactions,
+		api::v1::exit_status,
+		api::v1::exit_list,
+		api::v1::exit_start,
+		api::v1::exit_progress,
+		api::v1::exit_claim,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard, LightningInvoiceRequest, LightningStatusRequest, LightningClaimRequest, InvoiceInfo, OnchainBalanceRequest, OnchainSendRequest, OnchainSendManyRequest, OnchainDrainRequest, OnchainUtxosRequest, OnchainTransactionsRequest, ExitStatusRequest, ExitListRequest, ExitStartRequest, ExitProgressRequest, ExitClaimRequest)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -116,6 +126,11 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>, onchain: Arc<Mutex<
 		.route("/api/v1/onchain/drain", post(api::v1::onchain_drain))
 		.route("/api/v1/onchain/utxos", get(api::v1::onchain_utxos))
 		.route("/api/v1/onchain/transactions", get(api::v1::onchain_transactions))
+		.route("/api/v1/exit/status", get(api::v1::exit_status))
+		.route("/api/v1/exit/list", get(api::v1::exit_list))
+		.route("/api/v1/exit/start", post(api::v1::exit_start))
+		.route("/api/v1/exit/progress", post(api::v1::exit_progress))
+		.route("/api/v1/exit/claim", post(api::v1::exit_claim))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)

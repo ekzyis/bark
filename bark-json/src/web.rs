@@ -149,6 +149,62 @@ pub struct OnchainTransactionsRequest {
 	pub no_sync: Option<bool>,
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ExitStatusRequest {
+	/// The VTXO to check the exit status of
+	pub vtxo: String,
+	/// Whether to include the detailed history of the exit process
+	pub history: Option<bool>,
+	/// Whether to include the exit transactions and their CPFP children
+	pub transactions: Option<bool>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ExitListRequest {
+	/// Whether to include the detailed history of the exit process
+	pub history: Option<bool>,
+	/// Whether to include the exit transactions and their CPFP children
+	pub transactions: Option<bool>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ExitStartRequest {
+	/// The ID of VTXOs to unilaterally exit
+	pub vtxos: Option<Vec<String>>,
+	/// Whether to exit all VTXOs
+	pub all: Option<bool>,
+}
+
+#[derive(Serialize,Deserialize, utoipa::ToSchema)]
+pub struct ExitStartResponse {
+	pub message: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ExitProgressRequest {
+	/// Wait until the exit is completed
+	pub wait: Option<bool>,
+	/// Sets the desired fee-rate in sats/kvB to use broadcasting exit transactions
+	pub fee_rate: Option<u64>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ExitClaimRequest {
+	/// The destination Bitcoin address
+	pub destination: String,
+	/// Skip syncing wallet
+	pub no_sync: Option<bool>,
+	/// The ID of an exited VTXO to be claimed
+	pub vtxos: Option<Vec<String>>,
+	/// Claim all exited VTXOs
+	pub all: Option<bool>,
+}
+
+#[derive(Serialize,Deserialize, utoipa::ToSchema)]
+pub struct ExitClaimResponse {
+	pub message: String,
+}
+
 // COPIED FROM HAL ------------------------------------
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct InputScriptInfo {
