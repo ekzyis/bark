@@ -3,10 +3,11 @@ pub mod wallet;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
-use bark::json::cli::{ArkInfo, Balance, Movement};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
 use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
 use serde::Deserialize;
-use anyhow::Context;
+use anyhow::{bail, Context};
+use std::str::FromStr;
 
 use crate::BarkWebState;
 
@@ -206,6 +207,81 @@ pub async fn movements(State(state): State<BarkWebState>) -> HandlerResult<Json<
     }).collect::<Vec<_>>();
 
     Ok(axum::Json(json_movements))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct RefreshRequest {
+    /// List of VTXO IDs to refresh
+    vtxos: Option<Vec<String>>,
+    /// Refresh VTXOs that expire within this amount of blocks
+    threshold_blocks: Option<u32>,
+    /// Refresh VTXOs that expire within this number of hours
+    threshold_hours: Option<u32>,
+    /// Force refresh all VTXOs regardless of expiry height
+    all: Option<bool>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/refresh",
+    request_body = RefreshRequest,
+    responses(
+        (status = 200, description = "Returns the refresh result", body = Refresh),
+        (status = 400, description = "Bad request - exactly one parameter must be provided"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "refresh"
+)]
+#[debug_handler]
+pub async fn refresh(
+    State(state): State<BarkWebState>,
+    Json(params): Json<RefreshRequest>,
+) -> HandlerResult<Json<Refresh>> {
+    let wallet_lock = state.wallet.lock().await;
+
+    // Determine which VTXOs to refresh (same logic as CLI)
+    let vtxos = if let Some(vtxo_ids) = params.vtxos {
+		if vtxo_ids.is_empty() {
+			return Err(anyhow::anyhow!("No VTXO IDs provided").into());
+		}
+
+        // Specific VTXO IDs
+        let vtxos = vtxo_ids.iter()
+            .map(|s| {
+                let id = ark::VtxoId::from_str(s)?;
+                Ok(wallet_lock.get_vtxo_by_id(id)?)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .context("Invalid vtxo_id")?;
+        vtxos
+    } else if let Some(threshold_blocks) = params.threshold_blocks {
+        // Threshold in blocks
+        wallet_lock.get_expiring_vtxos(threshold_blocks).await
+            .context("Failed to get expiring VTXOs")?
+    } else if let Some(threshold_hours) = params.threshold_hours {
+        // Threshold in hours (convert to blocks: 1 hour = 6 blocks)
+        wallet_lock.get_expiring_vtxos(threshold_hours * 6).await
+            .context("Failed to get expiring VTXOs")?
+    } else if params.all.unwrap_or(false) {
+        // All spendable VTXOs
+        wallet_lock.spendable_vtxos()
+            .context("Failed to get spendable VTXOs")?
+    } else {
+		return Err(anyhow::anyhow!("Exactly one parameter must be provided: vtxos, threshold_blocks, threshold_hours, or all").into());
+    };
+
+    let vtxo_ids = vtxos.into_iter().map(|v| v.id()).collect::<Vec<_>>();
+
+    // Refresh the VTXOs
+    let round_id = wallet_lock.refresh_vtxos(vtxo_ids).await
+        .context("Failed to refresh VTXOs")?;
+
+    let refresh_output = Refresh {
+        participate_round: round_id.is_some(),
+        round: round_id,
+    };
+
+    Ok(axum::Json(refresh_output))
 }
 
 // 404 handler for unmatched routes

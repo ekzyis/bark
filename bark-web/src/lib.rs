@@ -5,7 +5,8 @@ pub mod models;
 use std::sync::Arc;
 
 use anyhow;
-use axum::{routing::get, Router};
+use axum::routing::{get, post};
+use axum::Router;
 use bark::Wallet;
 use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
@@ -13,7 +14,7 @@ use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::{ArkInfo, Balance, Movement};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
 use bark::json::primitives::WalletVtxoInfo;
 use crate::api::v1::ArkAddressResponse;
 
@@ -27,8 +28,9 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::balance,
 		api::v1::vtxos,
 		api::v1::movements,
+		api::v1::refresh,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -56,6 +58,7 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>) -> anyhow::Result<(
 		.route("/api/v1/balance", get(api::v1::balance))
 		.route("/api/v1/vtxos", get(api::v1::vtxos))
 		.route("/api/v1/movements", get(api::v1::movements))
+		.route("/api/v1/refresh", post(api::v1::refresh))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)

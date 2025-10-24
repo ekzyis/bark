@@ -67,8 +67,10 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct LightningReceiveBalance {
 	#[serde(rename = "total_sat", with = "bitcoin::amount::serde::as_sat")]
+	#[schema(value_type = u64)]
 	pub total: Amount,
 	#[serde(rename = "claimable_sat", with = "bitcoin::amount::serde::as_sat")]
+	#[schema(value_type = u64)]
 	pub claimable: Amount,
 }
 
