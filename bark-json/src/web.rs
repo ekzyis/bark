@@ -1,13 +1,13 @@
 use ark::lightning::{Bolt11Invoice, PaymentHash, Preimage};
 use bitcoin::{address, Address, Amount, Txid, Wtxid};
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ArkAddressResponse {
     #[schema(value_type = String)]
     pub address: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RefreshRequest {
     /// List of VTXO IDs to refresh
     pub vtxos: Option<Vec<String>>,
@@ -19,7 +19,7 @@ pub struct RefreshRequest {
     pub all: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BoardRequest {
     /// Amount of on-chain funds to board (in satoshis)
     pub amount_sat: Option<u64>,
@@ -27,7 +27,7 @@ pub struct BoardRequest {
     pub all: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SendRequest {
     /// The destination can be an Ark address, a BOLT11-invoice, LNURL or a lightning address
     pub destination: String,
@@ -37,13 +37,13 @@ pub struct SendRequest {
 	pub comment: Option<String>,
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SendResponse {
     /// Success message
     pub message: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SendOnchainRequest {
     /// The destination Bitcoin address
     pub destination: String,
@@ -51,7 +51,7 @@ pub struct SendOnchainRequest {
     pub amount_sat: u64,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OffboardRequest {
     /// Optional Bitcoin address to send to. If not provided, uses the onchain wallet's address
     pub address: Option<String>,
@@ -61,13 +61,13 @@ pub struct OffboardRequest {
     pub all: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LightningInvoiceRequest {
 	/// The amount to create invoice for (in satoshis)
 	pub amount_sat: u64,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LightningStatusRequest {
 	/// Payment hash or invoice string
 	pub filter: Option<String>,
@@ -75,7 +75,7 @@ pub struct LightningStatusRequest {
 	pub preimage: Option<String>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LightningStatusResponse {
 	/// The payment hash of the invoice
 	#[schema(value_type = String)]
@@ -90,7 +90,7 @@ pub struct LightningStatusResponse {
 	pub preimage_revealed_at: Option<u64>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LightningClaimRequest {
 	/// Payment hash or invoice to claim; claiming all pending payments if absent
 	pub payment: Option<String>,
@@ -98,18 +98,18 @@ pub struct LightningClaimRequest {
 	pub wait: Option<bool>,
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LightningClaimResponse {
 	pub message: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainBalanceRequest {
 	/// Skip syncing before computing balance
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainSendRequest {
 	/// The destination Bitcoin address
 	pub destination: String,
@@ -119,7 +119,7 @@ pub struct OnchainSendRequest {
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainSendManyRequest {
 	/// List of destinations in format "address:amount"
 	pub destinations: Vec<String>,
@@ -129,7 +129,7 @@ pub struct OnchainSendManyRequest {
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainDrainRequest {
 	/// The destination Bitcoin address
 	pub destination: String,
@@ -137,13 +137,13 @@ pub struct OnchainDrainRequest {
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainUtxosRequest {
 	/// Skip syncing before fetching UTXOs
 	pub no_sync: Option<bool>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OnchainTransactionsRequest {
 	/// Skip syncing before fetching transactions
 	pub no_sync: Option<bool>,

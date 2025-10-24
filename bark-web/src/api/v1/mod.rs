@@ -617,7 +617,7 @@ pub async fn lightning_claim(
         ("no_sync" = Option<bool>, Query, description = "Skip syncing before computing balance")
     ),
     responses(
-        (status = 200, description = "Returns the onchain balance", body = bark::json::cli::onchain::Balance),
+        (status = 200, description = "Returns the onchain balance", body = bark::json::cli::onchain::OnchainBalance),
         (status = 500, description = "Internal server error")
     ),
     tag = "onchain"
@@ -626,7 +626,7 @@ pub async fn lightning_claim(
 pub async fn onchain_balance(
     State(state): State<BarkWebState>,
     Query(params): Query<OnchainBalanceRequest>,
-) -> HandlerResult<Json<bark::json::cli::onchain::Balance>> {
+) -> HandlerResult<Json<bark::json::cli::onchain::OnchainBalance>> {
     let wallet_lock = state.wallet.lock().await;
     let mut onchain_lock = state.onchain.lock().await;
 
@@ -638,7 +638,7 @@ pub async fn onchain_balance(
     }
 
     let balance = onchain_lock.balance();
-    let onchain_balance = bark::json::cli::onchain::Balance {
+    let onchain_balance = bark::json::cli::onchain::OnchainBalance {
         total: balance.total(),
         trusted_spendable: balance.trusted_spendable(),
         immature: balance.immature,

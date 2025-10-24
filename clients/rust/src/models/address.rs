@@ -11,19 +11,16 @@
 use crate::models;
 use serde::{Deserialize, Serialize};
 
-/// PingResponse : Ping response
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PingResponse {
-    /// Message returned by ping endpoint
-    #[serde(rename = "message")]
-    pub message: String,
+pub struct Address {
+    #[serde(rename = "address")]
+    pub address: String,
 }
 
-impl PingResponse {
-    /// Ping response
-    pub fn new(message: String) -> PingResponse {
-        PingResponse {
-            message,
+impl Address {
+    pub fn new(address: String) -> Address {
+        Address {
+            address,
         }
     }
 }

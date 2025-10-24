@@ -15,22 +15,28 @@ use crate::{apis::ResponseContent, models};
 use super::{Error, configuration, ContentType};
 
 
-/// struct for typed errors of method [`ping`]
+/// struct for typed errors of method [`board`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PingError {
+pub enum BoardError {
+    Status400(),
+    Status500(),
+    Status501(),
     UnknownValue(serde_json::Value),
 }
 
 
-pub async fn ping(configuration: &configuration::Configuration, ) -> Result<models::PingResponse, Error<PingError>> {
+pub async fn board(configuration: &configuration::Configuration, board_request: models::BoardRequest) -> Result<models::Board, Error<BoardError>> {
+    // add a prefix to parameters to efficiently prevent name collisions
+    let p_board_request = board_request;
 
-    let uri_str = format!("{}/api/v1/ping", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+    let uri_str = format!("{}/api/v1/board", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
     }
+    req_builder = req_builder.json(&p_board_request);
 
     let req = req_builder.build()?;
     let resp = configuration.client.execute(req).await?;
@@ -47,12 +53,12 @@ pub async fn ping(configuration: &configuration::Configuration, ) -> Result<mode
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::PingResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::PingResponse`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Board`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::Board`")))),
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<PingError> = serde_json::from_str(&content).ok();
+        let entity: Option<BoardError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }

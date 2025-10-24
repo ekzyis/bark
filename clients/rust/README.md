@@ -26,12 +26,62 @@ All URIs are relative to *http://localhost*
 
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
-*HealthApi* | [**ping**](docs/HealthApi.md#ping) | **GET** /api/v1/ping | Ping handler to check API health
+*AddressApi* | [**address**](docs/AddressApi.md#address) | **GET** /api/v1/address | 
+*ArkApi* | [**ark_info**](docs/ArkApi.md#ark_info) | **GET** /api/v1/ark-info | 
+*BalanceApi* | [**balance**](docs/BalanceApi.md#balance) | **GET** /api/v1/balance | 
+*BoardApi* | [**board**](docs/BoardApi.md#board) | **POST** /api/v1/board | 
+*LightningApi* | [**lightning_claim**](docs/LightningApi.md#lightning_claim) | **POST** /api/v1/lightning/claim | 
+*LightningApi* | [**lightning_invoice**](docs/LightningApi.md#lightning_invoice) | **POST** /api/v1/lightning/invoice | 
+*LightningApi* | [**lightning_invoices**](docs/LightningApi.md#lightning_invoices) | **GET** /api/v1/lightning/invoices | 
+*LightningApi* | [**lightning_status**](docs/LightningApi.md#lightning_status) | **POST** /api/v1/lightning/status | 
+*MovementsApi* | [**movements**](docs/MovementsApi.md#movements) | **GET** /api/v1/movements | 
+*OffboardApi* | [**offboard**](docs/OffboardApi.md#offboard) | **POST** /api/v1/offboard | 
+*OnchainApi* | [**onchain_address**](docs/OnchainApi.md#onchain_address) | **GET** /api/v1/onchain/address | 
+*OnchainApi* | [**onchain_balance**](docs/OnchainApi.md#onchain_balance) | **GET** /api/v1/onchain/balance | 
+*OnchainApi* | [**onchain_drain**](docs/OnchainApi.md#onchain_drain) | **POST** /api/v1/onchain/drain | 
+*OnchainApi* | [**onchain_send**](docs/OnchainApi.md#onchain_send) | **POST** /api/v1/onchain/send | 
+*OnchainApi* | [**onchain_send_many**](docs/OnchainApi.md#onchain_send_many) | **POST** /api/v1/onchain/send-many | 
+*OnchainApi* | [**onchain_transactions**](docs/OnchainApi.md#onchain_transactions) | **GET** /api/v1/onchain/transactions | 
+*OnchainApi* | [**onchain_utxos**](docs/OnchainApi.md#onchain_utxos) | **GET** /api/v1/onchain/utxos | 
+*RefreshApi* | [**refresh**](docs/RefreshApi.md#refresh) | **POST** /api/v1/refresh | 
+*SendApi* | [**send**](docs/SendApi.md#send) | **POST** /api/v1/send | 
+*SendOnchainApi* | [**send_onchain**](docs/SendOnchainApi.md#send_onchain) | **POST** /api/v1/send-onchain | 
+*VtxosApi* | [**vtxos**](docs/VtxosApi.md#vtxos) | **GET** /api/v1/vtxos | 
 
 
 ## Documentation For Models
 
- - [PingResponse](docs/PingResponse.md)
+ - [Address](docs/Address.md)
+ - [ArkAddressResponse](docs/ArkAddressResponse.md)
+ - [ArkInfo](docs/ArkInfo.md)
+ - [Balance](docs/Balance.md)
+ - [Board](docs/Board.md)
+ - [BoardRequest](docs/BoardRequest.md)
+ - [InvoiceInfo](docs/InvoiceInfo.md)
+ - [LightningClaimRequest](docs/LightningClaimRequest.md)
+ - [LightningInvoiceRequest](docs/LightningInvoiceRequest.md)
+ - [LightningStatusRequest](docs/LightningStatusRequest.md)
+ - [Movement](docs/Movement.md)
+ - [Offboard](docs/Offboard.md)
+ - [OffboardRequest](docs/OffboardRequest.md)
+ - [OnchainBalance](docs/OnchainBalance.md)
+ - [OnchainBalanceRequest](docs/OnchainBalanceRequest.md)
+ - [OnchainDrainRequest](docs/OnchainDrainRequest.md)
+ - [OnchainSendManyRequest](docs/OnchainSendManyRequest.md)
+ - [OnchainSendRequest](docs/OnchainSendRequest.md)
+ - [OnchainTransactionsRequest](docs/OnchainTransactionsRequest.md)
+ - [OnchainUtxosRequest](docs/OnchainUtxosRequest.md)
+ - [RecipientInfo](docs/RecipientInfo.md)
+ - [Refresh](docs/Refresh.md)
+ - [RefreshRequest](docs/RefreshRequest.md)
+ - [Send](docs/Send.md)
+ - [SendOnchain](docs/SendOnchain.md)
+ - [SendOnchainRequest](docs/SendOnchainRequest.md)
+ - [SendRequest](docs/SendRequest.md)
+ - [SendResponse](docs/SendResponse.md)
+ - [VecInner](docs/VecInner.md)
+ - [VtxoInfo](docs/VtxoInfo.md)
+ - [WalletVtxoInfo](docs/WalletVtxoInfo.md)
 
 
 To get access to the crate's generated documentation, use:

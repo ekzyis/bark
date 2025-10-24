@@ -1,25 +1,28 @@
-# \HealthApi
+# \OffboardApi
 
 All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**ping**](HealthApi.md#ping) | **GET** /api/v1/ping | Ping handler to check API health
+[**offboard**](OffboardApi.md#offboard) | **POST** /api/v1/offboard | 
 
 
 
-## ping
+## offboard
 
-> models::PingResponse ping()
-Ping handler to check API health
+> models::Offboard offboard(offboard_request)
+
 
 ### Parameters
 
-This endpoint does not need any parameter.
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**offboard_request** | [**OffboardRequest**](OffboardRequest.md) |  | [required] |
 
 ### Return type
 
-[**models::PingResponse**](PingResponse.md)
+[**models::Offboard**](Offboard.md)
 
 ### Authorization
 
@@ -27,7 +30,7 @@ No authorization required
 
 ### HTTP request headers
 
-- **Content-Type**: Not defined
+- **Content-Type**: application/json
 - **Accept**: application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)

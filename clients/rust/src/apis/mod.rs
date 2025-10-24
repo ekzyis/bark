@@ -111,6 +111,17 @@ impl From<&str> for ContentType {
     }
 }
 
-pub mod health_api;
+pub mod address_api;
+pub mod ark_api;
+pub mod balance_api;
+pub mod board_api;
+pub mod lightning_api;
+pub mod movements_api;
+pub mod offboard_api;
+pub mod onchain_api;
+pub mod refresh_api;
+pub mod send_api;
+pub mod send_onchain_api;
+pub mod vtxos_api;
 
 pub mod configuration;
