@@ -4,7 +4,7 @@ use ark::lightning::Offer;
 use axum::http::StatusCode;
 use axum::{extract::{Query, State}, Json, response::IntoResponse};
 use axum::debug_handler;
-use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, Board, SendOnchain, Offboard};
 use bark::json::primitives::{WalletVtxoInfo, RecipientInfo};
 use bark::lightning_invoice::Bolt11Invoice;
 use bark::lnurllib::lightning_address::LightningAddress;
@@ -386,6 +386,117 @@ pub async fn send(
 	Ok(axum::Json(SendResponse {
 		message: "Payment sent successfully".to_string(),
 	}))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct SendOnchainRequest {
+    /// The destination Bitcoin address
+    destination: String,
+    /// The amount to send (in satoshis)
+    amount_sat: u64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/send-onchain",
+    request_body = SendOnchainRequest,
+    responses(
+        (status = 200, description = "Returns the send onchain result", body = SendOnchain),
+        (status = 400, description = "Bad request - invalid destination or amount"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "send-onchain"
+)]
+#[debug_handler]
+pub async fn send_onchain(
+    State(state): State<BarkWebState>,
+    Json(params): Json<SendOnchainRequest>,
+) -> HandlerResult<Json<SendOnchain>> {
+    let wallet_lock = state.wallet.lock().await;
+	wallet_lock.sync().await;
+
+    let addr = bitcoin::Address::from_str(&params.destination)
+        .context("Invalid destination address")?
+        .require_network(wallet_lock.properties()?.network)
+        .context("Address is not valid for configured network")?;
+
+    let amount = Amount::from_sat(params.amount_sat);
+
+    info!("Sending on-chain payment of {} to {} through round...", amount, addr);
+    let result = wallet_lock.send_round_onchain_payment(addr, amount).await
+        .context("Failed to send onchain payment")?;
+
+    Ok(axum::Json(result))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct OffboardRequest {
+    /// Optional Bitcoin address to send to. If not provided, uses the onchain wallet's address
+    address: Option<String>,
+    /// List of VTXO IDs to offboard
+    vtxos: Option<Vec<String>>,
+    /// Whether to offboard all funds
+    all: Option<bool>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/offboard",
+    request_body = OffboardRequest,
+    responses(
+        (status = 200, description = "Returns the offboard result", body = Offboard),
+        (status = 400, description = "Bad request - exactly one of vtxos or all must be provided"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "offboard"
+)]
+#[debug_handler]
+pub async fn offboard(
+    State(state): State<BarkWebState>,
+    Json(params): Json<OffboardRequest>,
+) -> HandlerResult<Json<Offboard>> {
+    let mut wallet_lock = state.wallet.lock().await;
+    let mut onchain_lock = state.onchain.lock().await;
+	wallet_lock.sync().await;
+
+    // Determine destination address
+    let address = if let Some(addr_str) = params.address {
+        bitcoin::Address::from_str(&addr_str)
+            .context("Invalid address")?
+            .require_network(wallet_lock.properties()?.network)
+            .context("Address is not valid for configured network")?
+    } else {
+        onchain_lock.address()
+            .context("Failed to get onchain wallet address")?
+    };
+
+	let result = match (params.vtxos, params.all) {
+		(Some(vtxo_ids), None) => {
+			if vtxo_ids.is_empty() {
+				return Err(anyhow::anyhow!("No VTXO IDs provided").into());
+			}
+
+			let vtxos = vtxo_ids.iter()
+				.map(|s| {
+					let id = ark::VtxoId::from_str(s)?;
+					Ok(id)
+				})
+				.collect::<anyhow::Result<Vec<_>>>()
+				.context("Invalid vtxo_id")?;
+
+			info!("Offboarding {} vtxos...", vtxos.len());
+			wallet_lock.offboard_vtxos(vtxos, address).await
+				.context("Failed to offboard VTXOs")?
+		},
+		(None, Some(true)) => {
+        	info!("Offboarding all off-chain funds...");
+			wallet_lock.offboard_all(address).await
+				.context("Failed to offboard all funds")?
+		},
+		_ => return Err(anyhow::anyhow!("Either vtxos or all argument must be provided to offboard").into()),
+	};
+
+    Ok(axum::Json(result))
 }
 
 // 404 handler for unmatched routes

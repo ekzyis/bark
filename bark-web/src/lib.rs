@@ -16,9 +16,9 @@ use utoipa_swagger_ui::SwaggerUi;
 use utoipa::OpenApi;
 
 use crate::config::Config;
-use bark::json::cli::{ArkInfo, Balance, Movement, Refresh};
+use bark::json::cli::{ArkInfo, Balance, Movement, Refresh, SendOnchain, Offboard};
 use bark::json::primitives::WalletVtxoInfo;
-use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse};
+use crate::api::v1::{ArkAddressResponse, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest};
 
 const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 
@@ -33,8 +33,10 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 		api::v1::refresh,
 		api::v1::board,
 		api::v1::send,
+		api::v1::send_onchain,
+		api::v1::offboard,
 	),
-    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse)),
+    components(schemas(ArkInfo, ArkAddressResponse, Balance, WalletVtxoInfo, Movement, Refresh, api::v1::RefreshRequest, BoardRequest, SendRequest, SendResponse, SendOnchainRequest, OffboardRequest, SendOnchain, Offboard)),
     tags(
         (name = "barkd", description = "Barkd API endpoints")
     ),
@@ -66,6 +68,8 @@ pub async fn serve(cfg: &Config, wallet: Arc<Mutex<Wallet>>, onchain: Arc<Mutex<
 		.route("/api/v1/refresh", post(api::v1::refresh))
 		.route("/api/v1/board", post(api::v1::board))
 		.route("/api/v1/send", post(api::v1::send))
+		.route("/api/v1/send-onchain", post(api::v1::send_onchain))
+		.route("/api/v1/offboard", post(api::v1::offboard))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(CorsLayer::permissive())
         .with_state(state)
