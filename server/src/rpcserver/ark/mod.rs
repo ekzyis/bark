@@ -2,6 +2,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic;
 use std::time::Duration;
+use ark::address::mailbox::BlindedMailboxIdentifier;
 use bip39::rand::Rng;
 use bitcoin::{Amount, OutPoint, ScriptBuf};
 use bitcoin::hashes::Hash;
@@ -209,12 +210,34 @@ impl rpc::server::ArkService for Server {
 				req.blinded_mailbox_id.as_ref().unwrap_or(&vec![]).as_hex())),
 		]);
 
-		let arkoor_package_id = rand::thread_rng().r#gen::<[u8; 32]>();
+		let vtxos = req.vtxos.into_iter()
+			.map(|v| Vtxo::from_bytes(v.vtxo))
+			.collect::<Result<Vec<_>, _>>()?;
+		if vtxos.is_empty() {
+			badarg!("no vtxos provided");
+		}
 
-		for vtxo in req.vtxos {
-			let vtxo = Vtxo::from_bytes(&vtxo.vtxo)?;
-			self.db.store_oor(vtxo.policy().user_pubkey(), &arkoor_package_id, vtxo).await
-				.to_status()?;
+		let mailbox_id = if let Some(b) = req.blinded_mailbox_id {
+			let blinded = BlindedMailboxIdentifier::from_bytes(b)?;
+			// should all have same pubkey
+			let vtxo_pubkey = vtxos[0].user_pubkey();
+			if !vtxos.iter().skip(1).all(|v| v.user_pubkey() == vtxo_pubkey) {
+				badarg!("all vtxos should share vtxo pubkey when mailbox is provided");
+			}
+			Some(self.unblind_mailbox_id(blinded, vtxo_pubkey))
+		} else {
+			None
+		};
+
+		let package = rand::thread_rng().r#gen::<[u8; 32]>();
+
+		for vtxo in vtxos {
+			if let Some(mb) = mailbox_id {
+				self.db.store_arkoor_in_mailbox(mb, &package, vtxo).await.to_status()?;
+			} else {
+				let pk = vtxo.policy().user_pubkey();
+				self.db.store_arkoor_by_vtxo_pubkey(pk, &package, vtxo).await.to_status()?;
+			}
 		}
 
 		Ok(tonic::Response::new(protos::Empty{}))

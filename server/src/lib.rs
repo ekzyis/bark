@@ -42,6 +42,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Context;
+use ark::address::mailbox::{BlindedMailboxIdentifier, MailboxIdentifier};
 use bitcoin::{bip32, Address, Amount, OutPoint};
 use bitcoin::secp256k1::{self, rand, schnorr, Keypair, PublicKey};
 use futures::Stream;
@@ -81,6 +82,9 @@ lazy_static::lazy_static! {
 
 /// The HD keypath to use for the server key.
 const SERVER_KEY_PATH: &str = "m/2'/0'";
+
+/// The HD keypath to use for the mailbox key.
+const MAILBOX_KEY_PATH: &str = "m/2'/1'";
 
 /// The HD keypath used to generate ephemeral keys
 const EPHEMERAL_KEY_PATH: &str = "m/30'";
@@ -154,6 +158,9 @@ pub struct Server {
 	db: database::Db,
 	server_key: Secret<Keypair>,
 	server_pubkey: PublicKey, // public key part of former
+	/// The key used for unblinding unified mailbox ids
+	mailbox_key: Secret<Keypair>,
+	mailbox_pubkey: PublicKey, // public key part of former
 	/// The keypair used to generate ephemeral keys using tweaks
 	ephemeral_master_key: Secret<Keypair>,
 	// NB this needs to be an Arc so we can take a static guard
@@ -225,10 +232,15 @@ impl Server {
 		self.server_pubkey
 	}
 
+	pub fn mailbox_pubkey(&self) -> PublicKey {
+		self.mailbox_pubkey
+	}
+
 	pub fn ark_info(&self) -> ark::ArkInfo {
 		ark::ArkInfo {
 			network: self.config.network,
 			server_pubkey: self.server_pubkey,
+			mailbox_pubkey: self.mailbox_pubkey,
 			round_interval: self.config.round_interval,
 			nb_round_nonces: self.config.nb_round_nonces,
 			vtxo_exit_delta: self.config.vtxo_exit_delta,
@@ -291,6 +303,12 @@ impl Server {
 
 		let server_key = {
 			let path = bip32::DerivationPath::from_str(SERVER_KEY_PATH).unwrap();
+			let xpriv = master_xpriv.derive_priv(&SECP, &path).unwrap();
+			Keypair::from_secret_key(&SECP, &xpriv.private_key)
+		};
+
+		let mailbox_key = {
+			let path = bip32::DerivationPath::from_str(MAILBOX_KEY_PATH).unwrap();
 			let xpriv = master_xpriv.derive_priv(&SECP, &path).unwrap();
 			Keypair::from_secret_key(&SECP, &xpriv.private_key)
 		};
@@ -403,6 +421,8 @@ impl Server {
 			db,
 			server_pubkey: server_key.public_key(),
 			server_key: Secret::new(server_key),
+			mailbox_pubkey: mailbox_key.public_key(),
+			mailbox_key: Secret::new(mailbox_key),
 			ephemeral_master_key: Secret::new(ephemeral_master_key),
 			bitcoind,
 			tip_fetcher,
@@ -728,6 +748,15 @@ impl Server {
 			.badarg("error creating arkoor package")?;
 
 		self.cosign_oor_package_with_builder(&builder).await
+	}
+
+	/// Unblind a [BlindedMailboxIdentifier]
+	pub fn unblind_mailbox_id(
+		&self,
+		blinded: BlindedMailboxIdentifier,
+		vtxo_pubkey: PublicKey,
+	) -> MailboxIdentifier {
+		MailboxIdentifier::from_blinded(blinded, vtxo_pubkey, self.mailbox_key.leak_ref())
 	}
 
 	pub async fn generate_ephemeral_cosign_key(

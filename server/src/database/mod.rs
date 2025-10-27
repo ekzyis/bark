@@ -35,6 +35,7 @@ use tokio_postgres::types::Type;
 use log::{info, warn};
 
 use ark::{Vtxo, VtxoId, VtxoRequest};
+use ark::address::mailbox::MailboxIdentifier;
 use ark::arkoor::ArkoorPackageBuilder;
 use ark::encode::ProtocolEncoding;
 use ark::rounds::RoundId;
@@ -282,7 +283,7 @@ impl Db {
 	 * Arkoors
 	*/
 
-	pub async fn store_oor(
+	pub async fn store_arkoor_by_vtxo_pubkey(
 		&self,
 		pubkey: PublicKey,
 		arkoor_package_id: &[u8; 32],
@@ -304,6 +305,16 @@ impl Db {
 		assert_eq!(rows_affected, 1);
 
 		Ok(())
+	}
+
+	pub async fn store_arkoor_in_mailbox(
+		&self,
+		_blinded_mailbox_id: MailboxIdentifier,
+		_arkoor_package_id: &[u8; 32],
+		_vtxo: Vtxo,
+	) -> anyhow::Result<()> {
+		//TODO(stevenroose) implement
+		bail!("unimplemented");
 	}
 
 	pub async fn pull_oors(
