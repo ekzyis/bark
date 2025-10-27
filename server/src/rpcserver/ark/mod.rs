@@ -205,16 +205,16 @@ impl rpc::server::ArkService for Server {
 		let req = req.into_inner();
 
 		crate::rpcserver::add_tracing_attributes(vec![
-			KeyValue::new("arkoors", format!("{:?}", req.arkoors)),
+			KeyValue::new("blinded_mailbox_id", format!("{}",
+				req.blinded_mailbox_id.as_ref().unwrap_or(&vec![]).as_hex())),
 		]);
-
 
 		let arkoor_package_id = rand::thread_rng().r#gen::<[u8; 32]>();
 
-		for arkoor in req.arkoors {
-			let pubkey = PublicKey::from_bytes(&arkoor.pubkey)?;
-			let vtxo = Vtxo::from_bytes(&arkoor.vtxo)?;
-			self.db.store_oor(pubkey, &arkoor_package_id, vtxo).await.to_status()?;
+		for vtxo in req.vtxos {
+			let vtxo = Vtxo::from_bytes(&vtxo.vtxo)?;
+			self.db.store_oor(vtxo.policy().user_pubkey(), &arkoor_package_id, vtxo).await
+				.to_status()?;
 		}
 
 		Ok(tonic::Response::new(protos::Empty{}))

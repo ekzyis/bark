@@ -1586,10 +1586,10 @@ impl Wallet {
 		let arkoor = self.create_arkoor_vtxos(destination.policy().clone(), amount).await?;
 
 		let req = protos::ArkoorPackage {
-			arkoors: arkoor.created.iter().map(|v| protos::ArkoorVtxo {
-				pubkey: destination.policy().user_pubkey().serialize().to_vec(),
+			vtxos: arkoor.created.iter().map(|v| protos::ArkoorVtxo {
 				vtxo: v.serialize().to_vec(),
 			}).collect(),
+			blinded_mailbox_id: None,
 		};
 
 		if let Err(e) = srv.client.post_arkoor_package_mailbox(req).await {

@@ -19,7 +19,7 @@ service ArkService {
 	rpc RequestBoardCosign(BoardCosignRequest) returns (BoardCosignResponse) {}
 	rpc RegisterBoardVtxo(BoardVtxoRequest) returns (Empty) {}
 
-	// * OOR PAYMENTS*
+	// * ARKOOR PAYMENTS*
 
 	rpc RequestArkoorPackageCosign(ArkoorPackageCosignRequest) returns (ArkoorPackageCosignResponse) {}
 	rpc PostArkoorPackageMailbox(ArkoorPackage) returns (Empty) {}
@@ -147,12 +147,14 @@ message ArkoorPackageCosignResponse {
 }
 
 message ArkoorVtxo {
-	bytes pubkey = 1;
-	bytes vtxo = 2;
+	bytes vtxo = 1;
 }
 
 message ArkoorPackage {
-	repeated ArkoorVtxo arkoors = 1;
+	// The VTXOs to post
+	repeated ArkoorVtxo vtxos = 1;
+	// The blinded mailbox ID to post them into
+	optional bytes blinded_mailbox_id = 2;
 }
 
 message ArkoorVtxosRequest {
