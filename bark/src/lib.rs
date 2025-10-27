@@ -1589,7 +1589,10 @@ impl Wallet {
 			vtxos: arkoor.created.iter().map(|v| protos::ArkoorVtxo {
 				vtxo: v.serialize().to_vec(),
 			}).collect(),
-			blinded_mailbox_id: None,
+			blinded_mailbox_id: destination.delivery().iter().find_map(|d| match d {
+				VtxoDelivery::ServerMailbox { blinded_id } => Some(blinded_id.to_vec()),
+					_ => None,
+			}),
 		};
 
 		if let Err(e) = srv.client.post_arkoor_package_mailbox(req).await {
