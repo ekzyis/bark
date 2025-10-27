@@ -21,7 +21,7 @@ use server::vtxopool::VtxoTarget;
 use tokio::sync::{mpsc, Mutex};
 
 use ark::{musig, OffboardRequest, ProtocolEncoding, SECP, SignedVtxoRequest, VtxoId, VtxoPolicy, VtxoRequest};
-use ark::rounds::VtxoOwnershipChallenge;
+use ark::rounds::RoundAttemptChallenge;
 use ark::tree::signed::builder::SignedTreeBuilder;
 use bark::Wallet;
 use bark_json::WalletVtxoInfo;
@@ -727,7 +727,7 @@ async fn bad_round_input() {
 		match stream.next().await.unwrap().unwrap() {
 			protos::RoundEvent { event: Some(event) } => match event {
 				protos::round_event::Event::Attempt(a) => {
-					break VtxoOwnershipChallenge::new(a.vtxo_ownership_challenge.try_into().unwrap());
+					break RoundAttemptChallenge::new(a.vtxo_ownership_challenge.try_into().unwrap());
 				},
 				_ => {},
 			},
@@ -752,7 +752,10 @@ async fn bad_round_input() {
 
 	let input = protos::InputVtxo {
 		vtxo_id: vtxo.id().to_bytes().to_vec(),
-		ownership_proof: challenge.sign_with(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()], key).serialize().to_vec(),
+		ownership_proof: {
+			let message = challenge.create_ownership_proof_message(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()]);
+			SECP.sign_schnorr(&message, &key).serialize().to_vec()
+		},
 	};
 
 	// let's fire some bad attempts
@@ -799,7 +802,10 @@ async fn bad_round_input() {
 	let fake_vtxo = VtxoId::from_slice(&rand::random::<[u8; 36]>()[..]).unwrap();
 	let fake_input = protos::InputVtxo {
 		vtxo_id: fake_vtxo.to_bytes().to_vec(),
-		ownership_proof: challenge.sign_with(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()], key).serialize().to_vec(),
+		ownership_proof: {
+			let message = challenge.create_ownership_proof_message(vtxo.id(), &[vtxo_req.clone()], &[offb_req.clone()]);
+			SECP.sign_schnorr(&message, &key).serialize().to_vec()
+		},
 	};
 	let err = rpc.submit_payment(protos::SubmitPaymentRequest {
 		input_vtxos: vec![fake_input],
@@ -1091,7 +1097,7 @@ async fn reject_dust_vtxo_request() {
 	struct Proxy {
 		pub vtxo: WalletVtxoInfo,
 		pub wallet: Arc<Wallet>,
-		pub challenge:  Arc<Mutex<Option<VtxoOwnershipChallenge>>>
+		pub challenge:  Arc<Mutex<Option<RoundAttemptChallenge>>>
 	}
 	#[tonic::async_trait]
 	impl captaind::proxy::ArkRpcProxy for Proxy {
@@ -1107,7 +1113,7 @@ async fn reject_dust_vtxo_request() {
 			let s = stream
 				.inspect_ok(move |event| {
 					if let Some(protos::round_event::Event::Attempt(m)) = &event.event {
-						let challenge = VtxoOwnershipChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
+						let challenge = RoundAttemptChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
 						shared.try_lock().unwrap().replace(challenge);
 					}
 				});
@@ -1132,13 +1138,9 @@ async fn reject_dust_vtxo_request() {
 			// Spending input boarded with first derivation
 			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey).unwrap().unwrap();
 
-			let sig = self.challenge.lock().await.as_ref().unwrap().sign_with(
-				self.vtxo.id,
-				&vtxo_requests,
-				&[],
-				keypair,
-			);
-
+			let message = self.challenge.lock().await.as_ref().unwrap()
+				.create_ownership_proof_message(self.vtxo.id, &vtxo_requests, &[]);
+			let sig = SECP.sign_schnorr(&message, &keypair);
 
 			req.input_vtxos.get_mut(0).unwrap().ownership_proof = sig.serialize().to_vec();
 
@@ -1179,7 +1181,7 @@ async fn reject_dust_offboard_request() {
 	struct Proxy {
 		pub vtxo: WalletVtxoInfo,
 		pub wallet: Arc<Wallet>,
-		pub challenge:  Arc<Mutex<Option<VtxoOwnershipChallenge>>>
+		pub challenge:  Arc<Mutex<Option<RoundAttemptChallenge>>>
 	}
 	#[tonic::async_trait]
 	impl captaind::proxy::ArkRpcProxy for Proxy {
@@ -1195,7 +1197,7 @@ async fn reject_dust_offboard_request() {
 			let s = stream
 				.inspect_ok(move |event| {
 					if let Some(protos::round_event::Event::Attempt(m)) = &event.event {
-						let challenge = VtxoOwnershipChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
+						let challenge = RoundAttemptChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
 						shared.try_lock().unwrap().replace(challenge);
 					}
 				});
@@ -1220,13 +1222,9 @@ async fn reject_dust_offboard_request() {
 			// Spending input boarded with first derivation
 			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey).unwrap().unwrap();
 
-			let sig = self.challenge.lock().await.as_ref().unwrap().sign_with(
-				self.vtxo.id,
-				&[],
-				&offboard_requests,
-				keypair,
-			);
-
+			let message = self.challenge.lock().await.as_ref().unwrap()
+				.create_ownership_proof_message(self.vtxo.id, &[], &offboard_requests);
+			let sig = SECP.sign_schnorr(&message, &keypair);
 
 			req.input_vtxos.get_mut(0).unwrap().ownership_proof = sig.serialize().to_vec();
 
@@ -1772,7 +1770,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 	#[derive(Clone)]
 	struct Proxy {
 		pub wallet: Arc<Wallet>,
-		pub challenge: Arc<Mutex<Option<VtxoOwnershipChallenge>>>,
+		pub challenge: Arc<Mutex<Option<RoundAttemptChallenge>>>,
 		pub vtxo: WalletVtxoInfo
 	}
 	#[tonic::async_trait]
@@ -1786,7 +1784,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 			let stream = upstream.subscribe_rounds(req).await?.into_inner()
 				.inspect_ok(move |event| {
 					if let Some(protos::round_event::Event::Attempt(m)) = &event.event {
-						let challenge = VtxoOwnershipChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
+						let challenge = RoundAttemptChallenge::new(m.vtxo_ownership_challenge.clone().try_into().unwrap());
 						shared.try_lock().unwrap().replace(challenge);
 					}
 				});
@@ -1808,12 +1806,9 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 				});
 			}
 
-			let sig = self.challenge.lock().await.as_ref().unwrap().sign_with(
-				self.vtxo.id,
-				&vtxo_requests,
-				&[],
-				keypair,
-			);
+			let message = self.challenge.lock().await.as_ref()
+				.unwrap().create_ownership_proof_message(self.vtxo.id, &vtxo_requests, &[]);
+			let sig = SECP.sign_schnorr(&message, &keypair);
 
 			*req.input_vtxos.get_mut(0).unwrap() = protos::InputVtxo {
 				vtxo_id: self.vtxo.id.to_bytes().to_vec(),

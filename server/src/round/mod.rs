@@ -27,7 +27,7 @@ use ark::{
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, DangerousSecretNonce, PublicNonce, SecretNonce};
 use ark::rounds::{
-	RoundAttempt, RoundEvent, RoundFinished, RoundInfo, RoundProposal, RoundSeq, VtxoOwnershipChallenge, VtxoProposal, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT
+	RoundAttempt, RoundEvent, RoundFinished, RoundInfo, RoundProposal, RoundSeq, RoundAttemptChallenge, VtxoProposal, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT
 };
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
 use server_log::{LogMsg, RoundVtxoCreated};
@@ -155,7 +155,7 @@ pub struct CollectingPayments {
 	attempt_seq: usize,
 	round_data: RoundData,
 
-	vtxo_ownership_challenge: VtxoOwnershipChallenge,
+	vtxo_ownership_challenge: RoundAttemptChallenge,
 
 	/// All inputs that have participated in the previous attempt.
 	locked_inputs: OwnedVtxoFluxLock,
@@ -187,7 +187,7 @@ impl CollectingPayments {
 			round_seq,
 			attempt_seq,
 			round_data,
-			vtxo_ownership_challenge: VtxoOwnershipChallenge::generate(),
+			vtxo_ownership_challenge: RoundAttemptChallenge::generate(),
 			locked_inputs,
 			allowed_inputs,
 
@@ -430,7 +430,9 @@ impl CollectingPayments {
 		let v_reqs = vtxo_requests.iter().map(|v| v.req.clone()).collect::<Vec<_>>();
 		for input in &input_vtxos {
 			let sig = ownership_proof_by_vtxo_id.get(&input.id()).expect("all vtxos were found");
-			self.vtxo_ownership_challenge.verify_input_vtxo_sig(input, &v_reqs, &offboards, sig)
+			let message = self.vtxo_ownership_challenge
+				.create_ownership_proof_message(input.id(), &v_reqs, &offboards);
+			SECP.verify_schnorr(sig, &message, &input.user_pubkey().x_only_public_key().0)
 				.context(format!("ownership proof is invalid: vtxo {}, proof: {}", input.id(), sig))?;
 		}
 
