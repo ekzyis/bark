@@ -14,7 +14,7 @@ prechecks:
 	just precheck rust_no_whitespace_on_empty_lines
 	just precheck unused_server_logs
 
-check:
+check: prechecks
 	cargo check --all --tests
 
 checks: prechecks check
