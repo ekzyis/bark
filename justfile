@@ -185,3 +185,13 @@ generate-typescript-api: dump-bark-openapi-schema
 		-o {{BARK_CLIENT_DIR}}/typescript \
 		--additional-properties supportsES6=true,npmName=@second-tech/bark-openapi,npmVersion="{{BARK_REST_VERSION}}"
 
+generate-csharp-api: dump-bark-openapi-schema
+	rm -rf {{BARK_CLIENT_DIR}}/csharp
+	openapi-generator-cli generate \
+		-i {{BARK_OPENAPI_SCHEMA_PATH}} \
+		-g csharp \
+		-o {{BARK_CLIENT_DIR}}/csharp \
+		--additional-properties packageName=Bark.OpenApi,packageVersion="{{BARK_REST_VERSION}}",targetFramework=net8.0
+
+generate-clients: generate-rust-api generate-typescript-api generate-csharp-api
+

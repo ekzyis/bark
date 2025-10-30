@@ -1,0 +1,2527 @@
+openapi: 3.1.0
+info:
+  contact:
+    email: hello@second.tech
+    name: Second Team
+  description: A simple REST API for Barkd
+  license:
+    name: CC0-1.0
+  title: Barkd API
+  version: 0.1.0-beta.1
+servers:
+- url: /
+tags:
+- description: Board-related endpoints
+  name: board
+- description: Exit-related endpoints
+  name: exit
+- description: Lightning-related endpoints
+  name: lightning
+- description: Onchain wallet endpoints
+  name: onchain
+- description: Wallet-related endpoints
+  name: wallet
+paths:
+  /api/v1/board/board:
+    post:
+      operationId: board
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BoardRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Board'
+          description: Returns the board result
+        "500":
+          description: Internal server error
+      tags:
+      - board
+  /api/v1/board/board/all:
+    post:
+      operationId: board_all
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Board'
+          description: Returns the board result
+        "500":
+          description: Internal server error
+      tags:
+      - board
+  /api/v1/exit/claim:
+    post:
+      operationId: exit_claim
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitClaimRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitClaimResponse'
+          description: Exit claimed successfully
+        "400":
+          description: Bad request - invalid parameters
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/list:
+    get:
+      operationId: exit_list
+      parameters:
+      - description: Whether to include the detailed history of the exit process
+        explode: true
+        in: query
+        name: history
+        required: false
+        schema:
+          type: boolean
+        style: form
+      - description: Whether to include the exit transactions and their CPFP children
+        explode: true
+        in: query
+        name: transactions
+        required: false
+        schema:
+          type: boolean
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ExitTransactionStatus'
+                type: array
+          description: Returns all exit statuses
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/progress:
+    post:
+      operationId: exit_progress
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitProgressRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitProgressResponse'
+          description: Returns the exit progress
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/start/all:
+    post:
+      operationId: exit_start_all
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitStartResponse'
+          description: Exit started successfully
+        "400":
+          description: Bad request - no VTXOs specified
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/start/vtxos:
+    post:
+      operationId: exit_start_vtxos
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitStartRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitStartResponse'
+          description: Exit started successfully
+        "400":
+          description: Bad request - no VTXOs specified
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/status:
+    get:
+      operationId: exit_status
+      parameters:
+      - description: The VTXO to check the exit status of
+        explode: true
+        in: query
+        name: vtxo
+        required: true
+        schema:
+          type: string
+        style: form
+      - description: Whether to include the detailed history of the exit process
+        explode: true
+        in: query
+        name: history
+        required: false
+        schema:
+          type: boolean
+        style: form
+      - description: Whether to include the exit transactions and their CPFP children
+        explode: true
+        in: query
+        name: transactions
+        required: false
+        schema:
+          type: boolean
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitTransactionStatus'
+          description: Returns the exit status
+        "404":
+          description: VTXO not found
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/lightning/pay:
+    post:
+      operationId: lightning_pay
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LightningPayRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LightningPayResponse'
+          description: Returns payment result
+        "400":
+          description: Bad request - invalid destination or amount
+        "500":
+          description: Internal server error
+      tags:
+      - lightning
+  /api/v1/lightning/receive/invoice:
+    post:
+      operationId: lightning_invoice
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LightningInvoiceRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceInfo'
+          description: Returns the created invoice
+        "400":
+          description: Bad request - invalid parameters
+        "500":
+          description: Internal server error
+      tags:
+      - lightning
+  /api/v1/lightning/receive/invoices:
+    get:
+      operationId: lightning_invoices
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/LightningReceiveInfo'
+                type: array
+          description: Returns all lightning invoices
+        "500":
+          description: Internal server error
+      tags:
+      - lightning
+  /api/v1/lightning/receive/status:
+    get:
+      operationId: lightning_status
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LightningStatusRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LightningStatusResponse'
+          description: Returns the lightning receive status
+        "400":
+          description: Bad request - invalid parameters
+        "500":
+          description: Internal server error
+      tags:
+      - lightning
+  /api/v1/onchain/addresses/next:
+    put:
+      operationId: onchain_address
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+          description: Returns the onchain address
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/balance:
+    get:
+      operationId: onchain_balance
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnchainBalance'
+          description: Returns the onchain balance
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/drain:
+    post:
+      operationId: onchain_drain
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnchainDrainRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Send'
+          description: Returns the drain result
+        "400":
+          description: Bad request - invalid destination
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/send:
+    post:
+      operationId: onchain_send
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnchainSendRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Send'
+          description: Returns the send result
+        "400":
+          description: Bad request - invalid destination or amount
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/send-many:
+    post:
+      operationId: onchain_send_many
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnchainSendManyRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Send'
+          description: Returns the send result
+        "400":
+          description: Bad request - invalid destinations
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/sync:
+    put:
+      operationId: onchain_sync
+      responses:
+        "200":
+          description: Synced onchain wallet
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/transactions:
+    get:
+      operationId: onchain_transactions
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/TransactionInfo'
+                type: array
+          description: Returns the onchain transactions
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/onchain/utxos:
+    get:
+      operationId: onchain_utxos
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/UtxoInfo'
+                type: array
+          description: Returns the onchain UTXOs
+        "500":
+          description: Internal server error
+      tags:
+      - onchain
+  /api/v1/wallet/addresses/next:
+    put:
+      operationId: address
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+          description: Returns the Ark address
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/addresses/peak:
+    get:
+      operationId: peak_address
+      parameters:
+      - description: Index for the address.
+        explode: true
+        in: query
+        name: index
+        required: true
+        schema:
+          format: int32
+          minimum: 0
+          type: integer
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+          description: Returns the Ark address
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/api/v1/refresh/vtxos:
+    post:
+      operationId: refresh_vtxos
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refresh'
+          description: Returns the refresh result
+        "400":
+          description: Bad request - exactly one parameter must be provided
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/ark-info:
+    get:
+      operationId: ark_info
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArkInfo'
+          description: Returns the Ark info
+        "404":
+          description: No ark info found
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/balance:
+    get:
+      operationId: balance
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Balance'
+          description: Returns the wallet balance
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/movements:
+    get:
+      operationId: movements
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Movement'
+                type: array
+          description: Returns the wallet movements
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/offboard/all:
+    post:
+      operationId: offboard_all
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OffboardAllRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Offboard'
+          description: Returns the offboard result
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/offboard/vtxos:
+    post:
+      operationId: offboard_vtxos
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OffboardVtxosRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Offboard'
+          description: Returns the offboard result
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/refresh/all:
+    post:
+      operationId: refresh_all
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refresh'
+          description: Returns the refresh result
+        "400":
+          description: Bad request - exactly one parameter must be provided
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/refresh/counterparty:
+    post:
+      operationId: refresh_counterparty
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refresh'
+          description: Returns the refresh result
+        "400":
+          description: Bad request - exactly one parameter must be provided
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/rounds:
+    get:
+      operationId: pending_rounds
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/PendingRoundInfo'
+                type: array
+          description: Returns the wallet pending rounds
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/send:
+    post:
+      operationId: send
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+          description: Payment sent successfully
+        "400":
+          description: Bad request - invalid parameters
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/sync:
+    post:
+      operationId: sync
+      responses:
+        "200":
+          description: Synced wallet
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/vtxos:
+    get:
+      operationId: vtxos
+      parameters:
+      - description: "Return all VTXOs regardless of their state. If not provided,\
+          \ returns only non-spent VTXOs."
+        explode: true
+        in: query
+        name: all
+        required: false
+        schema:
+          type: boolean
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/WalletVtxoInfo'
+                type: array
+          description: Returns the wallet VTXOs
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+components:
+  schemas:
+    Address:
+      example:
+        address: address
+      properties:
+        address:
+          type: string
+      required:
+      - address
+    ArkAddressResponse:
+      example:
+        address: address
+      properties:
+        address:
+          type: string
+      required:
+      - address
+    ArkInfo:
+      example:
+        htlc_send_expiry_delta: 0
+        max_user_invoice_cltv_delta: 0
+        nb_round_nonces: 0
+        max_arkoor_depth: 0
+        max_vtxo_amount: 0
+        round_interval: round_interval
+        server_pubkey: server_pubkey
+        htlc_expiry_delta: 0
+        required_board_confirmations: 0
+        vtxo_exit_delta: 0
+        vtxo_expiry_delta: 0
+        network: network
+      properties:
+        htlc_expiry_delta:
+          format: int32
+          minimum: 0
+          type: integer
+        htlc_send_expiry_delta:
+          format: int32
+          minimum: 0
+          type: integer
+        max_arkoor_depth:
+          description: Maximum number of OOR transition after VTXO tree leaf
+          format: int32
+          minimum: 0
+          type: integer
+        max_user_invoice_cltv_delta:
+          description: |-
+            Maximum CLTV delta server will allow clients to request an
+            invoice generation with.
+          format: int32
+          minimum: 0
+          type: integer
+        max_vtxo_amount:
+          description: Maximum amount of a VTXO
+          format: int64
+          minimum: 0
+          type: integer
+        nb_round_nonces:
+          description: Number of nonces per round
+          minimum: 0
+          type: integer
+        network:
+          description: The bitcoin network the server operates on
+          type: string
+        required_board_confirmations:
+          description: The number of confirmations required to register a board vtxo
+          minimum: 0
+          type: integer
+        round_interval:
+          description: The interval between each round
+          type: string
+        server_pubkey:
+          description: The Ark server pubkey
+          type: string
+        vtxo_exit_delta:
+          format: int32
+          minimum: 0
+          type: integer
+        vtxo_expiry_delta:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - htlc_expiry_delta
+      - htlc_send_expiry_delta
+      - max_arkoor_depth
+      - max_user_invoice_cltv_delta
+      - max_vtxo_amount
+      - nb_round_nonces
+      - network
+      - required_board_confirmations
+      - round_interval
+      - server_pubkey
+      - vtxo_exit_delta
+      - vtxo_expiry_delta
+    Balance:
+      example:
+        pending_in_round_sat: 0
+        pending_board_sat: 0
+        pending_exit_sat: 0
+        pending_lightning_receive:
+          total_sat: 0
+          claimable_sat: 0
+        spendable_sat: 0
+        pending_lightning_send_sat: 0
+      properties:
+        pending_board_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        pending_exit_sat:
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        pending_in_round_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        pending_lightning_receive:
+          $ref: '#/components/schemas/LightningReceiveBalance'
+        pending_lightning_send_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        spendable_sat:
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - pending_board_sat
+      - pending_in_round_sat
+      - pending_lightning_receive
+      - pending_lightning_send_sat
+      - spendable_sat
+    Board:
+      description: Describes a completed transition of funds from onchain to offchain.
+      example:
+        funding_txid: funding_txid
+        vtxos:
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+      properties:
+        funding_txid:
+          description: |-
+            The [Txid] of the funding-transaction.
+            This is the transaction that has to be confirmed
+            onchain for the board to succeed.
+          type: string
+        vtxos:
+          description: |-
+            The info for each [ark::Vtxo] that was created
+            in this board.
+
+            Currently, this is always a vector of length 1
+          items:
+            $ref: '#/components/schemas/VtxoInfo'
+          type: array
+      required:
+      - funding_txid
+      - vtxos
+    BoardRequest:
+      example:
+        amount_sat: 0
+      properties:
+        amount_sat:
+          description: Amount of on-chain funds to board (in satoshis)
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - amount_sat
+    ChildTransactionInfo:
+      description: |-
+        Represents a child transaction for an exit transaction package with information about the origin
+        of the transaction
+      example:
+        origin:
+          confirmed_in: confirmed_in
+          type: wallet
+        info:
+          tx: tx
+          txid: txid
+      properties:
+        info:
+          $ref: '#/components/schemas/TransactionInfo'
+        origin:
+          $ref: '#/components/schemas/ExitTxOrigin'
+      required:
+      - info
+      - origin
+    ExitAwaitingDeltaState:
+      properties:
+        claimable_height:
+          format: int32
+          minimum: 0
+          type: integer
+        confirmed_block:
+          type: string
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - claimable_height
+      - confirmed_block
+      - tip_height
+    ExitClaimInProgressState:
+      properties:
+        claim_txid:
+          type: string
+        claimable_since:
+          type: string
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - claim_txid
+      - claimable_since
+      - tip_height
+    ExitClaimRequest:
+      example:
+        all: true
+        destination: destination
+        vtxos:
+        - vtxos
+        - vtxos
+      properties:
+        all:
+          description: Claim all exited VTXOs
+          nullable: true
+          type: boolean
+        destination:
+          description: The destination Bitcoin address
+          type: string
+        vtxos:
+          description: The ID of an exited VTXO to be claimed
+          items:
+            type: string
+          nullable: true
+          type: array
+      required:
+      - destination
+    ExitClaimResponse:
+      example:
+        message: message
+      properties:
+        message:
+          type: string
+      required:
+      - message
+    ExitClaimableState:
+      properties:
+        claimable_since:
+          type: string
+        last_scanned_block:
+          nullable: true
+          type: string
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - claimable_since
+      - last_scanned_block
+      - tip_height
+    ExitClaimedState:
+      properties:
+        block:
+          type: string
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+        txid:
+          type: string
+      required:
+      - block
+      - tip_height
+      - txid
+    ExitError:
+      oneOf:
+      - $ref: '#/components/schemas/ExitError_oneOf'
+      - $ref: '#/components/schemas/ExitError_oneOf_1'
+      - $ref: '#/components/schemas/ExitError_oneOf_2'
+      - $ref: '#/components/schemas/ExitError_oneOf_3'
+      - $ref: '#/components/schemas/ExitError_oneOf_4'
+      - $ref: '#/components/schemas/ExitError_oneOf_5'
+      - $ref: '#/components/schemas/ExitError_oneOf_6'
+      - $ref: '#/components/schemas/ExitError_oneOf_7'
+      - $ref: '#/components/schemas/ExitError_oneOf_8'
+      - $ref: '#/components/schemas/ExitError_oneOf_9'
+      - $ref: '#/components/schemas/ExitError_oneOf_10'
+      - $ref: '#/components/schemas/ExitError_oneOf_11'
+      - $ref: '#/components/schemas/ExitError_oneOf_12'
+      - $ref: '#/components/schemas/ExitError_oneOf_13'
+      - $ref: '#/components/schemas/ExitError_oneOf_14'
+      - $ref: '#/components/schemas/ExitError_oneOf_15'
+      - $ref: '#/components/schemas/ExitError_oneOf_16'
+      - $ref: '#/components/schemas/ExitError_oneOf_17'
+      - $ref: '#/components/schemas/ExitError_oneOf_18'
+      - $ref: '#/components/schemas/ExitError_oneOf_19'
+      - $ref: '#/components/schemas/ExitError_oneOf_20'
+      - $ref: '#/components/schemas/ExitError_oneOf_21'
+      - $ref: '#/components/schemas/ExitError_oneOf_22'
+      - $ref: '#/components/schemas/ExitError_oneOf_23'
+    ExitListRequest:
+      properties:
+        history:
+          description: Whether to include the detailed history of the exit process
+          nullable: true
+          type: boolean
+        transactions:
+          description: Whether to include the exit transactions and their CPFP children
+          nullable: true
+          type: boolean
+    ExitProcessingState:
+      properties:
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+        transactions:
+          items:
+            $ref: '#/components/schemas/ExitTx'
+          type: array
+      required:
+      - tip_height
+      - transactions
+    ExitProgressRequest:
+      example:
+        wait: true
+        fee_rate: 0
+      properties:
+        fee_rate:
+          description: Sets the desired fee-rate in sats/kvB to use broadcasting exit
+            transactions
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        wait:
+          description: Wait until the exit is completed
+          nullable: true
+          type: boolean
+    ExitProgressResponse:
+      example:
+        exits:
+        - vtxo_id: vtxo_id
+          state:
+            type: start
+            tip_height: 0
+          error:
+            txid: txid
+            error: error
+            type: ancestor-retrieval-failure
+        - vtxo_id: vtxo_id
+          state:
+            type: start
+            tip_height: 0
+          error:
+            txid: txid
+            error: error
+            type: ancestor-retrieval-failure
+        claimable_height: 0
+        done: true
+      properties:
+        claimable_height:
+          description: Block height at which all exit outputs will be spendable
+          format: int32
+          minimum: 0
+          nullable: true
+          type: integer
+        done:
+          description: Whether all transactions have been confirmed
+          type: boolean
+        exits:
+          description: Status of each pending exit transaction
+          items:
+            $ref: '#/components/schemas/ExitProgressStatus'
+          type: array
+      required:
+      - done
+      - exits
+    ExitProgressStatus:
+      example:
+        vtxo_id: vtxo_id
+        state:
+          type: start
+          tip_height: 0
+        error:
+          txid: txid
+          error: error
+          type: ancestor-retrieval-failure
+      properties:
+        error:
+          $ref: '#/components/schemas/ExitError'
+        state:
+          $ref: '#/components/schemas/ExitState'
+        vtxo_id:
+          description: The ID of the VTXO that is being unilaterally exited
+          type: string
+      required:
+      - state
+      - vtxo_id
+    ExitStartRequest:
+      example:
+        vtxos:
+        - vtxos
+        - vtxos
+      properties:
+        vtxos:
+          description: The ID of VTXOs to unilaterally exit
+          items:
+            type: string
+          type: array
+      required:
+      - vtxos
+    ExitStartResponse:
+      example:
+        message: message
+      properties:
+        message:
+          type: string
+      required:
+      - message
+    ExitStartState:
+      properties:
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - tip_height
+    ExitState:
+      description: |-
+        A utility type to wrap ExitState children so they can be easily serialized. This also helps with
+        debugging a lot!
+      oneOf:
+      - $ref: '#/components/schemas/ExitState_oneOf'
+      - $ref: '#/components/schemas/ExitState_oneOf_1'
+      - $ref: '#/components/schemas/ExitState_oneOf_2'
+      - $ref: '#/components/schemas/ExitState_oneOf_3'
+      - $ref: '#/components/schemas/ExitState_oneOf_4'
+      - $ref: '#/components/schemas/ExitState_oneOf_5'
+    ExitStatusRequest:
+      properties:
+        history:
+          description: Whether to include the detailed history of the exit process
+          nullable: true
+          type: boolean
+        transactions:
+          description: Whether to include the exit transactions and their CPFP children
+          nullable: true
+          type: boolean
+        vtxo:
+          description: The VTXO to check the exit status of
+          type: string
+      required:
+      - vtxo
+    ExitTransactionPackage:
+      example:
+        exit:
+          tx: tx
+          txid: txid
+        child:
+          origin:
+            confirmed_in: confirmed_in
+            type: wallet
+          info:
+            tx: tx
+            txid: txid
+      properties:
+        child:
+          $ref: '#/components/schemas/ChildTransactionInfo'
+        exit:
+          $ref: '#/components/schemas/TransactionInfo'
+      required:
+      - exit
+    ExitTransactionStatus:
+      example:
+        vtxo_id: vtxo_id
+        history:
+        - type: start
+          tip_height: 0
+        - type: start
+          tip_height: 0
+        state: null
+        transactions:
+        - exit:
+            tx: tx
+            txid: txid
+          child:
+            origin:
+              confirmed_in: confirmed_in
+              type: wallet
+            info:
+              tx: tx
+              txid: txid
+        - exit:
+            tx: tx
+            txid: txid
+          child:
+            origin:
+              confirmed_in: confirmed_in
+              type: wallet
+            info:
+              tx: tx
+              txid: txid
+      properties:
+        history:
+          description: The history of each state the exit transaction has gone through
+          items:
+            $ref: '#/components/schemas/ExitState'
+          nullable: true
+          type: array
+        state:
+          $ref: '#/components/schemas/ExitState'
+        transactions:
+          description: Each exit transaction package required for the unilateral exit
+          items:
+            $ref: '#/components/schemas/ExitTransactionPackage'
+          type: array
+        vtxo_id:
+          description: The ID of the VTXO that is being unilaterally exited
+          type: string
+      required:
+      - state
+      - vtxo_id
+    ExitTx:
+      properties:
+        status:
+          $ref: '#/components/schemas/ExitTxStatus'
+        txid:
+          type: string
+      required:
+      - status
+      - txid
+    ExitTxOrigin:
+      oneOf:
+      - $ref: '#/components/schemas/ExitTxOrigin_oneOf'
+      - $ref: '#/components/schemas/ExitTxOrigin_oneOf_1'
+      - $ref: '#/components/schemas/ExitTxOrigin_oneOf_2'
+    ExitTxStatus:
+      oneOf:
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_1'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_2'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_3'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_4'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_5'
+      - $ref: '#/components/schemas/ExitTxStatus_oneOf_6'
+    InputInfo:
+      properties:
+        prevout:
+          nullable: true
+          type: string
+        script_sig:
+          $ref: '#/components/schemas/InputScriptInfo'
+        sequence:
+          format: int32
+          minimum: 0
+          nullable: true
+          type: integer
+        txid:
+          nullable: true
+          type: string
+        vout:
+          format: int32
+          minimum: 0
+          nullable: true
+          type: integer
+        witness:
+          items:
+            items:
+              format: int32
+              minimum: 0
+              type: integer
+            type: array
+          nullable: true
+          type: array
+      required:
+      - txid
+    InputScriptInfo:
+      properties:
+        asm:
+          nullable: true
+          type: string
+        hex:
+          items:
+            format: int32
+            minimum: 0
+            type: integer
+          nullable: true
+          type: array
+    InvoiceInfo:
+      example:
+        invoice: invoice
+      properties:
+        invoice:
+          description: The invoice string
+          type: string
+      required:
+      - invoice
+    LightningInvoiceRequest:
+      example:
+        amount_sat: 0
+      properties:
+        amount_sat:
+          description: The amount to create invoice for (in satoshis)
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - amount_sat
+    LightningPayRequest:
+      example:
+        amount_sat: 0
+        destination: destination
+        comment: comment
+      properties:
+        amount_sat:
+          description: The amount to send (in satoshis). Optional for bolt11 invoices
+            with amount
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        comment:
+          description: "An optional comment, only supported when paying to lightning\
+            \ addresses"
+          nullable: true
+          type: string
+        destination:
+          description: "The invoice, offer, or lightning address to pay"
+          type: string
+      required:
+      - destination
+    LightningPayResponse:
+      example:
+        preimage: preimage
+        message: message
+      properties:
+        message:
+          description: Success message
+          type: string
+        preimage:
+          description: The payment preimage (for successful payments)
+          type: string
+      required:
+      - message
+      - preimage
+    LightningReceiveBalance:
+      example:
+        total_sat: 0
+        claimable_sat: 0
+      properties:
+        claimable_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        total_sat:
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - claimable_sat
+      - total_sat
+    LightningReceiveInfo:
+      example:
+        htlc_vtxos:
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          state: state
+          exit_delta: 0
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          state: state
+          exit_delta: 0
+        preimage_revealed_at: 2000-01-23T04:56:07.000+00:00
+        payment_preimage: payment_preimage
+        invoice: invoice
+        payment_hash: payment_hash
+      properties:
+        htlc_vtxos:
+          description: |-
+            The HTLC VTXOs granted by the server for the lightning receive
+
+            Only present if the lightning HTLC has been received by the server.
+          items:
+            $ref: '#/components/schemas/WalletVtxoInfo'
+          nullable: true
+          type: array
+        invoice:
+          description: The invoice string
+          type: string
+        payment_hash:
+          description: The payment hash linked to the lightning receive info
+          type: string
+        payment_preimage:
+          description: The payment preimage linked to the lightning receive info
+          type: string
+        preimage_revealed_at:
+          description: The timestamp at which the preimage was revealed
+          format: date-time
+          nullable: true
+          type: string
+      required:
+      - htlc_vtxos
+      - invoice
+      - payment_hash
+      - payment_preimage
+    LightningStatusRequest:
+      example:
+        filter: filter
+        preimage: preimage
+      properties:
+        filter:
+          description: Payment hash or invoice string
+          nullable: true
+          type: string
+        preimage:
+          description: Filter by preimage
+          nullable: true
+          type: string
+    LightningStatusResponse:
+      example:
+        preimage_revealed_at: 2000-01-23T04:56:07.000+00:00
+        payment_preimage: payment_preimage
+        invoice: invoice
+        payment_hash: payment_hash
+      properties:
+        invoice:
+          description: The invoice that was paid
+          type: string
+        payment_hash:
+          description: The payment hash of the invoice
+          type: string
+        payment_preimage:
+          description: The preimage that was used to pay the invoice
+          type: string
+        preimage_revealed_at:
+          description: The time the preimage was revealed
+          format: date-time
+          nullable: true
+          type: string
+      required:
+      - invoice
+      - payment_hash
+      - payment_preimage
+    Movement:
+      example:
+        fees: 0
+        spends:
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+        recipients:
+        - amount_sat: 0
+          recipient: recipient
+        - amount_sat: 0
+          recipient: recipient
+        created_at: created_at
+        id: 0
+        receives:
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          exit_delta: 0
+      properties:
+        created_at:
+          description: Movement date
+          type: string
+        fees:
+          description: Fees paid for the movement
+          format: int64
+          minimum: 0
+          type: integer
+        id:
+          format: int32
+          minimum: 0
+          type: integer
+        receives:
+          description: Received VTXOs from this movement
+          items:
+            $ref: '#/components/schemas/VtxoInfo'
+          type: array
+        recipients:
+          description: External recipients of the movement
+          items:
+            $ref: '#/components/schemas/RecipientInfo'
+          type: array
+        spends:
+          description: wallet's VTXOs spent in this movement
+          items:
+            $ref: '#/components/schemas/VtxoInfo'
+          type: array
+      required:
+      - created_at
+      - fees
+      - id
+      - receives
+      - recipients
+      - spends
+    Offboard:
+      description: |-
+        Describes a completed transition of funds from offchain to onchain collaboratively with the
+        Ark server.
+      example:
+        round: round
+      properties:
+        round:
+          description: "The [RoundId] of the round in which the offboard occurred"
+          type: string
+      required:
+      - round
+    OffboardAllRequest:
+      example:
+        address: address
+      properties:
+        address:
+          description: "Optional Bitcoin address to send to. If not provided, uses\
+            \ the onchain wallet's address"
+          nullable: true
+          type: string
+    OffboardVtxosRequest:
+      example:
+        address: address
+        vtxos:
+        - vtxos
+        - vtxos
+      properties:
+        address:
+          description: "Optional Bitcoin address to send to. If not provided, uses\
+            \ the onchain wallet's address"
+          nullable: true
+          type: string
+        vtxos:
+          description: List of VTXO IDs to offboard
+          items:
+            type: string
+          type: array
+      required:
+      - vtxos
+    OnchainBalance:
+      example:
+        trusted_spendable_sat: 0
+        untrusted_pending_sat: 0
+        immature_sat: 0
+        confirmed_sat: 0
+        total_sat: 0
+        trusted_pending_sat: 0
+      properties:
+        confirmed_sat:
+          description: Confirmed and immediately spendable balance
+          format: int64
+          minimum: 0
+          type: integer
+        immature_sat:
+          description: All coinbase outputs not yet matured
+          format: int64
+          minimum: 0
+          type: integer
+        total_sat:
+          description: All of them combined.
+          format: int64
+          minimum: 0
+          type: integer
+        trusted_pending_sat:
+          description: Unconfirmed UTXOs generated by a wallet tx
+          format: int64
+          minimum: 0
+          type: integer
+        trusted_spendable_sat:
+          description: |-
+            Get sum of trusted_pending and confirmed coins.
+
+            This is the balance you can spend right now that shouldn't get cancelled via another party
+            double spending it.
+          format: int64
+          minimum: 0
+          type: integer
+        untrusted_pending_sat:
+          description: Unconfirmed UTXOs received from an external wallet
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - confirmed_sat
+      - immature_sat
+      - total_sat
+      - trusted_pending_sat
+      - trusted_spendable_sat
+      - untrusted_pending_sat
+    OnchainDrainRequest:
+      example:
+        destination: destination
+      properties:
+        destination:
+          description: The destination Bitcoin address
+          type: string
+      required:
+      - destination
+    OnchainSendManyRequest:
+      example:
+        immediate: true
+        destinations:
+        - destinations
+        - destinations
+      properties:
+        destinations:
+          description: List of destinations in format "address:amount"
+          items:
+            type: string
+          type: array
+        immediate:
+          description: Sends the transaction immediately instead of waiting
+          nullable: true
+          type: boolean
+      required:
+      - destinations
+    OnchainSendRequest:
+      example:
+        amount_sat: 0
+        destination: destination
+      properties:
+        amount_sat:
+          description: The amount to send (in satoshis)
+          format: int64
+          minimum: 0
+          type: integer
+        destination:
+          description: The destination Bitcoin address
+          type: string
+      required:
+      - amount_sat
+      - destination
+    OutputInfo:
+      properties:
+        script_pub_key:
+          $ref: '#/components/schemas/OutputScriptInfo'
+        value:
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+      required:
+      - value
+    OutputScriptInfo:
+      properties:
+        address:
+          nullable: true
+          type: string
+        asm:
+          nullable: true
+          type: string
+        hex:
+          items:
+            format: int32
+            minimum: 0
+            type: integer
+          nullable: true
+          type: array
+        type:
+          nullable: true
+          type: string
+    PeakAddressRequest:
+      properties:
+        index:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - index
+    PendingRoundInfo:
+      example:
+        attempt_seq: 0
+        kind: kind
+        round_seq: 0
+        id: 6
+        round_txid: round_txid
+      properties:
+        attempt_seq:
+          description: "Attempt sequence number within the round, if known"
+          minimum: 0
+          nullable: true
+          type: integer
+        id:
+          description: Internal identifier of the round attempt in the wallet database
+          format: int64
+          type: integer
+        kind:
+          description: Discriminant of the round state
+          type: string
+        round_seq:
+          description: "Round sequence number, if known"
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        round_txid:
+          description: "The round transaction id, if already assigned"
+          nullable: true
+          type: string
+      required:
+      - id
+      - kind
+      - round_txid
+    RecipientInfo:
+      example:
+        amount_sat: 0
+        recipient: recipient
+      properties:
+        amount_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        recipient:
+          description: "Can either be a publickey, spk or a bolt11 invoice"
+          type: string
+      required:
+      - amount_sat
+      - recipient
+    Refresh:
+      description: The output of the `bark refresh` command
+      example:
+        participate_round: true
+        round: round
+      properties:
+        participate_round:
+          description: |-
+            A boolean indicated if the command participated
+            in a round. If no [ark::Vtxo] was refreshed this variable
+            will be set to [false] and otherwise [true]
+          type: boolean
+        round:
+          description: "The [RoundId] of the round if the client participated in a\
+            \ round"
+          nullable: true
+          type: string
+      required:
+      - participate_round
+      - round
+    RefreshRequest:
+      example:
+        vtxos:
+        - vtxos
+        - vtxos
+      properties:
+        vtxos:
+          description: List of VTXO IDs to refresh
+          items:
+            type: string
+          type: array
+      required:
+      - vtxos
+    Send:
+      example:
+        txid: txid
+      properties:
+        txid:
+          type: string
+      required:
+      - txid
+    SendRequest:
+      example:
+        amount_sat: 0
+        destination: destination
+        comment: comment
+      properties:
+        amount_sat:
+          description: The amount to send (in satoshis). Optional for bolt11 invoices
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        comment:
+          description: "An optional comment, only supported when paying to lightning\
+            \ addresses"
+          nullable: true
+          type: string
+        destination:
+          description: "The destination can be an Ark address, a BOLT11-invoice, LNURL\
+            \ or a lightning address"
+          type: string
+      required:
+      - destination
+    SendResponse:
+      example:
+        message: message
+      properties:
+        message:
+          description: Success message
+          type: string
+      required:
+      - message
+    TransactionInfo:
+      description: |-
+        An information struct used to pair the ID of a transaction with the full transaction for ease
+        of use and readability for the user
+      example:
+        tx: tx
+        txid: txid
+      properties:
+        tx:
+          type: string
+        txid:
+          type: string
+      required:
+      - tx
+      - txid
+    UtxoInfo:
+      description: |-
+        Struct representing information about an Unspent Transaction Output (UTXO).
+
+        This structure provides details about a UTXO, which includes the outpoint (transaction ID and
+        index), the associated amount in satoshis, and the block height at which the transaction was
+        confirmed (if available).
+
+        # Serde Behavior
+
+        * The `amount` field is serialized and deserialized with a custom function from the `bitcoin`
+          crate that ensures the value is interpreted as satoshis with the name `amount_sat`.
+      example:
+        confirmation_height: 0
+        amount_sat: 0
+        outpoint: outpoint
+      properties:
+        amount_sat:
+          description: The value of the UTXO in satoshis.
+          format: int64
+          minimum: 0
+          type: integer
+        confirmation_height:
+          description: |-
+            An optional field that specifies the block height at which the transaction was confirmed. If
+            the transaction is unconfirmed, this value will be `None`.
+          format: int32
+          minimum: 0
+          nullable: true
+          type: integer
+        outpoint:
+          description: Contains the reference to the specific transaction output via
+            transaction ID and index.
+          type: string
+      required:
+      - amount_sat
+      - outpoint
+    VtxoInfo:
+      description: Struct representing information about a VTXO.
+      example:
+        user_pubkey: user_pubkey
+        policy_type: policy_type
+        arkoor_depth: 0
+        chain_anchor: chain_anchor
+        expiry_height: 0
+        amount_sat: 0
+        server_pubkey: server_pubkey
+        exit_depth: 0
+        id: id
+        exit_delta: 0
+      properties:
+        amount_sat:
+          format: int64
+          minimum: 0
+          type: integer
+        arkoor_depth:
+          format: int32
+          minimum: 0
+          type: integer
+        chain_anchor:
+          type: string
+        exit_delta:
+          format: int32
+          minimum: 0
+          type: integer
+        exit_depth:
+          format: int32
+          minimum: 0
+          type: integer
+        expiry_height:
+          format: int32
+          minimum: 0
+          type: integer
+        id:
+          type: string
+        policy_type:
+          type: string
+        server_pubkey:
+          type: string
+        user_pubkey:
+          type: string
+      required:
+      - amount_sat
+      - arkoor_depth
+      - chain_anchor
+      - exit_delta
+      - exit_depth
+      - expiry_height
+      - id
+      - policy_type
+      - server_pubkey
+      - user_pubkey
+    VtxosQuery:
+      properties:
+        all:
+          description: Return all VTXOs regardless of their state (including spent
+            ones)
+          nullable: true
+          type: boolean
+    WalletVtxoInfo:
+      allOf:
+      - $ref: '#/components/schemas/VtxoInfo'
+      - properties:
+          state:
+            type: string
+        required:
+        - state
+      description: "Same as [VtxoInfo], but with the current VTXO state."
+      example:
+        user_pubkey: user_pubkey
+        policy_type: policy_type
+        arkoor_depth: 0
+        chain_anchor: chain_anchor
+        expiry_height: 0
+        amount_sat: 0
+        server_pubkey: server_pubkey
+        exit_depth: 0
+        id: id
+        state: state
+        exit_delta: 0
+    u16:
+      format: int32
+      minimum: 0
+      type: integer
+    u32:
+      format: int32
+      minimum: 0
+      type: integer
+    ExitError_oneOf:
+      example:
+        txid: txid
+        error: error
+        type: ancestor-retrieval-failure
+      properties:
+        error:
+          type: string
+        txid:
+          type: string
+        type:
+          enum:
+          - ancestor-retrieval-failure
+          type: string
+      required:
+      - error
+      - txid
+      - type
+    ExitError_oneOf_1:
+      properties:
+        error:
+          type: string
+        height:
+          format: int32
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - block-retrieval-failure
+          type: string
+      required:
+      - error
+      - height
+      - type
+    ExitError_oneOf_2:
+      properties:
+        type:
+          enum:
+          - claim-missing-inputs
+          type: string
+      required:
+      - type
+    ExitError_oneOf_3:
+      properties:
+        needed:
+          format: int64
+          minimum: 0
+          type: integer
+        output:
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - claim-fee-exceeds-output
+          type: string
+      required:
+      - needed
+      - output
+      - type
+    ExitError_oneOf_4:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - claim-signing-error
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_5:
+      properties:
+        type:
+          enum:
+          - cyclic-exit-transactions
+          type: string
+        vtxo:
+          type: string
+      required:
+      - type
+      - vtxo
+    ExitError_oneOf_6:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - database-vtxo-store-failure
+          type: string
+        vtxo_id:
+          type: string
+      required:
+      - error
+      - type
+      - vtxo_id
+    ExitError_oneOf_7:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - database-child-retrieval-failure
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_8:
+      properties:
+        dust:
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - dust-limit
+          type: string
+        vtxo:
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+      - dust
+      - type
+      - vtxo
+    ExitError_oneOf_9:
+      properties:
+        error:
+          type: string
+        txid:
+          type: string
+        type:
+          enum:
+          - exit-package-broadcast-failure
+          type: string
+      required:
+      - error
+      - txid
+      - type
+    ExitError_oneOf_10:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - exit-package-finalize-failure
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_11:
+      properties:
+        error:
+          type: string
+        txid:
+          type: string
+        type:
+          enum:
+          - exit-package-store-failure
+          type: string
+      required:
+      - error
+      - txid
+      - type
+    ExitError_oneOf_12:
+      properties:
+        available:
+          format: int64
+          minimum: 0
+          type: integer
+        needed:
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - insufficient-confirmed-funds
+          type: string
+      required:
+      - available
+      - needed
+      - type
+    ExitError_oneOf_13:
+      properties:
+        balance:
+          format: int64
+          minimum: 0
+          type: integer
+        fee_rate_kwu:
+          format: int64
+          minimum: 0
+          type: integer
+        total_fee:
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - insufficient-fee-to-start
+          type: string
+      required:
+      - balance
+      - fee_rate_kwu
+      - total_fee
+      - type
+    ExitError_oneOf_14:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - internal-error
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_15:
+      properties:
+        error:
+          type: string
+        status:
+          $ref: '#/components/schemas/ExitTxStatus'
+        txid:
+          type: string
+        type:
+          enum:
+          - invalid-exit-transaction-status
+          type: string
+      required:
+      - error
+      - status
+      - txid
+      - type
+    ExitError_oneOf_16:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - invalid-wallet-state
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_17:
+      properties:
+        txid:
+          type: string
+        type:
+          enum:
+          - missing-anchor-output
+          type: string
+      required:
+      - txid
+      - type
+    ExitError_oneOf_18:
+      properties:
+        txid:
+          type: string
+        type:
+          enum:
+          - missing-exit-transaction
+          type: string
+      required:
+      - txid
+      - type
+    ExitError_oneOf_19:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - movement-registration-failure
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_20:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - tip-retrieval-failure
+          type: string
+      required:
+      - error
+      - type
+    ExitError_oneOf_21:
+      properties:
+        error:
+          type: string
+        txid:
+          type: string
+        type:
+          enum:
+          - transaction-retrieval-failure
+          type: string
+      required:
+      - error
+      - txid
+      - type
+    ExitError_oneOf_22:
+      properties:
+        type:
+          enum:
+          - vtxo-not-claimable
+          type: string
+        vtxo:
+          type: string
+      required:
+      - type
+      - vtxo
+    ExitError_oneOf_23:
+      properties:
+        error:
+          type: string
+        type:
+          enum:
+          - vtxo-script-pub-key-invalid
+          type: string
+      required:
+      - error
+      - type
+    ExitState_oneOf:
+      allOf:
+      - $ref: '#/components/schemas/ExitStartState'
+      - properties:
+          type:
+            enum:
+            - start
+            type: string
+        required:
+        - type
+      example:
+        type: start
+        tip_height: 0
+    ExitState_oneOf_1:
+      allOf:
+      - $ref: '#/components/schemas/ExitProcessingState'
+      - properties:
+          type:
+            enum:
+            - processing
+            type: string
+        required:
+        - type
+    ExitState_oneOf_2:
+      allOf:
+      - $ref: '#/components/schemas/ExitAwaitingDeltaState'
+      - properties:
+          type:
+            enum:
+            - awaiting-delta
+            type: string
+        required:
+        - type
+    ExitState_oneOf_3:
+      allOf:
+      - $ref: '#/components/schemas/ExitClaimableState'
+      - properties:
+          type:
+            enum:
+            - claimable
+            type: string
+        required:
+        - type
+    ExitState_oneOf_4:
+      allOf:
+      - $ref: '#/components/schemas/ExitClaimInProgressState'
+      - properties:
+          type:
+            enum:
+            - claim-in-progress
+            type: string
+        required:
+        - type
+    ExitState_oneOf_5:
+      allOf:
+      - $ref: '#/components/schemas/ExitClaimedState'
+      - properties:
+          type:
+            enum:
+            - claimed
+            type: string
+        required:
+        - type
+    ExitTxOrigin_oneOf:
+      example:
+        confirmed_in: confirmed_in
+        type: wallet
+      properties:
+        confirmed_in:
+          type: string
+        type:
+          enum:
+          - wallet
+          type: string
+      required:
+      - confirmed_in
+      - type
+    ExitTxOrigin_oneOf_1:
+      properties:
+        fee_rate_kwu:
+          description: This is the effective fee rate of the transaction (including
+            CPFP ancestors)
+          format: int64
+          minimum: 0
+          type: integer
+        total_fee:
+          description: This includes the fees of the CPFP ancestors
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - mempool
+          type: string
+      required:
+      - fee_rate_kwu
+      - total_fee
+      - type
+    ExitTxOrigin_oneOf_2:
+      properties:
+        confirmed_in:
+          type: string
+        type:
+          enum:
+          - block
+          type: string
+      required:
+      - confirmed_in
+      - type
+    ExitTxStatus_oneOf:
+      properties:
+        type:
+          enum:
+          - verify-inputs
+          type: string
+      required:
+      - type
+    ExitTxStatus_oneOf_1:
+      properties:
+        txids:
+          items:
+            type: string
+          type: array
+        type:
+          enum:
+          - awaiting-input-confirmation
+          type: string
+      required:
+      - txids
+      - type
+    ExitTxStatus_oneOf_2:
+      properties:
+        type:
+          enum:
+          - needs-signed-package
+          type: string
+      required:
+      - type
+    ExitTxStatus_oneOf_3:
+      properties:
+        min_fee:
+          format: int64
+          minimum: 0
+          type: integer
+        min_fee_rate_kwu:
+          format: int64
+          minimum: 0
+          type: integer
+        type:
+          enum:
+          - needs-replacement-package
+          type: string
+      required:
+      - min_fee
+      - min_fee_rate_kwu
+      - type
+    ExitTxStatus_oneOf_4:
+      properties:
+        child_txid:
+          type: string
+        origin:
+          $ref: '#/components/schemas/ExitTxOrigin'
+        type:
+          enum:
+          - needs-broadcasting
+          type: string
+      required:
+      - child_txid
+      - origin
+      - type
+    ExitTxStatus_oneOf_5:
+      properties:
+        child_txid:
+          type: string
+        origin:
+          $ref: '#/components/schemas/ExitTxOrigin'
+        type:
+          enum:
+          - broadcast-with-cpfp
+          type: string
+      required:
+      - child_txid
+      - origin
+      - type
+    ExitTxStatus_oneOf_6:
+      properties:
+        block:
+          type: string
+        child_txid:
+          type: string
+        origin:
+          $ref: '#/components/schemas/ExitTxOrigin'
+        type:
+          enum:
+          - confirmed
+          type: string
+      required:
+      - block
+      - child_txid
+      - origin
+      - type
+

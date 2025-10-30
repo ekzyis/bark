@@ -1,0 +1,13 @@
+# Bark.OpenApi.Model.ExitStateOneOf5
+
+## Properties
+
+Name | Type | Description | Notes
+------------ | ------------- | ------------- | -------------
+**Block** | **string** |  | 
+**TipHeight** | **int** |  | 
+**Txid** | **string** |  | 
+**Type** | **string** |  | 
+
+[[Back to Model list]](../../README.md#documentation-for-models) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to README]](../../README.md)
+

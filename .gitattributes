@@ -1,3 +1,4 @@
 open-api.json text diff=json linguist-generated=true linguist-vendored=true -diff
 clients/rust/** linguist-generated=true linguist-vendored=true -diff
 clients/typescript/** linguist-generated=true linguist-vendored=true -diff
+clients/csharp/** linguist-generated=true linguist-vendored=true -diff
