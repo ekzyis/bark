@@ -177,4 +177,11 @@ generate-rust-api: dump-bark-openapi-schema
 
 generate-static-files: dump-server-sql-schema dump-bark-sql-schema dump-bark-openapi-schema
 
+generate-typescript-api: dump-bark-openapi-schema
+	rm -rf {{BARK_CLIENT_DIR}}/typescript
+	openapi-generator-cli generate \
+		-i {{BARK_OPENAPI_SCHEMA_PATH}} \
+		-g typescript-axios \
+		-o {{BARK_CLIENT_DIR}}/typescript \
+		--additional-properties supportsES6=true,npmName=@second-tech/bark-openapi,npmVersion="{{BARK_REST_VERSION}}"
 
