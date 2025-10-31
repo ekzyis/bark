@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use bark::daemon::run_daemon;
 use clap::Parser;
 use clap::builder::BoolishValueParser;
 use tokio::sync::RwLock;
@@ -79,7 +80,10 @@ async fn main() -> anyhow::Result<()>{
 	let wallet = Arc::new(wallet);
 	let onchain = Arc::new(RwLock::new(onchain));
 
+	run_daemon(wallet.clone(), onchain.clone()).await?;
+
 	let server = RestServer::new(cli.to_config(), wallet, onchain);
+
 	server.serve().await?;
 
 	Ok(())

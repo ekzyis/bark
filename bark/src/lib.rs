@@ -288,6 +288,8 @@ pub extern crate lnurl as lnurllib;
 #[macro_use] extern crate anyhow;
 #[macro_use] extern crate serde;
 
+#[cfg(feature = "daemon")]
+pub mod daemon;
 pub mod exit;
 pub mod movement;
 pub mod onchain;
@@ -1420,7 +1422,7 @@ impl Wallet {
 		Ok(!self.db.get_public_key_idx(&vtxo.user_pubkey())?.is_some())
 	}
 
-	async fn sync_oors(&self) -> anyhow::Result<()> {
+	pub async fn sync_oors(&self) -> anyhow::Result<()> {
 		let last_pk_index = self.db.get_last_vtxo_key_index()?.unwrap_or_default();
 		let pubkeys = (0..=last_pk_index).map(|idx| {
 			self.vtxo_seed.derive_keypair(idx).public_key()
