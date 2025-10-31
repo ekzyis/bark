@@ -1,0 +1,789 @@
+
+
+
+
+
+2025-10-31T19:13:41Z Bitcoin Core version v29.1.0 (release build)
+2025-10-31T19:13:41Z Using the 'x86_shani(1way,2way)' SHA256 implementation
+2025-10-31T19:13:41Z Using RdSeed as an additional entropy source
+2025-10-31T19:13:41Z Using RdRand as an additional entropy source
+2025-10-31T19:13:41Z Default data directory /home/erik/.bitcoin
+2025-10-31T19:13:41Z Using data directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest
+2025-10-31T19:13:41Z Config file: /home/erik/code/ark/testing/pregenerated/bitcoind/bitcoin.conf
+2025-10-31T19:13:41Z Command-line arg: datadir="/home/erik/code/ark/testing/pregenerated/bitcoind"
+2025-10-31T19:13:41Z Command-line arg: regtest=""
+2025-10-31T19:13:41Z Using at most 125 automatic connections (1024 file descriptors available)
+2025-10-31T19:13:41Z scheduler thread start
+2025-10-31T19:13:41Z Binding RPC on address ::1 port 18443
+2025-10-31T19:13:41Z Binding RPC on address 127.0.0.1 port 18443
+2025-10-31T19:13:41Z Generated RPC authentication cookie /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/.cookie
+2025-10-31T19:13:41Z Permissions used for cookie: rw-------
+2025-10-31T19:13:41Z Using random cookie authentication.
+2025-10-31T19:13:41Z Starting HTTP server with 16 worker threads
+2025-10-31T19:13:41Z Using wallet directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/wallets
+2025-10-31T19:13:41Z init message: Verifying wallet(s)…
+2025-10-31T19:13:41Z Using /16 prefix for IP bucketing
+2025-10-31T19:13:41Z init message: Loading P2P addresses…
+2025-10-31T19:13:41Z Creating peers.dat because the file was not found ("/home/erik/code/ark/testing/pregenerated/bitcoind/regtest/peers.dat")
+2025-10-31T19:13:41Z init message: Loading banlist…
+2025-10-31T19:13:41Z Recreating the banlist database
+2025-10-31T19:13:41Z SetNetworkActive: true
+2025-10-31T19:13:41Z /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/fee_estimates.dat is not found. Continue anyway.
+2025-10-31T19:13:41Z Cache configuration:
+2025-10-31T19:13:41Z * Using 2.0 MiB for block index database
+2025-10-31T19:13:41Z * Using 8.0 MiB for chain state database
+2025-10-31T19:13:41Z * Using 440.0 MiB for in-memory UTXO set (plus up to 286.1 MiB of unused mempool space)
+2025-10-31T19:13:41Z Script verification uses 15 additional threads
+2025-10-31T19:13:41Z Using obfuscation key for blocksdir *.dat files (/home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks): '865cd61052c0718b'
+2025-10-31T19:13:41Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index
+2025-10-31T19:13:41Z Opened LevelDB successfully
+2025-10-31T19:13:41Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index: 0000000000000000
+2025-10-31T19:13:41Z Using 16 MiB out of 16 MiB requested for signature cache, able to store 524288 elements
+2025-10-31T19:13:41Z Using 16 MiB out of 16 MiB requested for script execution cache, able to store 524288 elements
+2025-10-31T19:13:41Z init message: Loading block index…
+2025-10-31T19:13:41Z Validating signatures for all blocks.
+2025-10-31T19:13:41Z Setting nMinimumChainWork=0000000000000000000000000000000000000000000000000000000000000000
+2025-10-31T19:13:41Z LoadBlockIndexDB: last block file = 0
+2025-10-31T19:13:41Z LoadBlockIndexDB: last block file info: CBlockFileInfo(blocks=0, size=0, heights=0...0, time=1970-01-01...1970-01-01)
+2025-10-31T19:13:41Z Checking all blk files are present...
+2025-10-31T19:13:41Z Initializing chainstate Chainstate [ibd] @ height -1 (null)
+2025-10-31T19:13:41Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate
+2025-10-31T19:13:41Z Opened LevelDB successfully
+2025-10-31T19:13:41Z Wrote new obfuscate key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate: 8c169fe6018e34ca
+2025-10-31T19:13:41Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate: 8c169fe6018e34ca
+2025-10-31T19:13:41Z init message: Verifying blocks…
+2025-10-31T19:13:41Z Block index and chainstate loaded
+2025-10-31T19:13:41Z Setting NODE_NETWORK on non-prune mode
+2025-10-31T19:13:41Z initload thread start
+2025-10-31T19:13:41Z UpdateTip: new best=0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206 height=0 version=0x00000001 log2_work=1.000000 tx=1 date='2011-02-02T23:16:42Z' progress=1.000000 cache=0.3MiB(0txo)
+2025-10-31T19:13:41Z block tree size = 1
+2025-10-31T19:13:41Z nBestHeight = 0
+2025-10-31T19:13:41Z Failed to open mempool file. Continuing anyway.
+2025-10-31T19:13:41Z initload thread exit
+2025-10-31T19:13:41Z torcontrol thread start
+2025-10-31T19:13:41Z Bound to 127.0.0.1:18445
+2025-10-31T19:13:41Z Bound to [::]:18444
+2025-10-31T19:13:41Z Bound to 0.0.0.0:18444
+2025-10-31T19:13:41Z 0 block-relay-only anchors will be tried for connections.
+2025-10-31T19:13:41Z init message: Starting network threads…
+2025-10-31T19:13:41Z net thread start
+2025-10-31T19:13:41Z dnsseed thread start
+2025-10-31T19:13:41Z Loading addresses from DNS seed dummySeed.invalid.
+2025-10-31T19:13:41Z addcon thread start
+2025-10-31T19:13:41Z opencon thread start
+2025-10-31T19:13:41Z init message: Done loading
+2025-10-31T19:13:41Z msghand thread start
+2025-10-31T19:13:41Z 0 addresses found from DNS seeds
+2025-10-31T19:13:41Z dnsseed thread exit
+2025-10-31T19:13:52Z ThreadRPCServer incorrect password attempt from 127.0.0.1:36398
+2025-10-31T19:14:08Z ThreadRPCServer incorrect password attempt from 127.0.0.1:44158
+2025-10-31T19:14:26Z ThreadRPCServer incorrect password attempt from 127.0.0.1:50596
+2025-10-31T19:14:42Z Adding fixed seeds as 60 seconds have passed and addrman is empty for at least one reachable network
+2025-10-31T19:14:42Z Added 0 fixed seeds from reachable networks.
+2025-10-31T19:15:31Z ThreadRPCServer incorrect password attempt from 127.0.0.1:51240
+2025-10-31T19:15:40Z ThreadRPCServer incorrect password attempt from 127.0.0.1:50332
+2025-10-31T19:16:05Z ThreadRPCServer incorrect password attempt from 127.0.0.1:50980
+2025-10-31T19:16:18Z ThreadRPCServer incorrect password attempt from 127.0.0.1:42520
+2025-10-31T19:16:27Z tor: Thread interrupt
+2025-10-31T19:16:27Z Shutdown: In progress...
+2025-10-31T19:16:27Z addcon thread exit
+2025-10-31T19:16:27Z opencon thread exit
+2025-10-31T19:16:27Z torcontrol thread exit
+2025-10-31T19:16:28Z net thread exit
+2025-10-31T19:16:28Z msghand thread exit
+2025-10-31T19:16:28Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat started
+2025-10-31T19:16:28Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat completed (0.00s)
+2025-10-31T19:16:28Z scheduler thread exit
+2025-10-31T19:16:28Z Writing 0 mempool transactions to file...
+2025-10-31T19:16:28Z Writing 0 unbroadcast transactions to file.
+2025-10-31T19:16:28Z Dumped mempool: 0.000s to copy, 0.001s to dump, 27 bytes dumped to file
+2025-10-31T19:16:28Z Flushed fee estimates to fee_estimates.dat.
+2025-10-31T19:16:28Z Shutdown: done
+
+
+
+
+
+2025-10-31T19:18:16Z Ignoring unknown configuration value regtest.rpcpasspassword
+2025-10-31T19:18:16Z Bitcoin Core version v29.1.0 (release build)
+2025-10-31T19:18:16Z Using the 'x86_shani(1way,2way)' SHA256 implementation
+2025-10-31T19:18:16Z Using RdSeed as an additional entropy source
+2025-10-31T19:18:16Z Using RdRand as an additional entropy source
+2025-10-31T19:18:16Z Default data directory /home/erik/.bitcoin
+2025-10-31T19:18:16Z Using data directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest
+2025-10-31T19:18:16Z Config file: /home/erik/code/ark/testing/pregenerated/bitcoind/bitcoin.conf
+2025-10-31T19:18:16Z Config file arg: [regtest] rpcuser=****
+2025-10-31T19:18:16Z Command-line arg: datadir="/home/erik/code/ark/testing/pregenerated/bitcoind"
+2025-10-31T19:18:16Z Command-line arg: regtest=""
+2025-10-31T19:18:16Z Using at most 125 automatic connections (1024 file descriptors available)
+2025-10-31T19:18:16Z scheduler thread start
+2025-10-31T19:18:16Z Binding RPC on address ::1 port 18443
+2025-10-31T19:18:16Z Binding RPC on address 127.0.0.1 port 18443
+2025-10-31T19:18:16Z Generated RPC authentication cookie /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/.cookie
+2025-10-31T19:18:16Z Permissions used for cookie: rw-------
+2025-10-31T19:18:16Z Using random cookie authentication.
+2025-10-31T19:18:16Z Starting HTTP server with 16 worker threads
+2025-10-31T19:18:16Z Using wallet directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/wallets
+2025-10-31T19:18:16Z init message: Verifying wallet(s)…
+2025-10-31T19:18:16Z Using /16 prefix for IP bucketing
+2025-10-31T19:18:16Z init message: Loading P2P addresses…
+2025-10-31T19:18:16Z Loaded 0 addresses from peers.dat  0ms
+2025-10-31T19:18:16Z init message: Loading banlist…
+2025-10-31T19:18:16Z SetNetworkActive: true
+2025-10-31T19:18:16Z Cache configuration:
+2025-10-31T19:18:16Z * Using 2.0 MiB for block index database
+2025-10-31T19:18:16Z * Using 8.0 MiB for chain state database
+2025-10-31T19:18:16Z * Using 440.0 MiB for in-memory UTXO set (plus up to 286.1 MiB of unused mempool space)
+2025-10-31T19:18:16Z Script verification uses 15 additional threads
+2025-10-31T19:18:16Z Using obfuscation key for blocksdir *.dat files (/home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks): '865cd61052c0718b'
+2025-10-31T19:18:16Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index
+2025-10-31T19:18:16Z Opened LevelDB successfully
+2025-10-31T19:18:16Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index: 0000000000000000
+2025-10-31T19:18:16Z Using 16 MiB out of 16 MiB requested for signature cache, able to store 524288 elements
+2025-10-31T19:18:16Z Using 16 MiB out of 16 MiB requested for script execution cache, able to store 524288 elements
+2025-10-31T19:18:16Z init message: Loading block index…
+2025-10-31T19:18:16Z Validating signatures for all blocks.
+2025-10-31T19:18:16Z Setting nMinimumChainWork=0000000000000000000000000000000000000000000000000000000000000000
+2025-10-31T19:18:16Z LoadBlockIndexDB: last block file = 0
+2025-10-31T19:18:16Z LoadBlockIndexDB: last block file info: CBlockFileInfo(blocks=1, size=293, heights=0...0, time=2011-02-02...2011-02-02)
+2025-10-31T19:18:16Z Checking all blk files are present...
+2025-10-31T19:18:16Z Initializing chainstate Chainstate [ibd] @ height -1 (null)
+2025-10-31T19:18:16Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate
+2025-10-31T19:18:16Z Opened LevelDB successfully
+2025-10-31T19:18:16Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate: 8c169fe6018e34ca
+2025-10-31T19:18:16Z Loaded best chain: hashBestChain=0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206 height=0 date=2011-02-02T23:16:42Z progress=1.000000
+2025-10-31T19:18:16Z init message: Verifying blocks…
+2025-10-31T19:18:16Z Block index and chainstate loaded
+2025-10-31T19:18:16Z Setting NODE_NETWORK on non-prune mode
+2025-10-31T19:18:16Z block tree size = 1
+2025-10-31T19:18:16Z nBestHeight = 0
+2025-10-31T19:18:16Z initload thread start
+2025-10-31T19:18:16Z Loading 0 mempool transactions from file...
+2025-10-31T19:18:16Z Imported mempool transactions from file: 0 succeeded, 0 failed, 0 expired, 0 already there, 0 waiting for initial broadcast
+2025-10-31T19:18:16Z initload thread exit
+2025-10-31T19:18:16Z torcontrol thread start
+2025-10-31T19:18:16Z Bound to 127.0.0.1:18445
+2025-10-31T19:18:16Z Bound to [::]:18444
+2025-10-31T19:18:16Z Bound to 0.0.0.0:18444
+2025-10-31T19:18:16Z Loaded 0 addresses from "anchors.dat"
+2025-10-31T19:18:16Z 0 block-relay-only anchors will be tried for connections.
+2025-10-31T19:18:16Z init message: Starting network threads…
+2025-10-31T19:18:16Z net thread start
+2025-10-31T19:18:16Z addcon thread start
+2025-10-31T19:18:16Z dnsseed thread start
+2025-10-31T19:18:16Z init message: Done loading
+2025-10-31T19:18:16Z Loading addresses from DNS seed dummySeed.invalid.
+2025-10-31T19:18:16Z msghand thread start
+2025-10-31T19:18:16Z opencon thread start
+2025-10-31T19:18:16Z 0 addresses found from DNS seeds
+2025-10-31T19:18:16Z dnsseed thread exit
+2025-10-31T19:18:19Z ThreadRPCServer incorrect password attempt from 127.0.0.1:38588
+2025-10-31T19:18:27Z tor: Thread interrupt
+2025-10-31T19:18:27Z Shutdown: In progress...
+2025-10-31T19:18:27Z opencon thread exit
+2025-10-31T19:18:27Z addcon thread exit
+2025-10-31T19:18:27Z torcontrol thread exit
+2025-10-31T19:18:27Z net thread exit
+2025-10-31T19:18:27Z msghand thread exit
+2025-10-31T19:18:28Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat started
+2025-10-31T19:18:28Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat completed (0.00s)
+2025-10-31T19:18:28Z scheduler thread exit
+2025-10-31T19:18:28Z Writing 0 mempool transactions to file...
+2025-10-31T19:18:28Z Writing 0 unbroadcast transactions to file.
+2025-10-31T19:18:28Z Dumped mempool: 0.000s to copy, 0.002s to dump, 27 bytes dumped to file
+2025-10-31T19:18:28Z Flushed fee estimates to fee_estimates.dat.
+2025-10-31T19:18:28Z Shutdown: done
+
+
+
+
+
+2025-10-31T19:18:31Z Ignoring unknown configuration value regtest.rpcpasspassword
+2025-10-31T19:18:31Z Bitcoin Core version v29.1.0 (release build)
+2025-10-31T19:18:31Z Using the 'x86_shani(1way,2way)' SHA256 implementation
+2025-10-31T19:18:31Z Using RdSeed as an additional entropy source
+2025-10-31T19:18:31Z Using RdRand as an additional entropy source
+2025-10-31T19:18:31Z Default data directory /home/erik/.bitcoin
+2025-10-31T19:18:31Z Using data directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest
+2025-10-31T19:18:31Z Config file: /home/erik/code/ark/testing/pregenerated/bitcoind/bitcoin.conf
+2025-10-31T19:18:31Z Config file arg: [regtest] rpcuser=****
+2025-10-31T19:18:31Z Command-line arg: datadir="/home/erik/code/ark/testing/pregenerated/bitcoind"
+2025-10-31T19:18:31Z Command-line arg: regtest=""
+2025-10-31T19:18:31Z Using at most 125 automatic connections (1024 file descriptors available)
+2025-10-31T19:18:31Z scheduler thread start
+2025-10-31T19:18:31Z Binding RPC on address ::1 port 18443
+2025-10-31T19:18:31Z Binding RPC on address 127.0.0.1 port 18443
+2025-10-31T19:18:31Z Generated RPC authentication cookie /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/.cookie
+2025-10-31T19:18:31Z Permissions used for cookie: rw-------
+2025-10-31T19:18:31Z Using random cookie authentication.
+2025-10-31T19:18:31Z Starting HTTP server with 16 worker threads
+2025-10-31T19:18:31Z Using wallet directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/wallets
+2025-10-31T19:18:31Z init message: Verifying wallet(s)…
+2025-10-31T19:18:31Z Using /16 prefix for IP bucketing
+2025-10-31T19:18:31Z init message: Loading P2P addresses…
+2025-10-31T19:18:31Z Loaded 0 addresses from peers.dat  0ms
+2025-10-31T19:18:31Z init message: Loading banlist…
+2025-10-31T19:18:31Z SetNetworkActive: true
+2025-10-31T19:18:32Z Cache configuration:
+2025-10-31T19:18:32Z * Using 2.0 MiB for block index database
+2025-10-31T19:18:32Z * Using 8.0 MiB for chain state database
+2025-10-31T19:18:32Z * Using 440.0 MiB for in-memory UTXO set (plus up to 286.1 MiB of unused mempool space)
+2025-10-31T19:18:32Z Script verification uses 15 additional threads
+2025-10-31T19:18:32Z Using obfuscation key for blocksdir *.dat files (/home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks): '865cd61052c0718b'
+2025-10-31T19:18:32Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index
+2025-10-31T19:18:32Z Opened LevelDB successfully
+2025-10-31T19:18:32Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index: 0000000000000000
+2025-10-31T19:18:32Z Using 16 MiB out of 16 MiB requested for signature cache, able to store 524288 elements
+2025-10-31T19:18:32Z Using 16 MiB out of 16 MiB requested for script execution cache, able to store 524288 elements
+2025-10-31T19:18:32Z init message: Loading block index…
+2025-10-31T19:18:32Z Validating signatures for all blocks.
+2025-10-31T19:18:32Z Setting nMinimumChainWork=0000000000000000000000000000000000000000000000000000000000000000
+2025-10-31T19:18:32Z LoadBlockIndexDB: last block file = 0
+2025-10-31T19:18:32Z LoadBlockIndexDB: last block file info: CBlockFileInfo(blocks=1, size=293, heights=0...0, time=2011-02-02...2011-02-02)
+2025-10-31T19:18:32Z Checking all blk files are present...
+2025-10-31T19:18:32Z Initializing chainstate Chainstate [ibd] @ height -1 (null)
+2025-10-31T19:18:32Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate
+2025-10-31T19:18:32Z Opened LevelDB successfully
+2025-10-31T19:18:32Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate: 8c169fe6018e34ca
+2025-10-31T19:18:32Z Loaded best chain: hashBestChain=0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206 height=0 date=2011-02-02T23:16:42Z progress=1.000000
+2025-10-31T19:18:32Z init message: Verifying blocks…
+2025-10-31T19:18:32Z Block index and chainstate loaded
+2025-10-31T19:18:32Z Setting NODE_NETWORK on non-prune mode
+2025-10-31T19:18:32Z block tree size = 1
+2025-10-31T19:18:32Z nBestHeight = 0
+2025-10-31T19:18:32Z initload thread start
+2025-10-31T19:18:32Z torcontrol thread start
+2025-10-31T19:18:32Z Loading 0 mempool transactions from file...
+2025-10-31T19:18:32Z Imported mempool transactions from file: 0 succeeded, 0 failed, 0 expired, 0 already there, 0 waiting for initial broadcast
+2025-10-31T19:18:32Z initload thread exit
+2025-10-31T19:18:32Z Bound to 127.0.0.1:18445
+2025-10-31T19:18:32Z Bound to [::]:18444
+2025-10-31T19:18:32Z Bound to 0.0.0.0:18444
+2025-10-31T19:18:32Z Loaded 0 addresses from "anchors.dat"
+2025-10-31T19:18:32Z 0 block-relay-only anchors will be tried for connections.
+2025-10-31T19:18:32Z init message: Starting network threads…
+2025-10-31T19:18:32Z dnsseed thread start
+2025-10-31T19:18:32Z Loading addresses from DNS seed dummySeed.invalid.
+2025-10-31T19:18:32Z addcon thread start
+2025-10-31T19:18:32Z init message: Done loading
+2025-10-31T19:18:32Z msghand thread start
+2025-10-31T19:18:32Z net thread start
+2025-10-31T19:18:32Z opencon thread start
+2025-10-31T19:18:32Z 0 addresses found from DNS seeds
+2025-10-31T19:18:32Z dnsseed thread exit
+2025-10-31T19:18:34Z ThreadRPCServer incorrect password attempt from 127.0.0.1:50970
+2025-10-31T19:18:39Z tor: Thread interrupt
+2025-10-31T19:18:39Z Shutdown: In progress...
+2025-10-31T19:18:39Z addcon thread exit
+2025-10-31T19:18:39Z opencon thread exit
+2025-10-31T19:18:39Z torcontrol thread exit
+2025-10-31T19:18:39Z net thread exit
+2025-10-31T19:18:39Z msghand thread exit
+2025-10-31T19:18:39Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat started
+2025-10-31T19:18:39Z DumpAnchors: Flush 0 outbound block-relay-only peer addresses to anchors.dat completed (0.00s)
+2025-10-31T19:18:39Z scheduler thread exit
+2025-10-31T19:18:39Z Writing 0 mempool transactions to file...
+2025-10-31T19:18:39Z Writing 0 unbroadcast transactions to file.
+2025-10-31T19:18:39Z Dumped mempool: 0.000s to copy, 0.002s to dump, 27 bytes dumped to file
+2025-10-31T19:18:39Z Flushed fee estimates to fee_estimates.dat.
+2025-10-31T19:18:39Z Shutdown: done
+
+
+
+
+
+2025-10-31T19:18:57Z Bitcoin Core version v29.1.0 (release build)
+2025-10-31T19:18:57Z Using the 'x86_shani(1way,2way)' SHA256 implementation
+2025-10-31T19:18:57Z Using RdSeed as an additional entropy source
+2025-10-31T19:18:57Z Using RdRand as an additional entropy source
+2025-10-31T19:18:57Z Default data directory /home/erik/.bitcoin
+2025-10-31T19:18:57Z Using data directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest
+2025-10-31T19:18:57Z Config file: /home/erik/code/ark/testing/pregenerated/bitcoind/bitcoin.conf
+2025-10-31T19:18:57Z Config file arg: [regtest] rpcpassword=****
+2025-10-31T19:18:57Z Config file arg: [regtest] rpcuser=****
+2025-10-31T19:18:57Z Command-line arg: datadir="/home/erik/code/ark/testing/pregenerated/bitcoind"
+2025-10-31T19:18:57Z Command-line arg: regtest=""
+2025-10-31T19:18:57Z Using at most 125 automatic connections (1024 file descriptors available)
+2025-10-31T19:18:57Z scheduler thread start
+2025-10-31T19:18:57Z Binding RPC on address ::1 port 18443
+2025-10-31T19:18:57Z Binding RPC on address 127.0.0.1 port 18443
+2025-10-31T19:18:57Z Config options rpcuser and rpcpassword will soon be deprecated. Locally-run instances may remove rpcuser to use cookie-based auth, or may be replaced with rpcauth. Please see share/rpcauth for rpcauth auth generation.
+2025-10-31T19:18:57Z Starting HTTP server with 16 worker threads
+2025-10-31T19:18:57Z Using wallet directory /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/wallets
+2025-10-31T19:18:57Z init message: Verifying wallet(s)…
+2025-10-31T19:18:57Z Using /16 prefix for IP bucketing
+2025-10-31T19:18:57Z init message: Loading P2P addresses…
+2025-10-31T19:18:57Z Loaded 0 addresses from peers.dat  0ms
+2025-10-31T19:18:57Z init message: Loading banlist…
+2025-10-31T19:18:57Z SetNetworkActive: true
+2025-10-31T19:18:57Z Cache configuration:
+2025-10-31T19:18:57Z * Using 2.0 MiB for block index database
+2025-10-31T19:18:57Z * Using 8.0 MiB for chain state database
+2025-10-31T19:18:57Z * Using 440.0 MiB for in-memory UTXO set (plus up to 286.1 MiB of unused mempool space)
+2025-10-31T19:18:57Z Script verification uses 15 additional threads
+2025-10-31T19:18:57Z Using obfuscation key for blocksdir *.dat files (/home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks): '865cd61052c0718b'
+2025-10-31T19:18:57Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index
+2025-10-31T19:18:57Z Opened LevelDB successfully
+2025-10-31T19:18:57Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/blocks/index: 0000000000000000
+2025-10-31T19:18:57Z Using 16 MiB out of 16 MiB requested for signature cache, able to store 524288 elements
+2025-10-31T19:18:57Z Using 16 MiB out of 16 MiB requested for script execution cache, able to store 524288 elements
+2025-10-31T19:18:57Z init message: Loading block index…
+2025-10-31T19:18:57Z Validating signatures for all blocks.
+2025-10-31T19:18:57Z Setting nMinimumChainWork=0000000000000000000000000000000000000000000000000000000000000000
+2025-10-31T19:18:57Z LoadBlockIndexDB: last block file = 0
+2025-10-31T19:18:57Z LoadBlockIndexDB: last block file info: CBlockFileInfo(blocks=1, size=293, heights=0...0, time=2011-02-02...2011-02-02)
+2025-10-31T19:18:57Z Checking all blk files are present...
+2025-10-31T19:18:57Z Initializing chainstate Chainstate [ibd] @ height -1 (null)
+2025-10-31T19:18:57Z Opening LevelDB in /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate
+2025-10-31T19:18:57Z Opened LevelDB successfully
+2025-10-31T19:18:57Z Using obfuscation key for /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/chainstate: 8c169fe6018e34ca
+2025-10-31T19:18:57Z Loaded best chain: hashBestChain=0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206 height=0 date=2011-02-02T23:16:42Z progress=1.000000
+2025-10-31T19:18:57Z init message: Verifying blocks…
+2025-10-31T19:18:57Z Block index and chainstate loaded
+2025-10-31T19:18:57Z Setting NODE_NETWORK on non-prune mode
+2025-10-31T19:18:57Z block tree size = 1
+2025-10-31T19:18:57Z nBestHeight = 0
+2025-10-31T19:18:57Z initload thread start
+2025-10-31T19:18:57Z Loading 0 mempool transactions from file...
+2025-10-31T19:18:57Z Imported mempool transactions from file: 0 succeeded, 0 failed, 0 expired, 0 already there, 0 waiting for initial broadcast
+2025-10-31T19:18:57Z initload thread exit
+2025-10-31T19:18:57Z torcontrol thread start
+2025-10-31T19:18:57Z Bound to 127.0.0.1:18445
+2025-10-31T19:18:57Z Bound to [::]:18444
+2025-10-31T19:18:57Z Bound to 0.0.0.0:18444
+2025-10-31T19:18:57Z Loaded 0 addresses from "anchors.dat"
+2025-10-31T19:18:57Z 0 block-relay-only anchors will be tried for connections.
+2025-10-31T19:18:57Z init message: Starting network threads…
+2025-10-31T19:18:57Z net thread start
+2025-10-31T19:18:57Z init message: Done loading
+2025-10-31T19:18:57Z dnsseed thread start
+2025-10-31T19:18:57Z Loading addresses from DNS seed dummySeed.invalid.
+2025-10-31T19:18:57Z opencon thread start
+2025-10-31T19:18:57Z msghand thread start
+2025-10-31T19:18:57Z addcon thread start
+2025-10-31T19:18:57Z 0 addresses found from DNS seeds
+2025-10-31T19:18:57Z dnsseed thread exit
+2025-10-31T19:19:29Z Using SQLite Version 3.50.2
+2025-10-31T19:19:29Z Using wallet /home/erik/code/ark/testing/pregenerated/bitcoind/regtest/wallets/default
+2025-10-31T19:19:29Z init message: Loading wallet…
+2025-10-31T19:19:29Z [default] Legacy Wallet Keys: 0 plaintext, 0 encrypted, 0 w/ metadata, 0 total.
+2025-10-31T19:19:29Z [default] Descriptors: 0, Descriptor Keys: 0 plaintext, 0 encrypted, 0 total.
+2025-10-31T19:19:29Z [default] Setting minversion to 169900
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = d65ed3a70ac0f7af79ad8619e97c34c0045de195b7bd9696ac620ea9ba6d082b, type = legacy, internal = false
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = 07a19f9c2bce47ebb66e41170fd4930978d411f70f17b7fcda64c614798dfba8, type = p2sh-segwit, internal = false
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = 603542bb20cad41c98b886538a25d60173018ea031c01d918f1425fdf54e3540, type = bech32, internal = false
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = c0ea7745cc1e0c42d1e7cce66e547c4fe56a9411a3ab471f1cc528006b330c35, type = bech32m, internal = false
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = 9b30f9ee2d875ed1f568c8b0e774258fdb2eaa10f34ef02fd77a28a941b6d8fb, type = legacy, internal = true
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = d3c5e9598b45edf8ab7a162913109d835031d76cab1f21b7537e3d35b59270d6, type = p2sh-segwit, internal = true
+2025-10-31T19:19:29Z [default] Setting spkMan to active: id = 9f362505e543edb09df2d8f6fc2c9276e78884dc0b7881ede632f86693848022, type = bech32, internal = true
+2025-10-31T19:19:30Z [default] Setting spkMan to active: id = 8ceb2c633b0d24aacb3a1a6b12a6e19c67f3c41657ad8885e1cc6d7421d35e8f, type = bech32m, internal = true
+2025-10-31T19:19:30Z [default] Wallet completed loading in             312ms
+2025-10-31T19:19:30Z [default] setKeyPool.size() = 8000
+2025-10-31T19:19:30Z [default] mapWallet.size() = 0
+2025-10-31T19:19:30Z [default] m_address_book.size() = 0
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Leaving InitialBlockDownload (latching to false)
+2025-10-31T19:19:58Z UpdateTip: new best=180e57145896b0fd62122b35ebf64dc12b1056214db4c120d83c42b5f191b313 height=1 version=0x20000000 log2_work=2.000000 tx=2 date='2025-10-31T19:19:58Z' progress=1.000000 cache=0.3MiB(1txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0b358fa425983b4f5cc02537fb36e0f56f0beafc3068212f837a3d16ec3410ed height=2
+2025-10-31T19:19:58Z UpdateTip: new best=0b358fa425983b4f5cc02537fb36e0f56f0beafc3068212f837a3d16ec3410ed height=2 version=0x20000000 log2_work=2.584963 tx=3 date='2025-10-31T19:19:59Z' progress=1.000000 cache=0.3MiB(2txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=62080ce795f48f72c93bcad70e1c66a1a97ef265acc90b7c972bd5b62ba4b85e height=3
+2025-10-31T19:19:58Z UpdateTip: new best=62080ce795f48f72c93bcad70e1c66a1a97ef265acc90b7c972bd5b62ba4b85e height=3 version=0x20000000 log2_work=3.000000 tx=4 date='2025-10-31T19:19:59Z' progress=1.000000 cache=0.3MiB(3txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=5c3aca3dd1d1e74abc95f4fcf1463c11754edef0c7c4ac31774c4664f4f4557c height=4
+2025-10-31T19:19:58Z UpdateTip: new best=5c3aca3dd1d1e74abc95f4fcf1463c11754edef0c7c4ac31774c4664f4f4557c height=4 version=0x20000000 log2_work=3.321928 tx=5 date='2025-10-31T19:20:00Z' progress=1.000000 cache=0.3MiB(4txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0ee837906894fe306e4bb4304868745780326a21a677cd45943b09fb6880c2b0 height=5
+2025-10-31T19:19:58Z UpdateTip: new best=0ee837906894fe306e4bb4304868745780326a21a677cd45943b09fb6880c2b0 height=5 version=0x20000000 log2_work=3.584963 tx=6 date='2025-10-31T19:20:00Z' progress=1.000000 cache=0.3MiB(5txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=41ce46ba9f4c9c3348eac8ccd52a1825e53fc380349d1d56b8abbe0f3ca150c0 height=6
+2025-10-31T19:19:58Z [default] AddToWallet bbe94e38ce59087400a4002a249e1c6b0994e7602cbcb34cd2fe393562e99c0c  new Confirmed (block=180e57145896b0fd62122b35ebf64dc12b1056214db4c120d83c42b5f191b313, height=1, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 7f90243a71bdc558ce5fe3b831a1329f3a4ec0a24eb240bd4b131ce2a8ef12d1  new Confirmed (block=0b358fa425983b4f5cc02537fb36e0f56f0beafc3068212f837a3d16ec3410ed, height=2, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet bf0a9e42cb60e609d7d0c0764eb1ce1b80308f7184ce8bca144650d11fa99def  new Confirmed (block=62080ce795f48f72c93bcad70e1c66a1a97ef265acc90b7c972bd5b62ba4b85e, height=3, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 2b596d0a3705665e83aad53a492404e0b9718db06fe6a7697314597505ae4fc1  new Confirmed (block=5c3aca3dd1d1e74abc95f4fcf1463c11754edef0c7c4ac31774c4664f4f4557c, height=4, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 63e7195499c8973f4f1c10005da91849b99ff80c2ecfc2c1e7fb945ae372f3e5  new Confirmed (block=0ee837906894fe306e4bb4304868745780326a21a677cd45943b09fb6880c2b0, height=5, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=41ce46ba9f4c9c3348eac8ccd52a1825e53fc380349d1d56b8abbe0f3ca150c0 height=6 version=0x20000000 log2_work=3.807355 tx=7 date='2025-10-31T19:20:00Z' progress=1.000000 cache=0.3MiB(6txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1541349866b771542cff762bf81ade6839f6b6a100226282a4e87fe4876ccbd3 height=7
+2025-10-31T19:19:58Z UpdateTip: new best=1541349866b771542cff762bf81ade6839f6b6a100226282a4e87fe4876ccbd3 height=7 version=0x20000000 log2_work=4.000000 tx=8 date='2025-10-31T19:20:00Z' progress=1.000000 cache=0.3MiB(7txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=36647ba8eecd6124f585a3bf028be1013534ec75ebca67abf40d8f78d49c131f height=8
+2025-10-31T19:19:58Z UpdateTip: new best=36647ba8eecd6124f585a3bf028be1013534ec75ebca67abf40d8f78d49c131f height=8 version=0x20000000 log2_work=4.169925 tx=9 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(8txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=31493ac25a9dca70874a5aa5c0d88686206d6e648b0d9e199b67f8e06f57780d height=9
+2025-10-31T19:19:58Z UpdateTip: new best=31493ac25a9dca70874a5aa5c0d88686206d6e648b0d9e199b67f8e06f57780d height=9 version=0x20000000 log2_work=4.321928 tx=10 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(9txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1e7650f609303e8d2016ed3f3e7cbb775ceb549f31ec15e1b46883f5eb68db65 height=10
+2025-10-31T19:19:58Z UpdateTip: new best=1e7650f609303e8d2016ed3f3e7cbb775ceb549f31ec15e1b46883f5eb68db65 height=10 version=0x20000000 log2_work=4.459432 tx=11 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(10txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1ee6ec8e3603a4bb6fbf9f7a729fe616acd4763f9aa9ede2e99cdace5af5bc17 height=11
+2025-10-31T19:19:58Z [default] AddToWallet f4358eb39484b8fe70b40556f961488d4b02857435237ba334180b53acc891ab  new Confirmed (block=41ce46ba9f4c9c3348eac8ccd52a1825e53fc380349d1d56b8abbe0f3ca150c0, height=6, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 64976a692ec9a17958c27f15b4442309e0e51054a53dc68bb28b3233f28c24f0  new Confirmed (block=1541349866b771542cff762bf81ade6839f6b6a100226282a4e87fe4876ccbd3, height=7, index=0)
+2025-10-31T19:19:58Z Adding fixed seeds as 60 seconds have passed and addrman is empty for at least one reachable network
+2025-10-31T19:19:58Z Added 0 fixed seeds from reachable networks.
+2025-10-31T19:19:58Z [default] AddToWallet 9f808cf9dd638d49e76a6f1dd374eea5b02166d31dc78d1a081b50d977f0481a  new Confirmed (block=36647ba8eecd6124f585a3bf028be1013534ec75ebca67abf40d8f78d49c131f, height=8, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet d1cfb831150af212352bbe63f17715a1851e6f2525e6d6fe0d39e4b20991fdef  new Confirmed (block=31493ac25a9dca70874a5aa5c0d88686206d6e648b0d9e199b67f8e06f57780d, height=9, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 3ac8054d2406633e795e279cf5b0bf0496ad514952eab848f20ec27fe4aecfa9  new Confirmed (block=1e7650f609303e8d2016ed3f3e7cbb775ceb549f31ec15e1b46883f5eb68db65, height=10, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=1ee6ec8e3603a4bb6fbf9f7a729fe616acd4763f9aa9ede2e99cdace5af5bc17 height=11 version=0x20000000 log2_work=4.584963 tx=12 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(11txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=278bc73e66510077eda1842d5bc264bff92af3fd615345acfd83df1cffae578b height=12
+2025-10-31T19:19:58Z UpdateTip: new best=278bc73e66510077eda1842d5bc264bff92af3fd615345acfd83df1cffae578b height=12 version=0x20000000 log2_work=4.700440 tx=13 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(12txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=62a593f801945c1ca25e631711107d50af73e3b791c0f9c360017cc17b1a97d6 height=13
+2025-10-31T19:19:58Z UpdateTip: new best=62a593f801945c1ca25e631711107d50af73e3b791c0f9c360017cc17b1a97d6 height=13 version=0x20000000 log2_work=4.807355 tx=14 date='2025-10-31T19:20:01Z' progress=1.000000 cache=0.3MiB(13txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=27e38a19a1662ac27c3751bf96e070c8af24e99e9f9403d7e1a5707e3140de33 height=14
+2025-10-31T19:19:58Z UpdateTip: new best=27e38a19a1662ac27c3751bf96e070c8af24e99e9f9403d7e1a5707e3140de33 height=14 version=0x20000000 log2_work=4.906891 tx=15 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(14txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=70fd9bca1e835d9e733c1bf20bcf233134d726a79ed81fbff01f20474439c680 height=15
+2025-10-31T19:19:58Z UpdateTip: new best=70fd9bca1e835d9e733c1bf20bcf233134d726a79ed81fbff01f20474439c680 height=15 version=0x20000000 log2_work=5.000000 tx=16 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(15txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 884 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=48ac00ba817a3c7e12787975e2f229309a20c15dc7eda0c4d83fa2a715d57609 height=16
+2025-10-31T19:19:58Z [default] AddToWallet 2e41de1bed3dacbbfe37f345bd1e70f15d45770422655f0774481eaf6cd8e5db  new Confirmed (block=1ee6ec8e3603a4bb6fbf9f7a729fe616acd4763f9aa9ede2e99cdace5af5bc17, height=11, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 2630ffa1a8ddc427b432a2c71e9b4618258e75fa03e8cf5bb75aee677aee653a  new Confirmed (block=278bc73e66510077eda1842d5bc264bff92af3fd615345acfd83df1cffae578b, height=12, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 95ec80614e22fb9734b39e2b3b4800ea021b15b3f0a2566522e7ebdc117b1028  new Confirmed (block=62a593f801945c1ca25e631711107d50af73e3b791c0f9c360017cc17b1a97d6, height=13, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 1c0537f09084970b4279a4cba9fb1a5c95511459f53a73889b5b1eb255be933f  new Confirmed (block=27e38a19a1662ac27c3751bf96e070c8af24e99e9f9403d7e1a5707e3140de33, height=14, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 071c981b17795bd4e07d120d76e53c82e7ca16af9dbc2dd7eefb04a8bc4537b9  new Confirmed (block=70fd9bca1e835d9e733c1bf20bcf233134d726a79ed81fbff01f20474439c680, height=15, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=48ac00ba817a3c7e12787975e2f229309a20c15dc7eda0c4d83fa2a715d57609 height=16 version=0x20000000 log2_work=5.087463 tx=17 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(16txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=296af3ec79a780b7a9ba54ec5680505ded182f079df003be2f276cf2029533c2 height=17
+2025-10-31T19:19:58Z UpdateTip: new best=296af3ec79a780b7a9ba54ec5680505ded182f079df003be2f276cf2029533c2 height=17 version=0x20000000 log2_work=5.169925 tx=18 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(17txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0beaeefcdd3a2a448c38c6dd1d91b4a2f28e75e7ed01f8258dce0dc5e1a6151d height=18
+2025-10-31T19:19:58Z UpdateTip: new best=0beaeefcdd3a2a448c38c6dd1d91b4a2f28e75e7ed01f8258dce0dc5e1a6151d height=18 version=0x20000000 log2_work=5.247928 tx=19 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(18txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1aba9b1f7c091411004ec137516ae01c664ab5640173d5c5d62b4405cddd560b height=19
+2025-10-31T19:19:58Z UpdateTip: new best=1aba9b1f7c091411004ec137516ae01c664ab5640173d5c5d62b4405cddd560b height=19 version=0x20000000 log2_work=5.321928 tx=20 date='2025-10-31T19:20:02Z' progress=1.000000 cache=0.3MiB(19txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=6733459bd5d0c0e9e758400b66bf3c7d0fe41bdf23af8cf84ee838cd1df944a0 height=20
+2025-10-31T19:19:58Z UpdateTip: new best=6733459bd5d0c0e9e758400b66bf3c7d0fe41bdf23af8cf84ee838cd1df944a0 height=20 version=0x20000000 log2_work=5.392317 tx=21 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(20txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=32749d6fb1b41225fd86508080e745e26fc1865cd34d717ce2d22364e064f882 height=21
+2025-10-31T19:19:58Z [default] AddToWallet 8ef69b6509f7f4d0c7fa431528e70dfddd540a0780610b49eae1cacc3895e7c1  new Confirmed (block=48ac00ba817a3c7e12787975e2f229309a20c15dc7eda0c4d83fa2a715d57609, height=16, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 9862114fe01488a42e019e6e998fafe4046ae027bf7ce4ccae65a6e0096563ec  new Confirmed (block=296af3ec79a780b7a9ba54ec5680505ded182f079df003be2f276cf2029533c2, height=17, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 71544c3a75f3e2aeb6da4d1cbf807a0c6d99e24fd8cf65a5a5ad8a73c431efe0  new Confirmed (block=0beaeefcdd3a2a448c38c6dd1d91b4a2f28e75e7ed01f8258dce0dc5e1a6151d, height=18, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 2e4363a40c8b032260e2584b65b625e7da7f28eec3ef9a9829bfbd47deb61656  new Confirmed (block=1aba9b1f7c091411004ec137516ae01c664ab5640173d5c5d62b4405cddd560b, height=19, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 18922312913352559fd686ffe38271a8db8284ac85748e7f0a8cd099b09ae137  new Confirmed (block=6733459bd5d0c0e9e758400b66bf3c7d0fe41bdf23af8cf84ee838cd1df944a0, height=20, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=32749d6fb1b41225fd86508080e745e26fc1865cd34d717ce2d22364e064f882 height=21 version=0x20000000 log2_work=5.459432 tx=22 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(21txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=64ebcb34e8b9f36685918f4697c60814f724905ca3c1688141eeb54a753d374e height=22
+2025-10-31T19:19:58Z UpdateTip: new best=64ebcb34e8b9f36685918f4697c60814f724905ca3c1688141eeb54a753d374e height=22 version=0x20000000 log2_work=5.523562 tx=23 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(22txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=288221e2b87663c9cde47b8e438137d488e714bf5a29f19cd4e647df36bc501d height=23
+2025-10-31T19:19:58Z UpdateTip: new best=288221e2b87663c9cde47b8e438137d488e714bf5a29f19cd4e647df36bc501d height=23 version=0x20000000 log2_work=5.584963 tx=24 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(23txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=3a6f6a5436991cca48aaddf83e9203dafabdb7ad2457bf133d2b74b47e845b21 height=24
+2025-10-31T19:19:58Z UpdateTip: new best=3a6f6a5436991cca48aaddf83e9203dafabdb7ad2457bf133d2b74b47e845b21 height=24 version=0x20000000 log2_work=5.643856 tx=25 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(24txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0d06b57e5737e959a4fa7a03adb2ae23d08d70890899964381b676f5f31d6f4d height=25
+2025-10-31T19:19:58Z UpdateTip: new best=0d06b57e5737e959a4fa7a03adb2ae23d08d70890899964381b676f5f31d6f4d height=25 version=0x20000000 log2_work=5.700440 tx=26 date='2025-10-31T19:20:03Z' progress=1.000000 cache=0.3MiB(25txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=6064046b4fbcbe0d35ad01b14ece602e9982c119774b6a683d22fdd03dd184c3 height=26
+2025-10-31T19:19:58Z [default] AddToWallet 8b593400dff45919af5b8827a107db6d3243a22eb50a8d7af1e7ffa9c02dda0b  new Confirmed (block=32749d6fb1b41225fd86508080e745e26fc1865cd34d717ce2d22364e064f882, height=21, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 77dd6427da6f4dc198f67b79a47c2c7da9262e5ed082f5f798bc202f13c47949  new Confirmed (block=64ebcb34e8b9f36685918f4697c60814f724905ca3c1688141eeb54a753d374e, height=22, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 91abfeff732f7e257018bf051b5c592db6fda066c8557aebf28ea563e6939ec9  new Confirmed (block=288221e2b87663c9cde47b8e438137d488e714bf5a29f19cd4e647df36bc501d, height=23, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet e0cdb1eccfccf37c5665a779b784892aa7ae746c53c42d1e45886e06adb83411  new Confirmed (block=3a6f6a5436991cca48aaddf83e9203dafabdb7ad2457bf133d2b74b47e845b21, height=24, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 335a8c3907cdf6e3cb1fe670afc6729e9ce40325635c2a1bd2fedd9fd9669bab  new Confirmed (block=0d06b57e5737e959a4fa7a03adb2ae23d08d70890899964381b676f5f31d6f4d, height=25, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=6064046b4fbcbe0d35ad01b14ece602e9982c119774b6a683d22fdd03dd184c3 height=26 version=0x20000000 log2_work=5.754888 tx=27 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(26txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0de7fdbee684d49f0054f8d495df78d692512d50811ceb1c179549f3a17ca57b height=27
+2025-10-31T19:19:58Z UpdateTip: new best=0de7fdbee684d49f0054f8d495df78d692512d50811ceb1c179549f3a17ca57b height=27 version=0x20000000 log2_work=5.807355 tx=28 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(27txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=6a9d7132770f7a7c7c0b26c3abb656cbd0a9a0c1767350ff37e43000134ff0f7 height=28
+2025-10-31T19:19:58Z UpdateTip: new best=6a9d7132770f7a7c7c0b26c3abb656cbd0a9a0c1767350ff37e43000134ff0f7 height=28 version=0x20000000 log2_work=5.857981 tx=29 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(28txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=3a2a98d4c26f3e212f26b91602f072dca88a32f06fe9e0ca631b113f7af3376c height=29
+2025-10-31T19:19:58Z UpdateTip: new best=3a2a98d4c26f3e212f26b91602f072dca88a32f06fe9e0ca631b113f7af3376c height=29 version=0x20000000 log2_work=5.906891 tx=30 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(29txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=02dc580d72e5926d41c639ff6c48bf56e326b323a42a7b2250607049f64127d7 height=30
+2025-10-31T19:19:58Z UpdateTip: new best=02dc580d72e5926d41c639ff6c48bf56e326b323a42a7b2250607049f64127d7 height=30 version=0x20000000 log2_work=5.954196 tx=31 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(30txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1623f47d72d6681356c6396c566735fe43bac23df15e1662be4b362b2e01837f height=31
+2025-10-31T19:19:58Z [default] AddToWallet 05ee5c79849c4f832b17adf4200b4aabd586872c5510aa0f79048b4d5388d438  new Confirmed (block=6064046b4fbcbe0d35ad01b14ece602e9982c119774b6a683d22fdd03dd184c3, height=26, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 7fd2471e733d9b90c7cf646864cd808b0b5ed95c5c8912940b1682d6dd0cac54  new Confirmed (block=0de7fdbee684d49f0054f8d495df78d692512d50811ceb1c179549f3a17ca57b, height=27, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 6aef7d593c56cd9a45eee9ad183945cdf9259717da7b1cb214fe80caf5fab415  new Confirmed (block=6a9d7132770f7a7c7c0b26c3abb656cbd0a9a0c1767350ff37e43000134ff0f7, height=28, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet e645a6ef9c0933b38ee0b64e474f70000fb5a4654a3fcae8bc03872cc31f2335  new Confirmed (block=3a2a98d4c26f3e212f26b91602f072dca88a32f06fe9e0ca631b113f7af3376c, height=29, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 7961a4e13a238a64c8159e71f192127866595f9031c60f7fcbfd83d535eeec0c  new Confirmed (block=02dc580d72e5926d41c639ff6c48bf56e326b323a42a7b2250607049f64127d7, height=30, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=1623f47d72d6681356c6396c566735fe43bac23df15e1662be4b362b2e01837f height=31 version=0x20000000 log2_work=6.000000 tx=32 date='2025-10-31T19:20:04Z' progress=1.000000 cache=0.3MiB(31txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=14b144d11348f94dd7565428b8933f80452e56c9a6908f5f92c6d59be87e0d98 height=32
+2025-10-31T19:19:58Z UpdateTip: new best=14b144d11348f94dd7565428b8933f80452e56c9a6908f5f92c6d59be87e0d98 height=32 version=0x20000000 log2_work=6.044394 tx=33 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(32txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=2d2d56cf5a56702d8ac3a6e73ff3c8b4acb81d79bf88199aad2953c4de5e7c70 height=33
+2025-10-31T19:19:58Z UpdateTip: new best=2d2d56cf5a56702d8ac3a6e73ff3c8b4acb81d79bf88199aad2953c4de5e7c70 height=33 version=0x20000000 log2_work=6.087463 tx=34 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(33txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=24b2f6fdf7f9cd7272af52055624758a375c7a8e591e572549b477b3eea0fe56 height=34
+2025-10-31T19:19:58Z UpdateTip: new best=24b2f6fdf7f9cd7272af52055624758a375c7a8e591e572549b477b3eea0fe56 height=34 version=0x20000000 log2_work=6.129283 tx=35 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(34txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=23b400b3b228af5074bec457e317f9e10406d80d4f9afa7294e813d89ac1d246 height=35
+2025-10-31T19:19:58Z UpdateTip: new best=23b400b3b228af5074bec457e317f9e10406d80d4f9afa7294e813d89ac1d246 height=35 version=0x20000000 log2_work=6.169925 tx=36 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(35txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0f3262878e9e26883825ea8f349011bf9eab98cdcb6b4e20bc9a18c9e86415e8 height=36
+2025-10-31T19:19:58Z [default] AddToWallet b706e5374728e4ec783a8037099cb9ae102f89225649cdb6bdde4a5f50678f2a  new Confirmed (block=1623f47d72d6681356c6396c566735fe43bac23df15e1662be4b362b2e01837f, height=31, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 24a3556518a838b541a9cc1867afb6a2a145ad0f6b9633846fe343e021eb05ca  new Confirmed (block=14b144d11348f94dd7565428b8933f80452e56c9a6908f5f92c6d59be87e0d98, height=32, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 263a8051322eec57d66661d95d4d0ddbcc87732cd87172123740f5e0c20664b1  new Confirmed (block=2d2d56cf5a56702d8ac3a6e73ff3c8b4acb81d79bf88199aad2953c4de5e7c70, height=33, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 18956959d2a6f4eb6f47f109f3027f4270c10457572f66978b5f5279bd7620a8  new Confirmed (block=24b2f6fdf7f9cd7272af52055624758a375c7a8e591e572549b477b3eea0fe56, height=34, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 7ee14728ea28d15c1be4a5cdfca0a2bab071d211461ad02312b36178e22131d8  new Confirmed (block=23b400b3b228af5074bec457e317f9e10406d80d4f9afa7294e813d89ac1d246, height=35, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=0f3262878e9e26883825ea8f349011bf9eab98cdcb6b4e20bc9a18c9e86415e8 height=36 version=0x20000000 log2_work=6.209453 tx=37 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(36txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=28a7df4390f440ace634ed135b38cec60c35a2e4ea0a770d9c6be17547791c91 height=37
+2025-10-31T19:19:58Z UpdateTip: new best=28a7df4390f440ace634ed135b38cec60c35a2e4ea0a770d9c6be17547791c91 height=37 version=0x20000000 log2_work=6.247928 tx=38 date='2025-10-31T19:20:05Z' progress=1.000000 cache=0.3MiB(37txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=6742ec8703b7cfb70667b5a59c88dc7cfdbf785e4dbed91ded0af3895bb71dc4 height=38
+2025-10-31T19:19:58Z UpdateTip: new best=6742ec8703b7cfb70667b5a59c88dc7cfdbf785e4dbed91ded0af3895bb71dc4 height=38 version=0x20000000 log2_work=6.285402 tx=39 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(38txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0008781feeba298d9239b81f0c98c10e48093029705eb975844b88b644867216 height=39
+2025-10-31T19:19:58Z UpdateTip: new best=0008781feeba298d9239b81f0c98c10e48093029705eb975844b88b644867216 height=39 version=0x20000000 log2_work=6.321928 tx=40 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(39txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=39aebb99d37cf9b808a2f69019743ec6cd8a788f12eb1aa2875be32d3bab359c height=40
+2025-10-31T19:19:58Z UpdateTip: new best=39aebb99d37cf9b808a2f69019743ec6cd8a788f12eb1aa2875be32d3bab359c height=40 version=0x20000000 log2_work=6.357552 tx=41 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(40txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=0a98cd34e016bb754860b57719269615cea193283941d27c59f05648f705ca2e height=41
+2025-10-31T19:19:58Z [default] AddToWallet 63d17468c749e3555854116b41a7f71c137734d42aee411f7620f4e3db70b3bc  new Confirmed (block=0f3262878e9e26883825ea8f349011bf9eab98cdcb6b4e20bc9a18c9e86415e8, height=36, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 66540f5f81fffc78f8c25df869dfc12642b102ace70d0005e44d8e24284bb630  new Confirmed (block=28a7df4390f440ace634ed135b38cec60c35a2e4ea0a770d9c6be17547791c91, height=37, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 272c9124e21d1b40483c058e24f2f01822adbdf34d090aa0cb022f8442cc834f  new Confirmed (block=6742ec8703b7cfb70667b5a59c88dc7cfdbf785e4dbed91ded0af3895bb71dc4, height=38, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet fce1c99c7963427437c992bc7c44e0d1ce075439bcb7b1853d9ef46fa9437786  new Confirmed (block=0008781feeba298d9239b81f0c98c10e48093029705eb975844b88b644867216, height=39, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 19ebfeab9c0c9a2aa572bddb99ac52f7173d3e97d836677381ad17f06a835508  new Confirmed (block=39aebb99d37cf9b808a2f69019743ec6cd8a788f12eb1aa2875be32d3bab359c, height=40, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=0a98cd34e016bb754860b57719269615cea193283941d27c59f05648f705ca2e height=41 version=0x20000000 log2_work=6.392317 tx=42 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(41txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=3c5cf5dde4e1f95fe19ee473f838aafc88e4dd827586ea331ad7ef12becc6649 height=42
+2025-10-31T19:19:58Z UpdateTip: new best=3c5cf5dde4e1f95fe19ee473f838aafc88e4dd827586ea331ad7ef12becc6649 height=42 version=0x20000000 log2_work=6.426265 tx=43 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(42txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=5ca2e797d248aef081aaf7c40a3d02f904621ea95d13c0b50c9caccd950cf959 height=43
+2025-10-31T19:19:58Z UpdateTip: new best=5ca2e797d248aef081aaf7c40a3d02f904621ea95d13c0b50c9caccd950cf959 height=43 version=0x20000000 log2_work=6.459432 tx=44 date='2025-10-31T19:20:06Z' progress=1.000000 cache=0.3MiB(43txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=43b3ce33038c1503aa5d56fb4a056174a90411939e4057fec0d81832e63418d7 height=44
+2025-10-31T19:19:58Z UpdateTip: new best=43b3ce33038c1503aa5d56fb4a056174a90411939e4057fec0d81832e63418d7 height=44 version=0x20000000 log2_work=6.491853 tx=45 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(44txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=4a25db5051e88209458729ab52f347e49c47967983971910114eb7e76a3dc383 height=45
+2025-10-31T19:19:58Z UpdateTip: new best=4a25db5051e88209458729ab52f347e49c47967983971910114eb7e76a3dc383 height=45 version=0x20000000 log2_work=6.523562 tx=46 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(45txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1a9b6d989ebe6f1f4819003b37ecbc548aee813fd7b2dda692e45d1ecf9371cc height=46
+2025-10-31T19:19:58Z [default] AddToWallet f501ea0f4750e18c4eb72e12ca1b0800408ad0a9596c7e650fa3feb9c2c78308  new Confirmed (block=0a98cd34e016bb754860b57719269615cea193283941d27c59f05648f705ca2e, height=41, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 009f602ef28c635b6569836e711d2da55390f6a5fdd58f46185181b3f537f4fb  new Confirmed (block=3c5cf5dde4e1f95fe19ee473f838aafc88e4dd827586ea331ad7ef12becc6649, height=42, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet b01f77f936299d04356075aff4f6e84e3ead5efc7979e81cdd0234212b304747  new Confirmed (block=5ca2e797d248aef081aaf7c40a3d02f904621ea95d13c0b50c9caccd950cf959, height=43, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 9917ee99b54af1ecb589ec67dc34ad86101e0869d2e3f23e736d72124edd8cd6  new Confirmed (block=43b3ce33038c1503aa5d56fb4a056174a90411939e4057fec0d81832e63418d7, height=44, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet d0b5bf1830a871328c629f23194d6c3ce5fa578586e82b60e8cc016802255930  new Confirmed (block=4a25db5051e88209458729ab52f347e49c47967983971910114eb7e76a3dc383, height=45, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=1a9b6d989ebe6f1f4819003b37ecbc548aee813fd7b2dda692e45d1ecf9371cc height=46 version=0x20000000 log2_work=6.554589 tx=47 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(46txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=4c47602b9eac411cbac46e38867449a3214049682d80ee85486d0db697b33fbb height=47
+2025-10-31T19:19:58Z UpdateTip: new best=4c47602b9eac411cbac46e38867449a3214049682d80ee85486d0db697b33fbb height=47 version=0x20000000 log2_work=6.584963 tx=48 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(47txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=339b47848b042bba6dac70b36fd5b936c90661d0677dfe147a15168b78883f74 height=48
+2025-10-31T19:19:58Z UpdateTip: new best=339b47848b042bba6dac70b36fd5b936c90661d0677dfe147a15168b78883f74 height=48 version=0x20000000 log2_work=6.614710 tx=49 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(48txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=346f56688c5477a676d6dd204e2e3b9fc345092d88622a390754e229728cf486 height=49
+2025-10-31T19:19:58Z UpdateTip: new best=346f56688c5477a676d6dd204e2e3b9fc345092d88622a390754e229728cf486 height=49 version=0x20000000 log2_work=6.643856 tx=50 date='2025-10-31T19:20:07Z' progress=1.000000 cache=0.3MiB(49txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=59755b3c26c5a9562865673ebad1d9e2bdbcfaa856697a8ef9d89aebf58e2d26 height=50
+2025-10-31T19:19:58Z UpdateTip: new best=59755b3c26c5a9562865673ebad1d9e2bdbcfaa856697a8ef9d89aebf58e2d26 height=50 version=0x20000000 log2_work=6.672425 tx=51 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(50txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=5b77ac5d10333e5cbdc66927aaabb95091ff98acaccf2004cf74d3555719e1ed height=51
+2025-10-31T19:19:58Z [default] AddToWallet d5c64a9a492393baa38528c503a796c98e2936c359b2679a9a8fd0af75a4dad0  new Confirmed (block=1a9b6d989ebe6f1f4819003b37ecbc548aee813fd7b2dda692e45d1ecf9371cc, height=46, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 010b153b99b73e20cc36fa9a3b84d0c077bab53ea4486fd5f67d61d9af1cdec0  new Confirmed (block=4c47602b9eac411cbac46e38867449a3214049682d80ee85486d0db697b33fbb, height=47, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet ea87a9774979605a0baf52fd00d960ac2c83c9048ce1a87422300e546b89ba03  new Confirmed (block=339b47848b042bba6dac70b36fd5b936c90661d0677dfe147a15168b78883f74, height=48, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet b200c4421ebd0bd6b052e6711b2f932de04fe15cc4042bf1187ea22acafeace4  new Confirmed (block=346f56688c5477a676d6dd204e2e3b9fc345092d88622a390754e229728cf486, height=49, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 2221998dfe0a0f1131f5bd6a4129c1dcd8d4cf3c3d4ac6e18fe4f2f8a1c6b3ae  new Confirmed (block=59755b3c26c5a9562865673ebad1d9e2bdbcfaa856697a8ef9d89aebf58e2d26, height=50, index=0)
+2025-10-31T19:19:58Z UpdateTip: new best=5b77ac5d10333e5cbdc66927aaabb95091ff98acaccf2004cf74d3555719e1ed height=51 version=0x20000000 log2_work=6.700440 tx=52 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(51txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=02820e88e10f70866fc8be9efdd6b3ad487505aaee5eba368c6d17e68f744e15 height=52
+2025-10-31T19:19:58Z UpdateTip: new best=02820e88e10f70866fc8be9efdd6b3ad487505aaee5eba368c6d17e68f744e15 height=52 version=0x20000000 log2_work=6.727920 tx=53 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(52txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=4a40c505b0d8ef928ddc579b691e69add68775ec35e151ac3f43266851a46df1 height=53
+2025-10-31T19:19:58Z UpdateTip: new best=4a40c505b0d8ef928ddc579b691e69add68775ec35e151ac3f43266851a46df1 height=53 version=0x20000000 log2_work=6.754888 tx=54 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(53txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=1a9ce5502ed871727a6476a596704d1e23e626a85f2baf01ac217ef18100ada9 height=54
+2025-10-31T19:19:58Z UpdateTip: new best=1a9ce5502ed871727a6476a596704d1e23e626a85f2baf01ac217ef18100ada9 height=54 version=0x20000000 log2_work=6.781360 tx=55 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(54txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=2a3ee6d6749b46149b385512db53648253cad58ed5c15302c45273f6f4c27466 height=55
+2025-10-31T19:19:58Z UpdateTip: new best=2a3ee6d6749b46149b385512db53648253cad58ed5c15302c45273f6f4c27466 height=55 version=0x20000000 log2_work=6.807355 tx=56 date='2025-10-31T19:20:08Z' progress=1.000000 cache=0.3MiB(55txo)
+2025-10-31T19:19:58Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:58Z Saw new header hash=534036a53ebf235e0ed49b33471393d1ebddf58ce937d2d316ad0775994db781 height=56
+2025-10-31T19:19:58Z [default] AddToWallet 6f21871b8b9b40cb426e01cd12aa442823e4d70427b19ada706bb5cb2676edd2  new Confirmed (block=5b77ac5d10333e5cbdc66927aaabb95091ff98acaccf2004cf74d3555719e1ed, height=51, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 4b2bd0d0d4142af825a8219c2b7738be167eb5e1cb172077335e8d9c3903d6ad  new Confirmed (block=02820e88e10f70866fc8be9efdd6b3ad487505aaee5eba368c6d17e68f744e15, height=52, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 87ff07c89ba186d677fd2ddda1bfb163bd34797ebef600926dc7840c503f8d9f  new Confirmed (block=4a40c505b0d8ef928ddc579b691e69add68775ec35e151ac3f43266851a46df1, height=53, index=0)
+2025-10-31T19:19:58Z [default] AddToWallet 57f90ab8606919cd5eabe1bf698aa0ed5f7239de6ea36abe0e69b140a6bcaa1b  new Confirmed (block=1a9ce5502ed871727a6476a596704d1e23e626a85f2baf01ac217ef18100ada9, height=54, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet a8138693d5c4a1784f5d85ab7001e17c9c34b811ac2529e22a03a296ce716306  new Confirmed (block=2a3ee6d6749b46149b385512db53648253cad58ed5c15302c45273f6f4c27466, height=55, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=534036a53ebf235e0ed49b33471393d1ebddf58ce937d2d316ad0775994db781 height=56 version=0x20000000 log2_work=6.832890 tx=57 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(56txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=6a1c97a7b14aad2227d5cf2eb513a7932421426862165d718f057180fdf0ddce height=57
+2025-10-31T19:19:59Z UpdateTip: new best=6a1c97a7b14aad2227d5cf2eb513a7932421426862165d718f057180fdf0ddce height=57 version=0x20000000 log2_work=6.857981 tx=58 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(57txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=7636520035448e149383945eecddadf0c7eb2cc3e9975319f7bf9bf613709a81 height=58
+2025-10-31T19:19:59Z UpdateTip: new best=7636520035448e149383945eecddadf0c7eb2cc3e9975319f7bf9bf613709a81 height=58 version=0x20000000 log2_work=6.882643 tx=59 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(58txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=01d46b30af2d858fdb20333d08284c4e0b813004e8e11873be4e9bea997097b7 height=59
+2025-10-31T19:19:59Z UpdateTip: new best=01d46b30af2d858fdb20333d08284c4e0b813004e8e11873be4e9bea997097b7 height=59 version=0x20000000 log2_work=6.906891 tx=60 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(59txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=791b4c2fb05c6988e2ef43d03eadbef135085996ba0d96081833a7814d194c0c height=60
+2025-10-31T19:19:59Z UpdateTip: new best=791b4c2fb05c6988e2ef43d03eadbef135085996ba0d96081833a7814d194c0c height=60 version=0x20000000 log2_work=6.930737 tx=61 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(60txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=0be5e7fb82d592ac94c653252297e1aa66268670e27b27abffd8f02950b46fa7 height=61
+2025-10-31T19:19:59Z [default] AddToWallet 6594c29587da51086ea03fd6deaddf477e81587940b0a9f332abef02d31da71d  new Confirmed (block=534036a53ebf235e0ed49b33471393d1ebddf58ce937d2d316ad0775994db781, height=56, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 75449964b18260f2a4dc6fae298e13dc41de7a04a5863dd45d0b6f78f1697140  new Confirmed (block=6a1c97a7b14aad2227d5cf2eb513a7932421426862165d718f057180fdf0ddce, height=57, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet c892d9e977c1a677dba620401372a355598c54009d8ba8adebe9a130ddc34ba8  new Confirmed (block=7636520035448e149383945eecddadf0c7eb2cc3e9975319f7bf9bf613709a81, height=58, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet b52cfb4ec33fb8178e670fcb03735542c1b94c74f549b162958cb4eed5bf32aa  new Confirmed (block=01d46b30af2d858fdb20333d08284c4e0b813004e8e11873be4e9bea997097b7, height=59, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 6428d4c4150f1957af90988a74f61fa1adb4871cc5417d4d53e5d9a4848e94e3  new Confirmed (block=791b4c2fb05c6988e2ef43d03eadbef135085996ba0d96081833a7814d194c0c, height=60, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=0be5e7fb82d592ac94c653252297e1aa66268670e27b27abffd8f02950b46fa7 height=61 version=0x20000000 log2_work=6.954196 tx=62 date='2025-10-31T19:20:09Z' progress=1.000000 cache=0.3MiB(61txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=789a51cb0d684d4369d364fea1569db75d35b19197cf0fac91429626f3bf87fb height=62
+2025-10-31T19:19:59Z UpdateTip: new best=789a51cb0d684d4369d364fea1569db75d35b19197cf0fac91429626f3bf87fb height=62 version=0x20000000 log2_work=6.977280 tx=63 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(62txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=5251ceeae89175b331c982d99420acd4543fed7be0b2951b1ff4f00bb499bbe9 height=63
+2025-10-31T19:19:59Z UpdateTip: new best=5251ceeae89175b331c982d99420acd4543fed7be0b2951b1ff4f00bb499bbe9 height=63 version=0x20000000 log2_work=7.000000 tx=64 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(63txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=49eb6bc0a17d3eeae98cf2d46ef2a4f87f8bb47ad3bfdc28274bb6ade637f8d9 height=64
+2025-10-31T19:19:59Z UpdateTip: new best=49eb6bc0a17d3eeae98cf2d46ef2a4f87f8bb47ad3bfdc28274bb6ade637f8d9 height=64 version=0x20000000 log2_work=7.022368 tx=65 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(64txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=0ae8ccd656d2fa454c937842de2067fe14bcbc94c505b0f366b5f89726e57e4c height=65
+2025-10-31T19:19:59Z UpdateTip: new best=0ae8ccd656d2fa454c937842de2067fe14bcbc94c505b0f366b5f89726e57e4c height=65 version=0x20000000 log2_work=7.044394 tx=66 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(65txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=50315b4e74aba2139a52475a4e76474af9eb142cb0bb168a40d4a95c76ee9c9f height=66
+2025-10-31T19:19:59Z [default] AddToWallet 2846f49f10993b1e57c65e8bdc0c58659b708606343656dda7ee19a8e578f94f  new Confirmed (block=0be5e7fb82d592ac94c653252297e1aa66268670e27b27abffd8f02950b46fa7, height=61, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 9454c64878c7b1604996fa3ee01ba14f37ffcfa059690e9f8008abfe03161e5f  new Confirmed (block=789a51cb0d684d4369d364fea1569db75d35b19197cf0fac91429626f3bf87fb, height=62, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 0dc5cd69fe5a4619648545afa7f493976d85006c26d3f4d9472ac55a71b5de9f  new Confirmed (block=5251ceeae89175b331c982d99420acd4543fed7be0b2951b1ff4f00bb499bbe9, height=63, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 7bb02a285c27355993e5f6d605da6d3d7a4443c144e42660d3e248a7e45d91e2  new Confirmed (block=49eb6bc0a17d3eeae98cf2d46ef2a4f87f8bb47ad3bfdc28274bb6ade637f8d9, height=64, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 1d6e156f429701d36b36b908c8a7801e132021ad5c2ea3e92dc60f245a2ff52a  new Confirmed (block=0ae8ccd656d2fa454c937842de2067fe14bcbc94c505b0f366b5f89726e57e4c, height=65, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=50315b4e74aba2139a52475a4e76474af9eb142cb0bb168a40d4a95c76ee9c9f height=66 version=0x20000000 log2_work=7.066089 tx=67 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(66txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=70c830156d1ff07593fb118094cb420baa83cab6957fd318b7cfd2df5f155a00 height=67
+2025-10-31T19:19:59Z UpdateTip: new best=70c830156d1ff07593fb118094cb420baa83cab6957fd318b7cfd2df5f155a00 height=67 version=0x20000000 log2_work=7.087463 tx=68 date='2025-10-31T19:20:10Z' progress=1.000000 cache=0.3MiB(67txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=16b3bfc7230b8972787a9786eb4311327bbc9277225f1ac57792fccf29587864 height=68
+2025-10-31T19:19:59Z UpdateTip: new best=16b3bfc7230b8972787a9786eb4311327bbc9277225f1ac57792fccf29587864 height=68 version=0x20000000 log2_work=7.108524 tx=69 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(68txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=093928b10465678b3bb8d01197aa1cfcbd3fc32972618a168bdbb354bf107ffc height=69
+2025-10-31T19:19:59Z UpdateTip: new best=093928b10465678b3bb8d01197aa1cfcbd3fc32972618a168bdbb354bf107ffc height=69 version=0x20000000 log2_work=7.129283 tx=70 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(69txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=08b31bb7db901dd9b4736efe51bc8789b4c39156ab74290fd043b2eb9a3d8f4e height=70
+2025-10-31T19:19:59Z UpdateTip: new best=08b31bb7db901dd9b4736efe51bc8789b4c39156ab74290fd043b2eb9a3d8f4e height=70 version=0x20000000 log2_work=7.149747 tx=71 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(70txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=6fb3d7c14dc2a47c977beb035b4b03fd3db17fbe2b98e7d45f2f0060e4413557 height=71
+2025-10-31T19:19:59Z [default] AddToWallet 6a73f873a09738f8e62bb60281e57f796797bc32182d9286c0ff237c7b79952b  new Confirmed (block=50315b4e74aba2139a52475a4e76474af9eb142cb0bb168a40d4a95c76ee9c9f, height=66, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 945c2b527741948e1b195cb417915bc71ee221824a189010399d68178145c7c4  new Confirmed (block=70c830156d1ff07593fb118094cb420baa83cab6957fd318b7cfd2df5f155a00, height=67, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 2162f8d56d5b1678352934308b25a552850eb97d2e7bc32b99edf0bdff7e0831  new Confirmed (block=16b3bfc7230b8972787a9786eb4311327bbc9277225f1ac57792fccf29587864, height=68, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 6c543288e860c223a40aa7d9db5eb293de0e2e433d2bfe98e5d09154eda6957d  new Confirmed (block=093928b10465678b3bb8d01197aa1cfcbd3fc32972618a168bdbb354bf107ffc, height=69, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 3dbdbdb15e23c63bcf343acaad0dae000ee06196cf201fd0c489951a6b8fd929  new Confirmed (block=08b31bb7db901dd9b4736efe51bc8789b4c39156ab74290fd043b2eb9a3d8f4e, height=70, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=6fb3d7c14dc2a47c977beb035b4b03fd3db17fbe2b98e7d45f2f0060e4413557 height=71 version=0x20000000 log2_work=7.169925 tx=72 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(71txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=34291ad6f4bcee643ff7040ccaa36d919ef5b76e7355455df886f9b8ae5d6995 height=72
+2025-10-31T19:19:59Z UpdateTip: new best=34291ad6f4bcee643ff7040ccaa36d919ef5b76e7355455df886f9b8ae5d6995 height=72 version=0x20000000 log2_work=7.189825 tx=73 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(72txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=300f7659f5f15c9c4da62d2396868b59fbbc9ef70c02a2ed092c7e2b0e8d4ab4 height=73
+2025-10-31T19:19:59Z UpdateTip: new best=300f7659f5f15c9c4da62d2396868b59fbbc9ef70c02a2ed092c7e2b0e8d4ab4 height=73 version=0x20000000 log2_work=7.209453 tx=74 date='2025-10-31T19:20:11Z' progress=1.000000 cache=0.3MiB(73txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=178e57415af5c0b553c7cd0c7343661b748cc9b19b249531b9f7c19271feabe0 height=74
+2025-10-31T19:19:59Z UpdateTip: new best=178e57415af5c0b553c7cd0c7343661b748cc9b19b249531b9f7c19271feabe0 height=74 version=0x20000000 log2_work=7.228819 tx=75 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(74txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=744ec9fede49c5efb0cd14546460c9d12627032c420c2537c65bd9d9e65de236 height=75
+2025-10-31T19:19:59Z UpdateTip: new best=744ec9fede49c5efb0cd14546460c9d12627032c420c2537c65bd9d9e65de236 height=75 version=0x20000000 log2_work=7.247928 tx=76 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(75txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=08d8364adcb6d4514ad6f40f919077bac43cddeab5b21e80706a0993b5c14266 height=76
+2025-10-31T19:19:59Z [default] AddToWallet 4f58053bbee00ba923b351daee2f1051f0524a1ba143ec1a1d8036041fef796a  new Confirmed (block=6fb3d7c14dc2a47c977beb035b4b03fd3db17fbe2b98e7d45f2f0060e4413557, height=71, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 87a5586b14f0506c37c1f613739724b205a4fde84b3ff8008b879750b39b5674  new Confirmed (block=34291ad6f4bcee643ff7040ccaa36d919ef5b76e7355455df886f9b8ae5d6995, height=72, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 45882aa3a6821acaf890046df071d552ae81971503c5eaa1a1830ff99dbd6d33  new Confirmed (block=300f7659f5f15c9c4da62d2396868b59fbbc9ef70c02a2ed092c7e2b0e8d4ab4, height=73, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 799f0f6fadeaa520ace9df6998cefb48f43372f88071a8008dd0b33a5a8ade06  new Confirmed (block=178e57415af5c0b553c7cd0c7343661b748cc9b19b249531b9f7c19271feabe0, height=74, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 5480f5671ef1d7a7dbb8fed68b1871e01288260fa46403c304ce1117dbf8624a  new Confirmed (block=744ec9fede49c5efb0cd14546460c9d12627032c420c2537c65bd9d9e65de236, height=75, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=08d8364adcb6d4514ad6f40f919077bac43cddeab5b21e80706a0993b5c14266 height=76 version=0x20000000 log2_work=7.266787 tx=77 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(76txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=6a4bbd17ad410a2c34c26181c8995ffc318cdf68fbf49eade5c4c81e6aaefc17 height=77
+2025-10-31T19:19:59Z UpdateTip: new best=6a4bbd17ad410a2c34c26181c8995ffc318cdf68fbf49eade5c4c81e6aaefc17 height=77 version=0x20000000 log2_work=7.285402 tx=78 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(77txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=44bb08d944b63e2d96a8648abc651ca48aaa94416fe21be3fa703e5e3912cabc height=78
+2025-10-31T19:19:59Z UpdateTip: new best=44bb08d944b63e2d96a8648abc651ca48aaa94416fe21be3fa703e5e3912cabc height=78 version=0x20000000 log2_work=7.303781 tx=79 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(78txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=102e4ad07635a70a53540e1429b52201900d26f80992a224689f798a25108f2d height=79
+2025-10-31T19:19:59Z UpdateTip: new best=102e4ad07635a70a53540e1429b52201900d26f80992a224689f798a25108f2d height=79 version=0x20000000 log2_work=7.321928 tx=80 date='2025-10-31T19:20:12Z' progress=1.000000 cache=0.3MiB(79txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=0970ece11f4128a29976ad6d55c62ab8bab35f5e6413c1a4564ec21b753093fc height=80
+2025-10-31T19:19:59Z UpdateTip: new best=0970ece11f4128a29976ad6d55c62ab8bab35f5e6413c1a4564ec21b753093fc height=80 version=0x20000000 log2_work=7.339850 tx=81 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(80txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=6df0469c8d366ab65e3b3f571514003bc72ba853f621f4b97bac1c2762f3a40c height=81
+2025-10-31T19:19:59Z [default] AddToWallet ae732611423459c5e454a7f636870ddc01b64b022f5e029b89e3a2c0d41bbe3d  new Confirmed (block=08d8364adcb6d4514ad6f40f919077bac43cddeab5b21e80706a0993b5c14266, height=76, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 9ee13f2361b6d96f1a101f8f0a2a53b2acd4a1a0c22c00400b3669846144a62c  new Confirmed (block=6a4bbd17ad410a2c34c26181c8995ffc318cdf68fbf49eade5c4c81e6aaefc17, height=77, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet dd5da10d0d8001c862fd5f3d772dbd7d381531fcf10b9cb642a65d4cfe5aadce  new Confirmed (block=44bb08d944b63e2d96a8648abc651ca48aaa94416fe21be3fa703e5e3912cabc, height=78, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet ef67b2cbae7a256272e929ba7e95f81478bb313491a19119f5a1b3e71122e8e4  new Confirmed (block=102e4ad07635a70a53540e1429b52201900d26f80992a224689f798a25108f2d, height=79, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet d099bdaa946a39c7259bb76b442d3da56fd1ec0c03f16891262aa2a99ed90e39  new Confirmed (block=0970ece11f4128a29976ad6d55c62ab8bab35f5e6413c1a4564ec21b753093fc, height=80, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=6df0469c8d366ab65e3b3f571514003bc72ba853f621f4b97bac1c2762f3a40c height=81 version=0x20000000 log2_work=7.357552 tx=82 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(81txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=4264965d8a7c65a8e4513c817cd7641a7e7c6caaf77abeddafc15bee09e8384b height=82
+2025-10-31T19:19:59Z UpdateTip: new best=4264965d8a7c65a8e4513c817cd7641a7e7c6caaf77abeddafc15bee09e8384b height=82 version=0x20000000 log2_work=7.375039 tx=83 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(82txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=448f861b3919c68a5cc79472f65965cf6324e275562836014165f3a5c5269d7a height=83
+2025-10-31T19:19:59Z UpdateTip: new best=448f861b3919c68a5cc79472f65965cf6324e275562836014165f3a5c5269d7a height=83 version=0x20000000 log2_work=7.392317 tx=84 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(83txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=06260d54a7eecbee01d38736562079bfbcd530e0966f99d03a0044395011d4d7 height=84
+2025-10-31T19:19:59Z UpdateTip: new best=06260d54a7eecbee01d38736562079bfbcd530e0966f99d03a0044395011d4d7 height=84 version=0x20000000 log2_work=7.409391 tx=85 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(84txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=5584bc6eb47338b7cf5060402b5ab2b7aec90a1992593afe0773b23e4f19c252 height=85
+2025-10-31T19:19:59Z UpdateTip: new best=5584bc6eb47338b7cf5060402b5ab2b7aec90a1992593afe0773b23e4f19c252 height=85 version=0x20000000 log2_work=7.426265 tx=86 date='2025-10-31T19:20:13Z' progress=1.000000 cache=0.3MiB(85txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=311a9d7909ee007db065a13422a0e7342c91cd8122052d1f316fa8d8f450c70f height=86
+2025-10-31T19:19:59Z [default] AddToWallet 310e8cd958beffc29f9b73fd992655b7ca49de9e0d1bea7969bcd62cb27b9caf  new Confirmed (block=6df0469c8d366ab65e3b3f571514003bc72ba853f621f4b97bac1c2762f3a40c, height=81, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 52176c5fd82fc2fb5bd9fce9bfc1e6e8180903bc2ae66efc96e25ed08c4be4e7  new Confirmed (block=4264965d8a7c65a8e4513c817cd7641a7e7c6caaf77abeddafc15bee09e8384b, height=82, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 4dedf3f98cde6693821231675169c088c98645ce0a32b5c34f07e19b8fa75d03  new Confirmed (block=448f861b3919c68a5cc79472f65965cf6324e275562836014165f3a5c5269d7a, height=83, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 90819ee394bc63420ba757de2f60de721854f1563a2c716e0d676044a74cf7f7  new Confirmed (block=06260d54a7eecbee01d38736562079bfbcd530e0966f99d03a0044395011d4d7, height=84, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 371c7fa9ab3e67631c7fb143dd7d7d0268e0efef624669dd248041efebd554d6  new Confirmed (block=5584bc6eb47338b7cf5060402b5ab2b7aec90a1992593afe0773b23e4f19c252, height=85, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=311a9d7909ee007db065a13422a0e7342c91cd8122052d1f316fa8d8f450c70f height=86 version=0x20000000 log2_work=7.442943 tx=87 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(86txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=36d5b5d3b0ee2f705be9c4f3d2e49a206a4b6acc8366ed1693189744b0e930f0 height=87
+2025-10-31T19:19:59Z UpdateTip: new best=36d5b5d3b0ee2f705be9c4f3d2e49a206a4b6acc8366ed1693189744b0e930f0 height=87 version=0x20000000 log2_work=7.459432 tx=88 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(87txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=7f24ee1d5e3f17828902aa844017fb277e9679cb1c91b1958ee1b5d0dfd8574d height=88
+2025-10-31T19:19:59Z UpdateTip: new best=7f24ee1d5e3f17828902aa844017fb277e9679cb1c91b1958ee1b5d0dfd8574d height=88 version=0x20000000 log2_work=7.475733 tx=89 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(88txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=122a3aa6d5663e7ea462124312267357a65a7690a6ddba034cd27cbce85d06a3 height=89
+2025-10-31T19:19:59Z UpdateTip: new best=122a3aa6d5663e7ea462124312267357a65a7690a6ddba034cd27cbce85d06a3 height=89 version=0x20000000 log2_work=7.491853 tx=90 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(89txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=24df9ba48acc5ee7a6cc1de452293d8a2e76c1b6a86b993f0c8e4a866b062f1d height=90
+2025-10-31T19:19:59Z UpdateTip: new best=24df9ba48acc5ee7a6cc1de452293d8a2e76c1b6a86b993f0c8e4a866b062f1d height=90 version=0x20000000 log2_work=7.507795 tx=91 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(90txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=6f7c6d64ef753d37c7735581e3667b6086918041755b9a1d829874f3429534ef height=91
+2025-10-31T19:19:59Z [default] AddToWallet 80c17c45431cd1889920e3ad071ef8350c3f5931c70162f9479a6d942d51dbad  new Confirmed (block=311a9d7909ee007db065a13422a0e7342c91cd8122052d1f316fa8d8f450c70f, height=86, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 184769cf57a0eef7d5d9f220592be953f43eef45cdd81da2a0e5c2c3fa1dc9ea  new Confirmed (block=36d5b5d3b0ee2f705be9c4f3d2e49a206a4b6acc8366ed1693189744b0e930f0, height=87, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 33bbb73c080ad422f3f1ce0c365db0ea74dfd77b98b988acee6b6ae09c26568a  new Confirmed (block=7f24ee1d5e3f17828902aa844017fb277e9679cb1c91b1958ee1b5d0dfd8574d, height=88, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 5192f3d4fe9b9606b1545469982a2404dffc470b376107ab574236f1a5226fd8  new Confirmed (block=122a3aa6d5663e7ea462124312267357a65a7690a6ddba034cd27cbce85d06a3, height=89, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 6abab8a5a4cb70012750be7f83a220078f1a42b0585f7ca145ed3e36bf43b2cc  new Confirmed (block=24df9ba48acc5ee7a6cc1de452293d8a2e76c1b6a86b993f0c8e4a866b062f1d, height=90, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=6f7c6d64ef753d37c7735581e3667b6086918041755b9a1d829874f3429534ef height=91 version=0x20000000 log2_work=7.523562 tx=92 date='2025-10-31T19:20:14Z' progress=1.000000 cache=0.3MiB(91txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=196f754222cae6b8b1eb5dcb73282a7bdf5d1d57a3ad6d98f97111e184f9803a height=92
+2025-10-31T19:19:59Z UpdateTip: new best=196f754222cae6b8b1eb5dcb73282a7bdf5d1d57a3ad6d98f97111e184f9803a height=92 version=0x20000000 log2_work=7.539159 tx=93 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(92txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=5f45eba302375dd14c79e5427deb2c4d5697e0073ff9132145404442fc1ec5b8 height=93
+2025-10-31T19:19:59Z UpdateTip: new best=5f45eba302375dd14c79e5427deb2c4d5697e0073ff9132145404442fc1ec5b8 height=93 version=0x20000000 log2_work=7.554589 tx=94 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(93txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=01ec5837b941b97f459bf13e719c16ee4aac14abe3d6c270ab36a8bf3a770d9d height=94
+2025-10-31T19:19:59Z UpdateTip: new best=01ec5837b941b97f459bf13e719c16ee4aac14abe3d6c270ab36a8bf3a770d9d height=94 version=0x20000000 log2_work=7.569856 tx=95 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(94txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=53a12968433281a77e95b3228a35b72513befd8a811c3e6f9630f7d2e358fcb4 height=95
+2025-10-31T19:19:59Z UpdateTip: new best=53a12968433281a77e95b3228a35b72513befd8a811c3e6f9630f7d2e358fcb4 height=95 version=0x20000000 log2_work=7.584963 tx=96 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(95txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=15bb50556929ba6bd73c1e3c9500a7049558af9b99861666225f5458ea2fbaa3 height=96
+2025-10-31T19:19:59Z [default] AddToWallet f3b19e821f61150f2e9219006e056b0314e9b7d3d06122be8997f7cdcb136ab1  new Confirmed (block=6f7c6d64ef753d37c7735581e3667b6086918041755b9a1d829874f3429534ef, height=91, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet ab17968f4b1b6f656f1806742437e61eb11121d6c22f69172f3126be191afa95  new Confirmed (block=196f754222cae6b8b1eb5dcb73282a7bdf5d1d57a3ad6d98f97111e184f9803a, height=92, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet cb09199fe464544a014671061941faa546b2e78d08320b2befb489490f9009f5  new Confirmed (block=5f45eba302375dd14c79e5427deb2c4d5697e0073ff9132145404442fc1ec5b8, height=93, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet acf483194e807d86f116732c2eb379002e3bb6793cb68f3d61f29480da42fe75  new Confirmed (block=01ec5837b941b97f459bf13e719c16ee4aac14abe3d6c270ab36a8bf3a770d9d, height=94, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet c081a50f6abddafaaf0fe9d933fe6c6a62d1203068b7c410ae0bfffb1f9589cf  new Confirmed (block=53a12968433281a77e95b3228a35b72513befd8a811c3e6f9630f7d2e358fcb4, height=95, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=15bb50556929ba6bd73c1e3c9500a7049558af9b99861666225f5458ea2fbaa3 height=96 version=0x20000000 log2_work=7.599913 tx=97 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(96txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=519c241d33b1c6dbd1531cd87c84239ea23d84357cc0bff19a33e9a5156dd10b height=97
+2025-10-31T19:19:59Z UpdateTip: new best=519c241d33b1c6dbd1531cd87c84239ea23d84357cc0bff19a33e9a5156dd10b height=97 version=0x20000000 log2_work=7.614710 tx=98 date='2025-10-31T19:20:15Z' progress=1.000000 cache=0.3MiB(97txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=20e7e87d60dc7317dae8abedd56e91ef92175a275206d5ecb48516d992eee2f3 height=98
+2025-10-31T19:19:59Z UpdateTip: new best=20e7e87d60dc7317dae8abedd56e91ef92175a275206d5ecb48516d992eee2f3 height=98 version=0x20000000 log2_work=7.629357 tx=99 date='2025-10-31T19:20:16Z' progress=1.000000 cache=0.3MiB(98txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=5a99ad5ba6e3c5b933d0279f3ae64ba9c07b9dcf6f36567ea2a1d9c09aeac6fc height=99
+2025-10-31T19:19:59Z UpdateTip: new best=5a99ad5ba6e3c5b933d0279f3ae64ba9c07b9dcf6f36567ea2a1d9c09aeac6fc height=99 version=0x20000000 log2_work=7.643856 tx=100 date='2025-10-31T19:20:16Z' progress=1.000000 cache=0.3MiB(99txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=51cfcdbc52112754aa6e1e19d40a6863f277800db36ddb2b2e284ced4014be8c height=100
+2025-10-31T19:19:59Z UpdateTip: new best=51cfcdbc52112754aa6e1e19d40a6863f277800db36ddb2b2e284ced4014be8c height=100 version=0x20000000 log2_work=7.658211 tx=101 date='2025-10-31T19:20:16Z' progress=1.000000 cache=0.3MiB(100txo)
+2025-10-31T19:19:59Z CreateNewBlock(): block weight: 888 txs: 0 fees: 0 sigops 400
+2025-10-31T19:19:59Z Saw new header hash=495016acc6a9e1146ce38b77090b0dd72dad471647bafdcde8031001d6dd0ed7 height=101
+2025-10-31T19:19:59Z [default] AddToWallet 255ddd98cf4800cf6d4e20dfa2fdd7851ea734b74aa2856735739bebadd28c4f  new Confirmed (block=15bb50556929ba6bd73c1e3c9500a7049558af9b99861666225f5458ea2fbaa3, height=96, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 342cd4bed40a9d234e1c3a97a242a10c5a448751be4e36361c1a5692ae8bc992  new Confirmed (block=519c241d33b1c6dbd1531cd87c84239ea23d84357cc0bff19a33e9a5156dd10b, height=97, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 025698a3e09e80c7de3b51b0d6627f7c703f50ebded4b5e9059458c5734ddd54  new Confirmed (block=20e7e87d60dc7317dae8abedd56e91ef92175a275206d5ecb48516d992eee2f3, height=98, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet b1e4c8851d55f901dc35bbd7fd4602e260d403533eea5e1aae120e9f575f3319  new Confirmed (block=5a99ad5ba6e3c5b933d0279f3ae64ba9c07b9dcf6f36567ea2a1d9c09aeac6fc, height=99, index=0)
+2025-10-31T19:19:59Z [default] AddToWallet 1a29cd47a63a10aa9c75fccb0951a9aa1ed719b59b32c24c57e1c0b87a3ce033  new Confirmed (block=51cfcdbc52112754aa6e1e19d40a6863f277800db36ddb2b2e284ced4014be8c, height=100, index=0)
+2025-10-31T19:19:59Z UpdateTip: new best=495016acc6a9e1146ce38b77090b0dd72dad471647bafdcde8031001d6dd0ed7 height=101 version=0x20000000 log2_work=7.672425 tx=102 date='2025-10-31T19:20:16Z' progress=1.000000 cache=0.3MiB(101txo)
+2025-10-31T19:19:59Z [default] AddToWallet 0071aa93002b00bc6a278443fd470b8519d4064ee23094dd6db647b82727f2bb  new Confirmed (block=495016acc6a9e1146ce38b77090b0dd72dad471647bafdcde8031001d6dd0ed7, height=101, index=0)
