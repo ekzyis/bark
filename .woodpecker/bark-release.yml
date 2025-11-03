@@ -177,4 +177,3 @@ steps:
         from_secret: RELEASE
 
 depends_on:
-  - helpers
