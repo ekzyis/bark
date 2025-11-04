@@ -77,6 +77,7 @@ type ClnGrpcClient = NodeClient<Channel>;
 pub struct ClnManager {
 	db: database::Db,
 	invoice_poll_interval: Duration,
+	htlc_send_expiry_delta: BlockDelta,
 
 	/// This channel is to manage individual CLN integrations.
 	ctrl_tx: mpsc::UnboundedSender<Ctrl>,
@@ -136,6 +137,7 @@ impl ClnManager {
 			payment_update_tx,
 			payment_update_rx,
 			invoice_poll_interval: config.invoice_poll_interval,
+			htlc_send_expiry_delta: config.htlc_send_expiry_delta,
 		})
 	}
 
@@ -211,38 +213,10 @@ impl ClnManager {
 		subscription_id: i64,
 		preimage: Preimage,
 	) -> anyhow::Result<()> {
-		let payment_hash = preimage.compute_payment_hash();
-
-		// If an open payment attempt exists for the payment hash, it is an
-		// intra-Ark lightning payment so we can mark it as succeeded with
-		// preimage, then skip hold invoice settlement
-		let attempt = self.db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?;
-		if let Some(attempt) = attempt {
-			let status = LightningPaymentStatus::Succeeded;
-			self.db.verify_and_update_invoice(
-				&payment_hash, &attempt, status, None, None, Some(preimage),
-			).await?;
-
-			// NB: in case of intra-ark lightning payments, we need to notify the subscriber
-			// that the payment has been succeeded, otherwise it will wait until next timeout
-			// to get the confirmation, since no notification will ever come from CLN hook
-			self.payment_update_tx.send(payment_hash)
-				.context("payment update channel broken")?;
-		} else {
-			let (result_tx, result_rx) = oneshot::channel();
-			self.send_ctrl(Ctrl::SettleInvoice { subscription_id, preimage, result_tx });
-			result_rx.await.context("an error occurred settling invoice")??;
-		}
-
-		// Update the subscription status to settled
-		self.db.store_lightning_htlc_subscription_status(
-			subscription_id,
-			LightningHtlcSubscriptionStatus::Settled,
-			None
-		).await?;
-
+		let (tx, rx) = oneshot::channel();
+		self.send_ctrl(Ctrl::SettleInvoice { subscription_id, preimage, result_tx: tx });
+		rx.await.context("an error occurred settling invoice")??;
 		Ok(())
-
 	}
 
 	/// Fetches and parse an invoice from a bolt-12 offer
@@ -256,12 +230,23 @@ impl ClnManager {
 		invoice_rx.await.context("an error occurred requesting BOLT-12 invoice")
 	}
 
+	pub async fn cancel_invoice(&self, subscription: LightningHtlcSubscription) -> anyhow::Result<()> {
+		let (tx, rx) = oneshot::channel();
+		self.send_ctrl(Ctrl::CancelInvoice { subscription, result_tx: tx });
+		rx.await.context("an error occurred cancelling invoice")??;
+		Ok(())
+	}
+
 	pub fn activate(&self, uri: Uri) {
 		self.send_ctrl(Ctrl::ActivateCln(uri));
 	}
 
 	pub fn disable(&self, uri: Uri) {
 		self.send_ctrl(Ctrl::DisableCln(uri));
+	}
+
+	pub fn invoice_expiry_height(&self, tip: BlockHeight) -> BlockHeight {
+		tip + self.htlc_send_expiry_delta as BlockHeight
 	}
 }
 
@@ -704,32 +689,6 @@ impl ClnManagerProcess {
 
 		self.db.store_lightning_payment_start(node.id, &invoice, amount_msat).await?;
 
-		// If there is an existing subscription, it's an intra-Ark lightning
-		// payment so we can directly mark it as accepted, then skip cln payment
-		let sub = self.db
-			.get_htlc_subscription_by_payment_hash(payment_hash).await?;
-		if let Some(sub) = sub {
-			trace!("Updating subscription status for intra-Ark lightning payment with payment hash {payment_hash}");
-			let res = self.set_created_subscription_to_accepted(&sub, htlc_send_expiry_height).await;
-			if let Err(e) = res {
-				trace!("Failed to update subscription status: {e}");
-				let payment_attempt = self.db
-					.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?
-					.expect("we inserted a payment attempt");
-
-				self.db.update_lightning_payment_attempt_status(
-					&payment_attempt,
-					LightningPaymentStatus::Failed,
-					Some(&e.to_string()),
-				).await?;
-
-				self.cancel_invoice(&sub).await?;
-				return Ok(());
-			}
-
-			return Ok(());
-		}
-
 		// NB: we don't want lightning payment to take more time than the htlc-send expiry
 		let max_cltv_expiry_delta = htlc_send_expiry_height
 			.checked_sub(tip + self.htlc_expiry_delta as BlockHeight)
@@ -1039,7 +998,7 @@ async fn call_pay_bolt11(
 }
 
 impl database::Db {
-	async fn verify_and_update_invoice(
+	pub(crate) async fn verify_and_update_invoice(
 		&self,
 		payment_hash: &PaymentHash,
 		attempt: &LightningPaymentAttempt,

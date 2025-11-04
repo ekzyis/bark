@@ -1,4 +1,6 @@
 pub(crate) mod cln;
+
+mod intra;
 mod combined;
 
 pub use combined::CombinedLightningManager;
@@ -30,7 +32,6 @@ use crate::database::ln::{
 use crate::error::ContextExt;
 use crate::{Server, CAPTAIND_API_KEY};
 
-
 impl Server {
 	pub async fn start_lightning_payment(
 		&self,
@@ -53,18 +54,7 @@ impl Server {
 
 		let expiry = {
 			let tip = self.bitcoind.get_block_count()? as BlockHeight;
-			let sub = self.db.get_htlc_subscription_by_payment_hash(invoice_payment_hash).await?;
-
-			// If we have a subscription for that invoice, it means user is
-			// performing intra-Ark lightning payment: we will be the single
-			// hop so we can use its min final cltv expiry delta as expiry delta
-			let expiry_delta = if let Some(sub) = sub {
-				sub.invoice.min_final_cltv_expiry_delta()
-			} else {
-				self.config.htlc_send_expiry_delta as u64
-			};
-
-			tip + expiry_delta as BlockHeight
+			self.lightning.invoice_expiry_height(tip, invoice_payment_hash).await?
 		};
 
 		let policy = VtxoPolicy::new_server_htlc_send(user_pubkey, invoice_payment_hash, expiry);

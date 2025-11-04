@@ -16,11 +16,13 @@ use crate::system::RuntimeManager;
 use crate::database;
 use crate::config::Config;
 use crate::ln::cln::ClnManager;
+use crate::ln::intra::IntraManager;
 
 /// Combined lightning manager, enabling lightning integration for
 /// both intra-Ark and CLN payments.
 pub struct CombinedLightningManager {
 	cln_manager: ClnManager,
+	intra_manager: IntraManager,
 	db: database::Db,
 }
 
@@ -36,11 +38,37 @@ impl CombinedLightningManager {
 			db.clone(),
 		).await.context("failed to start ClnManager")?;
 
-		Ok(CombinedLightningManager { cln_manager, db })
+		let intra_manager = IntraManager::new(
+			&cfg,
+			db.clone(),
+		).await.context("failed to start IntraManager")?;
+
+		Ok(CombinedLightningManager { cln_manager, intra_manager, db })
 	}
 
 	pub fn cln(&self) -> &ClnManager {
 		&self.cln_manager
+	}
+
+	pub async fn invoice_expiry_height(
+		&self,
+		tip: BlockHeight,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<BlockHeight> {
+		let sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash).await?;
+
+		match sub {
+			Some(sub) => {
+				let expiry_height = self.intra_manager.invoice_expiry_height(tip, &sub);
+				trace!("Expiry height for intra-Ark invoice {}: {}", sub.invoice.payment_hash(), expiry_height);
+				Ok(expiry_height)
+			},
+			None => {
+				let expiry_height = self.cln_manager.invoice_expiry_height(tip);
+				trace!("Expiry height for CLN payment hash {}: {}", payment_hash, expiry_height);
+				Ok(expiry_height)
+			},
+		}
 	}
 
 	pub async fn pay_bolt11(
@@ -50,7 +78,23 @@ impl CombinedLightningManager {
 		htlc_send_expiry_height: BlockHeight,
 		wait: bool,
 	) -> anyhow::Result<Preimage> {
-		self.cln_manager.pay_bolt11(invoice, amount, htlc_send_expiry_height, wait).await
+		let sub = self.db.get_htlc_subscription_by_payment_hash(invoice.payment_hash()).await?;
+		match sub {
+			Some(sub) => {
+				trace!("Paying intra-Ark invoice {}", invoice.payment_hash());
+				self.intra_manager.pay_bolt11(
+					&self.cln_manager,
+					sub,
+					amount,
+					htlc_send_expiry_height,
+					wait,
+				).await
+			},
+			None => {
+				trace!("Paying invoice on CLN {}", invoice.payment_hash());
+				self.cln_manager.pay_bolt11(invoice, amount, htlc_send_expiry_height, wait).await
+			},
+		}
 	}
 
 	pub async fn check_bolt11(
@@ -58,7 +102,17 @@ impl CombinedLightningManager {
 		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<Preimage> {
-		self.cln_manager.check_bolt11(payment_hash, wait, true).await
+		let sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash).await?;
+		match sub {
+			Some(_) => {
+				trace!("Checking intra-Ark invoice {}", payment_hash);
+				self.intra_manager.check_bolt11(payment_hash, wait, true).await
+			},
+			None => {
+				trace!("Checking invoice on CLN {}", payment_hash);
+				self.cln_manager.check_bolt11(payment_hash, wait, true).await
+			}
+		}
 	}
 
 	pub async fn settle_invoice(
@@ -66,7 +120,25 @@ impl CombinedLightningManager {
 		subscription_id: i64,
 		preimage: Preimage,
 	) -> anyhow::Result<()> {
-		self.cln_manager.settle_invoice(subscription_id, preimage).await
+		let payment_hash = preimage.compute_payment_hash();
+
+		let payment_attempt = self.db
+			.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?;
+
+		match payment_attempt {
+			Some(payment_attempt) => {
+				trace!("Settling intra-Ark invoice for subscription {}. Payment hash: {}. payment attempt: {}.",
+					subscription_id, payment_hash, payment_attempt.id,
+				);
+				self.intra_manager.settle_invoice(subscription_id, payment_attempt, preimage).await
+			},
+			None => {
+				trace!("Settling invoice on CLN for subscription {}. Payment hash: {}.",
+					subscription_id, payment_hash,
+				);
+				self.cln_manager.settle_invoice(subscription_id, preimage).await
+			}
+		}
 	}
 }
 
