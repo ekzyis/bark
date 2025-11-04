@@ -170,13 +170,13 @@ impl ClnManager {
 		debug!("Bolt11 invoice sent for payment, waiting for maintenance task CLN updates...");
 
 		let payment_hash = PaymentHash::from(invoice.payment_hash());
-		self.inner_check_bolt11(update_rx, &payment_hash, wait, false).await
+		self.inner_check_bolt11(update_rx, payment_hash, wait, false).await
 	}
 
 	/// Checks a bolt-11 invoice and returns the pre-image
 	pub async fn check_bolt11(
 		&self,
-		payment_hash: &PaymentHash,
+		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<Preimage> {
 		let update_rx = self.payment_update_rx.resubscribe();
@@ -187,7 +187,7 @@ impl ClnManager {
 	pub async fn inner_check_bolt11(
 		&self,
 		mut update_rx: Receiver<PaymentHash>,
-		payment_hash: &PaymentHash,
+		payment_hash: PaymentHash,
 		wait: bool,
 		instant_check: bool,
 	) -> anyhow::Result<Preimage> {
@@ -203,7 +203,7 @@ impl ClnManager {
 				// Trigger received on channel
 				rcv = update_rx.recv() => match rcv {
 					Ok(hash) => {
-						if hash != *payment_hash {
+						if hash != payment_hash {
 							continue;
 						}
 					},
@@ -273,7 +273,7 @@ impl ClnManager {
 		// If an open payment attempt exists for the payment hash, it is an
 		// intra-Ark lightning payment so we can mark it as succeeded with
 		// preimage, then skip hold invoice settlement
-		let attempt = self.db.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await?;
+		let attempt = self.db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?;
 		if let Some(attempt) = attempt {
 			let status = LightningPaymentStatus::Succeeded;
 			self.db.verify_and_update_invoice(
@@ -767,7 +767,7 @@ impl ClnManagerProcess {
 			if let Err(e) = res {
 				trace!("Failed to update subscription status: {e}");
 				let payment_attempt = self.db
-					.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await?
+					.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?
 					.expect("we inserted a payment attempt");
 
 				self.db.update_lightning_payment_attempt_status(
@@ -1014,7 +1014,7 @@ async fn handle_pay_bolt11(
 		// Fetch and store the attempt as failed.
 		Err(pay_err) => {
 			error!("Error calling pay-command: {}", pay_err);
-			match db.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await {
+			match db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await {
 				Ok(Some(attempt)) => match db.verify_and_update_invoice(
 					&payment_hash,
 					&attempt,

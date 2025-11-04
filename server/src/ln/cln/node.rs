@@ -164,7 +164,7 @@ impl ClnNodeMonitorProcess {
 			let payment_hash = PaymentHash::try_from(update.payment_hash.clone())
 				.expect("payment hash must be 32 bytes");
 
-			let attempt = match self.db.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await? {
+			let attempt = match self.db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await? {
 				Some(r) => r,
 				None => continue, // NB this is unrelated traffic on cln node
 			};

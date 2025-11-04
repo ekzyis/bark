@@ -40,7 +40,7 @@ impl Server {
 		user_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<protos::StartLightningPaymentResponse> {
 		let invoice_payment_hash = invoice.payment_hash();
-		if self.db.get_open_lightning_payment_attempt_by_payment_hash(&invoice_payment_hash).await?.is_some() {
+		if self.db.get_open_lightning_payment_attempt_by_payment_hash(invoice_payment_hash).await?.is_some() {
 			return badarg!("payment already in progress for this invoice");
 		}
 
@@ -150,7 +150,7 @@ impl Server {
 		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<protos::LightningPaymentResult> {
-		let res = self.cln.check_bolt11(&payment_hash, wait).await;
+		let res = self.cln.check_bolt11(payment_hash, wait).await;
 
 		Self::process_lightning_pay_response(payment_hash, res)
 	}
@@ -236,7 +236,7 @@ impl Server {
 				},
 				_ if tip > first_policy.htlc_expiry => {
 					// Check one last time to see if it completed
-					if let Ok(preimage) = self.cln.check_bolt11(&invoice.payment_hash, false).await {
+					if let Ok(preimage) = self.cln.check_bolt11(invoice.payment_hash, false).await {
 						return badarg!("This lightning payment has completed. preimage: {}",
 							preimage.as_hex());
 					}
