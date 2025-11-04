@@ -53,7 +53,6 @@ use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use cln_rpc::plugins::hold::{self, hold_client::HoldClient};
 use lightning_invoice::Bolt11Invoice;
 use log::{debug, error, info, trace, warn};
-use tokio::sync::broadcast::Receiver;
 use tokio::sync::{broadcast, Notify, mpsc, oneshot};
 use tonic::transport::{Channel, Uri};
 
@@ -61,6 +60,7 @@ use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHas
 use cln_rpc::node_client::NodeClient;
 
 use crate::error::ContextExt;
+use crate::ln::combined::handle_check_bolt11;
 use crate::system::RuntimeManager;
 use crate::config::{self, Config};
 use crate::database;
@@ -164,7 +164,6 @@ impl ClnManager {
 			None
 		};
 
-		let update_rx = self.payment_update_rx.resubscribe();
 		self.send_ctrl(Ctrl::PaymentRequest {
 			invoice: Box::new(invoice.clone()),
 			user_amount,
@@ -174,7 +173,7 @@ impl ClnManager {
 		debug!("Bolt11 invoice sent for payment, waiting for maintenance task CLN updates...");
 
 		let payment_hash = PaymentHash::from(invoice.payment_hash());
-		self.inner_check_bolt11(update_rx, payment_hash, wait, false).await
+		self.check_bolt11(payment_hash, wait, false).await
 	}
 
 	/// Checks a bolt-11 invoice and returns the pre-image
@@ -182,78 +181,18 @@ impl ClnManager {
 		&self,
 		payment_hash: PaymentHash,
 		wait: bool,
+		instant_check: bool,
 	) -> anyhow::Result<Preimage> {
 		let update_rx = self.payment_update_rx.resubscribe();
 
-		self.inner_check_bolt11(update_rx, payment_hash, wait, true).await
-	}
-
-	pub async fn inner_check_bolt11(
-		&self,
-		mut update_rx: Receiver<PaymentHash>,
-		payment_hash: PaymentHash,
-		wait: bool,
-		instant_check: bool,
-	) -> anyhow::Result<Preimage> {
-		let mut poll_interval = tokio::time::interval(self.invoice_poll_interval);
-
-		if !instant_check {
-			poll_interval.reset();
-		}
-
-		loop {
-			tokio::select! {
-				_ = poll_interval.tick() => trace!("check bolt11 timeout reached, polling"),
-				// Trigger received on channel
-				rcv = update_rx.recv() => match rcv {
-					Ok(hash) => {
-						if hash != payment_hash {
-							continue;
-						}
-					},
-					Err(broadcast::error::RecvError::Lagged(_)) => continue,
-					Err(broadcast::error::RecvError::Closed) => {
-						bail!("payment update channel closed, probably shutting down");
-					},
-				},
-			}
-
-			let invoice = self.db.get_lightning_invoice_by_payment_hash(&payment_hash).await?
-				.not_found([payment_hash], "invoice not found")?;
-
-			if let Some(status) = invoice.last_attempt_status {
-				// In both cases, check payment status
-				trace!("Bolt11 invoice status for payment {}: {}",
-					invoice.invoice.payment_hash(), status,
-				);
-
-				if status == LightningPaymentStatus::Succeeded {
-					let preimage = invoice.preimage
-						.context("missing preimage on bolt11 success")?;
-					debug!("Done, preimage: {} for invoice {}", preimage.as_hex(), invoice.invoice);
-					return Ok(Preimage::from(preimage));
-				}
-
-				if status == LightningPaymentStatus::Failed {
-					return Err(anyhow::Error::msg("payment failed")
-						.context(LightningPaymentStatus::Failed));
-				}
-			} else {
-				warn!("Bolt11 invoice status for payment {}: no attempt on invoice",
-					invoice.invoice.payment_hash(),
-				);
-			}
-
-			if !wait {
-				let err = anyhow!("payment pending");
-				return Err(if let Some(status) = invoice.last_attempt_status {
-					err.context(status)
-				} else {
-					err
-				})
-			}
-			// Continue loop, wait for next trigger or timeout
-		}
+		handle_check_bolt11(
+			update_rx,
+			self.db.clone(),
+			payment_hash,
+			self.invoice_poll_interval,
+			wait,
+			instant_check,
+		).await
 	}
 
 	pub async fn generate_invoice(
