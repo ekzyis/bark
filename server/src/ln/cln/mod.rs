@@ -82,10 +82,6 @@ pub struct ClnManager {
 	/// This channel is to manage individual CLN integrations.
 	ctrl_tx: mpsc::UnboundedSender<Ctrl>,
 
-	/// We also keep a handle of the update channel to update from
-	/// payment request that fail before the hit the sendpay stream.
-	//TODO(stevenroose) consider changing this to hold some update info
-	payment_update_tx: broadcast::Sender<PaymentHash>,
 	// If all receivers are dropped the channel will close and the payment might fail
 	// The only purpose of this field is to ensure we will always keep at least one receiver alive
 	payment_update_rx: broadcast::Receiver<PaymentHash>,
@@ -116,7 +112,7 @@ impl ClnManager {
 			ctrl_rx,
 			node_monitor_config,
 
-			payment_update_tx: payment_update_tx.clone(),
+			payment_update_tx,
 
 			network: config.network,
 			nodes: config.cln_array.iter().map(|conf| (conf.uri.clone(), ClnNodeInfo {
@@ -134,7 +130,6 @@ impl ClnManager {
 		Ok(ClnManager {
 			db,
 			ctrl_tx,
-			payment_update_tx,
 			payment_update_rx,
 			invoice_poll_interval: config.invoice_poll_interval,
 			htlc_send_expiry_delta: config.htlc_send_expiry_delta,
