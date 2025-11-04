@@ -74,7 +74,7 @@ impl rpc::server::LightningAdminService for Server {
 		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_START_LIGHTNING_NODE);
 		let req = req.into_inner();
 		let uri = http::Uri::from_str(req.uri.as_str()).unwrap();
-		let _ = self.cln.activate(uri);
+		let _ = self.lightning.cln().activate(uri);
 		Ok(tonic::Response::new(protos::Empty{}))
 	}
 
@@ -85,7 +85,7 @@ impl rpc::server::LightningAdminService for Server {
 		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE);
 		let req = req.into_inner();
 		let uri = http::Uri::from_str(req.uri.as_str()).unwrap();
-		let _ = self.cln.disable(uri);
+		let _ = self.lightning.cln().disable(uri);
 		Ok(tonic::Response::new(protos::Empty{}))
 	}
 }

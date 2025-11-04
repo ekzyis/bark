@@ -1,6 +1,7 @@
+pub(crate) mod cln;
+mod combined;
 
-pub mod cln;
-
+pub use combined::CombinedLightningManager;
 
 use std::cmp;
 use std::collections::HashMap;
@@ -140,7 +141,7 @@ impl Server {
 		}
 
 		// Spawn a task that performs the payment
-		let res = self.cln.pay_bolt11(&invoice, htlc_vtxo_sum, min_expiry_height, wait).await;
+		let res = self.lightning.pay_bolt11(&invoice, htlc_vtxo_sum, min_expiry_height, wait).await;
 
 		Self::process_lightning_pay_response(invoice_payment_hash, res)
 	}
@@ -150,7 +151,7 @@ impl Server {
 		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<protos::LightningPaymentResult> {
-		let res = self.cln.check_bolt11(payment_hash, wait).await;
+		let res = self.lightning.check_bolt11(payment_hash, wait).await;
 
 		Self::process_lightning_pay_response(payment_hash, res)
 	}
@@ -190,7 +191,7 @@ impl Server {
 	}
 
 	pub async fn fetch_bolt12_invoice(&self, offer: Offer, amount: Amount) -> anyhow::Result<Bolt12Invoice> {
-		let invoice = self.cln.fetch_bolt12_invoice(offer, amount).await?;
+		let invoice = self.lightning.cln().fetch_bolt12_invoice(offer, amount).await?;
 		Ok(invoice)
 	}
 
@@ -236,7 +237,7 @@ impl Server {
 				},
 				_ if tip > first_policy.htlc_expiry => {
 					// Check one last time to see if it completed
-					if let Ok(preimage) = self.cln.check_bolt11(invoice.payment_hash, false).await {
+					if let Ok(preimage) = self.lightning.check_bolt11(invoice.payment_hash, false).await {
 						return badarg!("This lightning payment has completed. preimage: {}",
 							preimage.as_hex());
 					}
@@ -308,7 +309,7 @@ impl Server {
 		// between last lightning htlc and htlc-recv vtxo one
 		let ln_cltv_delta = min_cltv_delta + self.config.htlc_expiry_delta;
 
-		let invoice = self.cln.generate_invoice(payment_hash, amount, ln_cltv_delta).await?;
+		let invoice = self.lightning.cln().generate_invoice(payment_hash, amount, ln_cltv_delta).await?;
 		trace!("Hold invoice created. payment_hash: {}, amount: {}, {}",
 			payment_hash, amount, invoice.to_string(),
 		);
@@ -505,8 +506,7 @@ impl Server {
 		let package = ArkoorPackageBuilder::new(input, &user_nonces, vtxo_req, None)
 			.badarg("incorrect VTXO request data")?;
 
-		self.cln.settle_invoice(sub.id, payment_preimage).await
-			.context("could not settle invoice")?;
+		self.lightning.settle_invoice(sub.id, payment_preimage).await?;
 
 		Ok(self.cosign_oor_package_with_builder(&package).await?)
 	}

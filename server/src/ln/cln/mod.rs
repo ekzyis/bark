@@ -1,6 +1,10 @@
 //!
 //! Lightning logic based on our CLN node.
 //!
+//! Note: In production, the `ClnManager` is owned and orchestrated by the
+//! [`CombinedLightningManager`](crate::ln::CombinedLightningManager), which coordinates CLN with
+//! other lightning integrations.
+//!
 //! ## A high-level summary of the payment flow.
 //!
 //! * User makes a payment over grpc, server calls [ClnManager::pay_bolt11].
