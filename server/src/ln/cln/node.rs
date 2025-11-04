@@ -512,7 +512,7 @@ impl ClnNodeMonitorProcess {
 
 				let payment_hash = PaymentHash::from(&htlc_subscription.invoice);
 				let payment_attempt = self.db
-					.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await?;
+					.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?;
 				if let Some(payment_attempt) = payment_attempt {
 					debug!("HTLC subscription timed out with ongoing payment attempt, \
 						marking as failed: {}", payment_attempt.id,

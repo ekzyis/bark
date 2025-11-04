@@ -514,6 +514,10 @@ enum Ctrl {
 		amount: Amount,
 		invoice_tx: oneshot::Sender<Bolt12Invoice>,
 	},
+	CancelInvoice {
+		subscription: LightningHtlcSubscription,
+		result_tx: oneshot::Sender<anyhow::Result<()>>,
+	},
 }
 
 struct ClnManagerProcess {
@@ -707,7 +711,7 @@ impl ClnManagerProcess {
 
 	async fn set_created_subscription_to_accepted(
 		&self,
-		subscription: LightningHtlcSubscription,
+		subscription: &LightningHtlcSubscription,
 		htlc_send_expiry_height: BlockHeight,
 	) -> anyhow::Result<()> {
 		match subscription.status {
@@ -718,7 +722,7 @@ impl ClnManagerProcess {
 					Some(htlc_send_expiry_height),
 				).await?;
 
-				self.cancel_invoice(subscription.clone()).await?;
+				self.cancel_invoice(subscription).await?;
 			},
 			LightningHtlcSubscriptionStatus::Accepted |
 			LightningHtlcSubscriptionStatus::HtlcsReady |
@@ -763,7 +767,7 @@ impl ClnManagerProcess {
 			.get_htlc_subscription_by_payment_hash(payment_hash).await?;
 		if let Some(sub) = sub {
 			trace!("Updating subscription status for intra-Ark lightning payment with payment hash {payment_hash}");
-			let res = self.set_created_subscription_to_accepted(sub, htlc_send_expiry_height).await;
+			let res = self.set_created_subscription_to_accepted(&sub, htlc_send_expiry_height).await;
 			if let Err(e) = res {
 				trace!("Failed to update subscription status: {e}");
 				let payment_attempt = self.db
@@ -776,7 +780,8 @@ impl ClnManagerProcess {
 					Some(&e.to_string()),
 				).await?;
 
-				return Err(e);
+				self.cancel_invoice(&sub).await?;
+				return Ok(());
 			}
 
 			return Ok(());
@@ -869,7 +874,7 @@ impl ClnManagerProcess {
 	}
 
 	/// Cancels an invoice by sending a cancel request to the hodl plugin.
-	async fn cancel_invoice(&self, subscription: LightningHtlcSubscription) -> anyhow::Result<()> {
+	async fn cancel_invoice(&self, subscription: &LightningHtlcSubscription) -> anyhow::Result<()> {
 		// NB: we need to use the node that created the subscription
 		let mut hold_client = self.get_node_by_id(subscription.lightning_node_id)
 			.context("invoice cannot be cancelled: node is now offline")?
@@ -981,6 +986,14 @@ impl ClnManagerProcess {
 									let _ = invoice_tx.send(invoice);
 								},
 								Err(e) => error!("Error fetching bolt12 invoice: {:#}", e),
+							}
+						},
+						Ctrl::CancelInvoice { subscription, result_tx } => {
+							match self.cancel_invoice(&subscription).await {
+								Ok(()) => {
+									let _ = result_tx.send(Ok(()));
+								},
+								Err(e) => error!("Error cancelling invoice: {:#}", e),
 							}
 						},
 					}
