@@ -215,6 +215,8 @@ impl Server {
 
 		// If payment not found but input vtxos are found, we can allow revoke
 		if let Some(invoice) = invoice {
+			trace!("Revoking lightning payment for invoice: {} with status: {:?}", invoice.invoice.payment_hash(), invoice.last_attempt_status);
+
 			match invoice.last_attempt_status {
 				Some(status) if status == LightningPaymentStatus::Failed => {},
 				Some(status) if status == LightningPaymentStatus::Succeeded => {
@@ -250,7 +252,7 @@ impl Server {
 		amount: Amount,
 		min_cltv_delta: BlockDelta,
 	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
-		info!("Starting bolt11 board with payment_hash: {}", payment_hash.as_hex());
+		info!("Starting lightning receive with payment_hash: {}", payment_hash.as_hex());
 
 		if min_cltv_delta > self.config.max_user_invoice_cltv_delta {
 			bail!("Requested min HTLC CLTV delta is greater than max HTLC recv CLTV delta: requested: {}, max: {}",

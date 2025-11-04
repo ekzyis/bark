@@ -150,6 +150,7 @@ pub(crate) async fn handle_check_bolt11(
 	wait: bool,
 	instant_check: bool,
 ) -> anyhow::Result<Preimage> {
+	trace!("Checking bolt11 invoice for payment hash: {}. wait: {}", payment_hash.as_hex(), wait);
 	let mut poll_interval = tokio::time::interval(invoice_poll_interval);
 
 	if !instant_check {
