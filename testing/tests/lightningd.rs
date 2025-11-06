@@ -2,6 +2,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use ark_testing::Captaind;
 use bark::lightning_invoice::Bolt11Invoice;
 use ark_testing::constants::ROUND_CONFIRMATIONS;
 use bitcoin::Amount;
@@ -360,17 +361,11 @@ async fn bark_can_send_full_balance_on_lightning() {
 	assert_eq!(balance.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
 }
 
-#[tokio::test]
-async fn bark_can_receive_lightning() {
-	let ctx = TestContext::new("lightningd/bark_can_receive_lightning").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.new_captaind_with_funds("server", Some(&lightning.receiver), btc(10)).await;
+async fn bark_can_receive_lightning(ctx: &TestContext, srv: &Captaind, pay: impl AsyncFn(String)) {
+	srv.wait_for_vtxopool(&ctx).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.new_bark_with_funds("bark", &srv, btc(3)).await);
+	let bark = Arc::new(ctx.new_bark_with_funds("bark", srv, btc(3)).await);
 	let board_amount = btc(2);
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
@@ -385,16 +380,11 @@ async fn bark_can_receive_lightning() {
 	assert!(receives[0].preimage_revealed_at.is_none());
 
 	let cloned_invoice_info = invoice_info.clone();
-	let res1 = tokio::spawn(async move {
-		lightning.sender.pay_bolt11(cloned_invoice_info.invoice).await
-	});
 
-	srv.wait_for_vtxopool(&ctx).await;
-
-	bark.lightning_receive(invoice_info.invoice.clone()).wait(10_000).await;
-
-	// HTLC settlement on lightning side
-	res1.ready().await.unwrap();
+	tokio::join!(
+		pay(cloned_invoice_info.invoice),
+		bark.lightning_receive(invoice_info.invoice.clone()).wait(10_000)
+	);
 
 	let vtxos = bark.vtxos().await;
 	assert!(vtxos.iter().any(|v| v.amount == pay_amount), "should have received lightning amount");
@@ -432,6 +422,44 @@ async fn bark_can_receive_lightning() {
 		"pending lightning receive should be reset after payment");
 	assert_eq!(bark.offchain_balance().await.pending_lightning_receive.claimable, btc(0),
 		"pending lightning receive should be reset after payment");
+}
+
+
+#[tokio::test]
+async fn bark_can_receive_lightning_cln() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_lightning_cln").await;
+	let ctx = Arc::new(ctx);
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Start a server and link it to our cln installation
+	let srv = ctx.new_captaind_with_funds("server", Some(&lightning.receiver), btc(10)).await;
+
+	let pay = async move |invoice: String| {
+		lightning.sender.pay_bolt11(invoice).await;
+	};
+
+	bark_can_receive_lightning(&ctx, &srv, pay).await;
+}
+
+#[tokio::test]
+async fn bark_can_receive_lightning_intra_ark() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_lightning_intra_ark").await;
+	let ctx = Arc::new(ctx);
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Start a server and link it to our cln installation
+	let srv = ctx.new_captaind_with_funds("server", Some(&lightning.receiver), btc(10)).await;
+
+	let bark_sender = ctx.new_bark_with_funds("bark-sender", &srv, btc(3)).await;
+	bark_sender.board_and_confirm_and_register(&ctx, btc(2)).await;
+
+	let pay = async move |invoice: String| {
+		bark_sender.pay_lightning(invoice, None).await;
+	};
+
+	bark_can_receive_lightning(&ctx, &srv, pay).await;
 }
 
 #[tokio::test]
