@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ark::lightning::{self, PaymentHash, Preimage};
 use bitcoin::hex::FromHex;
 use bitcoin::{absolute, transaction, Amount, Network, OutPoint, Transaction};
 use bitcoin::hashes::Hash;
@@ -1435,32 +1436,68 @@ async fn server_should_refuse_claim_twice() {
 	// Start a server and link it to our cln installation
 	let srv = ctx.new_captaind_with_funds("server", Some(&lightning.receiver), btc(10)).await;
 
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.new_bark_with_funds("bark-1", &srv, btc(3)).await);
-	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
+	// Wait for the vtxo pool to be available and confirm it onchain
+	srv.wait_for_vtxopool(&ctx).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	let invoice_info = bark.bolt11_invoice(btc(1)).await;
+	// Get the rpc client from the server
+	let mut server_rpc = srv.get_public_rpc().await;
 
-	let cloned_invoice_info = invoice_info.clone();
-	let res1 = tokio::spawn(async move {
-		lightning.sender.pay_bolt11(cloned_invoice_info.invoice).await
-	});
+	// Generate the details of the lightnign payment we want to receive
+	let amount = btc(1);
+	let preimage = Preimage::from_str("7cfbeff1ff463cd6d033995a6a3f935310a7a33ef107a7b85d502a2a2e578f82")
+		.expect("Valid preimage");
+	let payment_hash = preimage.compute_payment_hash();
 
-	bark.lightning_receive(invoice_info.invoice.clone()).wait(10_000).await;
+	// Request a lightning invoice
+	let invoice = server_rpc.start_lightning_receive(
+		protos::StartLightningReceiveRequest {
+			payment_hash: payment_hash.to_vec(),
+			amount_sat: amount.to_sat(),
+			min_cltv_delta: 50,
+		}).await
+		.expect("Failed to request invoice")
+		.into_inner()
+		.bolt11
+		.to_string();
 
-	// Wait for the onboarding round to be deeply enough confirmed
-	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
-	// We use that to sync and get onboarded vtxos
-	bark.spendable_balance().await;
+	// Try and pay the invoice so we can receive it
+	// We spawn it in another task so the payment
+	// our receive logic can run at the same time
+	let cloned_invoice = invoice.clone();
+	let _ = tokio::spawn(async move {lightning.sender.pay_bolt11(cloned_invoice).await});
+	// Wait untill the server has seen the incoming payment
+	server_rpc.check_lightning_receive(
+		protos::CheckLightningReceiveRequest {
+			hash: payment_hash.to_byte_array().to_vec(),
+			wait: true, // This is the least flakey option
+		}).await
+		.expect("Failed to check for incoming lightning payment")
+		.into_inner();
 
-	// HTLC settlement on lightning side
-	res1.ready().await.unwrap();
+	// Ask the server to send VTXO's
+	let pubkey_1 = PublicKey::from_str("0247b37657731848db9e22525e8a3cbe92a048550cefcbed1477d1828fc7cd055d").expect("Pubkey");
+	server_rpc.prepare_lightning_receive_claim(
+		protos::PrepareLightningReceiveClaimRequest {
+			payment_hash: payment_hash.to_vec(),
+			user_pubkey: pubkey_1.serialize().to_vec(),
+			htlc_recv_expiry: 130,
+		}).await
+		.expect("Failed to prepare htlc's")
+		.into_inner();
 
-	assert_eq!(bark.spendable_balance().await, btc(3));
+	// Ask the server another pair of VTXOs for the same preimage
+	let pubkey_2 = PublicKey::from_str("0388928c1d9fd3f06f66d8b8d75e75a3fd60a5819a486be00e9f07930babcb922e").expect("Pubkey is valid");
+	let err = server_rpc.prepare_lightning_receive_claim(
+		protos::PrepareLightningReceiveClaimRequest {
+			payment_hash: payment_hash.to_vec(),
+			user_pubkey: pubkey_2.serialize().to_vec(),
+			htlc_recv_expiry: 130,
+		}).await
+		.expect_err("The server should refuse. It will lose money");
 
-	// bark should not be able to subscribe to already settled invoice
-	let err = bark.try_lightning_receive(invoice_info.invoice).await.unwrap_err();
-	assert!(err.to_string().contains("invoice already settled"), "err: {err}");
+
+	assert!(err.to_string().contains("already settled"), "err: {err}");
 }
 
 #[tokio::test]
