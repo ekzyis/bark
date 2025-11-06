@@ -21,7 +21,7 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
 use bark::onchain::ChainSourceSpec;
-use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, RoundStatus};
+use bark_json::cli::{LightningReceiveInfo, RoundStatus};
 use bark_json::primitives::{UtxoInfo, WalletVtxoInfo};
 use bitcoin_ext::FeeRateExt;
 
@@ -358,14 +358,14 @@ impl Bark {
 		self.try_pay_lightning(destination, amount).await.unwrap();
 	}
 
-	pub async fn try_bolt11_invoice(&self, amount: Amount) -> anyhow::Result<InvoiceInfo> {
+	pub async fn try_bolt11_invoice(&self, amount: Amount) -> anyhow::Result<LightningReceiveInfo> {
 		let res = self.try_run([
 			"lightning", "invoice", &amount.to_string(), "--verbose"
 		]).await?;
 		Ok(serde_json::from_str(&res).expect("json error"))
 	}
 
-	pub async fn bolt11_invoice(&self, amount: Amount) -> InvoiceInfo {
+	pub async fn bolt11_invoice(&self, amount: Amount) -> LightningReceiveInfo {
 		self.try_bolt11_invoice(amount).await.expect("bolt11 invoice command failed")
 	}
 

@@ -360,7 +360,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoiceInfo"
+                  "$ref": "#/components/schemas/LightningReceiveInfo"
                 }
               }
             }
@@ -2620,18 +2620,6 @@
               "format": "int32",
               "minimum": 0
             }
-          }
-        }
-      },
-      "InvoiceInfo": {
-        "type": "object",
-        "required": [
-          "invoice"
-        ],
-        "properties": {
-          "invoice": {
-            "type": "string",
-            "description": "The invoice string"
           }
         }
       },

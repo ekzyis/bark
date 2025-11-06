@@ -384,7 +384,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 		preimage: Preimage,
 		invoice: &Bolt11Invoice,
 		htlc_recv_cltv_delta: BlockDelta,
-	) -> anyhow::Result<()>;
+	) -> anyhow::Result<LightningReceive>;
 
 	/// Returns a list of all pending lightning receives
 	///

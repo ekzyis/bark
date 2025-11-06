@@ -76,7 +76,6 @@ docs/ExitTxStatusOneOf5.md
 docs/ExitTxStatusOneOf6.md
 docs/InputInfo.md
 docs/InputScriptInfo.md
-docs/InvoiceInfo.md
 docs/LightningApi.md
 docs/LightningInvoiceRequest.md
 docs/LightningPayRequest.md
@@ -194,7 +193,6 @@ src/models/exit_tx_status_one_of_5.rs
 src/models/exit_tx_status_one_of_6.rs
 src/models/input_info.rs
 src/models/input_script_info.rs
-src/models/invoice_info.rs
 src/models/lightning_invoice_request.rs
 src/models/lightning_pay_request.rs
 src/models/lightning_pay_response.rs

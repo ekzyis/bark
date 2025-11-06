@@ -146,12 +146,19 @@ impl BarkPersister for Dummy {
 	}
 	fn store_lightning_receive(
 		&self,
-		_payment_hash: PaymentHash,
-		_preimage: Preimage,
-		_invoice: &Bolt11Invoice,
-		_htlc_recv_cltv_delta: BlockDelta,
-	) -> anyhow::Result<()> {
-		Ok(())
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+		invoice: &Bolt11Invoice,
+		htlc_recv_cltv_delta: BlockDelta,
+	) -> anyhow::Result<LightningReceive> {
+		Ok(LightningReceive {
+			payment_hash: payment_hash,
+			payment_preimage: preimage,
+			invoice: invoice.clone(),
+			preimage_revealed_at: None,
+			htlc_recv_cltv_delta: htlc_recv_cltv_delta,
+			htlc_vtxos: None,
+		})
 	}
 
 	fn get_all_pending_lightning_receives(&self) -> anyhow::Result<Vec<LightningReceive>> {

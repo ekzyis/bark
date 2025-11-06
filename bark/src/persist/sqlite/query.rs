@@ -556,7 +556,7 @@ pub fn store_lightning_receive(
 	preimage: Preimage,
 	invoice: &Bolt11Invoice,
 	htlc_recv_cltv_delta: BlockDelta,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<LightningReceive> {
 	let query = "
 		INSERT INTO bark_pending_lightning_receive (payment_hash, preimage, invoice, htlc_recv_cltv_delta)
 		VALUES (:payment_hash, :preimage, :invoice, :htlc_recv_cltv_delta);
@@ -570,7 +570,14 @@ pub fn store_lightning_receive(
 		":htlc_recv_cltv_delta": htlc_recv_cltv_delta,
 	})?;
 
-	Ok(())
+	Ok(LightningReceive {
+		payment_hash,
+		payment_preimage: preimage,
+		invoice: invoice.clone(),
+		preimage_revealed_at: None,
+		htlc_recv_cltv_delta,
+		htlc_vtxos: None,
+	})
 }
 
 fn get_htlc_vtxos(conn: &Connection, row: &Row<'_>) -> anyhow::Result<Option<Vec<WalletVtxo>>> {

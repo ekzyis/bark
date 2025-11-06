@@ -25,7 +25,6 @@ use crate::RestServer;
 	),
 	components(schemas(
 		bark_json::web::LightningInvoiceRequest,
-		bark_json::cli::InvoiceInfo,
 		bark_json::web::LightningStatusRequest,
 		bark_json::web::LightningStatusResponse,
 		bark_json::cli::LightningReceiveInfo,
@@ -49,7 +48,7 @@ pub fn router() -> Router<RestServer> {
 	path = "/receive/invoice",
 	request_body = bark_json::web::LightningInvoiceRequest,
 	responses(
-		(status = 200, description = "Returns the created invoice", body = bark_json::cli::InvoiceInfo),
+		(status = 200, description = "Returns the created invoice", body = bark_json::cli::LightningReceiveInfo),
 		(status = 400, description = "Bad request - invalid parameters"),
 		(status = 500, description = "Internal server error")
 	),
@@ -59,14 +58,12 @@ pub fn router() -> Router<RestServer> {
 pub async fn lightning_invoice(
 	State(state): State<RestServer>,
 	Json(params): Json<bark_json::web::LightningInvoiceRequest>,
-) -> HandlerResult<Json<bark_json::cli::InvoiceInfo>> {
+) -> HandlerResult<Json<bark_json::cli::LightningReceiveInfo>> {
 	let amount = Amount::from_sat(params.amount_sat);
-	let invoice = state.wallet.bolt11_invoice(amount).await
+	let receive = state.wallet.bolt11_invoice(amount).await
 		.context("Failed to create invoice")?;
 
-	Ok(axum::Json(bark_json::cli::InvoiceInfo {
-		invoice: invoice.to_string(),
-	}))
+	Ok(axum::Json(receive.into()))
 }
 
 #[utoipa::path(

@@ -376,13 +376,6 @@ impl RoundStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
-pub struct InvoiceInfo {
-	/// The invoice string
-	pub invoice: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub struct LightningReceiveInfo {
 	/// The payment hash linked to the lightning receive info
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]

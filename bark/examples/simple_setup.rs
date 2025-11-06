@@ -18,7 +18,7 @@ async fn example() -> anyhow::Result<()> {
 	println!("My first Ark address: {}", address);
 
 	let invoice = wallet.bolt11_invoice("10000sat".parse()?).await?;
-	println!("Send me some sats: {}", invoice);
+	println!("Send me some sats: {}", invoice.invoice);
 
 	// Wait for someone to send the sats...
 	wallet.try_claim_all_lightning_receives(true).await?;

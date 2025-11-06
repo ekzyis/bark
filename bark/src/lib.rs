@@ -2209,7 +2209,7 @@ impl Wallet {
 	}
 
 	/// Create, store and return a [Bolt11Invoice] for offchain boarding
-	pub async fn bolt11_invoice(&self, amount: Amount) -> anyhow::Result<Bolt11Invoice> {
+	pub async fn bolt11_invoice(&self, amount: Amount) -> anyhow::Result<LightningReceive> {
 		let mut srv = self.require_server()?;
 		let config = self.config();
 
@@ -2247,14 +2247,14 @@ impl Wallet {
 		let invoice = Bolt11Invoice::from_str(&resp.bolt11)
 			.context("invalid bolt11 invoice returned by Ark server")?;
 
-		self.db.store_lightning_receive(
+		let receive = self.db.store_lightning_receive(
 			payment_hash,
 			preimage,
 			&invoice,
 			requested_min_cltv_delta,
 		)?;
 
-		Ok(invoice)
+		Ok(receive)
 	}
 
 	/// Fetches the status of a lightning receive for the given [PaymentHash].

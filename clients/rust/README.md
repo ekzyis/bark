@@ -136,7 +136,6 @@ Class | Method | HTTP request | Description
  - [ExitTxStatusOneOf6](docs/ExitTxStatusOneOf6.md)
  - [InputInfo](docs/InputInfo.md)
  - [InputScriptInfo](docs/InputScriptInfo.md)
- - [InvoiceInfo](docs/InvoiceInfo.md)
  - [LightningInvoiceRequest](docs/LightningInvoiceRequest.md)
  - [LightningPayRequest](docs/LightningPayRequest.md)
  - [LightningPayResponse](docs/LightningPayResponse.md)

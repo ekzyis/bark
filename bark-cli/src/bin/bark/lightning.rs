@@ -10,7 +10,7 @@ use log::info;
 
 use ark::lightning::{PaymentHash, Preimage};
 use bark::Wallet;
-use bark_json::cli::{InvoiceInfo, LightningReceiveInfo};
+use bark_json::cli::{LightningReceiveInfo};
 
 use crate::util::output_json;
 
@@ -104,10 +104,10 @@ pub async fn execute_lightning_command(
 			}
 		},
 		LightningCommand::Invoice { amount, wait } => {
-			let invoice = wallet.bolt11_invoice(amount).await?;
-			output_json(&InvoiceInfo { invoice: invoice.to_string() });
+			let receive = wallet.bolt11_invoice(amount).await?;
+			output_json(&LightningReceiveInfo::from(receive.clone()));
 			if wait {
-				wallet.try_claim_lightning_receive(invoice.into(), true).await?;
+				wallet.try_claim_lightning_receive(receive.payment_hash, true).await?;
 			}
 		},
 		LightningCommand::Status { filter_args: LightningStatusFilterGroup { filter, preimage }, no_sync } => {

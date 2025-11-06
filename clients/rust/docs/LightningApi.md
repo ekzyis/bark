@@ -13,7 +13,7 @@ Method | HTTP request | Description
 
 ## lightning_invoice
 
-> models::InvoiceInfo lightning_invoice(lightning_invoice_request)
+> models::LightningReceiveInfo lightning_invoice(lightning_invoice_request)
 
 
 ### Parameters
@@ -25,7 +25,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**models::InvoiceInfo**](InvoiceInfo.md)
+[**models::LightningReceiveInfo**](LightningReceiveInfo.md)
 
 ### Authorization
 

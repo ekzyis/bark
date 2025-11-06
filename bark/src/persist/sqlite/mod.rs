@@ -271,10 +271,9 @@ impl BarkPersister for SqliteClient {
 		preimage: Preimage,
 		invoice: &Bolt11Invoice,
 		htlc_recv_cltv_delta: BlockDelta,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<LightningReceive> {
 		let conn = self.connect()?;
-		query::store_lightning_receive(&conn, payment_hash, preimage, invoice, htlc_recv_cltv_delta)?;
-		Ok(())
+		query::store_lightning_receive(&conn, payment_hash, preimage, invoice, htlc_recv_cltv_delta)
 	}
 
 	fn store_new_pending_lightning_send(&self, invoice: &Invoice, amount: &Amount, vtxos: &[VtxoId]) -> anyhow::Result<PendingLightningSend> {

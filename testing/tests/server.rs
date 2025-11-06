@@ -1439,14 +1439,14 @@ async fn server_should_refuse_claim_twice() {
 	let bark = Arc::new(ctx.new_bark_with_funds("bark-1", &srv, btc(3)).await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
-	let invoice_info = bark.bolt11_invoice(btc(1)).await;
+	let receive = bark.bolt11_invoice(btc(1)).await;
 
-	let cloned_invoice_info = invoice_info.clone();
+	let cloned_receive = receive.clone();
 	let res1 = tokio::spawn(async move {
-		lightning.sender.pay_bolt11(cloned_invoice_info.invoice).await
+		lightning.sender.pay_bolt11(cloned_receive.invoice).await
 	});
 
-	bark.lightning_receive(invoice_info.invoice.clone()).wait(10_000).await;
+	bark.lightning_receive(receive.invoice.clone()).wait(10_000).await;
 
 	// Wait for the onboarding round to be deeply enough confirmed
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
@@ -1459,7 +1459,7 @@ async fn server_should_refuse_claim_twice() {
 	assert_eq!(bark.spendable_balance().await, btc(3));
 
 	// bark should not be able to subscribe to already settled invoice
-	let err = bark.try_lightning_receive(invoice_info.invoice).await.unwrap_err();
+	let err = bark.try_lightning_receive(receive.invoice).await.unwrap_err();
 	assert!(err.to_string().contains("invoice already settled"), "err: {err}");
 }
 
