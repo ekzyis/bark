@@ -296,6 +296,7 @@ pub mod onchain;
 pub mod persist;
 pub mod round;
 pub mod subsystem;
+pub mod uri;
 pub mod vtxo;
 
 pub use self::config::{BarkNetwork, Config};
