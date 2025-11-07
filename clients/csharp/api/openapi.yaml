@@ -7,7 +7,7 @@ info:
   license:
     name: CC0-1.0
   title: Barkd API
-  version: 0.1.0-beta.1
+  version: 0.1.0-beta.2
 servers:
 - url: /
 tags:
@@ -21,8 +21,39 @@ tags:
   name: onchain
 - description: Wallet-related endpoints
   name: wallet
+- description: Bitcoin network endpoints
+  name: bitcoin
 paths:
+  /api/v1/bitcoin/tip:
+    get:
+      operationId: tip
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipResponse'
+          description: Returns the current bitcoin tip height
+        "500":
+          description: Internal server error
+      tags:
+      - bitcoin
   /api/v1/board/board:
+    get:
+      operationId: get_pending_boards
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/PendingBoardInfo'
+                type: array
+          description: Returns all pending baords
+        "500":
+          description: Internal server error
+      tags:
+      - board
     post:
       operationId: board
       requestBody:
@@ -36,7 +67,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Board'
+                $ref: '#/components/schemas/PendingBoardInfo'
           description: Returns the board result
         "500":
           description: Internal server error
@@ -50,20 +81,42 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Board'
+                $ref: '#/components/schemas/PendingBoardInfo'
           description: Returns the board result
         "500":
           description: Internal server error
       tags:
       - board
-  /api/v1/exit/claim:
+  /api/v1/exit/claim/all:
     post:
-      operationId: exit_claim
+      operationId: exit_claim_all
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ExitClaimRequest'
+              $ref: '#/components/schemas/ExitClaimAllRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExitClaimResponse'
+          description: Exit claimed successfully
+        "400":
+          description: Bad request - invalid parameters
+        "500":
+          description: Internal server error
+      tags:
+      - exit
+  /api/v1/exit/claim/vtxos:
+    post:
+      operationId: exit_claim_vtxos
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitClaimVtxosRequest'
         required: true
       responses:
         "200":
@@ -387,7 +440,7 @@ paths:
       tags:
       - onchain
   /api/v1/onchain/sync:
-    put:
+    post:
       operationId: onchain_sync
       responses:
         "200":
@@ -467,28 +520,6 @@ paths:
           description: Internal server error
       tags:
       - wallet
-  /api/v1/wallet/api/v1/refresh/vtxos:
-    post:
-      operationId: refresh_vtxos
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RefreshRequest'
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Refresh'
-          description: Returns the refresh result
-        "400":
-          description: Bad request - exactly one parameter must be provided
-        "500":
-          description: Internal server error
-      tags:
-      - wallet
   /api/v1/wallet/ark-info:
     get:
       operationId: ark_info
@@ -515,6 +546,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/Balance'
           description: Returns the wallet balance
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/connected:
+    get:
+      operationId: connected
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedResponse'
+          description: Returns whether the wallet is connected to an Ark server
         "500":
           description: Internal server error
       tags:
@@ -549,7 +594,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Offboard'
+                $ref: '#/components/schemas/PendingRoundInfo'
           description: Returns the offboard result
         "500":
           description: Internal server error
@@ -569,7 +614,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Offboard'
+                $ref: '#/components/schemas/PendingRoundInfo'
           description: Returns the offboard result
         "500":
           description: Internal server error
@@ -589,7 +634,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Refresh'
+                $ref: '#/components/schemas/PendingRoundInfo'
           description: Returns the refresh result
         "400":
           description: Bad request - exactly one parameter must be provided
@@ -611,7 +656,29 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Refresh'
+                $ref: '#/components/schemas/PendingRoundInfo'
+          description: Returns the refresh result
+        "400":
+          description: Bad request - exactly one parameter must be provided
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
+  /api/v1/wallet/refresh/vtxos:
+    post:
+      operationId: refresh_vtxos
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingRoundInfo'
           description: Returns the refresh result
         "400":
           description: Bad request - exactly one parameter must be provided
@@ -657,6 +724,26 @@ paths:
           description: Internal server error
       tags:
       - wallet
+  /api/v1/wallet/send-onchain:
+    post:
+      operationId: send_onchain
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendOnchainRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingRoundInfo'
+          description: Returns the send onchain result
+        "500":
+          description: Internal server error
+      tags:
+      - wallet
   /api/v1/wallet/sync:
     post:
       operationId: sync
@@ -693,6 +780,13 @@ paths:
           description: Internal server error
       tags:
       - wallet
+  /ping:
+    get:
+      operationId: ping
+      responses:
+        "200":
+          description: Returns pong
+      tags: []
 components:
   schemas:
     Address:
@@ -713,18 +807,21 @@ components:
       - address
     ArkInfo:
       example:
-        htlc_send_expiry_delta: 0
-        max_user_invoice_cltv_delta: 0
-        nb_round_nonces: 0
+        ln_receive_anti_dos_required: true
         max_arkoor_depth: 0
-        max_vtxo_amount: 0
         round_interval: round_interval
         server_pubkey: server_pubkey
+        network: network
+        htlc_send_expiry_delta: 0
+        offboard_feerate_sat_per_kvb: 0
+        max_user_invoice_cltv_delta: 0
+        nb_round_nonces: 0
+        max_vtxo_amount: 0
         htlc_expiry_delta: 0
         required_board_confirmations: 0
         vtxo_exit_delta: 0
+        min_board_amount_sat: 0
         vtxo_expiry_delta: 0
-        network: network
       properties:
         htlc_expiry_delta:
           format: int32
@@ -734,6 +831,12 @@ components:
           format: int32
           minimum: 0
           type: integer
+        ln_receive_anti_dos_required:
+          description: |-
+            Indicates whether the Ark server requires clients to either
+            provide a VTXO ownership proof, or a lightning receive token
+            when preparing a lightning claim.
+          type: boolean
         max_arkoor_depth:
           description: Maximum number of OOR transition after VTXO tree leaf
           format: int32
@@ -751,6 +854,11 @@ components:
           format: int64
           minimum: 0
           type: integer
+        min_board_amount_sat:
+          description: Minimum amount for a board the server will cosign
+          format: int64
+          minimum: 0
+          type: integer
         nb_round_nonces:
           description: Number of nonces per round
           minimum: 0
@@ -758,6 +866,11 @@ components:
         network:
           description: The bitcoin network the server operates on
           type: string
+        offboard_feerate_sat_per_kvb:
+          description: offboard feerate in sat per kvb
+          format: int64
+          minimum: 0
+          type: integer
         required_board_confirmations:
           description: The number of confirmations required to register a board vtxo
           minimum: 0
@@ -779,11 +892,14 @@ components:
       required:
       - htlc_expiry_delta
       - htlc_send_expiry_delta
+      - ln_receive_anti_dos_required
       - max_arkoor_depth
       - max_user_invoice_cltv_delta
       - max_vtxo_amount
+      - min_board_amount_sat
       - nb_round_nonces
       - network
+      - offboard_feerate_sat_per_kvb
       - required_board_confirmations
       - round_interval
       - server_pubkey
@@ -829,50 +945,6 @@ components:
       - pending_lightning_receive
       - pending_lightning_send_sat
       - spendable_sat
-    Board:
-      description: Describes a completed transition of funds from onchain to offchain.
-      example:
-        funding_txid: funding_txid
-        vtxos:
-        - user_pubkey: user_pubkey
-          policy_type: policy_type
-          arkoor_depth: 0
-          chain_anchor: chain_anchor
-          expiry_height: 0
-          amount_sat: 0
-          server_pubkey: server_pubkey
-          exit_depth: 0
-          id: id
-          exit_delta: 0
-        - user_pubkey: user_pubkey
-          policy_type: policy_type
-          arkoor_depth: 0
-          chain_anchor: chain_anchor
-          expiry_height: 0
-          amount_sat: 0
-          server_pubkey: server_pubkey
-          exit_depth: 0
-          id: id
-          exit_delta: 0
-      properties:
-        funding_txid:
-          description: |-
-            The [Txid] of the funding-transaction.
-            This is the transaction that has to be confirmed
-            onchain for the board to succeed.
-          type: string
-        vtxos:
-          description: |-
-            The info for each [ark::Vtxo] that was created
-            in this board.
-
-            Currently, this is always a vector of length 1
-          items:
-            $ref: '#/components/schemas/VtxoInfo'
-          type: array
-      required:
-      - funding_txid
-      - vtxos
     BoardRequest:
       example:
         amount_sat: 0
@@ -903,6 +975,15 @@ components:
       required:
       - info
       - origin
+    ConnectedResponse:
+      example:
+        connected: true
+      properties:
+        connected:
+          description: Whether the wallet is currently connected to its Ark server
+          type: boolean
+      required:
+      - connected
     ExitAwaitingDeltaState:
       properties:
         claimable_height:
@@ -919,6 +1000,23 @@ components:
       - claimable_height
       - confirmed_block
       - tip_height
+    ExitClaimAllRequest:
+      example:
+        destination: destination
+        fee_rate: 0
+      properties:
+        destination:
+          description: The destination Bitcoin address
+          type: string
+        fee_rate:
+          description: Sets the desired fee-rate in sats/kvB to use broadcasting exit
+            transactions
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+      required:
+      - destination
     ExitClaimInProgressState:
       properties:
         claim_txid:
@@ -933,29 +1031,6 @@ components:
       - claim_txid
       - claimable_since
       - tip_height
-    ExitClaimRequest:
-      example:
-        all: true
-        destination: destination
-        vtxos:
-        - vtxos
-        - vtxos
-      properties:
-        all:
-          description: Claim all exited VTXOs
-          nullable: true
-          type: boolean
-        destination:
-          description: The destination Bitcoin address
-          type: string
-        vtxos:
-          description: The ID of an exited VTXO to be claimed
-          items:
-            type: string
-          nullable: true
-          type: array
-      required:
-      - destination
     ExitClaimResponse:
       example:
         message: message
@@ -964,6 +1039,32 @@ components:
           type: string
       required:
       - message
+    ExitClaimVtxosRequest:
+      example:
+        destination: destination
+        vtxos:
+        - vtxos
+        - vtxos
+        fee_rate: 0
+      properties:
+        destination:
+          description: The destination Bitcoin address
+          type: string
+        fee_rate:
+          description: Sets the desired fee-rate in sats/kvB to use broadcasting exit
+            transactions
+          format: int64
+          minimum: 0
+          nullable: true
+          type: integer
+        vtxos:
+          description: The ID of an exited VTXO to be claimed
+          items:
+            type: string
+          type: array
+      required:
+      - destination
+      - vtxos
     ExitClaimableState:
       properties:
         claimable_since:
@@ -1265,49 +1366,6 @@ components:
       - $ref: '#/components/schemas/ExitTxStatus_oneOf_4'
       - $ref: '#/components/schemas/ExitTxStatus_oneOf_5'
       - $ref: '#/components/schemas/ExitTxStatus_oneOf_6'
-    InputInfo:
-      properties:
-        prevout:
-          nullable: true
-          type: string
-        script_sig:
-          $ref: '#/components/schemas/InputScriptInfo'
-        sequence:
-          format: int32
-          minimum: 0
-          nullable: true
-          type: integer
-        txid:
-          nullable: true
-          type: string
-        vout:
-          format: int32
-          minimum: 0
-          nullable: true
-          type: integer
-        witness:
-          items:
-            items:
-              format: int32
-              minimum: 0
-              type: integer
-            type: array
-          nullable: true
-          type: array
-      required:
-      - txid
-    InputScriptInfo:
-      properties:
-        asm:
-          nullable: true
-          type: string
-        hex:
-          items:
-            format: int32
-            minimum: 0
-            type: integer
-          nullable: true
-          type: array
     InvoiceInfo:
       example:
         invoice: invoice
@@ -1564,18 +1622,6 @@ components:
       - receives
       - recipients
       - spends
-    Offboard:
-      description: |-
-        Describes a completed transition of funds from offchain to onchain collaboratively with the
-        Ark server.
-      example:
-        round: round
-      properties:
-        round:
-          description: "The [RoundId] of the round in which the offboard occurred"
-          type: string
-      required:
-      - round
     OffboardAllRequest:
       example:
         address: address
@@ -1697,35 +1743,6 @@ components:
       required:
       - amount_sat
       - destination
-    OutputInfo:
-      properties:
-        script_pub_key:
-          $ref: '#/components/schemas/OutputScriptInfo'
-        value:
-          format: int64
-          minimum: 0
-          nullable: true
-          type: integer
-      required:
-      - value
-    OutputScriptInfo:
-      properties:
-        address:
-          nullable: true
-          type: string
-        asm:
-          nullable: true
-          type: string
-        hex:
-          items:
-            format: int32
-            minimum: 0
-            type: integer
-          nullable: true
-          type: array
-        type:
-          nullable: true
-          type: string
     PeakAddressRequest:
       properties:
         index:
@@ -1734,12 +1751,56 @@ components:
           type: integer
       required:
       - index
+    PendingBoardInfo:
+      description: Describes a completed transition of funds from onchain to offchain.
+      example:
+        funding_tx:
+          tx: tx
+          txid: txid
+        vtxos:
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          state: state
+          exit_delta: 0
+        - user_pubkey: user_pubkey
+          policy_type: policy_type
+          arkoor_depth: 0
+          chain_anchor: chain_anchor
+          expiry_height: 0
+          amount_sat: 0
+          server_pubkey: server_pubkey
+          exit_depth: 0
+          id: id
+          state: state
+          exit_delta: 0
+      properties:
+        funding_tx:
+          $ref: '#/components/schemas/TransactionInfo'
+        vtxos:
+          description: |-
+            The info for each [ark::Vtxo] that was created
+            in this board.
+
+            Currently, this is always a vector of length 1
+          items:
+            $ref: '#/components/schemas/WalletVtxoInfo'
+          type: array
+      required:
+      - funding_tx
+      - vtxos
     PendingRoundInfo:
       example:
         attempt_seq: 0
         kind: kind
         round_seq: 0
-        id: 6
+        id: 0
         round_txid: round_txid
       properties:
         attempt_seq:
@@ -1748,8 +1809,9 @@ components:
           nullable: true
           type: integer
         id:
-          description: Internal identifier of the round attempt in the wallet database
-          format: int64
+          description: Unique identifier for the round
+          format: int32
+          minimum: 0
           type: integer
         kind:
           description: Discriminant of the round state
@@ -1783,26 +1845,6 @@ components:
       required:
       - amount_sat
       - recipient
-    Refresh:
-      description: The output of the `bark refresh` command
-      example:
-        participate_round: true
-        round: round
-      properties:
-        participate_round:
-          description: |-
-            A boolean indicated if the command participated
-            in a round. If no [ark::Vtxo] was refreshed this variable
-            will be set to [false] and otherwise [true]
-          type: boolean
-        round:
-          description: "The [RoundId] of the round if the client participated in a\
-            \ round"
-          nullable: true
-          type: string
-      required:
-      - participate_round
-      - round
     RefreshRequest:
       example:
         vtxos:
@@ -1816,6 +1858,12 @@ components:
           type: array
       required:
       - vtxos
+    RoundStatus:
+      oneOf:
+      - $ref: '#/components/schemas/RoundStatus_oneOf'
+      - $ref: '#/components/schemas/RoundStatus_oneOf_1'
+      - $ref: '#/components/schemas/RoundStatus_oneOf_2'
+      - $ref: '#/components/schemas/RoundStatus_oneOf_3'
     Send:
       example:
         txid: txid
@@ -1824,6 +1872,22 @@ components:
           type: string
       required:
       - txid
+    SendOnchainRequest:
+      example:
+        amount_sat: 0
+        destination: destination
+      properties:
+        amount_sat:
+          description: The amount to send (in satoshis)
+          format: int64
+          minimum: 0
+          type: integer
+        destination:
+          description: The destination Bitcoin address
+          type: string
+      required:
+      - amount_sat
+      - destination
     SendRequest:
       example:
         amount_sat: 0
@@ -1856,6 +1920,16 @@ components:
           type: string
       required:
       - message
+    TipResponse:
+      example:
+        tip_height: 0
+      properties:
+        tip_height:
+          format: int32
+          minimum: 0
+          type: integer
+      required:
+      - tip_height
     TransactionInfo:
       description: |-
         An information struct used to pair the ID of a transaction with the full transaction for ease
@@ -2524,4 +2598,54 @@ components:
       - child_txid
       - origin
       - type
+    RoundStatus_oneOf:
+      description: The round was successful and is fully confirmed
+      properties:
+        funding_txid:
+          type: string
+        result:
+          enum:
+          - confirmed
+          type: string
+      required:
+      - funding_txid
+      - result
+    RoundStatus_oneOf_1:
+      description: Round successful but not fully confirmed
+      properties:
+        funding_txid:
+          type: string
+        result:
+          enum:
+          - unconfirmed
+          type: string
+      required:
+      - funding_txid
+      - result
+    RoundStatus_oneOf_2:
+      description: We have unsigned funding transactions that might confirm
+      properties:
+        result:
+          enum:
+          - pending
+          type: string
+        unsigned_funding_txids:
+          items:
+            type: string
+          type: array
+      required:
+      - result
+      - unsigned_funding_txids
+    RoundStatus_oneOf_3:
+      description: The round failed
+      properties:
+        error:
+          type: string
+        result:
+          enum:
+          - failed
+          type: string
+      required:
+      - error
+      - result
 

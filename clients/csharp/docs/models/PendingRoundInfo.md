@@ -4,7 +4,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
-**Id** | **long** | Internal identifier of the round attempt in the wallet database | 
+**Id** | **int** | Unique identifier for the round | 
 **Kind** | **string** | Discriminant of the round state | 
 **AttemptSeq** | **int** | Attempt sequence number within the round, if known | [optional] 
 **RoundSeq** | **long** | Round sequence number, if known | [optional] 

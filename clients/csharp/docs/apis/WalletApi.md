@@ -7,6 +7,7 @@ All URIs are relative to *http://localhost*
 | [**Address**](WalletApi.md#address) | **PUT** /api/v1/wallet/addresses/next |  |
 | [**ArkInfo**](WalletApi.md#arkinfo) | **GET** /api/v1/wallet/ark-info |  |
 | [**Balance**](WalletApi.md#balance) | **GET** /api/v1/wallet/balance |  |
+| [**Connected**](WalletApi.md#connected) | **GET** /api/v1/wallet/connected |  |
 | [**Movements**](WalletApi.md#movements) | **GET** /api/v1/wallet/movements |  |
 | [**OffboardAll**](WalletApi.md#offboardall) | **POST** /api/v1/wallet/offboard/all |  |
 | [**OffboardVtxos**](WalletApi.md#offboardvtxos) | **POST** /api/v1/wallet/offboard/vtxos |  |
@@ -14,8 +15,9 @@ All URIs are relative to *http://localhost*
 | [**PendingRounds**](WalletApi.md#pendingrounds) | **GET** /api/v1/wallet/rounds |  |
 | [**RefreshAll**](WalletApi.md#refreshall) | **POST** /api/v1/wallet/refresh/all |  |
 | [**RefreshCounterparty**](WalletApi.md#refreshcounterparty) | **POST** /api/v1/wallet/refresh/counterparty |  |
-| [**RefreshVtxos**](WalletApi.md#refreshvtxos) | **POST** /api/v1/wallet/api/v1/refresh/vtxos |  |
+| [**RefreshVtxos**](WalletApi.md#refreshvtxos) | **POST** /api/v1/wallet/refresh/vtxos |  |
 | [**Send**](WalletApi.md#send) | **POST** /api/v1/wallet/send |  |
+| [**SendOnchain**](WalletApi.md#sendonchain) | **POST** /api/v1/wallet/send-onchain |  |
 | [**Sync**](WalletApi.md#sync) | **POST** /api/v1/wallet/sync |  |
 | [**Vtxos**](WalletApi.md#vtxos) | **GET** /api/v1/wallet/vtxos |  |
 
@@ -269,6 +271,89 @@ No authorization required
 
 [[Back to top]](#) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to Model list]](../../README.md#documentation-for-models) [[Back to README]](../../README.md)
 
+<a id="connected"></a>
+# **Connected**
+> ConnectedResponse Connected ()
+
+
+
+### Example
+```csharp
+using System.Collections.Generic;
+using System.Diagnostics;
+using Bark.OpenApi.Api;
+using Bark.OpenApi.Client;
+using Bark.OpenApi.Model;
+
+namespace Example
+{
+    public class ConnectedExample
+    {
+        public static void Main()
+        {
+            Configuration config = new Configuration();
+            config.BasePath = "http://localhost";
+            var apiInstance = new WalletApi(config);
+
+            try
+            {
+                ConnectedResponse result = apiInstance.Connected();
+                Debug.WriteLine(result);
+            }
+            catch (ApiException  e)
+            {
+                Debug.Print("Exception when calling WalletApi.Connected: " + e.Message);
+                Debug.Print("Status Code: " + e.ErrorCode);
+                Debug.Print(e.StackTrace);
+            }
+        }
+    }
+}
+```
+
+#### Using the ConnectedWithHttpInfo variant
+This returns an ApiResponse object which contains the response data, status code and headers.
+
+```csharp
+try
+{
+    ApiResponse<ConnectedResponse> response = apiInstance.ConnectedWithHttpInfo();
+    Debug.Write("Status Code: " + response.StatusCode);
+    Debug.Write("Response Headers: " + response.Headers);
+    Debug.Write("Response Body: " + response.Data);
+}
+catch (ApiException e)
+{
+    Debug.Print("Exception when calling WalletApi.ConnectedWithHttpInfo: " + e.Message);
+    Debug.Print("Status Code: " + e.ErrorCode);
+    Debug.Print(e.StackTrace);
+}
+```
+
+### Parameters
+This endpoint does not need any parameter.
+### Return type
+
+[**ConnectedResponse**](ConnectedResponse.md)
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/json
+
+
+### HTTP response details
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+| **200** | Returns whether the wallet is connected to an Ark server |  -  |
+| **500** | Internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to Model list]](../../README.md#documentation-for-models) [[Back to README]](../../README.md)
+
 <a id="movements"></a>
 # **Movements**
 > List&lt;Movement&gt; Movements ()
@@ -354,7 +439,7 @@ No authorization required
 
 <a id="offboardall"></a>
 # **OffboardAll**
-> Offboard OffboardAll (OffboardAllRequest offboardAllRequest)
+> PendingRoundInfo OffboardAll (OffboardAllRequest offboardAllRequest)
 
 
 
@@ -379,7 +464,7 @@ namespace Example
 
             try
             {
-                Offboard result = apiInstance.OffboardAll(offboardAllRequest);
+                PendingRoundInfo result = apiInstance.OffboardAll(offboardAllRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
@@ -399,7 +484,7 @@ This returns an ApiResponse object which contains the response data, status code
 ```csharp
 try
 {
-    ApiResponse<Offboard> response = apiInstance.OffboardAllWithHttpInfo(offboardAllRequest);
+    ApiResponse<PendingRoundInfo> response = apiInstance.OffboardAllWithHttpInfo(offboardAllRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
@@ -420,7 +505,7 @@ catch (ApiException e)
 
 ### Return type
 
-[**Offboard**](Offboard.md)
+[**PendingRoundInfo**](PendingRoundInfo.md)
 
 ### Authorization
 
@@ -442,7 +527,7 @@ No authorization required
 
 <a id="offboardvtxos"></a>
 # **OffboardVtxos**
-> Offboard OffboardVtxos (OffboardVtxosRequest offboardVtxosRequest)
+> PendingRoundInfo OffboardVtxos (OffboardVtxosRequest offboardVtxosRequest)
 
 
 
@@ -467,7 +552,7 @@ namespace Example
 
             try
             {
-                Offboard result = apiInstance.OffboardVtxos(offboardVtxosRequest);
+                PendingRoundInfo result = apiInstance.OffboardVtxos(offboardVtxosRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
@@ -487,7 +572,7 @@ This returns an ApiResponse object which contains the response data, status code
 ```csharp
 try
 {
-    ApiResponse<Offboard> response = apiInstance.OffboardVtxosWithHttpInfo(offboardVtxosRequest);
+    ApiResponse<PendingRoundInfo> response = apiInstance.OffboardVtxosWithHttpInfo(offboardVtxosRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
@@ -508,7 +593,7 @@ catch (ApiException e)
 
 ### Return type
 
-[**Offboard**](Offboard.md)
+[**PendingRoundInfo**](PendingRoundInfo.md)
 
 ### Authorization
 
@@ -701,7 +786,7 @@ No authorization required
 
 <a id="refreshall"></a>
 # **RefreshAll**
-> Refresh RefreshAll (RefreshRequest refreshRequest)
+> PendingRoundInfo RefreshAll (RefreshRequest refreshRequest)
 
 
 
@@ -726,7 +811,7 @@ namespace Example
 
             try
             {
-                Refresh result = apiInstance.RefreshAll(refreshRequest);
+                PendingRoundInfo result = apiInstance.RefreshAll(refreshRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
@@ -746,7 +831,7 @@ This returns an ApiResponse object which contains the response data, status code
 ```csharp
 try
 {
-    ApiResponse<Refresh> response = apiInstance.RefreshAllWithHttpInfo(refreshRequest);
+    ApiResponse<PendingRoundInfo> response = apiInstance.RefreshAllWithHttpInfo(refreshRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
@@ -767,7 +852,7 @@ catch (ApiException e)
 
 ### Return type
 
-[**Refresh**](Refresh.md)
+[**PendingRoundInfo**](PendingRoundInfo.md)
 
 ### Authorization
 
@@ -790,7 +875,7 @@ No authorization required
 
 <a id="refreshcounterparty"></a>
 # **RefreshCounterparty**
-> Refresh RefreshCounterparty (RefreshRequest refreshRequest)
+> PendingRoundInfo RefreshCounterparty (RefreshRequest refreshRequest)
 
 
 
@@ -815,7 +900,7 @@ namespace Example
 
             try
             {
-                Refresh result = apiInstance.RefreshCounterparty(refreshRequest);
+                PendingRoundInfo result = apiInstance.RefreshCounterparty(refreshRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
@@ -835,7 +920,7 @@ This returns an ApiResponse object which contains the response data, status code
 ```csharp
 try
 {
-    ApiResponse<Refresh> response = apiInstance.RefreshCounterpartyWithHttpInfo(refreshRequest);
+    ApiResponse<PendingRoundInfo> response = apiInstance.RefreshCounterpartyWithHttpInfo(refreshRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
@@ -856,7 +941,7 @@ catch (ApiException e)
 
 ### Return type
 
-[**Refresh**](Refresh.md)
+[**PendingRoundInfo**](PendingRoundInfo.md)
 
 ### Authorization
 
@@ -879,7 +964,7 @@ No authorization required
 
 <a id="refreshvtxos"></a>
 # **RefreshVtxos**
-> Refresh RefreshVtxos (RefreshRequest refreshRequest)
+> PendingRoundInfo RefreshVtxos (RefreshRequest refreshRequest)
 
 
 
@@ -904,7 +989,7 @@ namespace Example
 
             try
             {
-                Refresh result = apiInstance.RefreshVtxos(refreshRequest);
+                PendingRoundInfo result = apiInstance.RefreshVtxos(refreshRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
@@ -924,7 +1009,7 @@ This returns an ApiResponse object which contains the response data, status code
 ```csharp
 try
 {
-    ApiResponse<Refresh> response = apiInstance.RefreshVtxosWithHttpInfo(refreshRequest);
+    ApiResponse<PendingRoundInfo> response = apiInstance.RefreshVtxosWithHttpInfo(refreshRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
@@ -945,7 +1030,7 @@ catch (ApiException e)
 
 ### Return type
 
-[**Refresh**](Refresh.md)
+[**PendingRoundInfo**](PendingRoundInfo.md)
 
 ### Authorization
 
@@ -1051,6 +1136,94 @@ No authorization required
 |-------------|-------------|------------------|
 | **200** | Payment sent successfully |  -  |
 | **400** | Bad request - invalid parameters |  -  |
+| **500** | Internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to Model list]](../../README.md#documentation-for-models) [[Back to README]](../../README.md)
+
+<a id="sendonchain"></a>
+# **SendOnchain**
+> PendingRoundInfo SendOnchain (SendOnchainRequest sendOnchainRequest)
+
+
+
+### Example
+```csharp
+using System.Collections.Generic;
+using System.Diagnostics;
+using Bark.OpenApi.Api;
+using Bark.OpenApi.Client;
+using Bark.OpenApi.Model;
+
+namespace Example
+{
+    public class SendOnchainExample
+    {
+        public static void Main()
+        {
+            Configuration config = new Configuration();
+            config.BasePath = "http://localhost";
+            var apiInstance = new WalletApi(config);
+            var sendOnchainRequest = new SendOnchainRequest(); // SendOnchainRequest | 
+
+            try
+            {
+                PendingRoundInfo result = apiInstance.SendOnchain(sendOnchainRequest);
+                Debug.WriteLine(result);
+            }
+            catch (ApiException  e)
+            {
+                Debug.Print("Exception when calling WalletApi.SendOnchain: " + e.Message);
+                Debug.Print("Status Code: " + e.ErrorCode);
+                Debug.Print(e.StackTrace);
+            }
+        }
+    }
+}
+```
+
+#### Using the SendOnchainWithHttpInfo variant
+This returns an ApiResponse object which contains the response data, status code and headers.
+
+```csharp
+try
+{
+    ApiResponse<PendingRoundInfo> response = apiInstance.SendOnchainWithHttpInfo(sendOnchainRequest);
+    Debug.Write("Status Code: " + response.StatusCode);
+    Debug.Write("Response Headers: " + response.Headers);
+    Debug.Write("Response Body: " + response.Data);
+}
+catch (ApiException e)
+{
+    Debug.Print("Exception when calling WalletApi.SendOnchainWithHttpInfo: " + e.Message);
+    Debug.Print("Status Code: " + e.ErrorCode);
+    Debug.Print(e.StackTrace);
+}
+```
+
+### Parameters
+
+| Name | Type | Description | Notes |
+|------|------|-------------|-------|
+| **sendOnchainRequest** | [**SendOnchainRequest**](SendOnchainRequest.md) |  |  |
+
+### Return type
+
+[**PendingRoundInfo**](PendingRoundInfo.md)
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+ - **Content-Type**: application/json
+ - **Accept**: application/json
+
+
+### HTTP response details
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+| **200** | Returns the send onchain result |  -  |
 | **500** | Internal server error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to Model list]](../../README.md#documentation-for-models) [[Back to README]](../../README.md)

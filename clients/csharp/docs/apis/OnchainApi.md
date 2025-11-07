@@ -9,7 +9,7 @@ All URIs are relative to *http://localhost*
 | [**OnchainDrain**](OnchainApi.md#onchaindrain) | **POST** /api/v1/onchain/drain |  |
 | [**OnchainSend**](OnchainApi.md#onchainsend) | **POST** /api/v1/onchain/send |  |
 | [**OnchainSendMany**](OnchainApi.md#onchainsendmany) | **POST** /api/v1/onchain/send-many |  |
-| [**OnchainSync**](OnchainApi.md#onchainsync) | **PUT** /api/v1/onchain/sync |  |
+| [**OnchainSync**](OnchainApi.md#onchainsync) | **POST** /api/v1/onchain/sync |  |
 | [**OnchainTransactions**](OnchainApi.md#onchaintransactions) | **GET** /api/v1/onchain/transactions |  |
 | [**OnchainUtxos**](OnchainApi.md#onchainutxos) | **GET** /api/v1/onchain/utxos |  |
 

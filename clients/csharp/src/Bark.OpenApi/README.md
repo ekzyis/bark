@@ -10,7 +10,7 @@ $properties = @(
     'validatable=true',
     'nullableReferenceTypes=true',
     'hideGenerationTimestamp=true',
-    'packageVersion=0.1.0-beta.1',
+    'packageVersion=0.1.0-beta.2',
     'packageAuthors=OpenAPI',
     'packageCompany=OpenAPI',
     'packageCopyright=No Copyright',
@@ -60,9 +60,9 @@ namespace YourProject
         public static async Task Main(string[] args)
         {
             var host = CreateHostBuilder(args).Build();
-            var api = host.Services.GetRequiredService<IBoardApi>();
-            BoardApiResponse apiResponse = await api.BoardAsync("todo");
-            Board model = apiResponse.Ok();
+            var api = host.Services.GetRequiredService<IBitcoinApi>();
+            TipApiResponse apiResponse = await api.TipAsync("todo");
+            TipResponse model = apiResponse.Ok();
         }
 
         public static IHostBuilder CreateHostBuilder(string[] args) => Host.CreateDefaultBuilder(args)
@@ -114,13 +114,13 @@ Endpoints do not require authorization.
 
 
 ## Build
-- SDK version: 0.1.0-beta.1
+- SDK version: 0.1.0-beta.2
 - Generator version: 7.13.0
 - Build package: org.openapitools.codegen.languages.CSharpClientCodegen
 
 ## Api Information
 - appName: Barkd API
-- appVersion: 0.1.0-beta.1
+- appVersion: 0.1.0-beta.2
 - appDescription: A simple REST API for Barkd
 
 ## [OpenApi Global properties](https://openapi-generator.tech/docs/globals)
@@ -151,18 +151,18 @@ Endpoints do not require authorization.
 - nonPublicApi: false
 - nullableReferenceTypes: true
 - optionalAssemblyInfo: 
-- optionalEmitDefaultValues: true
+- optionalEmitDefaultValues: false
 - optionalMethodArgument: true
 - optionalProjectFile: 
 - packageAuthors: OpenAPI
 - packageCompany: OpenAPI
 - packageCopyright: No Copyright
 - packageDescription: A library generated from a OpenAPI doc
-- packageGuid: {2A427C9F-6522-48C0-85B6-4115C86F6E59}
+- packageGuid: {41C57479-011C-4FF2-B283-B3B51498AB08}
 - packageName: Bark.OpenApi
 - packageTags: 
 - packageTitle: OpenAPI Library
-- packageVersion: 0.1.0-beta.1
+- packageVersion: 0.1.0-beta.2
 - releaseNote: Minor update
 - returnICollection: false
 - sortParamsByRequiredFlag: 

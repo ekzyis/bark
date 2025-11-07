@@ -4,16 +4,17 @@ All URIs are relative to *http://localhost*
 
 | Method | HTTP request | Description |
 |--------|--------------|-------------|
-| [**ExitClaim**](ExitApi.md#exitclaim) | **POST** /api/v1/exit/claim |  |
+| [**ExitClaimAll**](ExitApi.md#exitclaimall) | **POST** /api/v1/exit/claim/all |  |
+| [**ExitClaimVtxos**](ExitApi.md#exitclaimvtxos) | **POST** /api/v1/exit/claim/vtxos |  |
 | [**ExitList**](ExitApi.md#exitlist) | **GET** /api/v1/exit/list |  |
 | [**ExitProgress**](ExitApi.md#exitprogress) | **POST** /api/v1/exit/progress |  |
 | [**ExitStartAll**](ExitApi.md#exitstartall) | **POST** /api/v1/exit/start/all |  |
 | [**ExitStartVtxos**](ExitApi.md#exitstartvtxos) | **POST** /api/v1/exit/start/vtxos |  |
 | [**ExitStatus**](ExitApi.md#exitstatus) | **GET** /api/v1/exit/status |  |
 
-<a id="exitclaim"></a>
-# **ExitClaim**
-> ExitClaimResponse ExitClaim (ExitClaimRequest exitClaimRequest)
+<a id="exitclaimall"></a>
+# **ExitClaimAll**
+> ExitClaimResponse ExitClaimAll (ExitClaimAllRequest exitClaimAllRequest)
 
 
 
@@ -27,23 +28,23 @@ using Bark.OpenApi.Model;
 
 namespace Example
 {
-    public class ExitClaimExample
+    public class ExitClaimAllExample
     {
         public static void Main()
         {
             Configuration config = new Configuration();
             config.BasePath = "http://localhost";
             var apiInstance = new ExitApi(config);
-            var exitClaimRequest = new ExitClaimRequest(); // ExitClaimRequest | 
+            var exitClaimAllRequest = new ExitClaimAllRequest(); // ExitClaimAllRequest | 
 
             try
             {
-                ExitClaimResponse result = apiInstance.ExitClaim(exitClaimRequest);
+                ExitClaimResponse result = apiInstance.ExitClaimAll(exitClaimAllRequest);
                 Debug.WriteLine(result);
             }
             catch (ApiException  e)
             {
-                Debug.Print("Exception when calling ExitApi.ExitClaim: " + e.Message);
+                Debug.Print("Exception when calling ExitApi.ExitClaimAll: " + e.Message);
                 Debug.Print("Status Code: " + e.ErrorCode);
                 Debug.Print(e.StackTrace);
             }
@@ -52,20 +53,20 @@ namespace Example
 }
 ```
 
-#### Using the ExitClaimWithHttpInfo variant
+#### Using the ExitClaimAllWithHttpInfo variant
 This returns an ApiResponse object which contains the response data, status code and headers.
 
 ```csharp
 try
 {
-    ApiResponse<ExitClaimResponse> response = apiInstance.ExitClaimWithHttpInfo(exitClaimRequest);
+    ApiResponse<ExitClaimResponse> response = apiInstance.ExitClaimAllWithHttpInfo(exitClaimAllRequest);
     Debug.Write("Status Code: " + response.StatusCode);
     Debug.Write("Response Headers: " + response.Headers);
     Debug.Write("Response Body: " + response.Data);
 }
 catch (ApiException e)
 {
-    Debug.Print("Exception when calling ExitApi.ExitClaimWithHttpInfo: " + e.Message);
+    Debug.Print("Exception when calling ExitApi.ExitClaimAllWithHttpInfo: " + e.Message);
     Debug.Print("Status Code: " + e.ErrorCode);
     Debug.Print(e.StackTrace);
 }
@@ -75,7 +76,96 @@ catch (ApiException e)
 
 | Name | Type | Description | Notes |
 |------|------|-------------|-------|
-| **exitClaimRequest** | [**ExitClaimRequest**](ExitClaimRequest.md) |  |  |
+| **exitClaimAllRequest** | [**ExitClaimAllRequest**](ExitClaimAllRequest.md) |  |  |
+
+### Return type
+
+[**ExitClaimResponse**](ExitClaimResponse.md)
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+ - **Content-Type**: application/json
+ - **Accept**: application/json
+
+
+### HTTP response details
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+| **200** | Exit claimed successfully |  -  |
+| **400** | Bad request - invalid parameters |  -  |
+| **500** | Internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../../README.md#documentation-for-api-endpoints) [[Back to Model list]](../../README.md#documentation-for-models) [[Back to README]](../../README.md)
+
+<a id="exitclaimvtxos"></a>
+# **ExitClaimVtxos**
+> ExitClaimResponse ExitClaimVtxos (ExitClaimVtxosRequest exitClaimVtxosRequest)
+
+
+
+### Example
+```csharp
+using System.Collections.Generic;
+using System.Diagnostics;
+using Bark.OpenApi.Api;
+using Bark.OpenApi.Client;
+using Bark.OpenApi.Model;
+
+namespace Example
+{
+    public class ExitClaimVtxosExample
+    {
+        public static void Main()
+        {
+            Configuration config = new Configuration();
+            config.BasePath = "http://localhost";
+            var apiInstance = new ExitApi(config);
+            var exitClaimVtxosRequest = new ExitClaimVtxosRequest(); // ExitClaimVtxosRequest | 
+
+            try
+            {
+                ExitClaimResponse result = apiInstance.ExitClaimVtxos(exitClaimVtxosRequest);
+                Debug.WriteLine(result);
+            }
+            catch (ApiException  e)
+            {
+                Debug.Print("Exception when calling ExitApi.ExitClaimVtxos: " + e.Message);
+                Debug.Print("Status Code: " + e.ErrorCode);
+                Debug.Print(e.StackTrace);
+            }
+        }
+    }
+}
+```
+
+#### Using the ExitClaimVtxosWithHttpInfo variant
+This returns an ApiResponse object which contains the response data, status code and headers.
+
+```csharp
+try
+{
+    ApiResponse<ExitClaimResponse> response = apiInstance.ExitClaimVtxosWithHttpInfo(exitClaimVtxosRequest);
+    Debug.Write("Status Code: " + response.StatusCode);
+    Debug.Write("Response Headers: " + response.Headers);
+    Debug.Write("Response Body: " + response.Data);
+}
+catch (ApiException e)
+{
+    Debug.Print("Exception when calling ExitApi.ExitClaimVtxosWithHttpInfo: " + e.Message);
+    Debug.Print("Status Code: " + e.ErrorCode);
+    Debug.Print(e.StackTrace);
+}
+```
+
+### Parameters
+
+| Name | Type | Description | Notes |
+|------|------|-------------|-------|
+| **exitClaimVtxosRequest** | [**ExitClaimVtxosRequest**](ExitClaimVtxosRequest.md) |  |  |
 
 ### Return type
 
