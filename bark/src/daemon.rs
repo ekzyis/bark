@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use futures::StreamExt;
-use log::{trace, warn};
+use log::{info, trace, warn};
 use tokio::sync::RwLock;
 
 use crate::Wallet;
@@ -17,6 +17,8 @@ lazy_static::lazy_static! {
 }
 
 pub struct Daemon {
+	shutdown_rx: tokio::sync::watch::Receiver<()>,
+
 	connected: AtomicBool,
 	wallet: Arc<Wallet>,
 	onchain: Arc<RwLock<OnchainWallet>>,
@@ -33,10 +35,13 @@ impl Daemon {
 	/// Returns:
 	/// - The new [Daemon]
 	pub fn new(
+		shutdown_rx: tokio::sync::watch::Receiver<()>,
 		wallet: Arc<Wallet>,
 		onchain: Arc<RwLock<OnchainWallet>>,
 	) -> anyhow::Result<Daemon> {
 		let daemon = Daemon {
+			shutdown_rx,
+
 			connected: AtomicBool::new(false),
 			onchain,
 			wallet,
@@ -217,7 +222,7 @@ impl Daemon {
 		}
 	}
 
-	pub async fn run(self) {
+	async fn inner_run(self) {
 		let connected = self.run_server_connection_check().await;
 		self.connected.store(connected, Ordering::Relaxed);
 
@@ -227,13 +232,30 @@ impl Daemon {
 			self.run_sync_processes(),
 		);
 	}
+
+	pub async fn run(self) -> anyhow::Result<()> {
+		let connected = self.run_server_connection_check().await;
+		self.connected.store(connected, Ordering::Relaxed);
+
+		let mut shutdown_rx = self.shutdown_rx.clone();
+		tokio::select! {
+			_ = self.inner_run() => {
+				return Err(anyhow::anyhow!("Unexpected daemon finish"))
+			},
+			_ = shutdown_rx.changed() => {
+				info!("Shutdown signal received! Shutting down daemon...");
+				return Ok(())
+			},
+		}
+	}
 }
 
 pub async fn run_daemon(
+	shutdown_rx: tokio::sync::watch::Receiver<()>,
 	wallet: Arc<Wallet>,
 	onchain: Arc<RwLock<OnchainWallet>>,
 ) -> anyhow::Result<()> {
-	let daemon = Daemon::new(wallet, onchain)?;
+	let daemon = Daemon::new(shutdown_rx, wallet, onchain)?;
 	tokio::spawn(async move {
 		let _ = daemon.run().await;
 	});

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow;
 use axum::routing::get;
+use log::warn;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use utoipa::OpenApi;
@@ -46,6 +47,8 @@ pub struct ApiDoc;
 /// A server that serves a REST API for the bark [Wallet]
 #[derive(Clone)]
 pub struct RestServer {
+	shutdown_rx: tokio::sync::watch::Receiver<()>,
+
 	config: Config,
 	wallet: Arc<Wallet>,
 	onchain: Arc<RwLock<OnchainWallet>>,
@@ -54,17 +57,20 @@ pub struct RestServer {
 impl RestServer {
 	/// Create a new [RestServer] for the given bark [Wallet] and [OnchainWallet]
 	pub fn new(
+		shutdown_rx: tokio::sync::watch::Receiver<()>,
+
 		config: Config,
 		wallet: Arc<Wallet>,
 		onchain: Arc<RwLock<OnchainWallet>>,
 	) -> Self {
-		Self { config, wallet, onchain }
+		Self { shutdown_rx, config, wallet, onchain }
 	}
 
 	/// Serve the REST server
 	///
 	/// This function blocks while the API is being served.
 	pub async fn serve(self: RestServer) -> anyhow::Result<()> {
+		let mut shutdown_rx = self.shutdown_rx.clone();
 		let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
 			.split_for_parts();
 
@@ -81,11 +87,18 @@ impl RestServer {
 
 		// Run the server
 		tracing::info!("Server running on http://{}", socket_addr);
+		log::info!("Server running on http://{}", socket_addr);
 
 		let listener = tokio::net::TcpListener::bind(socket_addr).await.expect("Failed to bind to address");
-		axum::serve(listener, router.into_make_service()).await.expect("Failed to serve");
-
-		Ok(())
+		tokio::select! {
+			res = axum::serve(listener, router.into_make_service()) => {
+				return Err(anyhow::anyhow!("Unexpected server finish: {:?}", res))
+			},
+			_ = shutdown_rx.changed() => {
+				warn!("Shutdown signal received! Shutting down server...");
+				return Ok(());
+			},
+		}
 	}
 }
 
