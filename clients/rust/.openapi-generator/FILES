@@ -8,7 +8,6 @@ docs/ArkAddressResponse.md
 docs/ArkInfo.md
 docs/Balance.md
 docs/BitcoinApi.md
-docs/Board.md
 docs/BoardApi.md
 docs/BoardRequest.md
 docs/ChildTransactionInfo.md
@@ -96,6 +95,7 @@ docs/OnchainDrainRequest.md
 docs/OnchainSendManyRequest.md
 docs/OnchainSendRequest.md
 docs/PeakAddressRequest.md
+docs/PendingBoardInfo.md
 docs/PendingRoundInfo.md
 docs/RecipientInfo.md
 docs/RefreshRequest.md
@@ -130,7 +130,6 @@ src/models/address.rs
 src/models/ark_address_response.rs
 src/models/ark_info.rs
 src/models/balance.rs
-src/models/board.rs
 src/models/board_request.rs
 src/models/child_transaction_info.rs
 src/models/connected_response.rs
@@ -214,6 +213,7 @@ src/models/onchain_drain_request.rs
 src/models/onchain_send_many_request.rs
 src/models/onchain_send_request.rs
 src/models/peak_address_request.rs
+src/models/pending_board_info.rs
 src/models/pending_round_info.rs
 src/models/recipient_info.rs
 src/models/refresh_request.rs

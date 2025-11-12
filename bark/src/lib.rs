@@ -343,7 +343,7 @@ use crate::exit::Exit;
 use crate::movement::{Movement, MovementArgs, MovementKind};
 use crate::onchain::{ChainSource, PreparePsbt, ExitUnilaterally, Utxo, GetWalletTx, SignPsbt};
 use crate::persist::BarkPersister;
-use crate::persist::models::{PendingLightningSend, LightningReceive};
+use crate::persist::models::{LightningReceive, PendingBoard, PendingLightningSend};
 use crate::round::{RoundParticipation, RoundStatus};
 use crate::vtxo_selection::{FilterVtxos, VtxoFilter, RefreshStrategy};
 use crate::vtxo_state::{VtxoState, VtxoStateKind, UNSPENT_STATES};
@@ -413,20 +413,6 @@ impl From<Utxo> for UtxoInfo {
 			},
 		}
 	}
-}
-
-/// Describes a completed transition of funds from onchain to offchain.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Board {
-	/// The [bitcoin::Txid] of the funding-transaction.
-	/// This is the transaction that has to be confirmed
-	/// onchain for the board to succeed.
-	pub funding_txid: bitcoin::Txid,
-	/// The info for each [ark::Vtxo] that was created
-	/// in this board.
-	///
-	/// Currently, this is always a vector of length 1
-	pub vtxos: Vec<Vtxo>,
 }
 
 /// Describes a completed transition of funds from offchain to onchain collaboratively with the
@@ -1037,14 +1023,18 @@ impl Wallet {
 		Ok(vtxos)
 	}
 
+	pub fn pending_boards(&self) -> anyhow::Result<Vec<PendingBoard>> {
+		self.db.get_all_pending_boards()
+	}
+
 	/// Queries the database for any VTXO that is an unregistered board. There is a lag time between
 	/// when a board is created and when it becomes spendable.
 	///
 	/// See [ArkInfo::required_board_confirmations] and [Wallet::sync_pending_boards].
 	pub fn pending_board_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		let vtxos = self.db.get_all_pending_boards()?.iter()
-			.map(|vtxo_id| self.get_vtxo_by_id(*vtxo_id))
-			.collect::<anyhow::Result<Vec<_>>>()?;
+		let vtxos = self.db.get_all_pending_boards()?.into_iter()
+			.flat_map(|b| b.vtxos.into_iter())
+			.collect::<Vec<_>>();
 
 		debug_assert!(vtxos.iter().all(|v| matches!(v.state.kind(), VtxoStateKind::Locked)),
 			"all pending board vtxos should be locked"
@@ -1279,7 +1269,7 @@ impl Wallet {
 		&self,
 		onchain: &mut W,
 		amount: Amount,
-	) -> anyhow::Result<Board> {
+	) -> anyhow::Result<PendingBoard> {
 		let (user_keypair, _) = self.derive_store_next_keypair()?;
 		self.board(onchain, Some(amount), user_keypair).await
 	}
@@ -1288,7 +1278,7 @@ impl Wallet {
 	pub async fn board_all<W: PreparePsbt + SignPsbt + GetWalletTx>(
 		&self,
 		onchain: &mut W,
-	) -> anyhow::Result<Board> {
+	) -> anyhow::Result<PendingBoard> {
 		let (user_keypair, _) = self.derive_store_next_keypair()?;
 		self.board(onchain, None, user_keypair).await
 	}
@@ -1298,7 +1288,7 @@ impl Wallet {
 		wallet: &mut W,
 		amount: Option<Amount>,
 		user_keypair: Keypair,
-	) -> anyhow::Result<Board> {
+	) -> anyhow::Result<PendingBoard> {
 		let mut srv = self.require_server()?;
 		let properties = self.db.read_properties()?.context("Missing config")?;
 		let current_height = self.chain.tip().await?;
@@ -1370,14 +1360,14 @@ impl Wallet {
 		self.chain.broadcast_tx(&tx).await?;
 
 		info!("Board broadcasted");
-		Ok(Board {
-			funding_txid: tx.compute_txid(),
-			vtxos: vec![vtxo.into()],
+		Ok(PendingBoard {
+			funding_tx: tx,
+			vtxos: vec![WalletVtxo { vtxo, state: VtxoState::Locked }],
 		})
 	}
 
 	/// Registers a board to the Ark server
-	async fn register_board(&self, vtxo: impl VtxoRef) -> anyhow::Result<Board> {
+	async fn register_board(&self, vtxo: impl VtxoRef) -> anyhow::Result<()> {
 		trace!("Attempting to register board {} to server", vtxo.vtxo_id());
 		let mut srv = self.require_server()?;
 
@@ -1401,12 +1391,7 @@ impl Wallet {
 
 		self.db.remove_pending_board(&vtxo.vtxo_id())?;
 
-		let funding_txid = vtxo.chain_anchor().txid;
-
-		Ok(Board {
-			funding_txid: funding_txid,
-			vtxos: vec![vtxo.clone()],
-		})
+		Ok(())
 	}
 
 	/// Checks if the provided VTXO has some counterparty risk in the current wallet

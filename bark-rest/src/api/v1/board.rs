@@ -15,7 +15,7 @@ use crate::RestServer;
 	),
 	components(schemas(
 		bark_json::web::BoardRequest,
-		bark_json::cli::Board,
+		bark_json::cli::PendingBoardInfo,
 	)),
 	tags((name = "board", description = "Board-related endpoints"))
 )]
@@ -32,7 +32,7 @@ pub fn router() -> Router<RestServer> {
 	path = "/board",
 	request_body = bark_json::web::BoardRequest,
 	responses(
-		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
+		(status = 200, description = "Returns the board result", body = bark_json::cli::PendingBoardInfo),
 		(status = 500, description = "Internal server error")
 	),
 	tag = "board"
@@ -41,7 +41,7 @@ pub fn router() -> Router<RestServer> {
 pub async fn board(
 	State(state): State<RestServer>,
 	Json(params): Json<bark_json::web::BoardRequest>,
-) -> HandlerResult<Json<bark_json::cli::Board>> {
+) -> HandlerResult<Json<bark_json::cli::PendingBoardInfo>> {
 	let mut onchain_lock = state.onchain.write().await;
 
 	let board = state.wallet.board_amount(
@@ -56,7 +56,7 @@ pub async fn board(
 	post,
 	path = "/board/all",
 	responses(
-		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
+		(status = 200, description = "Returns the board result", body = bark_json::cli::PendingBoardInfo),
 		(status = 500, description = "Internal server error")
 	),
 	tag = "board"
@@ -64,7 +64,7 @@ pub async fn board(
 #[debug_handler]
 pub async fn board_all(
 	State(state): State<RestServer>,
-) -> HandlerResult<Json<bark_json::cli::Board>> {
+) -> HandlerResult<Json<bark_json::cli::PendingBoardInfo>> {
 	let mut onchain_lock = state.onchain.write().await;
 
 	let board = state.wallet.board_all(&mut *onchain_lock).await?;

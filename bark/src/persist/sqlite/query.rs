@@ -20,7 +20,7 @@ use crate::exit::models::{ExitState, ExitTxOrigin};
 use crate::movement::{Movement, MovementKind};
 use crate::persist::{RoundStateId, StoredRoundState};
 use crate::persist::models::{
-	LightningReceive, PendingLightningSend, SerdeRoundState, SerdeUnconfirmedRound, StoredExit,
+	LightningReceive, PendingBoard, PendingLightningSend, SerdeRoundState, SerdeUnconfirmedRound, StoredExit
 };
 use crate::persist::sqlite::convert::{row_to_wallet_vtxo, rows_to_wallet_vtxos};
 use crate::round::{RoundState, UnconfirmedRound};
@@ -130,14 +130,22 @@ pub fn get_movements(conn: &Connection) -> anyhow::Result<Vec<Movement>> {
 	Ok(movements)
 }
 
-pub fn get_all_pending_boards(conn: &rusqlite::Connection) -> anyhow::Result<Vec<VtxoId>> {
+pub fn get_all_pending_boards(conn: &rusqlite::Connection) -> anyhow::Result<Vec<PendingBoard>> {
 	let q = "SELECT vtxo_id, funding_tx FROM bark_pending_board;";
 	let mut statement = conn.prepare(q)?;
 	let mut rows = statement.query([])?;
 	let mut pending_boards = Vec::new();
 	while let Some(row) = rows.next()? {
-		let vtxo_id = row.get::<_, String>(0)?;
-		pending_boards.push(VtxoId::from_str(&vtxo_id)?);
+		let vtxo_id = row.get::<_, String>("vtxo_id")?;
+		let vtxo = get_wallet_vtxo_by_id(conn, VtxoId::from_str(&vtxo_id)?)?
+				.context("no vtxo found")?;
+
+		let funding_tx = row.get::<_, String>("funding_tx")?;
+
+		pending_boards.push(PendingBoard {
+			vtxos: vec![vtxo],
+			funding_tx: bitcoin::consensus::encode::deserialize_hex(&funding_tx)?,
+		});
 	}
 
 	Ok(pending_boards)

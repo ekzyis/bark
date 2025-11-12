@@ -11,22 +11,22 @@
 use crate::models;
 use serde::{Deserialize, Serialize};
 
-/// Board : Describes a completed transition of funds from onchain to offchain.
+/// PendingBoardInfo : Describes a completed transition of funds from onchain to offchain.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Board {
-    /// The [Txid] of the funding-transaction. This is the transaction that has to be confirmed onchain for the board to succeed.
-    #[serde(rename = "funding_txid")]
-    pub funding_txid: String,
+pub struct PendingBoardInfo {
+    /// The funding transaction. This is the transaction that has to be confirmed onchain for the board to succeed.
+    #[serde(rename = "funding_tx")]
+    pub funding_tx: Box<models::TransactionInfo>,
     /// The info for each [ark::Vtxo] that was created in this board.  Currently, this is always a vector of length 1
     #[serde(rename = "vtxos")]
-    pub vtxos: Vec<models::VtxoInfo>,
+    pub vtxos: Vec<models::WalletVtxoInfo>,
 }
 
-impl Board {
+impl PendingBoardInfo {
     /// Describes a completed transition of funds from onchain to offchain.
-    pub fn new(funding_txid: String, vtxos: Vec<models::VtxoInfo>) -> Board {
-        Board {
-            funding_txid,
+    pub fn new(funding_tx: models::TransactionInfo, vtxos: Vec<models::WalletVtxoInfo>) -> PendingBoardInfo {
+        PendingBoardInfo {
+            funding_tx: Box::new(funding_tx),
             vtxos,
         }
     }

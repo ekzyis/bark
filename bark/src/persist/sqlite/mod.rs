@@ -28,7 +28,7 @@ use bitcoin_ext::BlockDelta;
 use crate::{Vtxo, VtxoId, VtxoState, WalletProperties};
 use crate::exit::models::ExitTxOrigin;
 use crate::movement::{Movement, MovementArgs, MovementKind};
-use crate::persist::models::{PendingLightningSend, LightningReceive, StoredExit};
+use crate::persist::models::{LightningReceive, PendingBoard, PendingLightningSend, StoredExit};
 use crate::persist::{BarkPersister, RoundStateId, StoredRoundState};
 use crate::round::{RoundState, UnconfirmedRound};
 use crate::vtxo_state::{VtxoStateKind, WalletVtxo, UNSPENT_STATES};
@@ -165,9 +165,9 @@ impl BarkPersister for SqliteClient {
 		Ok(())
 	}
 
-	fn get_all_pending_boards(&self) -> anyhow::Result<Vec<VtxoId>> {
+	fn get_all_pending_boards(&self) -> anyhow::Result<Vec<PendingBoard>> {
 		let conn = self.connect()?;
-		query::get_all_pending_boards(&conn)
+		Ok(query::get_all_pending_boards(&conn)?)
 	}
 
 	fn store_round_state_lock_vtxos(&self, round_state: &RoundState) -> anyhow::Result<RoundStateId> {

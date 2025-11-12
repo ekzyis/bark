@@ -19,7 +19,7 @@ use bark::{WalletProperties, WalletVtxo};
 use bark::exit::models::{ExitState, ExitClaimableState, ExitTxOrigin};
 use bark::movement::{Movement, MovementArgs, MovementKind, MovementRecipient};
 use bark::persist::{BarkPersister, RoundStateId, StoredRoundState};
-use bark::persist::models::{self, PendingLightningSend, LightningReceive, StoredExit};
+use bark::persist::models::{self, PendingBoard, PendingLightningSend, LightningReceive, StoredExit};
 use bark::round::{RoundState, UnconfirmedRound};
 use bark::vtxo_state::{VtxoState, VtxoStateKind};
 use bitcoin_ext::{BlockDelta, BlockRef};
@@ -79,7 +79,7 @@ impl BarkPersister for Dummy {
 		Ok(())
 	}
 
-	fn get_all_pending_boards(&self) -> anyhow::Result<Vec<VtxoId>> {
+	fn get_all_pending_boards(&self) -> anyhow::Result<Vec<PendingBoard>> {
 		Ok(vec![])
 	}
 

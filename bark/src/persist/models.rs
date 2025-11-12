@@ -27,6 +27,19 @@ use crate::exit::ExitVtxo;
 use crate::exit::models::ExitState;
 use crate::round::{AttemptState, RoundFlowState, RoundParticipation, RoundState, UnconfirmedRound};
 
+/// Persisted representation of a pending board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingBoard {
+	/// This is the [bitcoin::Transaction] that has to
+	/// be confirmed onchain for the board to succeed.
+	pub funding_tx: Transaction,
+	/// The info for each [WalletVtxo] that was created
+	/// in this board.
+	///
+	/// Currently, this is always a vector of length 1
+	pub vtxos: Vec<WalletVtxo>,
+}
+
 /// Persisted representation of a pending lightning send.
 ///
 /// Stores the invoice and the amount being sent.

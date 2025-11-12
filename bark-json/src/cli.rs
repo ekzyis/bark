@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use crate::exit::error::ExitError;
 use crate::exit::package::ExitTransactionPackage;
 use crate::exit::ExitState;
-use crate::primitives::{VtxoInfo, WalletVtxoInfo, RecipientInfo};
+use crate::primitives::{RecipientInfo, TransactionInfo, VtxoInfo, WalletVtxoInfo};
 use crate::serde_utils;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -230,24 +230,23 @@ impl From<bark::exit::models::ExitTransactionStatus> for ExitTransactionStatus {
 /// Describes a completed transition of funds from onchain to offchain.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
-pub struct Board {
-	/// The [Txid] of the funding-transaction.
+pub struct PendingBoardInfo {
+	/// The funding transaction.
 	/// This is the transaction that has to be confirmed
 	/// onchain for the board to succeed.
-	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
-	pub funding_txid: Txid,
+	pub funding_tx: TransactionInfo,
 	/// The info for each [ark::Vtxo] that was created
 	/// in this board.
 	///
 	/// Currently, this is always a vector of length 1
-	pub vtxos: Vec<VtxoInfo>,
+	pub vtxos: Vec<WalletVtxoInfo>,
 }
 
-impl From<bark::Board> for Board {
-	fn from(v: bark::Board) -> Self {
-		Board {
-			funding_txid: v.funding_txid,
-			vtxos: v.vtxos.into_iter().map(VtxoInfo::from).collect(),
+impl From<bark::persist::models::PendingBoard> for PendingBoardInfo {
+	fn from(v: bark::persist::models::PendingBoard) -> Self {
+		PendingBoardInfo {
+			funding_tx: v.funding_tx.into(),
+			vtxos: v.vtxos.into_iter().map(WalletVtxoInfo::from).collect(),
 		}
 	}
 }

@@ -11,7 +11,7 @@ Method | HTTP request | Description
 
 ## board
 
-> models::Board board(board_request)
+> models::PendingBoardInfo board(board_request)
 
 
 ### Parameters
@@ -23,7 +23,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**models::Board**](Board.md)
+[**models::PendingBoardInfo**](PendingBoardInfo.md)
 
 ### Authorization
 
@@ -39,7 +39,7 @@ No authorization required
 
 ## board_all
 
-> models::Board board_all()
+> models::PendingBoardInfo board_all()
 
 
 ### Parameters
@@ -48,7 +48,7 @@ This endpoint does not need any parameter.
 
 ### Return type
 
-[**models::Board**](Board.md)
+[**models::PendingBoardInfo**](PendingBoardInfo.md)
 
 ### Authorization
 

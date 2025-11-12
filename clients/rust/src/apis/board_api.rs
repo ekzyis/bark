@@ -32,7 +32,7 @@ pub enum BoardAllError {
 }
 
 
-pub async fn board(configuration: &configuration::Configuration, board_request: models::BoardRequest) -> Result<models::Board, Error<BoardError>> {
+pub async fn board(configuration: &configuration::Configuration, board_request: models::BoardRequest) -> Result<models::PendingBoardInfo, Error<BoardError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_board_request = board_request;
 
@@ -59,8 +59,8 @@ pub async fn board(configuration: &configuration::Configuration, board_request: 
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Board`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::Board`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::PendingBoardInfo`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::PendingBoardInfo`")))),
         }
     } else {
         let content = resp.text().await?;
@@ -69,7 +69,7 @@ pub async fn board(configuration: &configuration::Configuration, board_request: 
     }
 }
 
-pub async fn board_all(configuration: &configuration::Configuration, ) -> Result<models::Board, Error<BoardAllError>> {
+pub async fn board_all(configuration: &configuration::Configuration, ) -> Result<models::PendingBoardInfo, Error<BoardAllError>> {
 
     let uri_str = format!("{}/api/v1/board/board/all", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
@@ -93,8 +93,8 @@ pub async fn board_all(configuration: &configuration::Configuration, ) -> Result
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Board`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::Board`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::PendingBoardInfo`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::PendingBoardInfo`")))),
         }
     } else {
         let content = resp.text().await?;
