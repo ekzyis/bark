@@ -29,6 +29,7 @@ Class | Method | HTTP request | Description
 *BitcoinApi* | [**tip**](docs/BitcoinApi.md#tip) | **GET** /api/v1/bitcoin/tip | 
 *BoardApi* | [**board**](docs/BoardApi.md#board) | **POST** /api/v1/board/board | 
 *BoardApi* | [**board_all**](docs/BoardApi.md#board_all) | **POST** /api/v1/board/board/all | 
+*BoardApi* | [**get_pending_boards**](docs/BoardApi.md#get_pending_boards) | **GET** /api/v1/board/board | 
 *DefaultApi* | [**ping**](docs/DefaultApi.md#ping) | **GET** /ping | 
 *ExitApi* | [**exit_claim_all**](docs/ExitApi.md#exit_claim_all) | **POST** /api/v1/exit/claim/all | 
 *ExitApi* | [**exit_claim_vtxos**](docs/ExitApi.md#exit_claim_vtxos) | **POST** /api/v1/exit/claim/vtxos | 

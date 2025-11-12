@@ -38,6 +38,30 @@
       }
     },
     "/api/v1/board/board": {
+      "get": {
+        "tags": [
+          "board"
+        ],
+        "operationId": "get_pending_boards",
+        "responses": {
+          "200": {
+            "description": "Returns all pending baords",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PendingBoardInfo"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
       "post": {
         "tags": [
           "board"
