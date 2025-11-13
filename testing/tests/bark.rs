@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
+use ark_testing::exit::complete_exit;
 use bitcoin::Amount;
 use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
 use bitcoincore_rpc::RpcApi;
@@ -1255,4 +1256,151 @@ async fn stepwise_round() {
 	}
 
 	//TODO(stevenroose) test new vtxo state and movement
+}
+
+#[tokio::test]
+async fn vtxo_status_normal() {
+	let ctx = TestContext::new("bark/vtxo_status_normal").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+
+	// Board a VTXO
+	bark1.board(sat(500_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Get the VTXO
+	let vtxos = bark1.vtxos().await;
+	assert_eq!(1, vtxos.len());
+	let vtxo = &vtxos[0];
+
+	// Query status
+	let result = bark1.run(&["dev", "vtxo", "status", &vtxo.vtxo.id.to_string()]).await;
+	let status: bark_json::cli::VtxoStatus = serde_json::from_str(&result)
+		.expect("should deserialize vtxo status");
+
+	assert_eq!(status.status, "normal");
+	assert_eq!(status.vtxo.id, vtxo.vtxo.id);
+	assert_eq!(status.vtxo.amount, vtxo.vtxo.amount);
+	assert!(status.recovery_hint.is_none());
+}
+
+#[tokio::test]
+async fn vtxo_status_reissued() {
+	let ctx = TestContext::new("bark/vtxo_status_reissued").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(500_000)).await;
+
+	// Get the original VTXO ID
+	let vtxos = bark1.vtxos().await;
+	assert_eq!(1, vtxos.len());
+	let original_vtxo_id = vtxos[0].vtxo.id;
+
+	// Refresh the VTXO (this will reissue it)
+	bark1.refresh_all().await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+
+	// Now the old VTXO should be reissued
+	let result = bark1.run(&["dev", "vtxo", "status", &original_vtxo_id.to_string()]).await;
+	let status: bark_json::cli::VtxoStatus = serde_json::from_str(&result)
+		.expect("should deserialize vtxo status");
+
+	assert_eq!(status.status, "reissued");
+	assert_eq!(status.vtxo.id, original_vtxo_id);
+
+	// TODO: Should have a recovery hint with the round txid
+}
+
+#[tokio::test]
+async fn vtxo_status_spent_oor() {
+	let ctx = TestContext::new("bark/vtxo_status_spent_oor").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+	let bark2 = ctx.new_bark_with_funds("bark2", &srv, sat(1_000_000)).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(500_000)).await;
+
+	// Get the VTXO ID before spending
+	let vtxos = bark1.vtxos().await;
+	assert_eq!(1, vtxos.len());
+	let vtxo_id = vtxos[0].vtxo.id;
+
+	// Send OOR to bark2
+	bark1.send_oor(&bark2.address().await, sat(400_000)).await;
+	let arkoor_vtxo_id = bark2.vtxos().await.get(0).expect("should have 1 vtxo").id;
+
+	let result = bark1.run(&["dev", "vtxo", "status", &vtxo_id.to_string()]).await;
+	let status: bark_json::cli::VtxoStatus = serde_json::from_str(&result)
+		.expect("should deserialize vtxo status");
+
+	assert_eq!(status.status, "spent_oor");
+	assert_eq!(status.vtxo.id, vtxo_id);
+
+	// TODO: Should have a recovery hint with the OOR vtxo_id
+}
+
+#[tokio::test]
+async fn vtxo_status_exited() {
+	let ctx = TestContext::new("bark/vtxo_status_exited").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(500_000)).await;
+
+	let vtxos = bark1.vtxos().await;
+	assert_eq!(1, vtxos.len());
+	let vtxo_id = vtxos[0].vtxo.id;
+
+	bark1.start_exit_all().await;
+	complete_exit(&ctx, &bark1).await;
+	ctx.generate_blocks(2).await;
+	let expiry_height = vtxos[0].vtxo.expiry_height;
+
+	// Generate enough blocks to expire the VTXO
+	let current_height = ctx.bitcoind().get_block_count().await as u32;
+	let blocks_to_generate = (expiry_height - current_height) + 1;
+	ctx.generate_blocks(blocks_to_generate).await;
+
+	// Trigger sweep to ensure the server marks the board as exited
+	// This doesn't mean the server sweeps it, it is just the place
+	// where the server marks user-exited VTXOs as exited too.
+	srv.trigger_sweep().await;
+
+	// Query status for the exited VTXO
+	let result = bark1.run(&["dev", "vtxo", "status", &vtxo_id.to_string()]).await;
+	let status: bark_json::cli::VtxoStatus = serde_json::from_str(&result)
+		.expect("should deserialize vtxo status");
+
+	assert_eq!(status.status, "exited");
+	dbg!(&status.vtxo.id);
+	dbg!(&vtxo_id);
+	assert_eq!(status.vtxo.id, vtxo_id);
+}
+
+#[tokio::test]
+async fn vtxo_status_expired() {
+	let ctx = TestContext::new("bark/vtxo_status_expired").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark1 = ctx.new_bark_with_funds("bark1", &srv, sat(1_000_000)).await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(500_000)).await;
+
+	let vtxos = bark1.vtxos().await;
+	assert_eq!(1, vtxos.len());
+	let vtxo_id = vtxos[0].vtxo.id;
+	let expiry_height = vtxos[0].vtxo.expiry_height;
+
+	// Generate enough blocks to expire the VTXO
+	let current_height = ctx.bitcoind().get_block_count().await as u32;
+	let blocks_to_generate = (expiry_height - current_height) + 1;
+	ctx.generate_blocks(blocks_to_generate).await;
+
+	let result = bark1.run(&["dev", "vtxo", "status", &vtxo_id.to_string()]).await;
+	let status: bark_json::cli::VtxoStatus = serde_json::from_str(&result)
+		.expect("should deserialize vtxo status");
+
+	assert_eq!(status.status, "expired");
+	assert_eq!(status.vtxo.id, vtxo_id);
+	assert_eq!(status.expiry_height, expiry_height);
 }

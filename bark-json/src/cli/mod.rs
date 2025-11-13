@@ -19,7 +19,7 @@ use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use crate::exit::error::ExitError;
 use crate::exit::package::ExitTransactionPackage;
 use crate::exit::ExitState;
-use crate::primitives::{TransactionInfo, WalletVtxoInfo};
+use crate::primitives::{TransactionInfo, VtxoInfo, WalletVtxoInfo};
 use crate::serde_utils;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -522,6 +522,46 @@ impl From<bark::persist::models::LightningReceive> for LightningReceiveInfo {
 			finished_at: v.finished_at,
 		}
 	}
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VtxoRecoveryHint {
+	/// For REISSUED: which round
+	RoundTxid {
+		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+		txid: Txid,
+	},
+	/// For SPENT_OOR: which oor transaction
+	OorVtxoId {
+		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+		vtxo_id: VtxoId,
+	},
+	/// For SPENT_LN: which payment
+	PaymentHash {
+		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+		hash: PaymentHash,
+	},
+	/// For EXITED: exit transaction
+	ExitTxid {
+		#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+		txid: Txid,
+	},
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct VtxoStatus {
+	/// The status of the VTXO
+	pub status: String,
+	/// The full VTXO information
+	pub vtxo: VtxoInfo,
+	/// Expiry height of this VTXO
+	pub expiry_height: u32,
+	/// Recovery hint for next steps
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub recovery_hint: Option<VtxoRecoveryHint>,
 }
 
 #[cfg(test)]
