@@ -129,6 +129,7 @@ impl RoundStatus {
 /// As soon as we have signed forfeit txs for the round, we keep track of this
 /// round attempt until we see another attempt we participated in confirm or
 /// we gain confidence that the failed attempt will never confirm.
+#[derive(Debug)]
 pub struct RoundState {
 	/// Our participation in this round
 	pub(crate) participation: RoundParticipation,
@@ -438,6 +439,7 @@ impl RoundState {
 ///
 /// This tracks the progress of the interactive part of the round, from
 /// waiting to start until finishing either succesfully or with a failure.
+#[derive(Debug)]
 pub enum RoundFlowState {
 	WaitingToStart,
 	Ongoing {
@@ -455,6 +457,7 @@ pub enum RoundFlowState {
 ///
 /// For each attempt that we participate in, we keep the state of our concrete
 /// participation.
+#[derive(Debug)]
 pub enum AttemptState {
 	AwaitingAttempt,
 	AwaitingUnsignedVtxoTree {
@@ -1287,16 +1290,18 @@ impl Wallet {
 	pub async fn progress_ongoing_rounds(
 		&self,
 		last_round_event: Option<&RoundEvent>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Vec<StoredRoundState>> {
 		let states = self.db.load_round_states()?;
 
 		// so we can fill an owned one in case we lazily fetch one
 		let mut last_round_event = last_round_event.map(|e| Cow::Borrowed(e));
 
+		let mut updated_states = Vec::new();
+
 		// NB we want to try make progress on all states,
 		// so we shouldn't error/abort early
 		for mut state in states {
-			if !state.state.round_has_finished() {
+			let updated = if !state.state.round_has_finished() {
 				let event = match last_round_event {
 					Some(ref e) => e,
 					None => match self.get_last_round_event().await {
@@ -1315,7 +1320,10 @@ impl Wallet {
 				if updated {
 					self.db.update_round_state(&state)?;
 				}
-			}
+				updated
+			} else {
+				false
+			};
 
 			let status = state.state.sync(self).await?;
 			if status.is_final() {
@@ -1324,9 +1332,13 @@ impl Wallet {
 					warn!("Failed to remove finished round from db: {:#}", e);
 				}
 			}
+
+			if updated {
+				updated_states.push(state);
+			}
 		}
 
-		Ok(())
+		Ok(updated_states)
 	}
 
 	pub async fn subscribe_round_events(&self)

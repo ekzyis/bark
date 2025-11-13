@@ -21,7 +21,7 @@ async fn example() -> anyhow::Result<()> {
 	println!("Send me some sats: {}", invoice);
 
 	// Wait for someone to send the sats...
-	wallet.try_claim_all_lightning_receives(true).await?;
+	wallet.try_claim_lightning_receive(invoice.into(), true, None).await?;
 
 	let balance = wallet.balance()?;
 	println!("I now have sats: {}!", balance.spendable);

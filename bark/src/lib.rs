@@ -321,7 +321,6 @@ use bitcoin::{Amount, Network, OutPoint, ScriptBuf};
 use bitcoin::bip32::{self, Fingerprint};
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
-use futures::StreamExt;
 use lightning_invoice::Bolt11Invoice;
 use lightning::util::ser::Writeable;
 use lnurllib::lightning_address::LightningAddress;
@@ -1127,14 +1126,14 @@ impl Wallet {
 	/// Attempts to register all pendings boards with the Ark server. A board transaction must have
 	/// sufficient confirmations before it will be registered. For more details see
 	/// [ArkInfo::required_board_confirmations].
-	pub async fn sync_pending_boards(&self) -> anyhow::Result<()> {
+	pub async fn sync_pending_boards(&self) -> anyhow::Result<u32> {
 		let ark_info = self.require_server()?.info;
 		let current_height = self.chain.tip().await?;
 		let unregistered_boards = self.pending_board_vtxos()?;
 		let mut registered_boards = 0;
 
 		if unregistered_boards.is_empty() {
-			return Ok(());
+			return Ok(registered_boards);
 		}
 
 		trace!("Attempting registration of sufficiently confirmed boards");
@@ -1163,7 +1162,7 @@ impl Wallet {
 		if registered_boards > 0 {
 			info!("Registered {registered_boards} sufficiently confirmed boards");
 		}
-		Ok(())
+		Ok(registered_boards)
 	}
 
 	/// Performs maintenance tasks on the offchain wallet.
@@ -1272,20 +1271,23 @@ impl Wallet {
 
 	/// Syncs pending lightning payments, verifying whether the payment status has changed and
 	/// creating a revocation VTXO if necessary.
-	pub async fn sync_pending_lightning_send_vtxos(&self) -> anyhow::Result<()> {
+	pub async fn sync_pending_lightning_send_vtxos(&self) -> anyhow::Result<u32> {
 		let pending_payments = self.db.get_all_pending_lightning_send()?;
 
 		if pending_payments.is_empty() {
-			return Ok(());
+			return Ok(0);
 		}
 
 		info!("Syncing {} pending lightning sends", pending_payments.len());
 
+		let mut claimed = 0;
 		for payment in pending_payments {
-			self.check_lightning_payment(&payment).await?;
+			if let Some(_) = self.check_lightning_payment(&payment).await? {
+				claimed += 1;
+			}
 		}
 
-		Ok(())
+		Ok(claimed)
 	}
 
 	/// Drop a specific [Vtxo] from the database. This is destructive and will result in a loss of
@@ -1466,24 +1468,23 @@ impl Wallet {
 		Ok(!self.db.get_public_key_idx(&vtxo.user_pubkey())?.is_some())
 	}
 
-	pub async fn sync_oors(&self) -> anyhow::Result<()> {
+	pub async fn sync_oors(&self) -> anyhow::Result<u32> {
 		let last_pk_index = self.db.get_last_vtxo_key_index()?.unwrap_or_default();
 		let pubkeys = (0..=last_pk_index).map(|idx| {
 			self.vtxo_seed.derive_keypair(idx).public_key()
 		}).collect::<Vec<_>>();
 
-		self.sync_arkoor_for_pubkeys(&pubkeys).await?;
-
-		Ok(())
+		Ok(self.sync_arkoor_for_pubkeys(&pubkeys).await?)
 	}
 
 	/// Sync with the Ark server and look for out-of-round received VTXOs by public key.
 	async fn sync_arkoor_for_pubkeys(
 		&self,
 		public_keys: &[PublicKey],
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<u32> {
 		let mut srv = self.require_server()?;
 
+		let mut received_arkoors = 0;
 		for pubkeys in public_keys.chunks(rpc::MAX_NB_MAILBOX_PUBKEYS) {
 			// Then sync OOR vtxos.
 			debug!("Emptying OOR mailbox at Ark server...");
@@ -1542,10 +1543,12 @@ impl Wallet {
 						),
 				).await?;
 				self.store_spendable_vtxos(&vtxos, Some(movement_id))?;
+
+				received_arkoors += 1;
 			}
 		}
 
-		Ok(())
+		Ok(received_arkoors)
 	}
 
 	/// If there are any VTXOs that match the "should-refresh" condition with
@@ -2423,7 +2426,7 @@ impl Wallet {
 	async fn claim_lightning_receive(
 		&self,
 		lightning_receive: &LightningReceive,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Vec<Vtxo>> {
 		let mut srv = self.require_server()?;
 
 		// order inputs by vtxoid before we generate nonces
@@ -2502,7 +2505,7 @@ impl Wallet {
 
 		self.db.remove_pending_lightning_receive(lightning_receive.payment_hash)?;
 
-		Ok(())
+		Ok(outputs)
 	}
 
 	async fn compute_lightning_receive_anti_dos(
@@ -2701,7 +2704,7 @@ impl Wallet {
 		payment_hash: PaymentHash,
 		wait: bool,
 		token: Option<&str>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Vec<Vtxo>> {
 		let receive = self.check_lightning_receive(payment_hash, wait, token).await?;
 		self.claim_lightning_receive(&receive).await
 	}
@@ -2711,25 +2714,24 @@ impl Wallet {
 	/// This function fetches all opened lightning receives and then
 	/// concurrently tries to check and claim them
 	///
-	/// # Arguments
-	///
-	/// * `wait` - Whether to wait for each payment to be received.
 	///
 	/// # Returns
 	///
 	/// Returns an `anyhow::Result<()>`, which is:
 	/// * `Ok(())` if the process completes successfully.
 	/// * `Err` if an error occurs at any stage of the operation.
-	pub async fn try_claim_all_lightning_receives(&self, wait: bool) -> anyhow::Result<()> {
-		// Asynchronously attempts to claim all pending receive by converting the list into a stream
-		tokio_stream::iter(self.pending_lightning_receives()?)
-			.for_each_concurrent(3, |rcv| async move {
-				if let Err(e) = self.try_claim_lightning_receive(rcv.invoice.into(), wait, None).await {
-					error!("Error claiming lightning receive: {}", e);
-				}
-			}).await;
+	pub async fn try_claim_all_lightning_receives(&self) -> anyhow::Result<u32> {
+		let mut claimed = 0;
 
-		Ok(())
+		let wait = false;
+		for rcv in self.pending_lightning_receives()? {
+			match self.try_claim_lightning_receive(rcv.invoice.into(), wait, None).await {
+				Ok(_) => claimed += 1,
+				Err(e) => error!("Error claiming lightning receive: {}", e),
+			}
+		}
+
+		Ok(claimed)
 	}
 
 	/// Claim all pending lightning receives

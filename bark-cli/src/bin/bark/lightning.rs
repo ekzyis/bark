@@ -162,7 +162,11 @@ pub async fn execute_lightning_command(
 				wallet.try_claim_lightning_receive(payment_hash, wait, token).await?;
 			} else {
 				info!("no invoice provided, trying to claim all open invoices");
-				wallet.try_claim_all_lightning_receives(wait).await?;
+				if wait {
+					bail!("cannot claim all open invoices with wait flag");
+				}
+
+				wallet.try_claim_all_lightning_receives().await?;
 			}
 		},
 	}

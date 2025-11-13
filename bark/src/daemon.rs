@@ -5,10 +5,27 @@ use std::time::Duration;
 use anyhow::Context;
 use futures::StreamExt;
 use log::{info, trace, warn};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, broadcast};
+use tokio::sync::broadcast::{Receiver, Sender};
 
 use crate::Wallet;
 use crate::onchain::OnchainWallet;
+use crate::persist::StoredRoundState;
+use crate::round::RoundStatus;
+
+#[derive(Debug, Clone)]
+pub enum DaemonNotification {
+	// TODO: we might use a movement here later
+	RegisteredBoards(u32),
+	// TODO: we might use a movement here later
+	ReceivedArkoors(u32),
+	// TODO: we might use a movement here later
+	ClaimedLightningSends(u32),
+	// TODO: we might use a movement here later
+	ClaimedLightningReceives(u32),
+	MaintenanceRefresh(RoundStatus),
+	NewRoundStateUpdates(Arc<Vec<StoredRoundState>>),
+}
 
 lazy_static::lazy_static! {
 	static ref FAST_INTERVAL: Duration = Duration::from_secs(10);
@@ -18,6 +35,9 @@ lazy_static::lazy_static! {
 
 pub struct Daemon {
 	shutdown_rx: tokio::sync::watch::Receiver<()>,
+
+	// We keep the notification to make not part of it dropped
+	notification_channel: (Sender<DaemonNotification>, Receiver<DaemonNotification>),
 
 	connected: AtomicBool,
 	wallet: Arc<Wallet>,
@@ -39,8 +59,12 @@ impl Daemon {
 		wallet: Arc<Wallet>,
 		onchain: Arc<RwLock<OnchainWallet>>,
 	) -> anyhow::Result<Daemon> {
+		let (notification_tx, notification_rx) = broadcast::channel(256);
+
 		let daemon = Daemon {
 			shutdown_rx,
+
+			notification_channel: (notification_tx, notification_rx),
 
 			connected: AtomicBool::new(false),
 			onchain,
@@ -50,52 +74,90 @@ impl Daemon {
 		Ok(daemon)
 	}
 
+	pub fn push_notification(&self, notification: DaemonNotification) {
+		let _ = self.notification_channel.0.send(notification);
+	}
+
+	pub fn subscribe_notifications(&self) -> Receiver<DaemonNotification> {
+		self.notification_channel.1.resubscribe()
+	}
+
 	/// Run lightning sync process
 	/// - Try to claim all pending lightning receives
 	/// - Sync pending lightning sends
 	async fn run_lightning_sync(&self) {
 		trace!("Processing pending lightning receives");
-		if let Err(e) = self.wallet.try_claim_all_lightning_receives(false).await {
-			warn!("An error occured while checking and claiming pending lightning receives: {e}");
-		} else {
-			trace!("Processed pending lightning receives");
+		match self.wallet.try_claim_all_lightning_receives().await {
+			Ok(claimed) => {
+				if claimed > 0 {
+					self.push_notification(DaemonNotification::ClaimedLightningReceives(claimed));
+				}
+				trace!("Claimed {claimed} pending lightning receives");
+			},
+			Err(e) => {
+				warn!("An error occured while checking and claiming pending lightning receives: {e}");
+			}
 		}
 
 		trace!("Processing pending lightning sends");
-		if let Err(e) = self.wallet.sync_pending_lightning_send_vtxos().await {
-			warn!("An error occured while syncing pending lightning sends: {e}");
-		} else {
-			trace!("Processed pending lightning sends");
+		match self.wallet.sync_pending_lightning_send_vtxos().await {
+			Ok(claimed) => {
+				if claimed > 0 {
+					self.push_notification(DaemonNotification::ClaimedLightningSends(claimed));
+				}
+				trace!("Claimed {claimed} pending lightning sends");
+			},
+			Err(e) => {
+				warn!("An error occured while syncing pending lightning sends: {e}");
+			}
 		}
 	}
 
 	/// Check for incoming arkoors
 	async fn run_arkoors_sync(&self) {
 		trace!("Syncing oors");
-		if let Err(e) = self.wallet.sync_oors().await {
-			warn!("An error occured while syncing oors: {e}");
-		} else {
-			trace!("Synced oors");
+
+		match self.wallet.sync_oors().await {
+			Ok(received_arkoors) => {
+				if received_arkoors > 0 {
+					self.push_notification(DaemonNotification::ReceivedArkoors(received_arkoors));
+				}
+			},
+			Err(e) => {
+				warn!("An error occured while syncing oors: {e}");
+			}
 		}
 	}
 
 	/// Sync pending boards, register new ones if needed
 	async fn run_boards_sync(&self) {
 		trace!("Syncing pending boards");
-		if let Err(e) = self.wallet.sync_pending_boards().await {
-			warn!("An error occured while syncing pending board: {e}");
-		} else {
-			trace!("Synced pending boards");
+
+		match self.wallet.sync_pending_boards().await {
+			Ok(registered_boards) => {
+				if registered_boards > 0 {
+					self.push_notification(DaemonNotification::RegisteredBoards(registered_boards));
+				}
+			},
+			Err(e) => {
+				warn!("An error occured while syncing pending boards: {e}");
+			}
 		}
 	}
 
 	/// Perform library built-in maintenance refresh
 	async fn run_maintenance_refresh_process(&self) {
 		trace!("Performing maintenance loop");
-		if let Err(e) = self.wallet.maintenance_refresh().await {
-			warn!("An error occured while performing maintenance refresh: {e}");
-		} else {
-			trace!("Performed maintenance");
+
+		match self.wallet.maintenance_refresh().await {
+			Ok(round_status) => {
+				if let Some(round_status) = round_status {
+					self.push_notification(DaemonNotification::MaintenanceRefresh(round_status));
+				}
+			},
+			Err(e) => {
+				warn!("An error occured while performing maintenance refresh: {e}");
+			}
 		}
 	}
 
@@ -130,7 +192,12 @@ impl Daemon {
 
 			trace!("Processing round event: {:?}", event);
 
-			self.wallet.progress_ongoing_rounds(Some(&event)).await?;
+			let updated_states = self.wallet.progress_ongoing_rounds(Some(&event)).await?;
+			if updated_states.len() > 0 {
+				self.push_notification(
+					DaemonNotification::NewRoundStateUpdates(Arc::new(updated_states)),
+				);
+			}
 		}
 	}
 

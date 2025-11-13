@@ -51,6 +51,7 @@ impl fmt::Display for RoundStateId {
 	}
 }
 
+#[derive(Debug)]
 pub struct StoredRoundState {
 	pub id: RoundStateId,
 	pub state: RoundState,
