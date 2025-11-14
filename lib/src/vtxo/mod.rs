@@ -71,7 +71,7 @@ use bitcoin::secp256k1::{schnorr, PublicKey};
 
 use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt};
 
-use crate::{musig, scripts, SECP};
+use crate::{musig, scripts, Address, SECP};
 use crate::encode::{ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt};
 use crate::lightning::{server_htlc_receive_taproot, server_htlc_send_taproot, PaymentHash};
 use crate::tree::signed::cosign_taproot;
@@ -857,6 +857,20 @@ impl Vtxo {
 			VtxoPolicy::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { payment_hash, .. }) => Some(payment_hash),
 			VtxoPolicy::Pubkey { .. } => None,
 		}
+	}
+
+	/// Generates an Ark [Address] that matches the policy of this VTXO
+	///
+	/// Note that this address cannot possibly include the delivery mechanism that
+	/// was used to deliver this VTXO. This also means that if you send to this
+	/// address, there is no guarantee that the receiver can receive it.
+	pub fn address(&self, testnet: bool) -> Address {
+		Address::builder()
+			.policy(self.policy.clone())
+			.server_pubkey(self.server_pubkey)
+			.testnet(testnet)
+			.into_address()
+			.expect("all required fields provided")
 	}
 
 	/// Whether this [Vtxo] can be spent in an arkoor tx.
