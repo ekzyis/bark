@@ -475,6 +475,25 @@ pub enum RoundStatus {
 	},
 }
 
+impl From<bark::round::RoundStatus> for RoundStatus {
+	fn from(status: bark::round::RoundStatus) -> Self {
+		match status {
+			bark::round::RoundStatus::Confirmed { funding_txid } => {
+				RoundStatus::Confirmed { funding_txid }
+			},
+			bark::round::RoundStatus::Unconfirmed { funding_txid } => {
+				RoundStatus::Unconfirmed { funding_txid }
+			},
+			bark::round::RoundStatus::Pending { unsigned_funding_txids } => {
+				RoundStatus::Pending { unsigned_funding_txids }
+			},
+			bark::round::RoundStatus::Failed { error } => {
+				RoundStatus::Failed { error }
+			},
+		}
+	}
+}
+
 impl RoundStatus {
 	/// Whether this is the final state and it won't change anymore
 	pub fn is_final(&self) -> bool {

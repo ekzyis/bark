@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use ark::lightning::{Bolt11Invoice, PaymentHash, Preimage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "utoipa")]
@@ -255,8 +257,9 @@ pub struct PendingRoundInfo {
 	pub round_txid: Option<ark::rounds::RoundId>,
 }
 
-impl From<bark::persist::StoredRoundState> for PendingRoundInfo {
-	fn from(state: bark::persist::StoredRoundState) -> Self {
+impl <T: Borrow<bark::persist::StoredRoundState>>From<T> for PendingRoundInfo {
+	fn from(state: T) -> Self {
+		let state = state.borrow();
 		match state.state.flow() {
 			bark::round::RoundFlowState::WaitingToStart => {
 				PendingRoundInfo {

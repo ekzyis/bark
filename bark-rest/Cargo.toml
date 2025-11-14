@@ -11,6 +11,7 @@ license = "CC0-1.0"
 anyhow.workspace = true
 bitcoin.workspace = true
 chrono.workspace = true
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -18,14 +19,14 @@ tracing.workspace = true
 tower.workspace = true
 log.workspace = true
 
-axum = { version = "0.8.4", features = ["macros", "tokio", "http2", "query", "json"], default-features = false }
+axum = { version = "0.8.4", features = ["macros", "tokio", "http2", "query", "json", "ws"], default-features = false }
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 utoipa = { version = "5.4.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-axum = "0.2.0"
 utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }
 
 ark-lib = { path="../lib" }
-bark-wallet = { path = "../bark", features = ["onchain_bdk"] }
+bark-wallet = { path = "../bark", features = ["onchain_bdk", "daemon"] }
 bark-json = { path = "../bark-json", features = ["utoipa"] }
 bark-bitcoin-ext = { path = "../bitcoin-ext" }
 

@@ -15,6 +15,7 @@ use crate::round::RoundStatus;
 
 #[derive(Debug, Clone)]
 pub enum DaemonNotification {
+	Ping,
 	// TODO: we might use a movement here later
 	RegisteredBoards(u32),
 	// TODO: we might use a movement here later
@@ -260,6 +261,7 @@ impl Daemon {
 		loop {
 			tokio::select! {
 				_ = fast_interval.tick() => {
+					self.push_notification(DaemonNotification::Ping);
 					if !self.connected.load(Ordering::Relaxed) {
 						continue;
 					}
@@ -321,11 +323,12 @@ pub async fn run_daemon(
 	shutdown_rx: tokio::sync::watch::Receiver<()>,
 	wallet: Arc<Wallet>,
 	onchain: Arc<RwLock<OnchainWallet>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Receiver<DaemonNotification>> {
 	let daemon = Daemon::new(shutdown_rx, wallet, onchain)?;
+	let notification_rx = daemon.subscribe_notifications();
 	tokio::spawn(async move {
 		let _ = daemon.run().await;
 	});
 
-	Ok(())
+	Ok(notification_rx)
 }

@@ -105,9 +105,9 @@ async fn main() -> anyhow::Result<()>{
 
 	let shutdown_rx = run_shutdown_signal_listener();
 
-	run_daemon(shutdown_rx.clone(), wallet.clone(), onchain.clone()).await?;
+	let notification_rx = run_daemon(shutdown_rx.clone(), wallet.clone(), onchain.clone()).await?;
 
-	let server = RestServer::new(shutdown_rx.clone(), cli.to_config(), wallet, onchain);
+	let server = RestServer::new(shutdown_rx.clone(), notification_rx, cli.to_config(), wallet, onchain);
 
 	server.serve().await?;
 

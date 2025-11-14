@@ -1,6 +1,7 @@
 pub mod api;
 pub mod config;
 pub mod error;
+mod websocket;
 
 pub use crate::config::Config;
 
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 use anyhow;
 use axum::routing::get;
+use bark::daemon::DaemonNotification;
 use log::warn;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
@@ -45,25 +47,37 @@ const CRATE_VERSION : &'static str = env!("CARGO_PKG_VERSION");
 pub struct ApiDoc;
 
 /// A server that serves a REST API for the bark [Wallet]
-#[derive(Clone)]
 pub struct RestServer {
 	shutdown_rx: tokio::sync::watch::Receiver<()>,
+	notification_rx: tokio::sync::broadcast::Receiver<DaemonNotification>,
 
 	config: Config,
 	wallet: Arc<Wallet>,
 	onchain: Arc<RwLock<OnchainWallet>>,
 }
 
+impl Clone for RestServer {
+	fn clone(&self) -> Self {
+		Self {
+			shutdown_rx: self.shutdown_rx.clone(),
+			notification_rx: self.notification_rx.resubscribe(),
+			config: self.config.clone(),
+			wallet: self.wallet.clone(),
+			onchain: self.onchain.clone(),
+		}
+	}
+}
+
 impl RestServer {
 	/// Create a new [RestServer] for the given bark [Wallet] and [OnchainWallet]
 	pub fn new(
 		shutdown_rx: tokio::sync::watch::Receiver<()>,
-
+		notification_rx: tokio::sync::broadcast::Receiver<DaemonNotification>,
 		config: Config,
 		wallet: Arc<Wallet>,
 		onchain: Arc<RwLock<OnchainWallet>>,
 	) -> Self {
-		Self { shutdown_rx, config, wallet, onchain }
+		Self { shutdown_rx, notification_rx, config, wallet, onchain }
 	}
 
 	/// Serve the REST server
@@ -79,6 +93,7 @@ impl RestServer {
 		// Build our application with routes
 		let router = router
 			.route("/ping", get(ping))
+			.route("/ws", get(websocket::handler))
 			.nest("/api/v1", api::v1::router())
 			.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", api.clone()))
 			.layer(CorsLayer::permissive())
