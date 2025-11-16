@@ -1,6 +1,9 @@
+pub(crate) mod cln;
 
-pub mod cln;
+mod intra;
+mod combined;
 
+pub use combined::CombinedLightningManager;
 
 use std::cmp;
 use std::collections::HashMap;
@@ -29,7 +32,6 @@ use crate::database::ln::{
 use crate::error::ContextExt;
 use crate::{Server, CAPTAIND_API_KEY};
 
-
 impl Server {
 	pub async fn start_lightning_payment(
 		&self,
@@ -40,7 +42,7 @@ impl Server {
 		user_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<protos::StartLightningPaymentResponse> {
 		let invoice_payment_hash = invoice.payment_hash();
-		if self.db.get_open_lightning_payment_attempt_by_payment_hash(&invoice_payment_hash).await?.is_some() {
+		if self.db.get_open_lightning_payment_attempt_by_payment_hash(invoice_payment_hash).await?.is_some() {
 			return badarg!("payment already in progress for this invoice");
 		}
 
@@ -52,18 +54,7 @@ impl Server {
 
 		let expiry = {
 			let tip = self.bitcoind.get_block_count()? as BlockHeight;
-			let sub = self.db.get_htlc_subscription_by_payment_hash(invoice_payment_hash).await?;
-
-			// If we have a subscription for that invoice, it means user is
-			// performing intra-Ark lightning payment: we will be the single
-			// hop so we can use its min final cltv expiry delta as expiry delta
-			let expiry_delta = if let Some(sub) = sub {
-				sub.invoice.min_final_cltv_expiry_delta()
-			} else {
-				self.config.htlc_send_expiry_delta as u64
-			};
-
-			tip + expiry_delta as BlockHeight
+			self.lightning.invoice_expiry_height(tip, invoice_payment_hash).await?
 		};
 
 		let policy = VtxoPolicy::new_server_htlc_send(user_pubkey, invoice_payment_hash, expiry);
@@ -140,7 +131,7 @@ impl Server {
 		}
 
 		// Spawn a task that performs the payment
-		let res = self.cln.pay_bolt11(&invoice, htlc_vtxo_sum, min_expiry_height, wait).await;
+		let res = self.lightning.pay_bolt11(&invoice, htlc_vtxo_sum, min_expiry_height, wait).await;
 
 		Self::process_lightning_pay_response(invoice_payment_hash, res)
 	}
@@ -150,7 +141,7 @@ impl Server {
 		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<protos::LightningPaymentResult> {
-		let res = self.cln.check_bolt11(&payment_hash, wait).await;
+		let res = self.lightning.check_bolt11(payment_hash, wait).await;
 
 		Self::process_lightning_pay_response(payment_hash, res)
 	}
@@ -190,7 +181,7 @@ impl Server {
 	}
 
 	pub async fn fetch_bolt12_invoice(&self, offer: Offer, amount: Amount) -> anyhow::Result<Bolt12Invoice> {
-		let invoice = self.cln.fetch_bolt12_invoice(offer, amount).await?;
+		let invoice = self.lightning.cln().fetch_bolt12_invoice(offer, amount).await?;
 		Ok(invoice)
 	}
 
@@ -224,6 +215,8 @@ impl Server {
 
 		// If payment not found but input vtxos are found, we can allow revoke
 		if let Some(invoice) = invoice {
+			trace!("Revoking lightning payment for invoice: {} with status: {:?}", invoice.invoice.payment_hash(), invoice.last_attempt_status);
+
 			match invoice.last_attempt_status {
 				Some(status) if status == LightningPaymentStatus::Failed => {},
 				Some(status) if status == LightningPaymentStatus::Succeeded => {
@@ -236,7 +229,7 @@ impl Server {
 				},
 				_ if tip > first_policy.htlc_expiry => {
 					// Check one last time to see if it completed
-					if let Ok(preimage) = self.cln.check_bolt11(&invoice.payment_hash, false).await {
+					if let Ok(preimage) = self.lightning.check_bolt11(invoice.payment_hash, false).await {
 						return badarg!("This lightning payment has completed. preimage: {}",
 							preimage.as_hex());
 					}
@@ -259,7 +252,7 @@ impl Server {
 		amount: Amount,
 		min_cltv_delta: BlockDelta,
 	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
-		info!("Starting bolt11 board with payment_hash: {}", payment_hash.as_hex());
+		info!("Starting lightning receive with payment_hash: {}", payment_hash.as_hex());
 
 		if min_cltv_delta > self.config.max_user_invoice_cltv_delta {
 			bail!("Requested min HTLC CLTV delta is greater than max HTLC recv CLTV delta: requested: {}, max: {}",
@@ -308,7 +301,7 @@ impl Server {
 		// between last lightning htlc and htlc-recv vtxo one
 		let ln_cltv_delta = min_cltv_delta + self.config.htlc_expiry_delta;
 
-		let invoice = self.cln.generate_invoice(payment_hash, amount, ln_cltv_delta).await?;
+		let invoice = self.lightning.cln().generate_invoice(payment_hash, amount, ln_cltv_delta).await?;
 		trace!("Hold invoice created. payment_hash: {}, amount: {}, {}",
 			payment_hash, amount, invoice.to_string(),
 		);
@@ -505,8 +498,7 @@ impl Server {
 		let package = ArkoorPackageBuilder::new(input, &user_nonces, vtxo_req, None)
 			.badarg("incorrect VTXO request data")?;
 
-		self.cln.settle_invoice(sub.id, payment_preimage).await
-			.context("could not settle invoice")?;
+		self.lightning.settle_invoice(sub.id, payment_preimage).await?;
 
 		Ok(self.cosign_oor_package_with_builder(&package).await?)
 	}

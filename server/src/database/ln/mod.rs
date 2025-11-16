@@ -153,7 +153,7 @@ impl Db {
 
 	pub async fn get_open_lightning_payment_attempt_by_payment_hash(
 		&self,
-		payment_hash: &PaymentHash,
+		payment_hash: PaymentHash,
 	) -> anyhow::Result<Option<LightningPaymentAttempt>> {
 		let conn = self.get_conn().await?;
 
@@ -215,8 +215,10 @@ impl Db {
 		let existing = tx.query_opt(&select_stmt, &[&&payment_hash.to_vec()[..]]).await?;
 
 		let lightning_invoice_id = if let Some(row) = existing {
+			trace!("Lightning invoice already exists for payment hash {}. Using existing invoice.", payment_hash);
 			row.get("id")
 		} else {
+			trace!("Lightning invoice does not exist for payment hash {}. Creating new invoice.", payment_hash);
 			let stmt = tx.prepare("
 				INSERT INTO lightning_invoice (
 					invoice,
@@ -274,8 +276,9 @@ impl Db {
 		let payment_attempt_id = row.get("id");
 		let updated_at = row.get("updated_at");
 
-		trace!("Stored lightning payment attempts {} with time {:#?}.",
+		trace!("Stored lightning payment attempts {} for invoice {} with time {:#?}.",
 			payment_attempt_id,
+			lightning_invoice_id,
 			updated_at,
 		);
 

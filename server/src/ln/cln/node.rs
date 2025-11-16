@@ -164,7 +164,7 @@ impl ClnNodeMonitorProcess {
 			let payment_hash = PaymentHash::try_from(update.payment_hash.clone())
 				.expect("payment hash must be 32 bytes");
 
-			let attempt = match self.db.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await? {
+			let attempt = match self.db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await? {
 				Some(r) => r,
 				None => continue, // NB this is unrelated traffic on cln node
 			};
@@ -257,6 +257,7 @@ impl ClnNodeMonitorProcess {
 
 	async fn process_payment_attempts(&mut self) -> anyhow::Result<()> {
 		let open_attempts = self.db.get_open_lightning_payment_attempts(self.node_id).await?;
+		trace!("Found {} open payment attempts.", open_attempts.len());
 
 		for attempt in open_attempts {
 			if attempt.is_self_payment {
@@ -318,9 +319,8 @@ impl ClnNodeMonitorProcess {
 							invoice.id, invoice.payment_hash,
 						)
 					},
-					LightningPaymentStatus::Requested
-						| LightningPaymentStatus::Submitted =>
-					{
+					LightningPaymentStatus::Requested |
+					LightningPaymentStatus::Submitted => {
 						self.db.update_lightning_payment_attempt_status(
 							&attempt,
 							LightningPaymentStatus::Failed,
@@ -426,6 +426,7 @@ impl ClnNodeMonitorProcess {
 		let htlc_subscriptions = self.db.get_open_lightning_htlc_subscriptions(
 			self.node_id,
 		).await?;
+		trace!("Found {} created htlc subscriptions.", htlc_subscriptions.len());
 
 		for htlc_subscription in htlc_subscriptions {
 			let payment_hash = htlc_subscription.invoice.payment_hash();
@@ -512,7 +513,7 @@ impl ClnNodeMonitorProcess {
 
 				let payment_hash = PaymentHash::from(&htlc_subscription.invoice);
 				let payment_attempt = self.db
-					.get_open_lightning_payment_attempt_by_payment_hash(&payment_hash).await?;
+					.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await?;
 				if let Some(payment_attempt) = payment_attempt {
 					debug!("HTLC subscription timed out with ongoing payment attempt, \
 						marking as failed: {}", payment_attempt.id,

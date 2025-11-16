@@ -64,7 +64,7 @@ use crate::bitcoind::BitcoinRpcClientExt;
 use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
-use crate::ln::cln::ClnManager;
+use crate::ln::CombinedLightningManager;
 use crate::round::RoundInput;
 use crate::secret::Secret;
 use crate::sweeps::VtxoSweeper;
@@ -162,8 +162,9 @@ pub struct Server {
 	/// All vtxos that are currently being processed in any way.
 	/// (Plus a small buffer to optimize allocations.)
 	vtxos_in_flux: VtxosInFlux,
-	cln: ClnManager,
 	vtxopool: VtxoPool,
+
+	lightning: CombinedLightningManager,
 }
 
 impl Server {
@@ -375,11 +376,11 @@ impl Server {
 			bitcoind.clone(),
 		).await.context("Failed to start TipFetcher")?;
 
-		let cln = ClnManager::start(
+		let lightning = CombinedLightningManager::new(
 			rtmgr.clone(),
 			&cfg,
 			db.clone(),
-		).await.context("failed to start ClnManager")?;
+		).await.context("failed to start lightning manager")?;
 
 		let vtxopool = VtxoPool::new(cfg.vtxopool.clone(), &db).await
 			.context("failed to initiate vtxopool")?;
@@ -409,8 +410,9 @@ impl Server {
 
 			vtxo_sweeper: vtxo_sweeper,
 			forfeits: forfeits,
-			cln,
 			vtxopool,
+
+			lightning,
 		};
 
 		let srv = Arc::new(srv);
