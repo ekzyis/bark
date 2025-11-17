@@ -321,7 +321,7 @@ impl<'a> SweepBuilder<'a> {
 				trace!("Board {id} is already swept by us at height {h}");
 				if h <= done_height {
 					slog!(BoardFullySwept, board_utxo: vtxo.chain_anchor(), sweep_tx: txid);
-					self.sweeper.clear_board(vtxo).await;
+					self.sweeper.clear_board_as_swept(vtxo).await;
 				}
 			} else {
 				trace!("Sweeping board vtxo {id}");
@@ -329,7 +329,7 @@ impl<'a> SweepBuilder<'a> {
 			}
 		} else {
 			trace!("User has broadcast board exit tx {} of board vtxo {id}", exit_txid);
-			self.sweeper.clear_board(vtxo).await;
+			self.sweeper.clear_board_as_exited(vtxo).await;
 		}
 
 		Ok(())
@@ -599,11 +599,20 @@ impl Process {
 		None
 	}
 
-	/// Clear the board data from our database because we either swept it, or the user
-	/// has broadcast the exit tx, doing a unilateral exit.
-	async fn clear_board(&mut self, vtxo: &Vtxo) {
+	/// Clear the board data from our database because we swept it.
+	async fn clear_board_as_swept(&mut self, vtxo: &Vtxo) {
 		if let Err(e) = self.db.mark_board_swept(vtxo).await {
 			error!("Failed to mark board vtxo {} as swept: {}", vtxo.id(), e);
+		}
+
+		self.pending_tx_by_utxo.remove(&vtxo.chain_anchor());
+	}
+
+	/// Clear the board data from our database because the user has broadcast the exit tx,
+	/// doing a unilateral exit.
+	async fn clear_board_as_exited(&mut self, vtxo: &Vtxo) {
+		if let Err(e) = self.db.mark_board_exited(vtxo).await {
+			error!("Failed to mark board vtxo {} as exited: {}", vtxo.id(), e);
 		}
 
 		self.pending_tx_by_utxo.remove(&vtxo.chain_anchor());
