@@ -125,6 +125,12 @@
 					# ark-lib MSRV.
 					msrv-lib = libMsrvShell.shell;
 				};
+
+				# Docker image output
+				packages.dockerImage = pkgs.dockerTools.buildNixShellImage {
+					name = "bark-nix-shell";
+					drv = self.devShells.${system}.default;
+				};
 			}
 		);
 }
