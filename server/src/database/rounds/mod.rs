@@ -110,6 +110,24 @@ impl Db {
 		Ok(round)
 	}
 
+	pub async fn get_round_by_id(&self, id: i64) -> anyhow::Result<Option<StoredRound>> {
+		let conn = self.get_conn().await?;
+		let statement = conn.prepare("
+			SELECT id, seq, funding_txid, funding_tx, signed_tree, nb_input_vtxos, connector_key,
+				expiry, swept_at, created_at
+			FROM round
+			WHERE id = $1;
+		").await?;
+
+		let rows = conn.query(&statement, &[&id]).await?;
+		let round = match rows.get(0) {
+			Some(row) => Some(StoredRound::try_from(row.clone()).expect("corrupt db")),
+			_ => None
+		};
+
+		Ok(round)
+	}
+
 	pub async fn mark_round_swept(&self, id: RoundId) -> anyhow::Result<()> {
 		let conn = self.get_conn().await?;
 

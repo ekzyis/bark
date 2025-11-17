@@ -8,6 +8,7 @@ use bitcoin::secp256k1::PublicKey;
 use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, warn};
+use tokio_postgres::types::Type;
 
 use ark::VtxoId;
 use ark::lightning::{Invoice, PaymentHash, Preimage};
@@ -702,6 +703,35 @@ impl Db {
 
 		let row = conn.query_opt(
 			&stmt, &[&htlc_subscription_id]
+		).await?;
+
+		if let Some(ref row) = row {
+			Ok(Some(row.try_into()?))
+		} else {
+			Ok(None)
+		}
+	}
+
+	/// Get lightning payment hash for a vtxo_id if it's used in a lightning payment
+	pub async fn get_htlc_subscription_by_input_vtxo_id(
+		&self,
+		vtxo_id: VtxoId,
+	) -> anyhow::Result<Option<LightningHtlcSubscription>> {
+		let conn = self.get_conn().await?;
+
+		let stmt = conn.prepare_typed("
+			SELECT sub.id, sub.lightning_invoice_id, sub.lightning_node_id,
+				sub.status, sub.lowest_incoming_htlc_expiry, sub.created_at, sub.updated_at,
+				invoice.invoice
+			FROM vtxo
+			JOIN lightning_htlc_subscription sub ON vtxo.lightning_htlc_subscription_id = sub.id
+			JOIN lightning_invoice invoice ON sub.lightning_invoice_id = invoice.id
+			WHERE vtxo.vtxo_id = $1
+			ORDER BY created_at DESC;
+		", &[Type::TEXT]).await?;
+
+		let row = conn.query_opt(
+			&stmt, &[&vtxo_id.to_string()]
 		).await?;
 
 		if let Some(ref row) = row {

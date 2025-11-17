@@ -120,7 +120,7 @@ pub async fn get_sweepable_boards<T>(
 	where T : GenericClient
 {
 	let statement = client.prepare("
-		SELECT * FROM board WHERE expiry_height <= $1 AND swept_at IS NULL AND EXITED_at IS NULL;
+		SELECT * FROM board WHERE expiry_height <= $1 AND swept_at IS NULL AND exited_at IS NULL;
 	").await?;
 
 	let rows = client.query(&statement, &[&(height as i32)]).await
@@ -143,4 +143,41 @@ pub async fn mark_board_swept<T>(
 		.context("Failed to execute query")?;
 
 	Ok(())
+}
+
+pub async fn mark_board_exited<T>(
+	client: &T,
+	vtxo_id: VtxoId,
+) -> anyhow::Result<()>
+	where T : GenericClient
+{
+	let statement = client.prepare("
+		UPDATE board SET exited_at = NOW(), updated_at = NOW() WHERE vtxo_id = $1 and exited_at IS NULL;
+	").await?;
+
+	client.execute(&statement, &[&vtxo_id.to_string()]).await
+		.context("Failed to execute query")?;
+
+	Ok(())
+}
+
+/// Get board by vtxo_id
+pub async fn get_board_by_vtxo_id<T>(
+	client: &T,
+	vtxo_id: VtxoId,
+) -> anyhow::Result<Option<Board>>
+	where T : GenericClient
+{
+	let statement = client.prepare_typed("
+		SELECT * FROM board WHERE vtxo_id = $1;
+	", &[Type::TEXT]).await?;
+
+	let rows = client.query(&statement, &[&vtxo_id.to_string()]).await
+		.context("Failed to execute query")?;
+
+	if rows.is_empty() {
+		return Ok(None);
+	}
+
+	Ok(Some(Board::try_from(rows.into_iter().next().unwrap())?))
 }

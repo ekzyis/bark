@@ -218,6 +218,18 @@ impl Db {
 		Ok(())
 	}
 
+	pub async fn mark_board_exited(&self, vtxo: &Vtxo) -> anyhow::Result<()> {
+		let conn = self.get_conn().await?;
+		query::mark_board_exited(&*conn, vtxo.id()).await
+			.context("Failed to mark board as exited")?;
+		Ok(())
+	}
+
+	pub async fn get_board_by_vtxo_id(&self, vtxo_id: VtxoId) -> anyhow::Result<Option<Board>> {
+		let conn = self.get_conn().await?;
+		query::get_board_by_vtxo_id(&*conn, vtxo_id).await
+	}
+
 	pub async fn get_vtxos_by_id(&self, ids: &[VtxoId]) -> anyhow::Result<Vec<VtxoState>> {
 		let conn = self.get_conn().await?;
 		query::get_vtxos_by_id(&*conn, ids).await
