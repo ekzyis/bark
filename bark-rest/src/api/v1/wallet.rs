@@ -1,15 +1,17 @@
 use std::str::FromStr;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router, debug_handler};
 
+use bark_json::web::PaymentMode;
 use bitcoin::Amount;
+use bitcoin_ext::AmountExt;
 use tracing::info;
 use utoipa::OpenApi;
 
-use ark::lightning::{Bolt11Invoice, Offer};
+use ark::lightning::{Bolt11Invoice, Offer, OfferAmount};
 use bark::lightning::{pay_invoice, pay_lnaddr, pay_offer};
 use bark::lnurllib::lightning_address::LightningAddress;
 use bark::subsystem::RoundMovement;
@@ -36,6 +38,7 @@ pub fn router() -> Router<RestServer> {
 		.route("/send-onchain", post(send_onchain))
 		.route("/rounds", get(pending_rounds))
 		.route("/sync", post(sync))
+		.route("/payment_uri/parse", get(parse_payment_info))
 }
 
 #[derive(OpenApi)]
@@ -57,6 +60,7 @@ pub fn router() -> Router<RestServer> {
 		send_onchain,
 		pending_rounds,
 		sync,
+		parse_payment_info,
 	),
 	components(schemas(
 		bark_json::web::ConnectedResponse,
@@ -73,6 +77,8 @@ pub fn router() -> Router<RestServer> {
 		bark_json::web::OffboardAllRequest,
 		bark_json::web::PendingRoundInfo,
 		bark_json::cli::RoundStatus,
+		bark_json::web::PaymentInfoRequest,
+		bark_json::web::PaymentInfo,
 		error::InternalServerError,
 		error::NotFoundError,
 		error::BadRequestError,
@@ -587,4 +593,143 @@ pub async fn send_onchain(
 #[debug_handler]
 pub async fn sync(State(state): State<RestServer>) {
 	state.wallet.sync().await;
+}
+
+#[utoipa::path(
+	get,
+	path = "/payment_uri/parse",
+	params(
+		("uri" = String, Query, description = "The URI to parse"),
+	),
+	responses(
+		(status = 200, description = "Returns the payment info", body = bark_json::web::PaymentInfo),
+		(status = 500, description = "Internal server error")
+	),
+	tag = "wallet"
+)]
+#[debug_handler]
+pub async fn parse_payment_info(
+	State(state): State<RestServer>,
+	Query(params): Query<bark_json::web::PaymentInfoRequest>,
+) -> HandlerResult<Json<bark_json::web::PaymentInfo>> {
+	if let Ok(address) = bitcoin::Address::from_str(&params.uri) {
+		let checked = address.require_network(state.wallet.properties()?.network)
+			.context("address is not valid for configured network")?;
+		return Ok(axum::Json(bark_json::web::PaymentInfo {
+			modes: vec![PaymentMode::Onchain { address: checked.to_string() }],
+			amount_sat: None,
+			comment: None,
+			label: None,
+		}));
+	}
+
+	if let Ok(invoice) = Bolt11Invoice::from_str(&params.uri) {
+		return Ok(axum::Json(bark_json::web::PaymentInfo {
+			modes: vec![PaymentMode::LightningInvoice { invoice: invoice.to_string() }],
+			amount_sat: invoice.amount_milli_satoshis().map(|a| Amount::from_msat_ceil(a).to_sat()),
+			comment: None,
+			label: None,
+		}));
+	}
+
+	if let Ok(lnaddr) = LightningAddress::from_str(&params.uri) {
+		return Ok(axum::Json(bark_json::web::PaymentInfo {
+			modes: vec![PaymentMode::LightningAddress { address: lnaddr.to_string() }],
+			amount_sat: None,
+			comment: None,
+			label: None,
+		}));
+	}
+
+	if let Ok(offer) = Offer::from_str(&params.uri) {
+		let offer_amount_sat = match offer.amount() {
+			Some(OfferAmount::Bitcoin { amount_msats }) =>
+				Some(Amount::from_msat_ceil(amount_msats).to_sat()),
+			_ => None,
+		};
+
+		return Ok(axum::Json(bark_json::web::PaymentInfo {
+			modes: vec![PaymentMode::LightningOffer { offer: offer.to_string() }],
+			amount_sat: offer_amount_sat,
+			comment: None,
+			label: None,
+		}));
+	}
+
+	if let Ok(ark_address) = ark::Address::from_str(&params.uri) {
+		return Ok(axum::Json(bark_json::web::PaymentInfo {
+			modes: vec![PaymentMode::ArkAddress { address: ark_address.to_string() }],
+			amount_sat: None,
+			comment: None,
+			label: None,
+		}));
+	}
+
+	info!("Parsing URI: {}", params.uri);
+	let parsed = bark::uri::ParsedUri::from_str(&params.uri).context("invalid URI")?;
+
+	let mut modes = Vec::new();
+	let mut amount_sat = None;
+
+	if let Some(address) = parsed.address() {
+		modes.push(PaymentMode::Onchain { address: address.inner().to_string() });
+	}
+
+	for destination in parsed.destinations().values() {
+		match destination.inner() {
+			bark::uri::UriPart::ArkAddress(ark_address) => {
+				modes.push(PaymentMode::ArkAddress { address: ark_address.to_string() });
+			},
+			bark::uri::UriPart::LightningInvoice(invoice) => {
+				let invoice_amount_sat = match invoice.amount_milli_satoshis() {
+					Some(amount_msats) => Some(Amount::from_msat_ceil(amount_msats).to_sat()),
+					None => None,
+				};
+
+				match (amount_sat, invoice_amount_sat) {
+					(Some(amount), Some(invoice_amount_sat)) => {
+						if amount != invoice_amount_sat {
+							return Err(anyhow!("amount mismatch").into());
+						}
+					},
+					(None, Some(invoice_amount_sat)) => {
+						amount_sat = Some(invoice_amount_sat);
+					},
+					_ => {},
+				}
+
+				modes.push(PaymentMode::LightningInvoice { invoice: invoice.to_string() });
+			},
+			bark::uri::UriPart::LightningOffer(offer) => {
+				let offer_amount_sat = match offer.amount() {
+					Some(OfferAmount::Bitcoin { amount_msats }) =>
+						Some(Amount::from_msat_ceil(amount_msats).to_sat()),
+					_ => None,
+				};
+
+				match (amount_sat, offer_amount_sat) {
+					(Some(amount), Some(offer_amount_sat)) => {
+						if amount != offer_amount_sat {
+							return Err(anyhow!("amount mismatch").into());
+						}
+					},
+					(None, Some(offer_amount_sat)) => {
+						amount_sat = Some(offer_amount_sat);
+					},
+					_ => {},
+				}
+
+				modes.push(PaymentMode::LightningOffer { offer: offer.to_string() });
+			},
+		}
+	}
+
+	let payment_info = bark_json::web::PaymentInfo {
+		modes: modes,
+		amount_sat: amount_sat,
+		comment: parsed.message().map(|m| m.inner().clone()),
+		label: parsed.label().map(|l| l.inner().clone()),
+	};
+
+	Ok(axum::Json(payment_info))
 }

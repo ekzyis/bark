@@ -1274,6 +1274,40 @@
         }
       }
     },
+    "/api/v1/wallet/payment_uri/parse": {
+      "get": {
+        "tags": [
+          "wallet"
+        ],
+        "operationId": "parse_payment_info",
+        "parameters": [
+          {
+            "name": "uri",
+            "in": "query",
+            "description": "The URI to parse",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the payment info",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentInfo"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/v1/wallet/refresh/all": {
       "post": {
         "tags": [
@@ -3503,6 +3537,145 @@
             "description": "The destination Bitcoin address"
           }
         }
+      },
+      "PaymentInfo": {
+        "type": "object",
+        "required": [
+          "modes"
+        ],
+        "properties": {
+          "amount_sat": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentMode"
+            }
+          }
+        }
+      },
+      "PaymentInfoRequest": {
+        "type": "object",
+        "required": [
+          "uri"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string"
+          }
+        }
+      },
+      "PaymentMode": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "type"
+            ],
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ark-address"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "invoice",
+              "type"
+            ],
+            "properties": {
+              "invoice": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lightning-invoice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "offer",
+              "type"
+            ],
+            "properties": {
+              "offer": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lightning-offer"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "type"
+            ],
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lightning-address"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "type"
+            ],
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "onchain"
+                ]
+              }
+            }
+          }
+        ]
       },
       "PendingBoardInfo": {
         "type": "object",

@@ -57,6 +57,7 @@ Class | Method | HTTP request | Description
 *WalletApi* | [**movements**](docs/WalletApi.md#movements) | **GET** /api/v1/wallet/movements | 
 *WalletApi* | [**offboard_all**](docs/WalletApi.md#offboard_all) | **POST** /api/v1/wallet/offboard/all | 
 *WalletApi* | [**offboard_vtxos**](docs/WalletApi.md#offboard_vtxos) | **POST** /api/v1/wallet/offboard/vtxos | 
+*WalletApi* | [**parse_payment_info**](docs/WalletApi.md#parse_payment_info) | **GET** /api/v1/wallet/payment_uri/parse | 
 *WalletApi* | [**peak_address**](docs/WalletApi.md#peak_address) | **GET** /api/v1/wallet/addresses/index/{index} | 
 *WalletApi* | [**pending_rounds**](docs/WalletApi.md#pending_rounds) | **GET** /api/v1/wallet/rounds | 
 *WalletApi* | [**refresh_all**](docs/WalletApi.md#refresh_all) | **POST** /api/v1/wallet/refresh/all | 
@@ -158,6 +159,14 @@ Class | Method | HTTP request | Description
  - [OnchainDrainRequest](docs/OnchainDrainRequest.md)
  - [OnchainSendManyRequest](docs/OnchainSendManyRequest.md)
  - [OnchainSendRequest](docs/OnchainSendRequest.md)
+ - [PaymentInfo](docs/PaymentInfo.md)
+ - [PaymentInfoRequest](docs/PaymentInfoRequest.md)
+ - [PaymentMode](docs/PaymentMode.md)
+ - [PaymentModeOneOf](docs/PaymentModeOneOf.md)
+ - [PaymentModeOneOf1](docs/PaymentModeOneOf1.md)
+ - [PaymentModeOneOf2](docs/PaymentModeOneOf2.md)
+ - [PaymentModeOneOf3](docs/PaymentModeOneOf3.md)
+ - [PaymentModeOneOf4](docs/PaymentModeOneOf4.md)
  - [PendingBoardInfo](docs/PendingBoardInfo.md)
  - [PendingRoundInfo](docs/PendingRoundInfo.md)
  - [RefreshRequest](docs/RefreshRequest.md)

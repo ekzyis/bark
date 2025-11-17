@@ -297,3 +297,29 @@ impl From<bark::persist::StoredRoundState> for PendingRoundInfo {
 		}
 	}
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct PaymentInfoRequest {
+	pub uri: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum PaymentMode {
+	ArkAddress { address: String },
+	LightningInvoice { invoice: String },
+	LightningOffer { offer: String },
+	LightningAddress { address: String },
+	Onchain { address: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct PaymentInfo {
+	pub modes: Vec<PaymentMode>,
+	pub amount_sat: Option<u64>,
+	pub comment: Option<String>,
+	pub label: Option<String>,
+}
