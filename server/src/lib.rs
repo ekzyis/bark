@@ -44,14 +44,16 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::{bip32, Address, Amount, OutPoint};
+use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{self, rand, schnorr, Keypair, PublicKey};
 use futures::Stream;
 use log::{info, trace, warn};
+use server_rpc::{protos, TryFromBytes};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
-use ark::{Vtxo, VtxoId, VtxoRequest};
+use ark::{ProtocolEncoding, Vtxo, VtxoId, VtxoRequest};
 use ark::vtxo::VtxoRef;
 use ark::arkoor::{ArkoorBuilder, ArkoorCosignResponse, ArkoorPackageBuilder};
 use ark::board::BoardBuilder;
@@ -62,6 +64,7 @@ use bitcoin_ext::{BlockHeight, BlockRef, TransactionExt, TxStatus, P2TR_DUST};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 
 use crate::bitcoind::BitcoinRpcClientExt;
+use crate::database::VtxoState;
 use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
@@ -806,5 +809,86 @@ impl Server {
 		self.db.upsert_vtxos(tree.all_vtxos()).await.context("db error occurred")?;
 
 		Ok(())
+	}
+
+	async fn verify_vtxo_status_request_proof(
+		&self,
+		vtxo: protos::InputVtxo,
+	) -> anyhow::Result<VtxoState> {
+		let challenge = ark::challenges::VtxoStatusChallenge::new();
+		let vtxo_id = VtxoId::from_bytes(&vtxo.vtxo_id)?;
+		let ownership_proof = schnorr::Signature::from_bytes(&vtxo.ownership_proof)?;
+
+		let vtxo_states = self.db.get_vtxos_by_id(&[vtxo_id]).await?;
+		let vtxo_state = vtxo_states.into_iter().next().badarg("vtxo for proof not found")?;
+
+		challenge.verify_input_vtxo_sig(&vtxo_state.vtxo, &ownership_proof)
+			.context("vtxo ownership proof invalid")?;
+		Ok(vtxo_state)
+	}
+
+	pub async fn vtxo_status(
+		&self,
+		vtxo: protos::InputVtxo,
+	) -> anyhow::Result<protos::VtxoStatusResponse> {
+		let vtxo_state = self.verify_vtxo_status_request_proof(vtxo.clone()).await?;
+
+		let vtxo_id = VtxoId::from_bytes(&vtxo_state.vtxo_id)?;
+
+		let current_height = self.chain_tip().height;
+
+		let status = self.bitcoind.tx_status(&vtxo_state.vtxo.point().txid)?;
+
+		let (status, recovery_hint) = if vtxo_state.expiry < current_height {
+			if let Some(board) = self.db.get_board_by_vtxo_id(vtxo_id).await? {
+				if board.swept_at.is_some() {
+					(protos::VtxoStatusKind::Expired, None)
+				} else if board.exited_at.is_some() {
+					(protos::VtxoStatusKind::Exited, None)
+				} else {
+					(protos::VtxoStatusKind::Expired, None)
+				}
+			} else {
+				(protos::VtxoStatusKind::Expired, None)
+			}
+		} else if let Some(_forfeit_state) = &vtxo_state.forfeit_state {
+			// VTXO was forfeited in a round - it was refreshed
+			if let Some(round_id) = vtxo_state.forfeit_round_id {
+				// Get the round to find the txid
+				if let Some(round) = self.db.get_round_by_id(round_id).await? {
+					let round_txid = round.funding_txid.as_byte_array().to_vec();
+					(protos::VtxoStatusKind::Reissued, Some(protos::vtxo_status_response::RecoveryHint::RoundTxid(round_txid)))
+				} else {
+					(protos::VtxoStatusKind::Reissued, None)
+				}
+			} else {
+				(protos::VtxoStatusKind::Reissued, None)
+			}
+		} else if let Some(oor_spent_txid) = &vtxo_state.oor_spent_txid {
+			// VTXO was spent via arkoor
+			let oor_txid = oor_spent_txid.as_byte_array().to_vec();
+			(protos::VtxoStatusKind::SpentOor, Some(protos::vtxo_status_response::RecoveryHint::OorVtxoId(oor_txid)))
+		} else if let Some(_subscription) = self.db.get_htlc_subscription_by_input_vtxo_id(vtxo_id).await? {
+			// VTXO was used in a lightning payment
+			(protos::VtxoStatusKind::SpentLn, None)
+		} else if let Some(_board) = self.db.get_board_by_vtxo_id(vtxo_id).await? {
+			// Check if board was exited
+			if matches!(status, TxStatus::Confirmed(_)|TxStatus::Mempool) {
+				(protos::VtxoStatusKind::Exited, None)
+			} else {
+				// Board VTXO that's still spendable
+				(protos::VtxoStatusKind::Normal, None)
+			}
+		} else {
+			// Normal spendable VTXO
+			(protos::VtxoStatusKind::Normal, None)
+		};
+
+		Ok(protos::VtxoStatusResponse {
+			status: status.into(),
+			vtxo: vtxo_state.vtxo.serialize(),
+			expiry_height: vtxo_state.expiry,
+			recovery_hint,
+		})
 	}
 }
