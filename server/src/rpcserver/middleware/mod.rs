@@ -49,8 +49,9 @@ pub const RPC_SERVICE_ARK_LAST_ROUND_EVENT: &'static str = "last_round_event";
 pub const RPC_SERVICE_ARK_SUBMIT_PAYMENT: &'static str = "submit_payment";
 pub const RPC_SERVICE_ARK_PROVIDE_VTXO_SIGNATURES: &'static str = "provide_vtxo_signatures";
 pub const RPC_SERVICE_ARK_PROVIDE_FORFEIT_SIGNATURES: &'static str = "provide_forfeit_signatures";
+pub const RPC_SERVICE_ARK_VTXO_STATUS: &'static str = "vtxo_status";
 
-const RPC_SERVICE_ARK_METHODS: [&str; 22] = [
+const RPC_SERVICE_ARK_METHODS: [&str; 23] = [
 	RPC_SERVICE_ARK_HANDSHAKE,
 	RPC_SERVICE_ARK_GET_ARK_INFO,
 	RPC_SERVICE_ARK_GET_FRESH_ROUNDS,
@@ -73,6 +74,7 @@ const RPC_SERVICE_ARK_METHODS: [&str; 22] = [
 	RPC_SERVICE_ARK_SUBMIT_PAYMENT,
 	RPC_SERVICE_ARK_PROVIDE_VTXO_SIGNATURES,
 	RPC_SERVICE_ARK_PROVIDE_FORFEIT_SIGNATURES,
+	RPC_SERVICE_ARK_VTXO_STATUS,
 ];
 
 const RPC_SERVICE_ADMIN: &'static str = "AdminService";

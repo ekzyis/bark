@@ -141,6 +141,10 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 	async fn provide_forfeit_signatures(&self, upstream: &mut ArkClient, req: protos::ForfeitSignaturesRequest) -> Result<protos::Empty, tonic::Status> {
 		Ok(upstream.provide_forfeit_signatures(req).await?.into_inner())
 	}
+
+	async fn vtxo_status(&self, upstream: &mut ArkClient, req: protos::VtxoStatusRequest) -> Result<protos::VtxoStatusResponse, tonic::Status> {
+		Ok(upstream.vtxo_status(req).await?.into_inner())
+	}
 }
 
 pub struct ArkRpcProxyServer {
@@ -386,5 +390,11 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 		&self, req: tonic::Request<protos::ForfeitSignaturesRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		Ok(tonic::Response::new(ArkRpcProxy::provide_forfeit_signatures(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
+	}
+
+	async fn vtxo_status(
+		&self, req: tonic::Request<protos::VtxoStatusRequest>,
+	) -> Result<tonic::Response<protos::VtxoStatusResponse>, tonic::Status> {
+		Ok(tonic::Response::new(ArkRpcProxy::vtxo_status(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
 	}
 }

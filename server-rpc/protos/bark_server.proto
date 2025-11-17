@@ -73,6 +73,10 @@ service ArkService {
 	rpc SubmitPayment(SubmitPaymentRequest) returns (Empty) {}
 	rpc ProvideVtxoSignatures(VtxoSignaturesRequest) returns (Empty) {}
 	rpc ProvideForfeitSignatures(ForfeitSignaturesRequest) returns (Empty) {}
+
+	// * INFORMATIONAL *
+
+	rpc VtxoStatus(VtxoStatusRequest) returns (VtxoStatusResponse) {}
 }
 
 message HandshakeRequest {
@@ -414,6 +418,42 @@ message VtxoSignaturesRequest {
 	repeated bytes signatures = 2;
 }
 
+// informational
+
+message VtxoStatusRequest {
+	// The ID of the VTXO being queried
+	InputVtxo vtxo = 1;
+}
+
+enum VtxoStatusKind {
+	NORMAL = 0;
+	EXPIRED = 1;
+	REISSUED = 2;
+	SPENT_OOR = 3;
+	SPENT_LN = 4;
+	EXITED = 5;
+}
+
+message VtxoStatusResponse {
+	// The status of the VTXO
+	VtxoStatusKind status = 1;
+
+	// The full VTXO bytes
+	bytes vtxo = 2;
+
+	// Expiry height of this VTXO
+	uint32 expiry_height = 3;
+
+	// Minimal recovery hint - just enough to point user to next step
+	oneof recovery_hint {
+		bytes round_txid = 4;      // For REISSUED: which round
+		bytes oor_vtxo_id = 5;     // For SPENT_OOR: which oor VTXO
+		bytes payment_hash = 6;    // For SPENT_LN: which payment
+		bytes exit_txid = 7;       // For EXITED: exit transaction
+	}
+}
+
+// Internal services
 
 service WalletAdminService {
 	rpc WalletSync(Empty) returns (Empty) {}

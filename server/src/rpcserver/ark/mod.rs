@@ -662,6 +662,17 @@ impl rpc::server::ArkService for Server {
 
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
+
+	async fn vtxo_status(
+		&self,
+		req: tonic::Request<protos::VtxoStatusRequest>,
+	) -> Result<tonic::Response<protos::VtxoStatusResponse>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_ark(middleware::RPC_SERVICE_ARK_VTXO_STATUS);
+		let _req = req.into_inner();
+
+		// TODO: Implement vtxo_status
+		Err(tonic::Status::unimplemented("vtxo_status not yet implemented"))
+	}
 }
 
 /// Run the public gRPC endpoint.
