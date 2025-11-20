@@ -9,12 +9,11 @@ docs/ArkInfo.md
 docs/Balance.md
 docs/BitcoinApi.md
 docs/Board.md
-docs/BoardApi.md
 docs/BoardRequest.md
+docs/BoardsApi.md
 docs/ChildTransactionInfo.md
 docs/ConnectedResponse.md
 docs/DefaultApi.md
-docs/ExitApi.md
 docs/ExitAwaitingDeltaState.md
 docs/ExitClaimAllRequest.md
 docs/ExitClaimInProgressState.md
@@ -78,6 +77,7 @@ docs/ExitTxStatusOneOf3.md
 docs/ExitTxStatusOneOf4.md
 docs/ExitTxStatusOneOf5.md
 docs/ExitTxStatusOneOf6.md
+docs/ExitsApi.md
 docs/InvoiceInfo.md
 docs/LightningApi.md
 docs/LightningInvoiceRequest.md
@@ -123,10 +123,10 @@ docs/WalletApi.md
 docs/WalletVtxoInfo.md
 git_push.sh
 src/apis/bitcoin_api.rs
-src/apis/board_api.rs
+src/apis/boards_api.rs
 src/apis/configuration.rs
 src/apis/default_api.rs
-src/apis/exit_api.rs
+src/apis/exits_api.rs
 src/apis/lightning_api.rs
 src/apis/mod.rs
 src/apis/onchain_api.rs

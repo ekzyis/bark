@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use axum::extract::{Query, State};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router, debug_handler};
 
 use bitcoin::Amount;
@@ -22,7 +22,7 @@ pub fn router() -> Router<RestServer> {
 	Router::new()
 		.route("/connected", get(connected))
 		.route("/ark-info", get(ark_info))
-		.route("/addresses/next", put(address))
+		.route("/addresses/next", post(address))
 		.route("/addresses/peak", get(peak_address))
 		.route("/balance", get(balance))
 		.route("/vtxos", get(vtxos))
@@ -88,6 +88,7 @@ pub struct WalletApiDoc;
 		(status = 200, description = "Returns whether the wallet is connected to an Ark server", body = bark_json::web::ConnectedResponse),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns whether the wallet is currently connected to the Ark server",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -105,6 +106,7 @@ pub async fn connected(State(state): State<RestServer>) -> HandlerResult<Json<ba
 		(status = 404, description = "No ark info found"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns the current Ark infos",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -116,12 +118,13 @@ pub async fn ark_info(State(state): State<RestServer>) -> HandlerResult<Json<bar
 }
 
 #[utoipa::path(
-	put,
+	post,
 	path = "/addresses/next",
 	responses(
 		(status = 200, description = "Returns the Ark address", body = bark_json::cli::onchain::Address),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Generates a new Ark address and stores it in the wallet database",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -146,6 +149,8 @@ pub async fn address(
 		(status = 200, description = "Returns the Ark address", body = bark_json::cli::onchain::Address),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns the Ark address at the given index. The address must \
+		have been already derived before using the /addresses/next endpoint.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -168,6 +173,7 @@ pub async fn peak_address(
 		(status = 200, description = "Returns the wallet balance", body = bark_json::cli::Balance),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns the current wallet balance",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -188,6 +194,7 @@ pub async fn balance(State(state): State<RestServer>) -> HandlerResult<Json<bark
 		(status = 200, description = "Returns the wallet VTXOs", body = Vec<bark_json::primitives::WalletVtxoInfo>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the wallet VTXOs",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -219,6 +226,7 @@ pub async fn vtxos(
 		(status = 200, description = "Returns the wallet movements", body = Vec<bark_json::cli::Movement>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the wallet movements",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -241,6 +249,7 @@ pub async fn movements(State(state): State<RestServer>) -> HandlerResult<Json<Ve
 		(status = 200, description = "Returns the wallet pending rounds", body = Vec<bark_json::web::PendingRoundInfo>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the wallet ongoing round participations",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -268,6 +277,8 @@ pub async fn pending_rounds(
 		(status = 400, description = "Bad request - invalid parameters"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Sends a payment to the given destination. The destination \
+		can be an Ark address, a BOLT11-invoice, LNURL or a lightning address",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -320,6 +331,7 @@ pub async fn send(
 		(status = 400, description = "Bad request - exactly one parameter must be provided"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to refresh the given VTXOs",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -369,6 +381,7 @@ pub async fn refresh_vtxos(
 		(status = 200, description = "Returns the refresh result", body = bark_json::web::PendingRoundInfo),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to refresh all VTXOs",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -406,6 +419,7 @@ pub async fn refresh_all(
 		(status = 400, description = "Bad request - exactly one parameter must be provided"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to refresh VTXOs marked with counterparty",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -443,6 +457,7 @@ pub async fn refresh_counterparty(
 		(status = 200, description = "Returns the offboard result", body = bark_json::web::PendingRoundInfo),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to offboard the given VTXOs",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -491,6 +506,7 @@ pub async fn offboard_vtxos(
 		(status = 200, description = "Returns the offboard result", body = bark_json::web::PendingRoundInfo),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to offboard all VTXOs",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -531,6 +547,7 @@ pub async fn offboard_all(
 		(status = 200, description = "Returns the send onchain result", body = bark_json::web::PendingRoundInfo),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Creates a new round participation to send a payment onchain from ark round",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -560,9 +577,10 @@ pub async fn send_onchain(
 	post,
 	path = "/sync",
 	responses(
-		(status = 200, description = "Synced wallet"),
+		(status = 200, description = "Wallet was successfully synced"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Syncs the wallet",
 	tag = "wallet"
 )]
 #[debug_handler]

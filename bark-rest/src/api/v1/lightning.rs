@@ -18,9 +18,9 @@ use crate::RestServer;
 #[derive(OpenApi)]
 #[openapi(
 	paths(
-		lightning_invoice,
+		generate_lightning_invoice,
+		get_lightning_invoice,
 		lightning_invoices,
-		lightning_status,
 		lightning_pay,
 	),
 	components(schemas(
@@ -38,25 +38,26 @@ pub struct LightningApiDoc;
 
 pub fn router() -> Router<RestServer> {
 	Router::new()
-		.route("/receive/invoice", post(lightning_invoice))
-		.route("/receive/invoices", get(lightning_invoices))
-		.route("/receive/status", get(lightning_status))
+		.route("/receives/invoice", post(generate_lightning_invoice))
+		.route("/receives/invoice", get(get_lightning_invoice))
+		.route("/receives/invoices", get(lightning_invoices))
 		.route("/pay", post(lightning_pay))
 }
 
 #[utoipa::path(
 	post,
-	path = "/receive/invoice",
+	path = "/receives/invoice",
 	request_body = bark_json::web::LightningInvoiceRequest,
 	responses(
 		(status = 200, description = "Returns the created invoice", body = bark_json::cli::InvoiceInfo),
 		(status = 400, description = "Bad request - invalid parameters"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Generates a new lightning invoice with the given amount",
 	tag = "lightning"
 )]
 #[debug_handler]
-pub async fn lightning_invoice(
+pub async fn generate_lightning_invoice(
 	State(state): State<RestServer>,
 	Json(params): Json<bark_json::web::LightningInvoiceRequest>,
 ) -> HandlerResult<Json<bark_json::cli::InvoiceInfo>> {
@@ -71,7 +72,7 @@ pub async fn lightning_invoice(
 
 #[utoipa::path(
 	get,
-	path = "/receive/status",
+	path = "/receives/invoice",
 	params(
 		("filter" = Option<String>, Query, description = "Payment hash or invoice string"),
 		("preimage" = Option<String>, Query, description = "Filter by preimage")
@@ -80,10 +81,11 @@ pub async fn lightning_invoice(
 		(status = 200, description = "Returns the lightning receive status", body = bark_json::web::LightningStatusResponse),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns the status of a lightning receive for the provided filter",
 	tag = "lightning"
 )]
 #[debug_handler]
-pub async fn lightning_status(
+pub async fn get_lightning_invoice(
 	State(state): State<RestServer>,
 	Query(params): Query<bark_json::web::LightningStatusRequest>,
 ) -> HandlerResult<Json<bark_json::web::LightningStatusResponse>> {
@@ -124,11 +126,12 @@ pub async fn lightning_status(
 
 #[utoipa::path(
 	get,
-	path = "/receive/invoices",
+	path = "/receives/invoices",
 	responses(
 		(status = 200, description = "Returns all lightning invoices", body = Vec<bark_json::cli::LightningReceiveInfo>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the current pending lightning invoices",
 	tag = "lightning"
 )]
 #[debug_handler]
@@ -155,6 +158,7 @@ pub async fn lightning_invoices(
 		(status = 400, description = "Bad request - invalid destination or amount"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Sends a payment to the given lightning destination",
 	tag = "lightning"
 )]
 #[debug_handler]

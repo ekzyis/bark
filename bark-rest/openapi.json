@@ -11,7 +11,7 @@
       "name": "CC0-1.0",
       "identifier": "CC0-1.0"
     },
-    "version": "0.1.0-beta.2"
+    "version": "0.1.0-beta.4"
   },
   "paths": {
     "/api/v1/bitcoin/tip": {
@@ -19,6 +19,7 @@
         "tags": [
           "bitcoin"
         ],
+        "description": "Returns the current bitcoin tip height",
         "operationId": "tip",
         "responses": {
           "200": {
@@ -37,11 +38,12 @@
         }
       }
     },
-    "/api/v1/board/board": {
+    "/api/v1/boards/board": {
       "post": {
         "tags": [
-          "board"
+          "boards"
         ],
+        "description": "Board the given amount of onchain funds to the offchain wallet",
         "operationId": "board",
         "requestBody": {
           "content": {
@@ -70,11 +72,12 @@
         }
       }
     },
-    "/api/v1/board/board/all": {
+    "/api/v1/boards/board/all": {
       "post": {
         "tags": [
-          "board"
+          "boards"
         ],
+        "description": "Board all the onchain funds to the offchain wallet",
         "operationId": "board_all",
         "responses": {
           "200": {
@@ -93,11 +96,12 @@
         }
       }
     },
-    "/api/v1/exit/claim/all": {
+    "/api/v1/exits/claim/all": {
       "post": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Claims all claimable exited VTXOs to the given destination address",
         "operationId": "exit_claim_all",
         "requestBody": {
           "content": {
@@ -129,11 +133,12 @@
         }
       }
     },
-    "/api/v1/exit/claim/vtxos": {
+    "/api/v1/exits/claim/vtxos": {
       "post": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Claims the given exited VTXOs to the given destination address",
         "operationId": "exit_claim_vtxos",
         "requestBody": {
           "content": {
@@ -165,11 +170,12 @@
         }
       }
     },
-    "/api/v1/exit/list": {
+    "/api/v1/exits/list": {
       "get": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Returns all the current in-progress, completed and failed exits",
         "operationId": "exit_list",
         "parameters": [
           {
@@ -211,11 +217,12 @@
         }
       }
     },
-    "/api/v1/exit/progress": {
+    "/api/v1/exits/progress": {
       "post": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Progresses the exit process of all current exits until it completes",
         "operationId": "exit_progress",
         "requestBody": {
           "content": {
@@ -244,11 +251,12 @@
         }
       }
     },
-    "/api/v1/exit/start/all": {
+    "/api/v1/exits/start/all": {
       "post": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Starts an exit for all VTXOs",
         "operationId": "exit_start_all",
         "responses": {
           "200": {
@@ -270,11 +278,12 @@
         }
       }
     },
-    "/api/v1/exit/start/vtxos": {
+    "/api/v1/exits/start/vtxos": {
       "post": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Starts an exit for the given VTXOs",
         "operationId": "exit_start_vtxos",
         "requestBody": {
           "content": {
@@ -306,11 +315,12 @@
         }
       }
     },
-    "/api/v1/exit/status": {
+    "/api/v1/exits/status": {
       "get": {
         "tags": [
-          "exit"
+          "exits"
         ],
+        "description": "Returns the status of the exit for the given VTXO",
         "operationId": "exit_status",
         "parameters": [
           {
@@ -366,6 +376,7 @@
         "tags": [
           "lightning"
         ],
+        "description": "Sends a payment to the given lightning destination",
         "operationId": "lightning_pay",
         "requestBody": {
           "content": {
@@ -397,74 +408,13 @@
         }
       }
     },
-    "/api/v1/lightning/receive/invoice": {
-      "post": {
-        "tags": [
-          "lightning"
-        ],
-        "operationId": "lightning_invoice",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LightningInvoiceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Returns the created invoice",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvoiceInfo"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad request - invalid parameters"
-          },
-          "500": {
-            "description": "Internal server error"
-          }
-        }
-      }
-    },
-    "/api/v1/lightning/receive/invoices": {
+    "/api/v1/lightning/receives/invoice": {
       "get": {
         "tags": [
           "lightning"
         ],
-        "operationId": "lightning_invoices",
-        "responses": {
-          "200": {
-            "description": "Returns all lightning invoices",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/LightningReceiveInfo"
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error"
-          }
-        }
-      }
-    },
-    "/api/v1/lightning/receive/status": {
-      "get": {
-        "tags": [
-          "lightning"
-        ],
-        "operationId": "lightning_status",
+        "description": "Returns the status of a lightning receive for the provided filter",
+        "operationId": "get_lightning_invoice",
         "parameters": [
           {
             "name": "filter",
@@ -500,13 +450,76 @@
             "description": "Internal server error"
           }
         }
+      },
+      "post": {
+        "tags": [
+          "lightning"
+        ],
+        "description": "Generates a new lightning invoice with the given amount",
+        "operationId": "generate_lightning_invoice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LightningInvoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Returns the created invoice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request - invalid parameters"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v1/lightning/receives/invoices": {
+      "get": {
+        "tags": [
+          "lightning"
+        ],
+        "description": "Returns all the current pending lightning invoices",
+        "operationId": "lightning_invoices",
+        "responses": {
+          "200": {
+            "description": "Returns all lightning invoices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LightningReceiveInfo"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
       }
     },
     "/api/v1/onchain/addresses/next": {
-      "put": {
+      "post": {
         "tags": [
           "onchain"
         ],
+        "description": "Generates a new onchain address and stores its index in the onchain wallet database",
         "operationId": "onchain_address",
         "responses": {
           "200": {
@@ -530,6 +543,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Returns the current onchain wallet balance",
         "operationId": "onchain_balance",
         "responses": {
           "200": {
@@ -553,6 +567,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Sends all onchain wallet funds to the given address",
         "operationId": "onchain_drain",
         "requestBody": {
           "content": {
@@ -589,6 +604,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Sends a payment to the given onchain address",
         "operationId": "onchain_send",
         "requestBody": {
           "content": {
@@ -625,6 +641,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Sends multiple payments to provided onchain addresses",
         "operationId": "onchain_send_many",
         "requestBody": {
           "content": {
@@ -661,6 +678,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Syncs the onchain wallet",
         "operationId": "onchain_sync",
         "responses": {
           "200": {
@@ -677,6 +695,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Returns all the onchain wallet transactions",
         "operationId": "onchain_transactions",
         "responses": {
           "200": {
@@ -703,6 +722,7 @@
         "tags": [
           "onchain"
         ],
+        "description": "Returns all the onchain wallet UTXOs",
         "operationId": "onchain_utxos",
         "responses": {
           "200": {
@@ -725,10 +745,11 @@
       }
     },
     "/api/v1/wallet/addresses/next": {
-      "put": {
+      "post": {
         "tags": [
           "wallet"
         ],
+        "description": "Generates a new Ark address and stores it in the wallet database",
         "operationId": "address",
         "responses": {
           "200": {
@@ -752,6 +773,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns the Ark address at the given index. The address must have been already derived before using the /addresses/next endpoint.",
         "operationId": "peak_address",
         "parameters": [
           {
@@ -788,6 +810,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns the current Ark infos",
         "operationId": "ark_info",
         "responses": {
           "200": {
@@ -814,6 +837,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns the current wallet balance",
         "operationId": "balance",
         "responses": {
           "200": {
@@ -837,6 +861,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns whether the wallet is currently connected to the Ark server",
         "operationId": "connected",
         "responses": {
           "200": {
@@ -860,6 +885,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns all the wallet movements",
         "operationId": "movements",
         "responses": {
           "200": {
@@ -886,6 +912,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to offboard all VTXOs",
         "operationId": "offboard_all",
         "requestBody": {
           "content": {
@@ -919,6 +946,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to offboard the given VTXOs",
         "operationId": "offboard_vtxos",
         "requestBody": {
           "content": {
@@ -952,6 +980,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to refresh all VTXOs",
         "operationId": "refresh_all",
         "responses": {
           "200": {
@@ -975,6 +1004,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to refresh VTXOs marked with counterparty",
         "operationId": "refresh_counterparty",
         "requestBody": {
           "content": {
@@ -1011,6 +1041,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to refresh the given VTXOs",
         "operationId": "refresh_vtxos",
         "requestBody": {
           "content": {
@@ -1047,6 +1078,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns all the wallet ongoing round participations",
         "operationId": "pending_rounds",
         "responses": {
           "200": {
@@ -1073,6 +1105,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Sends a payment to the given destination. The destination can be an Ark address, a BOLT11-invoice, LNURL or a lightning address",
         "operationId": "send",
         "requestBody": {
           "content": {
@@ -1109,6 +1142,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Creates a new round participation to send a payment onchain from ark round",
         "operationId": "send_onchain",
         "requestBody": {
           "content": {
@@ -1142,10 +1176,11 @@
         "tags": [
           "wallet"
         ],
+        "description": "Syncs the wallet",
         "operationId": "sync",
         "responses": {
           "200": {
-            "description": "Synced wallet"
+            "description": "Wallet was successfully synced"
           },
           "500": {
             "description": "Internal server error"
@@ -1158,6 +1193,7 @@
         "tags": [
           "wallet"
         ],
+        "description": "Returns all the wallet VTXOs",
         "operationId": "vtxos",
         "parameters": [
           {
@@ -2116,13 +2152,6 @@
             "format": "int64",
             "description": "Sets the desired fee-rate in sats/kvB to use broadcasting exit transactions",
             "minimum": 0
-          },
-          "wait": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Wait until the exit is completed"
           }
         }
       },
@@ -3579,11 +3608,11 @@
   },
   "tags": [
     {
-      "name": "board",
+      "name": "boards",
       "description": "Board-related endpoints"
     },
     {
-      "name": "exit",
+      "name": "exits",
       "description": "Exit-related endpoints"
     },
     {

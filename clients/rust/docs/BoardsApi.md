@@ -1,11 +1,11 @@
-# \BoardApi
+# \BoardsApi
 
 All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**board**](BoardApi.md#board) | **POST** /api/v1/board/board | 
-[**board_all**](BoardApi.md#board_all) | **POST** /api/v1/board/board/all | 
+[**board**](BoardsApi.md#board) | **POST** /api/v1/boards/board | 
+[**board_all**](BoardsApi.md#board_all) | **POST** /api/v1/boards/board/all | 
 
 
 
@@ -13,6 +13,8 @@ Method | HTTP request | Description
 
 > models::Board board(board_request)
 
+
+Board the given amount of onchain funds to the offchain wallet
 
 ### Parameters
 
@@ -41,6 +43,8 @@ No authorization required
 
 > models::Board board_all()
 
+
+Board all the onchain funds to the offchain wallet
 
 ### Parameters
 

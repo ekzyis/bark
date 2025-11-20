@@ -36,9 +36,9 @@ use crate::{error::HandlerResult, RestServer};
 		bark_json::web::ExitClaimVtxosRequest,
 		bark_json::web::ExitClaimResponse,
 	)),
-	tags((name = "exit", description = "Exit-related endpoints"))
+	tags((name = "exits", description = "Exit-related endpoints"))
 )]
-pub struct ExitApiDoc;
+pub struct ExitsApiDoc;
 
 pub fn router() -> Router<RestServer> {
 	Router::new()
@@ -64,7 +64,8 @@ pub fn router() -> Router<RestServer> {
 		(status = 404, description = "VTXO not found"),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Returns the status of the exit for the given VTXO",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_status(
@@ -97,7 +98,8 @@ pub async fn exit_status(
 		(status = 200, description = "Returns all exit statuses", body = Vec<bark_json::cli::ExitTransactionStatus>),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Returns all the current in-progress, completed and failed exits",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_list(
@@ -129,7 +131,8 @@ pub async fn exit_list(
 		(status = 400, description = "Bad request - no VTXOs specified"),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Starts an exit for the given VTXOs",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_start_vtxos(
@@ -177,7 +180,8 @@ pub async fn exit_start_vtxos(
 		(status = 400, description = "Bad request - no VTXOs specified"),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Starts an exit for all VTXOs",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_start_all(
@@ -202,7 +206,8 @@ pub async fn exit_start_all(
 		(status = 200, description = "Returns the exit progress", body = bark_json::cli::ExitProgressResponse),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Progresses the exit process of all current exits until it completes",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_progress(
@@ -268,7 +273,8 @@ async fn inner_claim_vtxos(
 		(status = 400, description = "Bad request - invalid parameters"),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Claims all claimable exited VTXOs to the given destination address",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_claim_all(
@@ -299,7 +305,8 @@ pub async fn exit_claim_all(
 		(status = 400, description = "Bad request - invalid parameters"),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "exit"
+	description = "Claims the given exited VTXOs to the given destination address",
+	tag = "exits"
 )]
 #[debug_handler]
 pub async fn exit_claim_vtxos(

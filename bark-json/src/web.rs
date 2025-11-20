@@ -207,8 +207,6 @@ pub struct ExitStartResponse {
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub struct ExitProgressRequest {
-	/// Wait until the exit is completed
-	pub wait: Option<bool>,
 	/// Sets the desired fee-rate in sats/kvB to use broadcasting exit transactions
 	pub fee_rate: Option<u64>,
 }

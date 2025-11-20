@@ -17,9 +17,9 @@ use crate::RestServer;
 		bark_json::web::BoardRequest,
 		bark_json::cli::Board,
 	)),
-	tags((name = "board", description = "Board-related endpoints"))
+	tags((name = "boards", description = "Board-related endpoints"))
 )]
-pub struct BoardApiDoc;
+pub struct BoardsApiDoc;
 
 pub fn router() -> Router<RestServer> {
 	Router::new()
@@ -35,7 +35,8 @@ pub fn router() -> Router<RestServer> {
 		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "board"
+	description = "Board the given amount of onchain funds to the offchain wallet",
+	tag = "boards"
 )]
 #[debug_handler]
 pub async fn board(
@@ -59,7 +60,8 @@ pub async fn board(
 		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
 		(status = 500, description = "Internal server error")
 	),
-	tag = "board"
+	description = "Board all the onchain funds to the offchain wallet",
+	tag = "boards"
 )]
 #[debug_handler]
 pub async fn board_all(

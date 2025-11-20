@@ -1,16 +1,16 @@
-# \ExitApi
+# \ExitsApi
 
 All URIs are relative to *http://localhost*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**exit_claim_all**](ExitApi.md#exit_claim_all) | **POST** /api/v1/exit/claim/all | 
-[**exit_claim_vtxos**](ExitApi.md#exit_claim_vtxos) | **POST** /api/v1/exit/claim/vtxos | 
-[**exit_list**](ExitApi.md#exit_list) | **GET** /api/v1/exit/list | 
-[**exit_progress**](ExitApi.md#exit_progress) | **POST** /api/v1/exit/progress | 
-[**exit_start_all**](ExitApi.md#exit_start_all) | **POST** /api/v1/exit/start/all | 
-[**exit_start_vtxos**](ExitApi.md#exit_start_vtxos) | **POST** /api/v1/exit/start/vtxos | 
-[**exit_status**](ExitApi.md#exit_status) | **GET** /api/v1/exit/status | 
+[**exit_claim_all**](ExitsApi.md#exit_claim_all) | **POST** /api/v1/exits/claim/all | 
+[**exit_claim_vtxos**](ExitsApi.md#exit_claim_vtxos) | **POST** /api/v1/exits/claim/vtxos | 
+[**exit_list**](ExitsApi.md#exit_list) | **GET** /api/v1/exits/list | 
+[**exit_progress**](ExitsApi.md#exit_progress) | **POST** /api/v1/exits/progress | 
+[**exit_start_all**](ExitsApi.md#exit_start_all) | **POST** /api/v1/exits/start/all | 
+[**exit_start_vtxos**](ExitsApi.md#exit_start_vtxos) | **POST** /api/v1/exits/start/vtxos | 
+[**exit_status**](ExitsApi.md#exit_status) | **GET** /api/v1/exits/status | 
 
 
 
@@ -18,6 +18,8 @@ Method | HTTP request | Description
 
 > models::ExitClaimResponse exit_claim_all(exit_claim_all_request)
 
+
+Claims all claimable exited VTXOs to the given destination address
 
 ### Parameters
 
@@ -47,6 +49,8 @@ No authorization required
 > models::ExitClaimResponse exit_claim_vtxos(exit_claim_vtxos_request)
 
 
+Claims the given exited VTXOs to the given destination address
+
 ### Parameters
 
 
@@ -74,6 +78,8 @@ No authorization required
 
 > Vec<models::ExitTransactionStatus> exit_list(history, transactions)
 
+
+Returns all the current in-progress, completed and failed exits
 
 ### Parameters
 
@@ -104,6 +110,8 @@ No authorization required
 > models::ExitProgressResponse exit_progress(exit_progress_request)
 
 
+Progresses the exit process of all current exits until it completes
+
 ### Parameters
 
 
@@ -132,6 +140,8 @@ No authorization required
 > models::ExitStartResponse exit_start_all()
 
 
+Starts an exit for all VTXOs
+
 ### Parameters
 
 This endpoint does not need any parameter.
@@ -156,6 +166,8 @@ No authorization required
 
 > models::ExitStartResponse exit_start_vtxos(exit_start_request)
 
+
+Starts an exit for the given VTXOs
 
 ### Parameters
 
@@ -184,6 +196,8 @@ No authorization required
 
 > models::ExitTransactionStatus exit_status(vtxo, history, transactions)
 
+
+Returns the status of the exit for the given VTXO
 
 ### Parameters
 

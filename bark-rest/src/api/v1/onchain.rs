@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use axum::extract::State;
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{debug_handler, Json, Router};
 use bitcoin::Amount;
 use tracing::info;
@@ -13,7 +13,7 @@ use crate::{error::HandlerResult, RestServer};
 pub fn router() -> Router<RestServer> {
 	Router::new()
 		.route("/balance", get(onchain_balance))
-		.route("/addresses/next", put(onchain_address))
+		.route("/addresses/next", post(onchain_address))
 		.route("/send", post(onchain_send))
 		.route("/send-many", post(onchain_send_many))
 		.route("/drain", post(onchain_drain))
@@ -55,6 +55,7 @@ pub struct OnchainApiDoc;
 		(status = 200, description = "Returns the onchain balance", body = bark_json::cli::onchain::OnchainBalance),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns the current onchain wallet balance",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -77,12 +78,13 @@ pub async fn onchain_balance(
 }
 
 #[utoipa::path(
-	put,
+	post,
 	path = "/addresses/next",
 	responses(
 		(status = 200, description = "Returns the onchain address", body = bark_json::cli::onchain::Address),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Generates a new onchain address and stores its index in the onchain wallet database",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -108,6 +110,7 @@ pub async fn onchain_address(
 		(status = 400, description = "Bad request - invalid destination or amount"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Sends a payment to the given onchain address",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -140,6 +143,7 @@ pub async fn onchain_send(
 		(status = 400, description = "Bad request - invalid destinations"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Sends multiple payments to provided onchain addresses",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -192,6 +196,7 @@ pub async fn onchain_send_many(
 		(status = 400, description = "Bad request - invalid destination"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Sends all onchain wallet funds to the given address",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -221,6 +226,7 @@ pub async fn onchain_drain(
 		(status = 200, description = "Returns the onchain UTXOs", body = Vec<bark_json::primitives::UtxoInfo>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the onchain wallet UTXOs",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -244,6 +250,7 @@ pub async fn onchain_utxos(
 		(status = 200, description = "Returns the onchain transactions", body = Vec<bark_json::primitives::TransactionInfo>),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Returns all the onchain wallet transactions",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -270,6 +277,7 @@ pub async fn onchain_transactions(
 		(status = 200, description = "Synced onchain wallet"),
 		(status = 500, description = "Internal server error")
 	),
+	description = "Syncs the onchain wallet",
 	tag = "onchain"
 )]
 #[debug_handler]
