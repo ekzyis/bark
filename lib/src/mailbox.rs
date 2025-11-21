@@ -175,8 +175,12 @@ impl MailboxAuthorization {
 	}
 }
 
+/// The serialization version of [MailboxAuthorization].
+const MAILBOX_AUTHORIZATION_VERSION: u8 = 0x00;
+
 impl ProtocolEncoding for MailboxAuthorization {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
+		w.emit_u8(MAILBOX_AUTHORIZATION_VERSION)?;
 		self.id.encode(w)?;
 		w.emit_slice(&self.expiry.to_le_bytes())?;
 		self.sig.encode(w)?;
@@ -184,6 +188,10 @@ impl ProtocolEncoding for MailboxAuthorization {
 	}
 
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let ver = r.read_u8()?;
+		if ver != MAILBOX_AUTHORIZATION_VERSION {
+			return Err(ProtocolDecodingError::invalid("unknown encoding version"));
+		}
 		Ok(Self {
 			id: ProtocolEncoding::decode(r)?,
 			expiry: {
