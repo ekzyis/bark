@@ -1165,10 +1165,10 @@ impl ProtocolEncoding for VtxoTreeSpec {
 	}
 
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, crate::encode::ProtocolDecodingError> {
-		let version = r.read_u8()?;
+		let ver = r.read_u8()?;
 
 		// be compatible with old version
-		if version == 0x01 {
+		if ver == 0x01 {
 			let expiry_height = r.read_u32()?;
 			let server_pubkey = PublicKey::decode(r)?;
 			let exit_delta = r.read_u16()?;
@@ -1192,10 +1192,10 @@ impl ProtocolEncoding for VtxoTreeSpec {
 			});
 		}
 
-		if version != VTXO_TREE_SPEC_VERSION {
-			return Err(ProtocolDecodingError::invalid(format_args!(
-				"invalid VtxoTreeSpec encoding version byte: {version:#x}",
-			)));
+		if ver != VTXO_TREE_SPEC_VERSION {
+			return Err(ProtocolDecodingError::incompatible(
+				"VtxoTreeSpec", ver, VTXO_TREE_SPEC_VERSION,
+			));
 		}
 
 		let expiry_height = r.read_u32()?;
@@ -1236,11 +1236,11 @@ impl ProtocolEncoding for SignedVtxoTreeSpec {
 	}
 
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, crate::encode::ProtocolDecodingError> {
-		let version = r.read_u8()?;
-		if version != SIGNED_VTXO_TREE_SPEC_VERSION {
-			return Err(ProtocolDecodingError::invalid(format_args!(
-				"invalid SignedVtxoTreeSpec encoding version byte: {version:#x}",
-			)));
+		let ver = r.read_u8()?;
+		if ver != SIGNED_VTXO_TREE_SPEC_VERSION {
+			return Err(ProtocolDecodingError::incompatible(
+				"SignedVtxoTreeSpec", ver, SIGNED_VTXO_TREE_SPEC_VERSION,
+			));
 		}
 		let spec = VtxoTreeSpec::decode(r)?;
 		let utxo = OutPoint::decode(r)?;

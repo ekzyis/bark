@@ -1112,7 +1112,7 @@ impl ProtocolEncoding for VtxoPolicy {
 				Ok(Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
 			},
 			v => Err(ProtocolDecodingError::invalid(format_args!(
-				"invalid VtxoType type byte: {v:#x}",
+				"unknown VtxoType type byte: {v:#x}",
 			))),
 		}
 	}
@@ -1191,7 +1191,7 @@ impl ProtocolEncoding for GenesisTransition {
 				Ok(Self::Arkoor { policy, signature })
 			},
 			v => Err(ProtocolDecodingError::invalid(format_args!(
-				"invalid GenesisTransistion type byte: {v:#x}",
+				"unknown GenesisTransistion type byte: {v:#x}",
 			))),
 		}
 	}
@@ -1223,11 +1223,11 @@ impl ProtocolEncoding for Vtxo {
 	}
 
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
-		let version = r.read_u16()?;
-		if version != VTXO_ENCODING_VERSION {
-			return Err(ProtocolDecodingError::invalid(format_args!(
-				"invalid Vtxo encoding version byte: {version:#x}",
-			)));
+		let ver = r.read_u16()?;
+		if ver != VTXO_ENCODING_VERSION {
+			return Err(ProtocolDecodingError::incompatible(
+				"Vtxo", ver, VTXO_ENCODING_VERSION,
+			));
 		}
 
 		let amount = Amount::from_sat(r.read_u64()?);

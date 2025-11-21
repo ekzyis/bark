@@ -190,7 +190,9 @@ impl ProtocolEncoding for MailboxAuthorization {
 	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
 		let ver = r.read_u8()?;
 		if ver != MAILBOX_AUTHORIZATION_VERSION {
-			return Err(ProtocolDecodingError::invalid("unknown encoding version"));
+			return Err(ProtocolDecodingError::incompatible(
+				"MailboxAuthorization", ver, MAILBOX_AUTHORIZATION_VERSION,
+			));
 		}
 		Ok(Self {
 			id: ProtocolEncoding::decode(r)?,

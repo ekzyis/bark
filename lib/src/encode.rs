@@ -23,6 +23,21 @@ pub enum ProtocolDecodingError {
 		message: String,
 		source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 	},
+	// NB using u32 even though most of our encoding versions are u8, but we
+	// might use u16 or u32 at some point for them
+	#[error("incompatible encoding of '{encodable}': \
+		version 0x{encoded_version:x} (we know 0x{supported_version:x})")]
+	Incompatible {
+		/// the object type being decoded
+		encodable: &'static str,
+		/// the version encoded in the encoded object
+		encoded_version: u32,
+		/// the main version we support
+		/// NB we might support some older versions, this is the most recent version we support
+		/// this error might actually be triggered if we encounter a version that is *too old*
+		/// as well
+		supported_version: u32,
+	},
 }
 
 impl ProtocolDecodingError {
@@ -42,6 +57,19 @@ impl ProtocolDecodingError {
 		Self::Invalid {
 			message: message.to_string(),
 			source: Some(Box::new(source)),
+		}
+	}
+
+	/// Create a new [ProtocolDecodingError::Incompatible] with the given versions
+	pub fn incompatible<V: Into<u32>>(
+		encodable: &'static str,
+		encoded: V,
+		supported: V,
+	) -> Self {
+		Self::Incompatible {
+			encodable: encodable,
+			encoded_version: encoded.into(),
+			supported_version: supported.into(),
 		}
 	}
 }
