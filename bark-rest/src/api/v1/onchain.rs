@@ -116,18 +116,18 @@ pub async fn onchain_address(
 #[debug_handler]
 pub async fn onchain_send(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::OnchainSendRequest>,
+	Json(body): Json<bark_json::web::OnchainSendRequest>,
 ) -> HandlerResult<Json<bark_json::cli::onchain::Send>> {
 	let mut onchain_lock = state.onchain.write().await;
 
 	let net = state.wallet.properties()?.network;
-	let addr = bitcoin::Address::from_str	(&params.destination)
+	let addr = bitcoin::Address::from_str	(&body.destination)
 		.badarg("Invalid destination address")?
 		.require_network(net)
 		.badarg("Address is not valid for configured network")?;
 
 	let fee_rate = state.wallet.chain.fee_rates().await.regular;
-	let amount = Amount::from_sat(params.amount_sat);
+	let amount = Amount::from_sat(body.amount_sat);
 	let txid = onchain_lock.send(&state.wallet.chain, addr, amount, fee_rate).await
 		.context("Failed to send onchain payment")?;
 
@@ -149,12 +149,12 @@ pub async fn onchain_send(
 #[debug_handler]
 pub async fn onchain_send_many(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::OnchainSendManyRequest>,
+	Json(body): Json<bark_json::web::OnchainSendManyRequest>,
 ) -> HandlerResult<Json<bark_json::cli::onchain::Send>> {
 	let mut onchain_lock = state.onchain.write().await;
 
 	let net = state.wallet.properties()?.network;
-	let outputs = params.destinations
+	let outputs = body.destinations
 		.iter()
 		.map(|dest| {
 			let mut parts = dest.splitn(2, ':');
@@ -203,12 +203,12 @@ pub async fn onchain_send_many(
 #[debug_handler]
 pub async fn onchain_drain(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::OnchainDrainRequest>,
+	Json(body): Json<bark_json::web::OnchainDrainRequest>,
 ) -> HandlerResult<Json<bark_json::cli::onchain::Send>> {
 	let mut onchain_lock = state.onchain.write().await;
 
 	let net = state.wallet.properties()?.network;
-	let addr = bitcoin::Address::from_str(&params.destination)
+	let addr = bitcoin::Address::from_str(&body.destination)
 		.badarg("Invalid destination address")?
 		.require_network(net)
 		.badarg("Address is not valid for configured network")?;

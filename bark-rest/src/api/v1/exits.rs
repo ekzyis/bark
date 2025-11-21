@@ -72,15 +72,15 @@ pub fn router() -> Router<RestServer> {
 #[debug_handler]
 pub async fn exit_status(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::ExitStatusRequest>,
+	Query(query): Query<bark_json::web::ExitStatusRequest>,
 ) -> HandlerResult<Json<bark_json::cli::ExitTransactionStatus>> {
-	let vtxo_id = ark::VtxoId::from_str(&params.vtxo)
+	let vtxo_id = ark::VtxoId::from_str(&query.vtxo)
 		.badarg("Invalid VTXO ID")?;
 
 	let status = state.wallet.exit.write().await.get_exit_status(
 		vtxo_id,
-		params.history.unwrap_or(false),
-		params.transactions.unwrap_or(false)
+		query.history.unwrap_or(false),
+		query.transactions.unwrap_or(false)
 	).await.context("Failed to get exit status")?;
 
 	match status {
@@ -106,7 +106,7 @@ pub async fn exit_status(
 #[debug_handler]
 pub async fn exit_list(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::ExitListRequest>,
+	Query(query): Query<bark_json::web::ExitListRequest>,
 ) -> HandlerResult<Json<Vec<bark_json::cli::ExitTransactionStatus>>> {
 	let exit = state.wallet.exit.write().await;
 	let mut statuses = Vec::with_capacity(exit.get_exit_vtxos().len());
@@ -114,8 +114,8 @@ pub async fn exit_list(
 	for e in exit.get_exit_vtxos() {
 		let status = exit.get_exit_status(
 			e.id(),
-			params.history.unwrap_or(false),
-			params.transactions.unwrap_or(false)
+			query.history.unwrap_or(false),
+			query.transactions.unwrap_or(false)
 		).await.badarg("Failed to get exit status")?.unwrap();
 
 		statuses.push(bark_json::cli::ExitTransactionStatus::from(status));
@@ -141,16 +141,16 @@ pub async fn exit_list(
 #[debug_handler]
 pub async fn exit_start_vtxos(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::ExitStartRequest>,
+	Json(query): Json<bark_json::web::ExitStartRequest>,
 ) -> HandlerResult<Json<bark_json::web::ExitStartResponse>> {
 	let mut onchain_lock = state.onchain.write().await;
 
-	if params.vtxos.is_empty() {
+	if query.vtxos.is_empty() {
 		badarg!("No VTXO IDs provided");
 	}
 
 	let mut vtxo_ids = Vec::new();
-	for s in params.vtxos {
+	for s in query.vtxos {
 		let id = ark::VtxoId::from_str(&s).badarg("Invalid VTXO ID")?;
 		state.wallet.get_vtxo_by_id(id).not_found([id], "VTXO not found")?;
 		vtxo_ids.push(id);
@@ -217,11 +217,11 @@ pub async fn exit_start_all(
 #[debug_handler]
 pub async fn exit_progress(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::ExitProgressRequest>,
+	Json(query): Json<bark_json::web::ExitProgressRequest>,
 ) -> HandlerResult<Json<bark_json::cli::ExitProgressResponse>> {
 	let mut onchain_lock = state.onchain.write().await;
 
-	let fee_rate = params.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
+	let fee_rate = query.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
 
 	let mut exit = state.wallet.exit.write().await;
 	let result = exit.progress_exits(&mut *onchain_lock, fee_rate).await
@@ -284,11 +284,11 @@ async fn inner_claim_vtxos(
 #[debug_handler]
 pub async fn exit_claim_all(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::ExitClaimAllRequest>,
+	Json(query): Json<bark_json::web::ExitClaimAllRequest>,
 ) -> HandlerResult<Json<bark_json::web::ExitClaimResponse>> {
 
 	let network = state.wallet.properties()?.network;
-	let address = bitcoin::Address::from_str(&params.destination)
+	let address = bitcoin::Address::from_str(&query.destination)
 		.badarg("Invalid destination address")?
 		.require_network(network)
 		.badarg("Address is not valid for configured network")?;
@@ -296,7 +296,7 @@ pub async fn exit_claim_all(
 	let exit = state.wallet.exit.read().await;
 	let vtxos = exit.list_claimable();
 
-	let fee_rate = params.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
+	let fee_rate = query.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
 
 	inner_claim_vtxos(&state, &*exit, address, &vtxos, fee_rate).await
 }
@@ -317,10 +317,10 @@ pub async fn exit_claim_all(
 #[debug_handler]
 pub async fn exit_claim_vtxos(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::ExitClaimVtxosRequest>,
+	Json(query): Json<bark_json::web::ExitClaimVtxosRequest>,
 ) -> HandlerResult<Json<bark_json::web::ExitClaimResponse>> {
 	let network = state.wallet.properties()?.network;
-	let address = bitcoin::Address::from_str(&params.destination)
+	let address = bitcoin::Address::from_str(&query.destination)
 		.badarg("Invalid destination address")?
 		.require_network(network)
 		.badarg("Address is not valid for configured network")?;
@@ -328,7 +328,7 @@ pub async fn exit_claim_vtxos(
 	let exit = state.wallet.exit.read().await;
 	let vtxos = {
 		let mut vtxo_ids = HashSet::new();
-		for s in params.vtxos {
+		for s in query.vtxos {
 			let id = ark::VtxoId::from_str(&s).badarg("Invalid VTXO ID")?;
 			state.wallet.get_vtxo_by_id(id).not_found([id], "VTXO not found")?;
 			vtxo_ids.insert(id);
@@ -344,7 +344,7 @@ pub async fn exit_claim_vtxos(
 		vtxos
 	};
 
-	let fee_rate = params.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
+	let fee_rate = query.fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
 
 	inner_claim_vtxos(&state, &*exit, address, &vtxos, fee_rate).await
 }

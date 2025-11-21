@@ -161,10 +161,10 @@ pub async fn address(
 #[debug_handler]
 pub async fn peak_address(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::PeakAddressRequest>,
+	Query(query): Query<bark_json::web::PeakAddressRequest>,
 ) -> HandlerResult<Json<bark_json::web::ArkAddressResponse>> {
-	let ark_address = state.wallet.peak_address(params.index)
-		.with_context(|| format!("Failed to get address at index {}", params.index))?;
+	let ark_address = state.wallet.peak_address(query.index)
+		.with_context(|| format!("Failed to get address at index {}", query.index))?;
 
 	Ok(axum::Json(bark_json::web::ArkAddressResponse {
 		address: ark_address.to_string(),
@@ -205,9 +205,9 @@ pub async fn balance(State(state): State<RestServer>) -> HandlerResult<Json<bark
 #[debug_handler]
 pub async fn vtxos(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::VtxosQuery>,
+	Query(query): Query<bark_json::web::VtxosQuery>,
 ) -> HandlerResult<Json<Vec<bark_json::primitives::WalletVtxoInfo>>> {
-	let wallet_vtxos = if params.all.unwrap_or(false) {
+	let wallet_vtxos = if query.all.unwrap_or(false) {
 		state.wallet.all_vtxos().context("Failed to get all VTXOs")?
 	} else {
 		state.wallet.vtxos().context("Failed to get VTXOs")?
@@ -290,23 +290,23 @@ pub async fn pending_rounds(
 #[debug_handler]
 pub async fn send(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::SendRequest>,
+	Json(body): Json<bark_json::web::SendRequest>,
 ) -> HandlerResult<Json<bark_json::web::SendResponse>> {
-	let amount = params.amount_sat.map(|a| Amount::from_sat(a));
+	let amount = body.amount_sat.map(|a| Amount::from_sat(a));
 	let no_sync = true;
 
-	if let Ok(addr) = ark::Address::from_str(&params.destination) {
+	if let Ok(addr) = ark::Address::from_str(&body.destination) {
 		let amount = amount.context("amount missing")?;
 
 		info!("Sending arkoor payment of {} to address {}", amount, addr);
 		state.wallet.send_arkoor_payment(&addr, amount).await?;
-	} else if let Ok(inv) = Bolt11Invoice::from_str(&params.destination) {
-		pay_invoice(inv, amount, params.comment, no_sync, &state.wallet).await?;
-	} else if let Ok(offer) = Offer::from_str(&params.destination) {
-		pay_offer(offer, amount, params.comment, no_sync, &state.wallet).await?;
-	} else if let Ok(addr) = LightningAddress::from_str(&params.destination) {
-		pay_lnaddr(addr, amount, params.comment, no_sync, &state.wallet).await?;
-	} else if let Ok(addr) = bitcoin::Address::from_str(&params.destination) {
+	} else if let Ok(inv) = Bolt11Invoice::from_str(&body.destination) {
+		pay_invoice(inv, amount, body.comment, no_sync, &state.wallet).await?;
+	} else if let Ok(offer) = Offer::from_str(&body.destination) {
+		pay_offer(offer, amount, body.comment, no_sync, &state.wallet).await?;
+	} else if let Ok(addr) = LightningAddress::from_str(&body.destination) {
+		pay_lnaddr(addr, amount, body.comment, no_sync, &state.wallet).await?;
+	} else if let Ok(addr) = bitcoin::Address::from_str(&body.destination) {
 		let checked_addr = addr
 			.require_network(state.wallet.properties()?.network)
 			.context("bitcoin address is not valid for configured network")?;
@@ -342,14 +342,14 @@ pub async fn send(
 #[debug_handler]
 pub async fn refresh_vtxos(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::RefreshRequest>,
+	Json(body): Json<bark_json::web::RefreshRequest>,
 ) -> HandlerResult<Json<bark_json::web::PendingRoundInfo>> {
-	if params.vtxos.is_empty() {
+	if body.vtxos.is_empty() {
 		badarg!("No VTXO IDs provided");
 	}
 
 	let mut vtxo_ids = Vec::new();
-	for s in params.vtxos {
+	for s in body.vtxos {
 		let id = ark::VtxoId::from_str(&s).badarg("Invalid VTXO id")?;
 		state.wallet.get_vtxo_by_id(id).not_found([id], "VTXO not found")?;
 		vtxo_ids.push(id);
@@ -465,15 +465,15 @@ pub async fn refresh_counterparty(
 #[debug_handler]
 pub async fn offboard_vtxos(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::OffboardVtxosRequest>,
+	Json(body): Json<bark_json::web::OffboardVtxosRequest>,
 ) -> HandlerResult<Json<bark_json::web::PendingRoundInfo>> {
 	let mut onchain_lock = state.onchain.write().await;
 
-	if params.vtxos.is_empty() {
+	if body.vtxos.is_empty() {
 		badarg!("No VTXO IDs provided");
 	}
 
-	let address = if let Some(addr) = params.address {
+	let address = if let Some(addr) = body.address {
 		let network = state.wallet.properties()?.network;
 		bitcoin::Address::from_str(&addr)
 			.badarg("invalid destination address")?
@@ -484,7 +484,7 @@ pub async fn offboard_vtxos(
 	};
 
 	let mut vtxo_ids = Vec::new();
-	for s in params.vtxos {
+	for s in body.vtxos {
 		let id = ark::VtxoId::from_str(&s).badarg("Invalid VTXO id")?;
 		state.wallet.get_vtxo_by_id(id).not_found([id], "VTXO not found")?;
 		vtxo_ids.push(id);
@@ -515,11 +515,11 @@ pub async fn offboard_vtxos(
 #[debug_handler]
 pub async fn offboard_all(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::OffboardAllRequest>,
+	Json(body): Json<bark_json::web::OffboardAllRequest>,
 ) -> HandlerResult<Json<bark_json::web::PendingRoundInfo>> {
 	let mut onchain_lock = state.onchain.write().await;
 
-	let address = if let Some(addr) = params.address {
+	let address = if let Some(addr) = body.address {
 		let network = state.wallet.properties()?.network;
 		bitcoin::Address::from_str(&addr)
 			.badarg("invalid destination address")?
@@ -556,14 +556,14 @@ pub async fn offboard_all(
 #[debug_handler]
 pub async fn send_onchain(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::SendOnchainRequest>,
+	Json(body): Json<bark_json::web::SendOnchainRequest>,
 ) -> HandlerResult<Json<bark_json::web::PendingRoundInfo>> {
-	let addr = bitcoin::Address::from_str(&params.destination)
+	let addr = bitcoin::Address::from_str(&body.destination)
 		.badarg("invalid destination address")?
 		.require_network(state.wallet.properties()?.network)
 		.badarg("address is not valid for configured network")?;
 
-	let amount = Amount::from_sat(params.amount_sat);
+	let amount = Amount::from_sat(body.amount_sat);
 
 	let participation = state.wallet
 		.build_round_onchain_payment_participation(addr, amount)

@@ -58,9 +58,9 @@ pub fn router() -> Router<RestServer> {
 #[debug_handler]
 pub async fn generate_lightning_invoice(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::LightningInvoiceRequest>,
+	Json(query): Json<bark_json::web::LightningInvoiceRequest>,
 ) -> HandlerResult<Json<bark_json::cli::InvoiceInfo>> {
-	let amount = Amount::from_sat(params.amount_sat);
+	let amount = Amount::from_sat(query.amount_sat);
 	let invoice = state.wallet.bolt11_invoice(amount).await
 		.context("Failed to create invoice")?;
 
@@ -86,9 +86,9 @@ pub async fn generate_lightning_invoice(
 #[debug_handler]
 pub async fn get_lightning_invoice(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::LightningStatusRequest>,
+	Query(query): Query<bark_json::web::LightningStatusRequest>,
 ) -> HandlerResult<Json<bark_json::web::LightningStatusResponse>> {
-	let payment_hash = match (params.filter, params.preimage) {
+	let payment_hash = match (query.filter, query.preimage) {
 		(Some(filter), None) => {
 			if let Ok(h) = ark::lightning::PaymentHash::from_str(&filter) {
 				h
@@ -164,17 +164,17 @@ pub async fn lightning_invoices(
 #[debug_handler]
 pub async fn lightning_pay(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::LightningPayRequest>,
+	Json(body): Json<bark_json::web::LightningPayRequest>,
 ) -> HandlerResult<Json<bark_json::web::LightningPayResponse>> {
-	let amount = params.amount_sat.map(|a| Amount::from_sat(a));
+	let amount = body.amount_sat.map(|a| Amount::from_sat(a));
 	let no_sync = true;
 
-	let preimage = if let Ok(invoice) = Bolt11Invoice::from_str(&params.destination) {
-		pay_invoice(invoice, amount, params.comment, no_sync, &state.wallet).await?
-	} else if let Ok(offer) = Offer::from_str(&params.destination) {
-		pay_offer(offer, amount, params.comment, no_sync, &state.wallet).await?
-	} else if let Ok(lnaddr) = LightningAddress::from_str(&params.destination) {
-		pay_lnaddr(lnaddr, amount, params.comment, no_sync, &state.wallet).await?
+	let preimage = if let Ok(invoice) = Bolt11Invoice::from_str(&body.destination) {
+		pay_invoice(invoice, amount, body.comment, no_sync, &state.wallet).await?
+	} else if let Ok(offer) = Offer::from_str(&body.destination) {
+		pay_offer(offer, amount, body.comment, no_sync, &state.wallet).await?
+	} else if let Ok(lnaddr) = LightningAddress::from_str(&body.destination) {
+		pay_lnaddr(lnaddr, amount, body.comment, no_sync, &state.wallet).await?
 	} else {
 		badarg!("argument is not a valid bolt11 invoice, bolt12 offer or lightning address");
 	};

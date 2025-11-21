@@ -41,13 +41,14 @@ pub fn router() -> Router<RestServer> {
 #[debug_handler]
 pub async fn board(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::BoardRequest>,
+	Json(body): Json<bark_json::web::BoardRequest>,
 ) -> HandlerResult<Json<bark_json::cli::Board>> {
 	let mut onchain_lock = state.onchain.write().await;
+	let amount = Amount::from_sat(body.amount_sat);
 
 	let board = state.wallet.board_amount(
 		&mut *onchain_lock,
-		Amount::from_sat(params.amount_sat),
+		amount,
 	).await?;
 
 	Ok(axum::Json(board.into()))
