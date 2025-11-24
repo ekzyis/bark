@@ -5,7 +5,7 @@ All URIs are relative to *http://localhost*
 Method | HTTP request | Description
 ------------- | ------------- | -------------
 [**generate_lightning_invoice**](LightningApi.md#generate_lightning_invoice) | **POST** /api/v1/lightning/receives/invoice | 
-[**get_lightning_invoice**](LightningApi.md#get_lightning_invoice) | **GET** /api/v1/lightning/receives/invoice | 
+[**get_lightning_invoice_by_identifier**](LightningApi.md#get_lightning_invoice_by_identifier) | **GET** /api/v1/lightning/receives/invoices/{identifier} | 
 [**lightning_invoices**](LightningApi.md#lightning_invoices) | **GET** /api/v1/lightning/receives/invoices | 
 [**lightning_pay**](LightningApi.md#lightning_pay) | **POST** /api/v1/lightning/pay | 
 
@@ -41,9 +41,9 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_lightning_invoice
+## get_lightning_invoice_by_identifier
 
-> models::LightningStatusResponse get_lightning_invoice(filter, preimage)
+> models::LightningReceiveInfo get_lightning_invoice_by_identifier(identifier)
 
 
 Returns the status of a lightning receive for the provided filter
@@ -53,12 +53,11 @@ Returns the status of a lightning receive for the provided filter
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**filter** | Option<**String**> | Payment hash or invoice string |  |
-**preimage** | Option<**String**> | Filter by preimage |  |
+**identifier** | **String** | Payment hash, invoice string or preimage to search for | [required] |
 
 ### Return type
 
-[**models::LightningStatusResponse**](LightningStatusResponse.md)
+[**models::LightningReceiveInfo**](LightningReceiveInfo.md)
 
 ### Authorization
 

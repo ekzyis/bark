@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router, debug_handler};
 
@@ -23,7 +23,7 @@ pub fn router() -> Router<RestServer> {
 		.route("/connected", get(connected))
 		.route("/ark-info", get(ark_info))
 		.route("/addresses/next", post(address))
-		.route("/addresses/peak", get(peak_address))
+		.route("/addresses/index/{index}", get(peak_address))
 		.route("/balance", get(balance))
 		.route("/vtxos", get(vtxos))
 		.route("/movements", get(movements))
@@ -146,9 +146,9 @@ pub async fn address(
 
 #[utoipa::path(
 	get,
-	path = "/addresses/peak",
+	path = "/addresses/index/{index}",
 	params(
-		("index" = u32, Query, description = "Index for the address.")
+		("index" = u32, Path, description = "Index for the address.")
 	),
 	responses(
 		(status = 200, description = "Returns the Ark address", body = bark_json::cli::onchain::Address),
@@ -161,10 +161,10 @@ pub async fn address(
 #[debug_handler]
 pub async fn peak_address(
 	State(state): State<RestServer>,
-	Query(query): Query<bark_json::web::PeakAddressRequest>,
+	Path(index): Path<u32>,
 ) -> HandlerResult<Json<bark_json::web::ArkAddressResponse>> {
-	let ark_address = state.wallet.peak_address(query.index)
-		.with_context(|| format!("Failed to get address at index {}", query.index))?;
+	let ark_address = state.wallet.peak_address(index)
+		.with_context(|| format!("Failed to get address at index {}", index))?;
 
 	Ok(axum::Json(bark_json::web::ArkAddressResponse {
 		address: ark_address.to_string(),

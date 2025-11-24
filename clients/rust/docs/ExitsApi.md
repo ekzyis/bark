@@ -6,11 +6,11 @@ Method | HTTP request | Description
 ------------- | ------------- | -------------
 [**exit_claim_all**](ExitsApi.md#exit_claim_all) | **POST** /api/v1/exits/claim/all | 
 [**exit_claim_vtxos**](ExitsApi.md#exit_claim_vtxos) | **POST** /api/v1/exits/claim/vtxos | 
-[**exit_list**](ExitsApi.md#exit_list) | **GET** /api/v1/exits/list | 
 [**exit_progress**](ExitsApi.md#exit_progress) | **POST** /api/v1/exits/progress | 
 [**exit_start_all**](ExitsApi.md#exit_start_all) | **POST** /api/v1/exits/start/all | 
 [**exit_start_vtxos**](ExitsApi.md#exit_start_vtxos) | **POST** /api/v1/exits/start/vtxos | 
-[**exit_status**](ExitsApi.md#exit_status) | **GET** /api/v1/exits/status | 
+[**get_all_exit_status**](ExitsApi.md#get_all_exit_status) | **GET** /api/v1/exits/status | 
+[**get_exit_status_by_vtxo_id**](ExitsApi.md#get_exit_status_by_vtxo_id) | **GET** /api/v1/exits/status/{vtxo_id} | 
 
 
 
@@ -69,37 +69,6 @@ No authorization required
 ### HTTP request headers
 
 - **Content-Type**: application/json
-- **Accept**: application/json
-
-[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
-
-
-## exit_list
-
-> Vec<models::ExitTransactionStatus> exit_list(history, transactions)
-
-
-Returns all the current in-progress, completed and failed exits
-
-### Parameters
-
-
-Name | Type | Description  | Required | Notes
-------------- | ------------- | ------------- | ------------- | -------------
-**history** | Option<**bool**> | Whether to include the detailed history of the exit process |  |
-**transactions** | Option<**bool**> | Whether to include the exit transactions and their CPFP children |  |
-
-### Return type
-
-[**Vec<models::ExitTransactionStatus>**](ExitTransactionStatus.md)
-
-### Authorization
-
-No authorization required
-
-### HTTP request headers
-
-- **Content-Type**: Not defined
 - **Accept**: application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
@@ -192,9 +161,40 @@ No authorization required
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## exit_status
+## get_all_exit_status
 
-> models::ExitTransactionStatus exit_status(vtxo, history, transactions)
+> Vec<models::ExitTransactionStatus> get_all_exit_status(history, transactions)
+
+
+Returns all the current in-progress, completed and failed exits
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**history** | Option<**bool**> | Whether to include the detailed history of the exit process |  |
+**transactions** | Option<**bool**> | Whether to include the exit transactions and their CPFP children |  |
+
+### Return type
+
+[**Vec<models::ExitTransactionStatus>**](ExitTransactionStatus.md)
+
+### Authorization
+
+No authorization required
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## get_exit_status_by_vtxo_id
+
+> models::ExitTransactionStatus get_exit_status_by_vtxo_id(vtxo_id, history, transactions)
 
 
 Returns the status of the exit for the given VTXO
@@ -204,7 +204,7 @@ Returns the status of the exit for the given VTXO
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**vtxo** | **String** | The VTXO to check the exit status of | [required] |
+**vtxo_id** | **String** | The VTXO to check the exit status of | [required] |
 **history** | Option<**bool**> | Whether to include the detailed history of the exit process |  |
 **transactions** | Option<**bool**> | Whether to include the exit transactions and their CPFP children |  |
 

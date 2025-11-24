@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{debug_handler, Json, Router};
 use anyhow::Context;
@@ -18,8 +18,8 @@ use crate::{error::HandlerResult, RestServer};
 #[derive(OpenApi)]
 #[openapi(
 	paths(
-		exit_status,
-		exit_list,
+		get_exit_status_by_vtxo_id,
+		get_all_exit_status,
 		exit_start_vtxos,
 		exit_start_all,
 		exit_progress,
@@ -29,7 +29,6 @@ use crate::{error::HandlerResult, RestServer};
 	components(schemas(
 		bark_json::web::ExitStatusRequest,
 		bark_json::cli::ExitTransactionStatus,
-		bark_json::web::ExitListRequest,
 		bark_json::web::ExitStartRequest,
 		bark_json::web::ExitStartResponse,
 		bark_json::web::ExitProgressRequest,
@@ -44,8 +43,8 @@ pub struct ExitsApiDoc;
 
 pub fn router() -> Router<RestServer> {
 	Router::new()
-		.route("/status", get(exit_status))
-		.route("/list", get(exit_list))
+		.route("/status/{vtxo_id}", get(get_exit_status_by_vtxo_id))
+		.route("/status", get(get_all_exit_status))
 		.route("/start/vtxos", post(exit_start_vtxos))
 		.route("/start/all", post(exit_start_all))
 		.route("/progress", post(exit_progress))
@@ -55,9 +54,9 @@ pub fn router() -> Router<RestServer> {
 
 #[utoipa::path(
 	get,
-	path = "/status",
+	path = "/status/{vtxo_id}",
 	params(
-		("vtxo" = String, Query, description = "The VTXO to check the exit status of"),
+		("vtxo_id" = String, Path, description = "The VTXO to check the exit status of"),
 		("history" = Option<bool>, Query, description = "Whether to include the detailed history of the exit process"),
 		("transactions" = Option<bool>, Query, description = "Whether to include the exit transactions and their CPFP children")
 	),
@@ -70,12 +69,12 @@ pub fn router() -> Router<RestServer> {
 	tag = "exits"
 )]
 #[debug_handler]
-pub async fn exit_status(
+pub async fn get_exit_status_by_vtxo_id(
 	State(state): State<RestServer>,
+	Path(vtxo): Path<String>,
 	Query(query): Query<bark_json::web::ExitStatusRequest>,
 ) -> HandlerResult<Json<bark_json::cli::ExitTransactionStatus>> {
-	let vtxo_id = ark::VtxoId::from_str(&query.vtxo)
-		.badarg("Invalid VTXO ID")?;
+	let vtxo_id = ark::VtxoId::from_str(&vtxo).badarg("Invalid VTXO ID")?;
 
 	let status = state.wallet.exit.write().await.get_exit_status(
 		vtxo_id,
@@ -91,7 +90,7 @@ pub async fn exit_status(
 
 #[utoipa::path(
 	get,
-	path = "/list",
+	path = "/status",
 	params(
 		("history" = Option<bool>, Query, description = "Whether to include the detailed history of the exit process"),
 		("transactions" = Option<bool>, Query, description = "Whether to include the exit transactions and their CPFP children")
@@ -104,9 +103,9 @@ pub async fn exit_status(
 	tag = "exits"
 )]
 #[debug_handler]
-pub async fn exit_list(
+pub async fn get_all_exit_status(
 	State(state): State<RestServer>,
-	Query(query): Query<bark_json::web::ExitListRequest>,
+	Query(query): Query<bark_json::web::ExitStatusRequest>,
 ) -> HandlerResult<Json<Vec<bark_json::cli::ExitTransactionStatus>>> {
 	let exit = state.wallet.exit.write().await;
 	let mut statuses = Vec::with_capacity(exit.get_exit_vtxos().len());

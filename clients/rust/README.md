@@ -32,13 +32,13 @@ Class | Method | HTTP request | Description
 *DefaultApi* | [**ping**](docs/DefaultApi.md#ping) | **GET** /ping | 
 *ExitsApi* | [**exit_claim_all**](docs/ExitsApi.md#exit_claim_all) | **POST** /api/v1/exits/claim/all | 
 *ExitsApi* | [**exit_claim_vtxos**](docs/ExitsApi.md#exit_claim_vtxos) | **POST** /api/v1/exits/claim/vtxos | 
-*ExitsApi* | [**exit_list**](docs/ExitsApi.md#exit_list) | **GET** /api/v1/exits/list | 
 *ExitsApi* | [**exit_progress**](docs/ExitsApi.md#exit_progress) | **POST** /api/v1/exits/progress | 
 *ExitsApi* | [**exit_start_all**](docs/ExitsApi.md#exit_start_all) | **POST** /api/v1/exits/start/all | 
 *ExitsApi* | [**exit_start_vtxos**](docs/ExitsApi.md#exit_start_vtxos) | **POST** /api/v1/exits/start/vtxos | 
-*ExitsApi* | [**exit_status**](docs/ExitsApi.md#exit_status) | **GET** /api/v1/exits/status | 
+*ExitsApi* | [**get_all_exit_status**](docs/ExitsApi.md#get_all_exit_status) | **GET** /api/v1/exits/status | 
+*ExitsApi* | [**get_exit_status_by_vtxo_id**](docs/ExitsApi.md#get_exit_status_by_vtxo_id) | **GET** /api/v1/exits/status/{vtxo_id} | 
 *LightningApi* | [**generate_lightning_invoice**](docs/LightningApi.md#generate_lightning_invoice) | **POST** /api/v1/lightning/receives/invoice | 
-*LightningApi* | [**get_lightning_invoice**](docs/LightningApi.md#get_lightning_invoice) | **GET** /api/v1/lightning/receives/invoice | 
+*LightningApi* | [**get_lightning_invoice_by_identifier**](docs/LightningApi.md#get_lightning_invoice_by_identifier) | **GET** /api/v1/lightning/receives/invoices/{identifier} | 
 *LightningApi* | [**lightning_invoices**](docs/LightningApi.md#lightning_invoices) | **GET** /api/v1/lightning/receives/invoices | 
 *LightningApi* | [**lightning_pay**](docs/LightningApi.md#lightning_pay) | **POST** /api/v1/lightning/pay | 
 *OnchainApi* | [**onchain_address**](docs/OnchainApi.md#onchain_address) | **POST** /api/v1/onchain/addresses/next | 
@@ -110,7 +110,6 @@ Class | Method | HTTP request | Description
  - [ExitErrorOneOf7](docs/ExitErrorOneOf7.md)
  - [ExitErrorOneOf8](docs/ExitErrorOneOf8.md)
  - [ExitErrorOneOf9](docs/ExitErrorOneOf9.md)
- - [ExitListRequest](docs/ExitListRequest.md)
  - [ExitProcessingState](docs/ExitProcessingState.md)
  - [ExitProgressRequest](docs/ExitProgressRequest.md)
  - [ExitProgressResponse](docs/ExitProgressResponse.md)
@@ -148,8 +147,6 @@ Class | Method | HTTP request | Description
  - [LightningPayResponse](docs/LightningPayResponse.md)
  - [LightningReceiveBalance](docs/LightningReceiveBalance.md)
  - [LightningReceiveInfo](docs/LightningReceiveInfo.md)
- - [LightningStatusRequest](docs/LightningStatusRequest.md)
- - [LightningStatusResponse](docs/LightningStatusResponse.md)
  - [Movement](docs/Movement.md)
  - [MovementDestination](docs/MovementDestination.md)
  - [MovementSubsystem](docs/MovementSubsystem.md)

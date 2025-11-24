@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{debug_handler, Json, Router};
 use bark::lightning_utils::{pay_invoice, pay_lnaddr, pay_offer};
@@ -19,15 +19,13 @@ use crate::RestServer;
 #[openapi(
 	paths(
 		generate_lightning_invoice,
-		get_lightning_invoice,
+		get_lightning_invoice_by_identifier,
 		lightning_invoices,
 		lightning_pay,
 	),
 	components(schemas(
 		bark_json::web::LightningInvoiceRequest,
 		bark_json::cli::InvoiceInfo,
-		bark_json::web::LightningStatusRequest,
-		bark_json::web::LightningStatusResponse,
 		bark_json::cli::LightningReceiveInfo,
 		bark_json::web::LightningPayRequest,
 		bark_json::web::LightningPayResponse,
@@ -39,7 +37,7 @@ pub struct LightningApiDoc;
 pub fn router() -> Router<RestServer> {
 	Router::new()
 		.route("/receives/invoice", post(generate_lightning_invoice))
-		.route("/receives/invoice", get(get_lightning_invoice))
+		.route("/receives/invoices/{identifier}", get(get_lightning_invoice_by_identifier))
 		.route("/receives/invoices", get(lightning_invoices))
 		.route("/pay", post(lightning_pay))
 }
@@ -71,53 +69,38 @@ pub async fn generate_lightning_invoice(
 
 #[utoipa::path(
 	get,
-	path = "/receives/invoice",
+	path = "/receives/invoices/{identifier}",
 	params(
-		("filter" = Option<String>, Query, description = "Payment hash or invoice string"),
-		("preimage" = Option<String>, Query, description = "Filter by preimage")
+		("identifier" = String, Path, description = "Payment hash, invoice string or preimage to search for"),
 	),
 	responses(
-		(status = 200, description = "Returns the lightning receive status", body = bark_json::web::LightningStatusResponse),
+		(status = 200, description = "Returns the lightning receive status", body = bark_json::cli::LightningReceiveInfo),
+		(status = 400, description = "Bad request", body = error::BadRequestError),
+		(status = 404, description = "Not found", body = error::NotFoundError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Returns the status of a lightning receive for the provided filter",
 	tag = "lightning"
 )]
 #[debug_handler]
-pub async fn get_lightning_invoice(
+pub async fn get_lightning_invoice_by_identifier(
 	State(state): State<RestServer>,
-	Query(query): Query<bark_json::web::LightningStatusRequest>,
-) -> HandlerResult<Json<bark_json::web::LightningStatusResponse>> {
-	let payment_hash = match (query.filter, query.preimage) {
-		(Some(filter), None) => {
-			if let Ok(h) = ark::lightning::PaymentHash::from_str(&filter) {
-				h
-			} else if let Ok(i) = Bolt11Invoice::from_str(&filter) {
-				i.into()
-			} else {
-				badarg!("filter is not valid payment hash nor invoice");
-			}
-		},
-		(None, Some(p)) => {
-			ark::lightning::PaymentHash::from_str(&p)
-				.context("Invalid preimage")?
-		},
-		(None, None) => badarg!("need to provide a filter"),
-		(Some(_), Some(_)) => badarg!("cannot provide both filter and preimage"),
+	Path(identifier): Path<String>,
+) -> HandlerResult<Json<bark_json::cli::LightningReceiveInfo>> {
+	let payment_hash = if let Ok(h) = ark::lightning::PaymentHash::from_str(&identifier) {
+		h
+	} else if let Ok(i) = Bolt11Invoice::from_str(&identifier) {
+		i.into()
+	} else if let Ok(p) = ark::lightning::Preimage::from_str(&identifier) {
+		p.into()
+	} else {
+		badarg!("identifier is not a valid payment hash, invoice or preimage");
 	};
 
 	if let Some(status) = state.wallet.lightning_receive_status(payment_hash)
 		.context("Failed to get lightning receive status")? {
 
-		Ok(axum::Json(bark_json::web::LightningStatusResponse {
-			payment_hash: status.payment_hash,
-			payment_preimage: status.payment_preimage,
-			invoice: status.invoice,
-			preimage_revealed_at: status.preimage_revealed_at.map(|t| {
-				chrono::DateTime::from_timestamp_secs(t as i64)
-					.expect("timestamp is valid")
-			}),
-		}))
+		Ok(axum::Json(status.into()))
 	} else {
 		not_found!([payment_hash], "No invoice found");
 	}

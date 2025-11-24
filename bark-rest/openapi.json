@@ -219,60 +219,6 @@
         }
       }
     },
-    "/api/v1/exits/list": {
-      "get": {
-        "tags": [
-          "exits"
-        ],
-        "description": "Returns all the current in-progress, completed and failed exits",
-        "operationId": "exit_list",
-        "parameters": [
-          {
-            "name": "history",
-            "in": "query",
-            "description": "Whether to include the detailed history of the exit process",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "transactions",
-            "in": "query",
-            "description": "Whether to include the exit transactions and their CPFP children",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Returns all exit statuses",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ExitTransactionStatus"
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InternalServerError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/exits/progress": {
       "post": {
         "tags": [
@@ -411,12 +357,66 @@
         "tags": [
           "exits"
         ],
-        "description": "Returns the status of the exit for the given VTXO",
-        "operationId": "exit_status",
+        "description": "Returns all the current in-progress, completed and failed exits",
+        "operationId": "get_all_exit_status",
         "parameters": [
           {
-            "name": "vtxo",
+            "name": "history",
             "in": "query",
+            "description": "Whether to include the detailed history of the exit process",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "transactions",
+            "in": "query",
+            "description": "Whether to include the exit transactions and their CPFP children",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns all exit statuses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExitTransactionStatus"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exits/status/{vtxo_id}": {
+      "get": {
+        "tags": [
+          "exits"
+        ],
+        "description": "Returns the status of the exit for the given VTXO",
+        "operationId": "get_exit_status_by_vtxo_id",
+        "parameters": [
+          {
+            "name": "vtxo_id",
+            "in": "path",
             "description": "The VTXO to check the exit status of",
             "required": true,
             "schema": {
@@ -528,55 +528,6 @@
       }
     },
     "/api/v1/lightning/receives/invoice": {
-      "get": {
-        "tags": [
-          "lightning"
-        ],
-        "description": "Returns the status of a lightning receive for the provided filter",
-        "operationId": "get_lightning_invoice",
-        "parameters": [
-          {
-            "name": "filter",
-            "in": "query",
-            "description": "Payment hash or invoice string",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "preimage",
-            "in": "query",
-            "description": "Filter by preimage",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Returns the lightning receive status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LightningStatusResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InternalServerError"
-                }
-              }
-            }
-          }
-        }
-      },
       "post": {
         "tags": [
           "lightning"
@@ -634,6 +585,68 @@
                   "items": {
                     "$ref": "#/components/schemas/LightningReceiveInfo"
                   }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/lightning/receives/invoices/{identifier}": {
+      "get": {
+        "tags": [
+          "lightning"
+        ],
+        "description": "Returns the status of a lightning receive for the provided filter",
+        "operationId": "get_lightning_invoice_by_identifier",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "description": "Payment hash, invoice string or preimage to search for",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the lightning receive status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LightningReceiveInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
                 }
               }
             }
@@ -2452,25 +2465,6 @@
           }
         ]
       },
-      "ExitListRequest": {
-        "type": "object",
-        "properties": {
-          "history": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Whether to include the detailed history of the exit process"
-          },
-          "transactions": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Whether to include the exit transactions and their CPFP children"
-          }
-        }
-      },
       "ExitProcessingState": {
         "type": "object",
         "required": [
@@ -2730,9 +2724,6 @@
       },
       "ExitStatusRequest": {
         "type": "object",
-        "required": [
-          "vtxo"
-        ],
         "properties": {
           "history": {
             "type": [
@@ -2747,10 +2738,6 @@
               "null"
             ],
             "description": "Whether to include the exit transactions and their CPFP children"
-          },
-          "vtxo": {
-            "type": "string",
-            "description": "The VTXO to check the exit status of"
           }
         }
       },
@@ -3182,55 +3169,6 @@
             ],
             "format": "date-time",
             "description": "The timestamp at which the preimage was revealed"
-          }
-        }
-      },
-      "LightningStatusRequest": {
-        "type": "object",
-        "properties": {
-          "filter": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Payment hash or invoice string"
-          },
-          "preimage": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Filter by preimage"
-          }
-        }
-      },
-      "LightningStatusResponse": {
-        "type": "object",
-        "required": [
-          "payment_hash",
-          "payment_preimage",
-          "invoice"
-        ],
-        "properties": {
-          "invoice": {
-            "type": "string",
-            "description": "The invoice that was paid"
-          },
-          "payment_hash": {
-            "type": "string",
-            "description": "The payment hash of the invoice"
-          },
-          "payment_preimage": {
-            "type": "string",
-            "description": "The preimage that was used to pay the invoice"
-          },
-          "preimage_revealed_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time",
-            "description": "The time the preimage was revealed"
           }
         }
       },

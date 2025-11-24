@@ -33,14 +33,6 @@ pub enum ExitClaimVtxosError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`exit_list`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ExitListError {
-    Status500(models::InternalServerError),
-    UnknownValue(serde_json::Value),
-}
-
 /// struct for typed errors of method [`exit_progress`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -67,10 +59,18 @@ pub enum ExitStartVtxosError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`exit_status`]
+/// struct for typed errors of method [`get_all_exit_status`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum ExitStatusError {
+pub enum GetAllExitStatusError {
+    Status500(models::InternalServerError),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`get_exit_status_by_vtxo_id`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetExitStatusByVtxoIdError {
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -149,50 +149,6 @@ pub async fn exit_claim_vtxos(configuration: &configuration::Configuration, exit
     } else {
         let content = resp.text().await?;
         let entity: Option<ExitClaimVtxosError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent { status, content, entity }))
-    }
-}
-
-/// Returns all the current in-progress, completed and failed exits
-pub async fn exit_list(configuration: &configuration::Configuration, history: Option<bool>, transactions: Option<bool>) -> Result<Vec<models::ExitTransactionStatus>, Error<ExitListError>> {
-    // add a prefix to parameters to efficiently prevent name collisions
-    let p_history = history;
-    let p_transactions = transactions;
-
-    let uri_str = format!("{}/api/v1/exits/list", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref param_value) = p_history {
-        req_builder = req_builder.query(&[("history", &param_value.to_string())]);
-    }
-    if let Some(ref param_value) = p_transactions {
-        req_builder = req_builder.query(&[("transactions", &param_value.to_string())]);
-    }
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-
-    let req = req_builder.build()?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    if !status.is_client_error() && !status.is_server_error() {
-        let content = resp.text().await?;
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::ExitTransactionStatus&gt;`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::ExitTransactionStatus&gt;`")))),
-        }
-    } else {
-        let content = resp.text().await?;
-        let entity: Option<ExitListError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }
@@ -308,17 +264,60 @@ pub async fn exit_start_vtxos(configuration: &configuration::Configuration, exit
     }
 }
 
-/// Returns the status of the exit for the given VTXO
-pub async fn exit_status(configuration: &configuration::Configuration, vtxo: &str, history: Option<bool>, transactions: Option<bool>) -> Result<models::ExitTransactionStatus, Error<ExitStatusError>> {
+/// Returns all the current in-progress, completed and failed exits
+pub async fn get_all_exit_status(configuration: &configuration::Configuration, history: Option<bool>, transactions: Option<bool>) -> Result<Vec<models::ExitTransactionStatus>, Error<GetAllExitStatusError>> {
     // add a prefix to parameters to efficiently prevent name collisions
-    let p_vtxo = vtxo;
     let p_history = history;
     let p_transactions = transactions;
 
     let uri_str = format!("{}/api/v1/exits/status", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
-    req_builder = req_builder.query(&[("vtxo", &p_vtxo.to_string())]);
+    if let Some(ref param_value) = p_history {
+        req_builder = req_builder.query(&[("history", &param_value.to_string())]);
+    }
+    if let Some(ref param_value) = p_transactions {
+        req_builder = req_builder.query(&[("transactions", &param_value.to_string())]);
+    }
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::ExitTransactionStatus&gt;`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::ExitTransactionStatus&gt;`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<GetAllExitStatusError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// Returns the status of the exit for the given VTXO
+pub async fn get_exit_status_by_vtxo_id(configuration: &configuration::Configuration, vtxo_id: &str, history: Option<bool>, transactions: Option<bool>) -> Result<models::ExitTransactionStatus, Error<GetExitStatusByVtxoIdError>> {
+    // add a prefix to parameters to efficiently prevent name collisions
+    let p_vtxo_id = vtxo_id;
+    let p_history = history;
+    let p_transactions = transactions;
+
+    let uri_str = format!("{}/api/v1/exits/status/{vtxo_id}", configuration.base_path, vtxo_id=crate::apis::urlencode(p_vtxo_id));
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
     if let Some(ref param_value) = p_history {
         req_builder = req_builder.query(&[("history", &param_value.to_string())]);
     }
@@ -349,7 +348,7 @@ pub async fn exit_status(configuration: &configuration::Configuration, vtxo: &st
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<ExitStatusError> = serde_json::from_str(&content).ok();
+        let entity: Option<GetExitStatusByVtxoIdError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }

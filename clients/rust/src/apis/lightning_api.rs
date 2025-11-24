@@ -23,10 +23,12 @@ pub enum GenerateLightningInvoiceError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`get_lightning_invoice`]
+/// struct for typed errors of method [`get_lightning_invoice_by_identifier`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetLightningInvoiceError {
+pub enum GetLightningInvoiceByIdentifierError {
+    Status400(models::BadRequestError),
+    Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
 }
@@ -88,20 +90,13 @@ pub async fn generate_lightning_invoice(configuration: &configuration::Configura
 }
 
 /// Returns the status of a lightning receive for the provided filter
-pub async fn get_lightning_invoice(configuration: &configuration::Configuration, filter: Option<&str>, preimage: Option<&str>) -> Result<models::LightningStatusResponse, Error<GetLightningInvoiceError>> {
+pub async fn get_lightning_invoice_by_identifier(configuration: &configuration::Configuration, identifier: &str) -> Result<models::LightningReceiveInfo, Error<GetLightningInvoiceByIdentifierError>> {
     // add a prefix to parameters to efficiently prevent name collisions
-    let p_filter = filter;
-    let p_preimage = preimage;
+    let p_identifier = identifier;
 
-    let uri_str = format!("{}/api/v1/lightning/receives/invoice", configuration.base_path);
+    let uri_str = format!("{}/api/v1/lightning/receives/invoices/{identifier}", configuration.base_path, identifier=crate::apis::urlencode(p_identifier));
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
-    if let Some(ref param_value) = p_filter {
-        req_builder = req_builder.query(&[("filter", &param_value.to_string())]);
-    }
-    if let Some(ref param_value) = p_preimage {
-        req_builder = req_builder.query(&[("preimage", &param_value.to_string())]);
-    }
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
     }
@@ -121,12 +116,12 @@ pub async fn get_lightning_invoice(configuration: &configuration::Configuration,
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::LightningStatusResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::LightningStatusResponse`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::LightningReceiveInfo`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::LightningReceiveInfo`")))),
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<GetLightningInvoiceError> = serde_json::from_str(&content).ok();
+        let entity: Option<GetLightningInvoiceByIdentifierError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }
