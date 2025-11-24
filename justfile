@@ -10,6 +10,9 @@ BARK_OPENAPI_SCHEMA_PATH := "bark-rest/openapi.json"
 BARK_REST_CLIENT_DIR := "bark-rest-client"
 BARK_REST_VERSION := `grep '^version = ' bark-rest/Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/'`
 
+# Retries failing tests this many times to try detect flakes
+NEXTEST_RETRIES := "2"
+
 precheck CHECK:
 	bash contrib/prechecks.sh {{CHECK}}
 prechecks:
@@ -37,19 +40,19 @@ docker-pull:
 
 alias unit := test-unit
 test-unit TEST="":
-	cargo test --workspace --exclude ark-testing {{TEST}}
+	cargo nextest run --workspace --exclude ark-testing {{TEST}}
 
 test-unit-codecov TEST="":
 	cargo llvm-cov --workspace --exclude ark-testing --no-report {{TEST}}
 
 test-unit-all:
-	cargo test --workspace --exclude ark-testing
+	cargo nextest run --workspace --exclude ark-testing
 
 test-unit-all-codecov:
 	cargo llvm-cov --workspace --exclude ark-testing --no-report
 
 test-integration TEST="": build docker-pull
-	cargo test --package ark-testing {{TEST}}
+	cargo nextest run --package ark-testing {{TEST}}
 alias int := test-integration
 
 # run integration tests for bark, movement, exit and lightning test files only
@@ -59,7 +62,7 @@ alias int-client := test-integration-client
 
 # run all integration tests without logging and without early failure.
 test-integration-all: build docker-pull
-	TEST_LOG=off cargo test --package ark-testing --no-fail-fast
+	TEST_LOG=off cargo nextest run --package ark-testing --no-fail-fast
 alias int-all := test-integration-all
 
 test-integration-codecov TEST="": build-codecov docker-pull
@@ -72,7 +75,7 @@ alias int-esplora := test-integration-esplora
 
 # run all integration tests without logging and without early failure.
 test-integration-esplora-all: build docker-pull
-	TEST_LOG=off CHAIN_SOURCE=esplora cargo test --package ark-testing --no-fail-fast
+	TEST_LOG=off CHAIN_SOURCE=esplora cargo nextest run --package ark-testing --no-fail-fast
 alias int-esplora-all := test-integration-esplora-all
 
 test-integration-esplora-codecov TEST="": build-codecov docker-pull
@@ -85,7 +88,7 @@ alias int-mempool := test-integration-mempool
 
 # run all integration tests without logging and without early failure.
 test-integration-mempool-all: build docker-pull
-	TEST_LOG=off CHAIN_SOURCE=mempool cargo test --package ark-testing --no-fail-fast
+	TEST_LOG=off CHAIN_SOURCE=mempool cargo nextest run --package ark-testing --no-fail-fast
 alias int-mempool-all := test-integration-mempool-all
 
 test-integration-mempool-codecov TEST="": build-codecov docker-pull

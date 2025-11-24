@@ -63,7 +63,7 @@ steps:
       - git log --oneline | head -n 1
       - >
         nix develop .#default --command bash -c "
-          cargo test --workspace --exclude ark-testing
+          cargo nextest run --workspace --exclude ark-testing
         "
 
   - name: use-bark-as-dependency
