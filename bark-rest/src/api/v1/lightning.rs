@@ -12,7 +12,7 @@ use ark::lightning::Offer;
 use bark::lightning_invoice::Bolt11Invoice;
 use bark::lnurllib::lightning_address::LightningAddress;
 
-use crate::error::HandlerResult;
+use crate::error::{self, HandlerResult, badarg, not_found};
 use crate::RestServer;
 
 #[derive(OpenApi)]
@@ -50,8 +50,7 @@ pub fn router() -> Router<RestServer> {
 	request_body = bark_json::web::LightningInvoiceRequest,
 	responses(
 		(status = 200, description = "Returns the created invoice", body = bark_json::cli::InvoiceInfo),
-		(status = 400, description = "Bad request - invalid parameters"),
-		(status = 500, description = "Internal server error")
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Generates a new lightning invoice with the given amount",
 	tag = "lightning"
@@ -59,9 +58,9 @@ pub fn router() -> Router<RestServer> {
 #[debug_handler]
 pub async fn generate_lightning_invoice(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::LightningInvoiceRequest>,
+	Json(query): Json<bark_json::web::LightningInvoiceRequest>,
 ) -> HandlerResult<Json<bark_json::cli::InvoiceInfo>> {
-	let amount = Amount::from_sat(params.amount_sat);
+	let amount = Amount::from_sat(query.amount_sat);
 	let invoice = state.wallet.bolt11_invoice(amount).await
 		.context("Failed to create invoice")?;
 
@@ -79,7 +78,7 @@ pub async fn generate_lightning_invoice(
 	),
 	responses(
 		(status = 200, description = "Returns the lightning receive status", body = bark_json::web::LightningStatusResponse),
-		(status = 500, description = "Internal server error")
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Returns the status of a lightning receive for the provided filter",
 	tag = "lightning"
@@ -87,24 +86,24 @@ pub async fn generate_lightning_invoice(
 #[debug_handler]
 pub async fn get_lightning_invoice(
 	State(state): State<RestServer>,
-	Query(params): Query<bark_json::web::LightningStatusRequest>,
+	Query(query): Query<bark_json::web::LightningStatusRequest>,
 ) -> HandlerResult<Json<bark_json::web::LightningStatusResponse>> {
-	let payment_hash = match (params.filter, params.preimage) {
+	let payment_hash = match (query.filter, query.preimage) {
 		(Some(filter), None) => {
 			if let Ok(h) = ark::lightning::PaymentHash::from_str(&filter) {
 				h
 			} else if let Ok(i) = Bolt11Invoice::from_str(&filter) {
 				i.into()
 			} else {
-				return Err(anyhow::anyhow!("filter is not valid payment hash nor invoice").into());
+				badarg!("filter is not valid payment hash nor invoice");
 			}
 		},
 		(None, Some(p)) => {
 			ark::lightning::PaymentHash::from_str(&p)
 				.context("Invalid preimage")?
 		},
-		(None, None) => return Err(anyhow::anyhow!("need to provide a filter").into()),
-		(Some(_), Some(_)) => return Err(anyhow::anyhow!("cannot provide both filter and preimage").into()),
+		(None, None) => badarg!("need to provide a filter"),
+		(Some(_), Some(_)) => badarg!("cannot provide both filter and preimage"),
 	};
 
 	if let Some(status) = state.wallet.lightning_receive_status(payment_hash)
@@ -120,7 +119,7 @@ pub async fn get_lightning_invoice(
 			}),
 		}))
 	} else {
-		return Err(anyhow::anyhow!("No invoice found").into());
+		not_found!([payment_hash], "No invoice found");
 	}
 }
 
@@ -129,7 +128,7 @@ pub async fn get_lightning_invoice(
 	path = "/receives/invoices",
 	responses(
 		(status = 200, description = "Returns all lightning invoices", body = Vec<bark_json::cli::LightningReceiveInfo>),
-		(status = 500, description = "Internal server error")
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Returns all the current pending lightning invoices",
 	tag = "lightning"
@@ -155,8 +154,9 @@ pub async fn lightning_invoices(
 	request_body = bark_json::web::LightningPayRequest,
 	responses(
 		(status = 200, description = "Returns payment result", body = bark_json::web::LightningPayResponse),
-		(status = 400, description = "Bad request - invalid destination or amount"),
-		(status = 500, description = "Internal server error")
+		(status = 400, description = "The provided destination is not a valid \
+			bolt11 invoice, bolt12 offer or lightning address", body = error::BadRequestError),
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sends a payment to the given lightning destination",
 	tag = "lightning"
@@ -164,19 +164,19 @@ pub async fn lightning_invoices(
 #[debug_handler]
 pub async fn lightning_pay(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::LightningPayRequest>,
+	Json(body): Json<bark_json::web::LightningPayRequest>,
 ) -> HandlerResult<Json<bark_json::web::LightningPayResponse>> {
-	let amount = params.amount_sat.map(|a| Amount::from_sat(a));
+	let amount = body.amount_sat.map(|a| Amount::from_sat(a));
 	let no_sync = true;
 
-	let preimage = if let Ok(invoice) = Bolt11Invoice::from_str(&params.destination) {
-		pay_invoice(invoice, amount, params.comment, no_sync, &state.wallet).await?
-	} else if let Ok(offer) = Offer::from_str(&params.destination) {
-		pay_offer(offer, amount, params.comment, no_sync, &state.wallet).await?
-	} else if let Ok(lnaddr) = LightningAddress::from_str(&params.destination) {
-		pay_lnaddr(lnaddr, amount, params.comment, no_sync, &state.wallet).await?
+	let preimage = if let Ok(invoice) = Bolt11Invoice::from_str(&body.destination) {
+		pay_invoice(invoice, amount, body.comment, no_sync, &state.wallet).await?
+	} else if let Ok(offer) = Offer::from_str(&body.destination) {
+		pay_offer(offer, amount, body.comment, no_sync, &state.wallet).await?
+	} else if let Ok(lnaddr) = LightningAddress::from_str(&body.destination) {
+		pay_lnaddr(lnaddr, amount, body.comment, no_sync, &state.wallet).await?
 	} else {
-		return Err(anyhow::anyhow!("argument is not a valid bolt11 invoice, bolt12 offer or lightning address").into());
+		badarg!("argument is not a valid bolt11 invoice, bolt12 offer or lightning address");
 	};
 
 	Ok(axum::Json(bark_json::web::LightningPayResponse {

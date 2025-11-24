@@ -4,7 +4,7 @@ use axum::{debug_handler, Json, Router};
 use bitcoin::Amount;
 use utoipa::OpenApi;
 
-use crate::error::HandlerResult;
+use crate::error::{self, HandlerResult};
 use crate::RestServer;
 
 #[derive(OpenApi)]
@@ -33,7 +33,7 @@ pub fn router() -> Router<RestServer> {
 	request_body = bark_json::web::BoardRequest,
 	responses(
 		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
-		(status = 500, description = "Internal server error")
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Board the given amount of onchain funds to the offchain wallet",
 	tag = "boards"
@@ -41,13 +41,14 @@ pub fn router() -> Router<RestServer> {
 #[debug_handler]
 pub async fn board(
 	State(state): State<RestServer>,
-	Json(params): Json<bark_json::web::BoardRequest>,
+	Json(body): Json<bark_json::web::BoardRequest>,
 ) -> HandlerResult<Json<bark_json::cli::Board>> {
 	let mut onchain_lock = state.onchain.write().await;
+	let amount = Amount::from_sat(body.amount_sat);
 
 	let board = state.wallet.board_amount(
 		&mut *onchain_lock,
-		Amount::from_sat(params.amount_sat),
+		amount,
 	).await?;
 
 	Ok(axum::Json(board.into()))
@@ -58,7 +59,7 @@ pub async fn board(
 	path = "/board/all",
 	responses(
 		(status = 200, description = "Returns the board result", body = bark_json::cli::Board),
-		(status = 500, description = "Internal server error")
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Board all the onchain funds to the offchain wallet",
 	tag = "boards"
