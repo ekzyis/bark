@@ -5,6 +5,8 @@
 <p>Fast, low-cost, self-custodial payments on bitcoin.</p>
 </div>
 
+test xyz
+
 <p align="center">
   <br />
   <a href="https://docs.second.tech">Docs</a> ·
@@ -34,7 +36,7 @@ The project consists of:
 - The Ark server: **captaind**
 - A set of libraries containing all protocol primitives
 
-> **Warning**  
+> **Warning**
 > This repository contains experimental code. Using it with real bitcoin is reckless and can result in loss of funds.
 >
 > - Updating bark or captaind may corrupt your wallet-we prioritize development velocity over backward compatibility.
@@ -52,11 +54,11 @@ As bitcoin adoption grows, on-chain fees spike during busy periods, making every
 
 Ark offers a complementary scaling solution that simplifies bitcoin self-custody:
 
-🏃‍♂️ **Smooth onboarding**: No channels to open, no on-chain setup required-create a wallet and start transacting  
-🤌 **Simplified UX**: Send and receive without managing channels, liquidity, or routing  
-🌐 **Universal payments**: Send Ark, Lightning, and on-chain payments from a single off-chain balance  
-🔌 **Easier integration**: Client-server architecture reduces complexity compared to P2P protocols  
-💸 **Lower costs**: Instant payments at a fraction of on-chain fees  
+🏃‍♂️ **Smooth onboarding**: No channels to open, no on-chain setup required-create a wallet and start transacting
+🤌 **Simplified UX**: Send and receive without managing channels, liquidity, or routing
+🌐 **Universal payments**: Send Ark, Lightning, and on-chain payments from a single off-chain balance
+🔌 **Easier integration**: Client-server architecture reduces complexity compared to P2P protocols
+💸 **Lower costs**: Instant payments at a fraction of on-chain fees
 🔒 **Self-custodial**: Users maintain full control of their funds at all times
 
 Perfect for users who want self-custody without the hassle, and developers who want to build bitcoin apps without the complexity.
