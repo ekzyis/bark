@@ -47,6 +47,8 @@ pub struct PendingLightningSend {
 /// and tracks whether the preimage has been revealed.
 ///
 /// Note: the record should be removed when the receive is completed or failed.
+///
+/// REMOVEME: dummy edit
 #[derive(Debug, Clone)]
 pub struct LightningReceive {
 	pub payment_hash: PaymentHash,
