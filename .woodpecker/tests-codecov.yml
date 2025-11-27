@@ -33,6 +33,7 @@ steps:
     image: registry.2nd.dev/build:25
     environment:
       RUST_TEST_THREADS: 1
+      CARGO_NEXTEST_TEST_THREADS: 1
     commands:
       - git log --oneline | head -n 1
       - >
@@ -47,6 +48,7 @@ steps:
     image: registry.2nd.dev/build:25
     environment:
       RUST_TEST_THREADS: 1
+      CARGO_NEXTEST_TEST_THREADS: 1
     commands:
       - git log --oneline | head -n 1
       - >
@@ -67,6 +69,7 @@ steps:
     environment:
       TEST_DIRECTORY: ./test/btc29-codecov
       RUST_TEST_THREADS: 1
+      CARGO_NEXTEST_TEST_THREADS: 1
       BARK_COMMAND_TIMEOUT_MILLIS: 120000
       TX_PROPAGATION_TIMEOUT: 30000
     privileged: true
