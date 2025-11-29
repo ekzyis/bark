@@ -1,4 +1,5 @@
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::error::Error as StdError;
 
@@ -69,6 +70,22 @@ impl fmt::Display for NotFound {
 }
 
 impl StdError for NotFound {}
+
+
+/// Extension trait on [anyhow::Error] to retrieve our custom contexts
+pub trait AnyhowErrorExt: Borrow<anyhow::Error> {
+	/// Get the [BadArgument] context, if any
+	fn as_badarg(&self) -> Option<&BadArgument> {
+		self.borrow().downcast_ref::<BadArgument>()
+	}
+
+	/// Get the [NotFound] context, if any
+	fn as_not_found(&self) -> Option<&NotFound> {
+		self.borrow().downcast_ref::<NotFound>()
+	}
+}
+
+impl AnyhowErrorExt for anyhow::Error {}
 
 
 /// Return an [mod@anyhow] error tagged with [BadArgument].

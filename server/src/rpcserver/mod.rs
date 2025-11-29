@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tonic::async_trait;
 
 use server_rpc::RequestExt;
-use crate::error::{BadArgument, NotFound};
+use crate::error::AnyhowErrorExt;
 
 
 /// The minimum protocol version supported by the server.
@@ -48,12 +48,12 @@ impl ToStatus for anyhow::Error {
 		// NB it's important that not found goes first as a bad argument could
 		// have been added afterward
 		trace!("RPC ERROR: {:#}", self);
-		if let Some(nf) = self.downcast_ref::<NotFound>() {
+		if let Some(nf) = self.as_not_found() {
 			let mut metadata = tonic::metadata::MetadataMap::new();
 			let ids = nf.identifiers().join(",").parse().expect("non-ascii identifier");
 			metadata.insert("identifiers", ids);
 			tonic::Status::with_metadata(tonic::Code::NotFound, format!("{:#}", self), metadata)
-		} else if let Some(_) = self.downcast_ref::<BadArgument>() {
+		} else if let Some(_) = self.as_badarg() {
 			tonic::Status::invalid_argument(format!("{:#}", self))
 		} else {
 			if RPC_RICH_ERRORS.load(atomic::Ordering::Relaxed) {
