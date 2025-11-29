@@ -27,8 +27,8 @@ use ark::challenges::RoundAttemptChallenge;
 use ark::connectors::ConnectorChain;
 use ark::musig::{self, DangerousSecretNonce, PublicNonce, SecretNonce};
 use ark::rounds::{
-	RoundAttempt, RoundEvent, RoundFinished, RoundProposal, RoundSeq, VtxoProposal,
-	ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
+	calculate_next_round_start_instant, RoundAttempt, RoundEvent, RoundFinished, RoundProposal,
+	RoundSeq, VtxoProposal, ROUND_TX_CONNECTOR_VOUT, ROUND_TX_VTXO_TREE_VOUT,
 };
 use ark::tree::signed::{CachedSignedVtxoTree, UnsignedVtxoTree, VtxoTreeSpec};
 use server_log::{LogMsg, RoundVtxoCreated};
@@ -1702,7 +1702,8 @@ pub async fn run_round_coordinator(
 		};
 
 		// Sleep for the round interval, but discard all incoming messages.
-		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_interval); }
+		let next_round = calculate_next_round_start_instant(srv.config.round_interval);
+		tokio::pin! { let timeout = tokio::time::sleep_until(next_round.into()); }
 		'sleep: loop {
 			tokio::select! {
 				() = &mut timeout => break 'sleep,
