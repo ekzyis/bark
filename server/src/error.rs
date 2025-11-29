@@ -5,6 +5,8 @@ use std::error::Error as StdError;
 
 use anyhow::Context;
 
+use ark::VtxoId;
+
 
 /// An error type to add context to anyhow to indicate any form
 /// of incorrect user input.
@@ -71,6 +73,31 @@ impl fmt::Display for NotFound {
 
 impl StdError for NotFound {}
 
+/// Indicate that this VTXO is (one of) the culprit(s) of an error response
+///
+/// This type can help the client figure out which VTXOs to exclude from further requests.
+#[allow(unused)]
+pub struct BadVtxos(Vec<VtxoId>);
+
+impl BadVtxos {
+	#[allow(unused)]
+	pub fn new<V: Borrow<VtxoId>>(vtxos: impl IntoIterator<Item = V>) -> Self {
+		Self(vtxos.into_iter().map(|v| *v.borrow()).collect())
+	}
+}
+
+impl fmt::Debug for BadVtxos {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		fmt::Display::fmt(self, f)
+	}
+}
+
+impl fmt::Display for BadVtxos {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		write!(f, "bad vtxo: {:?}", self.0)
+	}
+}
+
 
 /// Extension trait on [anyhow::Error] to retrieve our custom contexts
 pub trait AnyhowErrorExt: Borrow<anyhow::Error> {
@@ -82,6 +109,11 @@ pub trait AnyhowErrorExt: Borrow<anyhow::Error> {
 	/// Get the [NotFound] context, if any
 	fn as_not_found(&self) -> Option<&NotFound> {
 		self.borrow().downcast_ref::<NotFound>()
+	}
+
+	/// Get all [BadVtxo] contexts, if any
+	fn bad_vtxos(&self) -> Option<Vec<VtxoId>> {
+		self.borrow().downcast_ref::<BadVtxos>().map(|b| b.0.clone())
 	}
 }
 
@@ -133,6 +165,18 @@ pub trait ContextExt<T, E>: Context<T, E> {
 		I: fmt::Display,
 		C: fmt::Display + Send + Sync + 'static,
 		F: FnOnce() -> C;
+
+	/// Tag an error with a [BadVtxos] context
+	///
+	/// Note that only the last such call will be retained.
+	#[allow(unused)]
+	fn bad_vtxo(self, vtxo: VtxoId) -> anyhow::Result<T>;
+
+	/// Tag an error with a [BadVtxos] context
+	///
+	/// Note that only the last such call will be retained.
+	#[allow(unused)]
+	fn bad_vtxos(self, vtxos: impl IntoIterator<Item = VtxoId>) -> anyhow::Result<T>;
 }
 
 impl<R, T, E> ContextExt<T, E> for R
@@ -172,10 +216,19 @@ where
 	{
 		self.with_context(|| NotFound::new(ids, f()))
 	}
+
+	fn bad_vtxo(self, vtxo: VtxoId) -> anyhow::Result<T> {
+		self.context(BadVtxos::new([vtxo]))
+	}
+
+	fn bad_vtxos(self, vtxos: impl IntoIterator<Item = VtxoId>) -> anyhow::Result<T> {
+		self.context(BadVtxos::new(vtxos))
+	}
 }
 
 #[cfg(test)]
 mod test {
+	use std::str::FromStr;
 	use super::*;
 
 	struct TestError;
@@ -241,6 +294,25 @@ mod test {
 			"outer_context\n\nCaused by:\n    0: bad user input: badarg_context\n    \
 				1: inner_context\n    2: TestErrorDisplay",
 		), "actual: {}", debug);
+	}
+
+	#[test]
+	fn multiple_bad_vtxos() {
+		let v1 = VtxoId::from_str("0000000000000000000000000000000000000000000000000000000000000001:1").unwrap();
+		let v2 = VtxoId::from_str("0000000000000000000000000000000000000000000000000000000000000002:2").unwrap();
+
+		let e = Result::<(), _>::Err(TestError)
+			.context("inner_context")
+			.badarg("badarg_context")
+			.bad_vtxo(v1)
+			.context("outer_context")
+			.bad_vtxo(v2)
+			.unwrap_err();
+
+		// so this is where it goes wrong and we don't have a way to access both contexts
+		// https://github.com/dtolnay/anyhow/issues/434 would fix this
+		let bad_vtxos = e.bad_vtxos().unwrap();
+		assert_eq!(bad_vtxos, vec![v2]);
 	}
 
 	#[test]

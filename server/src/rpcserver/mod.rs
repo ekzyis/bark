@@ -6,7 +6,7 @@ mod middleware;
 mod convert;
 
 
-use std::fmt;
+use std::fmt::{self, Write};
 use std::sync::atomic::{self, AtomicBool};
 use log::trace;
 use opentelemetry::KeyValue;
@@ -48,7 +48,7 @@ impl ToStatus for anyhow::Error {
 		// NB it's important that not found goes first as a bad argument could
 		// have been added afterward
 		trace!("RPC ERROR: {:#}", self);
-		if let Some(nf) = self.as_not_found() {
+		let mut ret = if let Some(nf) = self.as_not_found() {
 			let mut metadata = tonic::metadata::MetadataMap::new();
 			let ids = nf.identifiers().join(",").parse().expect("non-ascii identifier");
 			metadata.insert("identifiers", ids);
@@ -61,7 +61,26 @@ impl ToStatus for anyhow::Error {
 			} else {
 				tonic::Status::internal("internal error")
 			}
+		};
+
+		if let Some(bad_vtxos) = self.bad_vtxos() {
+			// create a string with comma-separated vtxo ids
+			let string = bad_vtxos.iter().fold(None, |s, v| {
+				match s {
+					None => Some(v.to_string()),
+					Some(mut s) => {
+						write!(s, ",{}", v).unwrap();
+						Some(s)
+					},
+				}
+			});
+			// this should always be Some, but it doesn't hurt to be safe
+			if let Some(s) = string {
+				ret.metadata_mut().insert("bad-vtxos", s.parse().expect("all ascii"));
+			}
 		}
+
+		ret
 	}
 }
 
