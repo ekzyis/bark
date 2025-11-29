@@ -32,7 +32,7 @@ mod napkin;
 pub mod test;
 
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use bitcoin::{Amount, FeeRate, Network, Script, ScriptBuf, TxOut, Weight};
 use bitcoin::secp256k1::{self, schnorr, PublicKey};
@@ -80,6 +80,19 @@ pub struct ArkInfo {
 	/// provide a VTXO ownership proof, or a lightning receive token
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
+}
+
+impl ArkInfo {
+	/// Returns the time at which the next round is scheduled to start
+	pub fn next_round_start(&self) -> SystemTime {
+		rounds::calculate_next_round_start(self.round_interval)
+	}
+
+	/// Returns the time at which the next round is scheduled to start
+	/// as an [Instant]
+	pub fn next_round_start_instant(&self) -> Instant {
+		rounds::calculate_next_round_start_instant(self.round_interval)
+	}
 }
 
 /// Input of a round

@@ -3,6 +3,7 @@ pub use crate::challenges::RoundAttemptChallenge;
 use std::fmt;
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::{Transaction, Txid};
 use bitcoin::hashes::Hash as _;
@@ -20,6 +21,43 @@ pub const MIN_ROUND_TX_OUTPUTS: usize = 2;
 pub const ROUND_TX_VTXO_TREE_VOUT: u32 = 0;
 /// The output index of the connector chain  start in the round tx.
 pub const ROUND_TX_CONNECTOR_VOUT: u32 = 1;
+
+/// Ark round epoch in number of seconds since the UNIX_EPOCH
+///
+/// We use a different epoch value to reduce the size of round
+/// sequence numbers.
+pub const ARK_ROUND_EPOCH_SECS: u64 = 1741015334;
+
+/// Returns the time at which the next round is scheduled to start
+pub fn calculate_next_round_start(round_interval: Duration) -> SystemTime {
+	let now = SystemTime::now();
+	let stamp = now.duration_since(UNIX_EPOCH)
+		.expect("now > unix epoch")
+		.checked_sub(Duration::from_secs(ARK_ROUND_EPOCH_SECS))
+		.expect("now > round epoch");
+
+	let interval_millis = round_interval.as_millis();
+	let elapsed_millis = stamp.as_millis() % interval_millis;
+	let remaining_millis = interval_millis - elapsed_millis;
+
+	now + Duration::from_millis(remaining_millis as u64)
+}
+
+/// Returns the time at which the next round is scheduled to start
+/// as an [Instant]
+pub fn calculate_next_round_start_instant(round_interval: Duration) -> Instant {
+	let now = SystemTime::now();
+	let stamp = now.duration_since(UNIX_EPOCH)
+		.expect("now > unix epoch")
+		.checked_sub(Duration::from_secs(ARK_ROUND_EPOCH_SECS))
+		.expect("now > round epoch");
+
+	let interval_millis = round_interval.as_millis();
+	let elapsed_millis = stamp.as_millis() % interval_millis;
+	let remaining_millis = interval_millis - elapsed_millis;
+
+	Instant::now() + Duration::from_millis(remaining_millis as u64)
+}
 
 /// Unique identifier for a round.
 ///
