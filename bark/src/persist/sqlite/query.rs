@@ -482,7 +482,7 @@ pub fn finish_lightning_send(
 	statement.execute(named_params! {
 		":payment_hash": payment_hash.as_hex().to_string(),
 		":preimage": preimage.map(|p| p.as_hex().to_string()),
-		":finished_at": chrono::Local::now(),
+		":finished_at": chrono::Utc::now(),
 	})?;
 
 	Ok(())
@@ -770,7 +770,7 @@ pub fn set_preimage_revealed(conn: &Connection, payment_hash: PaymentHash) -> an
 	let mut statement = conn.prepare(query)?;
 	statement.execute(named_params! {
 		":payment_hash": payment_hash.as_hex().to_string(),
-		":revealed_at": chrono::Local::now(),
+		":revealed_at": chrono::Utc::now(),
 	})?;
 	Ok(())
 }
@@ -813,7 +813,7 @@ pub fn finish_pending_lightning_receive(
 	let mut statement = conn.prepare(query)?;
 	statement.execute(named_params! {
 		":payment_hash": payment_hash.as_hex().to_string(),
-		":finished_at": chrono::Local::now(),
+		":finished_at": chrono::Utc::now(),
 	})?;
 
 	Ok(())
