@@ -24,7 +24,7 @@ impl NotFoundError {
 	where V: IntoIterator<Item = I>, I: Display {
 		NotFoundError {
 			resource: ressource.into_iter().map(|r| r.to_string()).collect::<Vec<_>>(),
-			message: message.to_string(),
+			message: format!("{:#}", message),
 		}
 	}
 }
@@ -46,7 +46,7 @@ impl fmt::Display for BadRequestError {
 
 impl BadRequestError {
 	pub fn new(message: impl Display) -> Self {
-		BadRequestError { message: message.to_string() }
+		BadRequestError { message: format!("{:#}", message) }
 	}
 }
 
@@ -60,7 +60,7 @@ pub struct InternalServerError { message: String }
 
 impl From<anyhow::Error> for InternalServerError {
 	fn from(err: anyhow::Error) -> Self {
-		InternalServerError { message: err.to_string() }
+		InternalServerError { message: format!("{:#}", err) }
 	}
 }
 
