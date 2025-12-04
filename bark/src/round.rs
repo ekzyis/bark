@@ -65,8 +65,13 @@ impl RoundParticipation {
 		let intended = -offboard_amount.to_signed()?;
 		let mut sent_to = Vec::with_capacity(self.offboards.len());
 		for o in &self.offboards {
-			let address = Address::from_script(&o.script_pubkey, &params)?;
-			sent_to.push(MovementDestination::new(address.to_string(), o.amount));
+			if let Ok(addr) = Address::from_script(&o.script_pubkey, &params) {
+				sent_to.push(MovementDestination::new(addr.to_string(), o.amount));
+			} else {
+				debug!("Can't create address from offboard output: {}",
+					o.script_pubkey.to_asm_string(),
+				);
+			}
 		}
 		Ok(MovementUpdate::new()
 			.consumed_vtxos(&self.inputs)
