@@ -245,6 +245,7 @@ impl From<bark::persist::models::PendingBoard> for PendingBoardInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub enum MovementStatus {
 	/// The default status of a new [Movement]. Should be treated as in-progress.
@@ -413,7 +414,7 @@ impl From<bark::movement::MovementTimestamp> for MovementTimestamp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "lowercase")]
+#[serde(tag = "result", rename_all = "kebab-case")]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub enum RoundStatus {
 	/// The round was successful and is fully confirmed
