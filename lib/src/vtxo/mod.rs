@@ -53,7 +53,6 @@
 // - the last tx's output policy is not held in the genesis, but it is held as
 //   the VTXO's own output policy
 
-
 pub mod policy;
 mod validation;
 pub use self::validation::VtxoValidationError;
@@ -790,6 +789,14 @@ impl Vtxo {
 	) -> Result<(), VtxoValidationError> {
 		self::validation::validate(&self, chain_anchor_tx)
 	}
+
+	pub fn context(&self) -> VtxoContext {
+		VtxoContext {
+			server_pubkey: self.server_pubkey,
+			exit_delta: self.exit_delta,
+			expiry_height: self.expiry_height,
+		}
+	}
 }
 
 impl PartialEq for Vtxo {
@@ -1061,6 +1068,11 @@ impl ProtocolEncoding for Vtxo {
 	}
 }
 
+pub struct VtxoContext {
+	server_pubkey: PublicKey,
+	exit_delta: BlockDelta,
+	expiry_height: BlockHeight,
+}
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod test {
