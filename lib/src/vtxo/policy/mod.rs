@@ -16,7 +16,7 @@ use bitcoin::{Amount, ScriptBuf, TxOut};
 use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{BlockHeight, BlockDelta, TaprootSpendInfoExt};
 
-use crate::lightning::{PaymentHash, server_htlc_receive_taproot};
+use crate::lightning::PaymentHash;
 use crate::scripts;
 use crate::vtxo::{VtxoContext, exit_clause};
 
@@ -147,12 +147,8 @@ impl VtxoPolicy {
 		match self {
 			Self::Pubkey(inner) => inner.taproot(&ctx),
 			Self::Checkpoint(inner) => inner.taproot(&ctx),
-			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
-				user_pubkey, payment_hash, htlc_expiry_delta, htlc_expiry
-			}) => {
-				server_htlc_receive_taproot(*payment_hash, server_pubkey, *user_pubkey, exit_delta, *htlc_expiry_delta, *htlc_expiry)
-			},
 			Self::ServerHtlcSend(inner) => inner.taproot(&ctx),
+			Self::ServerHtlcRecv(inner) => inner.taproot(&ctx),
 		}
 	}
 
