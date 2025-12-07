@@ -18,7 +18,7 @@ use bitcoin_ext::{BlockHeight, BlockDelta, TaprootSpendInfoExt};
 
 use crate::lightning::{PaymentHash, server_htlc_receive_taproot, server_htlc_send_taproot};
 use crate::scripts;
-use crate::vtxo::{VtxoContext, exit_taproot, exit_clause};
+use crate::vtxo::{VtxoContext, exit_clause};
 
 /// The output policy of the VTXO.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,9 +145,7 @@ impl VtxoPolicy {
 	) -> taproot::TaprootSpendInfo {
 		let ctx = VtxoContext { server_pubkey, exit_delta, expiry_height };
 		match self {
-			Self::Pubkey(PubkeyVtxoPolicy { user_pubkey }) => {
-				exit_taproot(*user_pubkey, server_pubkey, exit_delta)
-			},
+			Self::Pubkey(inner) => inner.taproot(&ctx),
 			Self::Checkpoint(inner) => inner.taproot(&ctx),
 			Self::ServerHtlcSend(ServerHtlcSendVtxoPolicy { user_pubkey, payment_hash, htlc_expiry }) => {
 				server_htlc_send_taproot(*payment_hash, server_pubkey, *user_pubkey, exit_delta, *htlc_expiry)
