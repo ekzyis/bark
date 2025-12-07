@@ -2,6 +2,7 @@ pub mod pubkey;
 pub mod checkpoint;
 pub mod server_htlc_send;
 pub mod server_htlc_recv;
+pub mod clause;
 
 pub use pubkey::PubkeyVtxoPolicy;
 pub use checkpoint::CheckpointVtxoPolicy;
