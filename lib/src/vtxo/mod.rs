@@ -219,32 +219,6 @@ pub fn exit_taproot(
 		.finalize(&SECP, combined_pk).unwrap()
 }
 
-/// Returns the clause which allows the server to sweep funds after expiry
-pub fn expiry_clause(
-	server_pubkey: PublicKey,
-	expiry_height: BlockHeight,
-) -> ScriptBuf {
-	let pk = server_pubkey.x_only_public_key().0;
-	scripts::timelock_sign(expiry_height, pk)
-}
-
-/// The Taproot spend info for the checkpoint policy
-///
-/// user_pubkey: The public key of the user
-/// server_pubkey: The public key of the serve
-/// expiry_height; The height at which the checkpoint will expire
-pub fn checkpoint_taproot(
-	user_pubkey: PublicKey,
-	server_pubkey: PublicKey,
-	expiry_height: BlockHeight,
-) -> taproot::TaprootSpendInfo {
-	let combined_pk = musig::combine_keys([user_pubkey, server_pubkey]);
-	taproot::TaprootBuilder::new()
-		.add_leaf(0, expiry_clause(server_pubkey, expiry_height)).unwrap()
-		.finalize(&SECP, combined_pk).unwrap()
-}
-
-
 /// Create an exit tx.
 ///
 /// When the `signature` argument is provided,
