@@ -3,11 +3,13 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ark::lightning::PaymentHash;
 use ark::vtxo::VtxoPolicyKind;
 use bark::lightning_invoice::Bolt11Invoice;
 use ark_testing::constants::ROUND_CONFIRMATIONS;
 use bark_json::primitives::VtxoStateInfo;
 use bitcoin::Amount;
+use bitcoin::hashes::Hash;
 use cln_rpc as rpc;
 
 use log::{info, trace};
@@ -129,6 +131,42 @@ async fn bark_pay_ln_succeeds() {
 	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
 	let vtxos = bark_1.vtxos().await;
 	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
+}
+
+#[tokio::test]
+async fn bark_check_lightning_payment_should_be_idempotent() {
+	let ctx = TestContext::new("lightningd/bark_pay_ln_succeeds").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Start a server and link it to our cln installation
+	let srv = ctx.new_captaind("server", Some(&lightning.sender)).await;
+
+	// Start a bark and create a VTXO
+	let onchain_amount = btc(7);
+	let board_amount = btc(5);
+	let bark_1 = ctx.new_bark_with_funds("bark-1", &srv, onchain_amount).await;
+
+	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	lightning.sync().await;
+
+	// Create a payable invoice
+	let invoice = lightning.receiver.invoice(Some(btc(2)), "test_payment", "A test payment").await;
+	let bolt11 = Bolt11Invoice::from_str(&invoice).unwrap();
+
+	bark_1.pay_lightning(invoice, None).await;
+
+	let client = bark_1.client().await;
+
+	let payment_hash = PaymentHash::from_byte_array(bolt11.payment_hash().to_byte_array());
+	client.check_lightning_payment(payment_hash, true).await.unwrap();
+
+	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
+	let vtxos = bark_1.vtxos().await;
+	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
+
+	client.check_lightning_payment(payment_hash, true).await.unwrap();
 }
 
 #[tokio::test]
