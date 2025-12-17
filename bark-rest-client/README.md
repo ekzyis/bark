@@ -169,6 +169,7 @@ Class | Method | HTTP request | Description
  - [PaymentModeOneOf4](docs/PaymentModeOneOf4.md)
  - [PendingBoardInfo](docs/PendingBoardInfo.md)
  - [PendingRoundInfo](docs/PendingRoundInfo.md)
+ - [PendingRoundStatus](docs/PendingRoundStatus.md)
  - [RefreshRequest](docs/RefreshRequest.md)
  - [RoundStatus](docs/RoundStatus.md)
  - [RoundStatusOneOf](docs/RoundStatusOneOf.md)

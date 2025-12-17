@@ -107,6 +107,7 @@ docs/PaymentModeOneOf3.md
 docs/PaymentModeOneOf4.md
 docs/PendingBoardInfo.md
 docs/PendingRoundInfo.md
+docs/PendingRoundStatus.md
 docs/RefreshRequest.md
 docs/RoundStatus.md
 docs/RoundStatusOneOf.md
@@ -239,6 +240,7 @@ src/models/payment_mode_one_of_3.rs
 src/models/payment_mode_one_of_4.rs
 src/models/pending_board_info.rs
 src/models/pending_round_info.rs
+src/models/pending_round_status.rs
 src/models/refresh_request.rs
 src/models/round_status.rs
 src/models/round_status_one_of.rs

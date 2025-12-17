@@ -3716,7 +3716,7 @@
         "type": "object",
         "required": [
           "id",
-          "kind",
+          "status",
           "round_txid"
         ],
         "properties": {
@@ -3734,10 +3734,6 @@
             "description": "Unique identifier for the round",
             "minimum": 0
           },
-          "kind": {
-            "type": "string",
-            "description": "Discriminant of the round state"
-          },
           "round_seq": {
             "type": [
               "integer",
@@ -3753,8 +3749,26 @@
               "null"
             ],
             "description": "The round transaction id, if already assigned"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PendingRoundStatus",
+            "description": "Current status of the pending round"
           }
         }
+      },
+      "PendingRoundStatus": {
+        "type": "string",
+        "enum": [
+          "WaitingToStart",
+          "AttemptStarted",
+          "PaymentSubmitted",
+          "VtxoTreeSigned",
+          "ForfeitSigned",
+          "PendingConfirmation",
+          "Confirmed",
+          "Failed",
+          "Canceled"
+        ]
       },
       "RefreshRequest": {
         "type": "object",
