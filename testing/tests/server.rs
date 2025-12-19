@@ -12,8 +12,6 @@ use bitcoin::hashes::Hash;
 use bitcoin::script::PushBytes;
 use bitcoin::secp256k1::{Keypair, PublicKey};
 use bitcoin::{ScriptBuf, WPubkeyHash};
-use bitcoin_ext::P2TR_DUST_SAT;
-use bitcoin_ext::rpc::BitcoinRpcExt;
 use futures::future::join_all;
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, error, info, trace};
@@ -30,6 +28,8 @@ use bark::lightning_invoice::Bolt11Invoice;
 use bark_json::cli::RoundStatus;
 use bark_json::primitives::WalletVtxoInfo;
 use bark_json::exit::ExitState;
+use bitcoin_ext::P2TR_DUST_SAT;
+use bitcoin_ext::rpc::BitcoinRpcExt;
 use server::secret::Secret;
 use server::vtxopool::VtxoTarget;
 use server_log::{
@@ -2326,9 +2326,7 @@ async fn reject_arkoor_spend_with_insufficient_expiry_blocks() {
 	bark1.send_oor(&addr2, sat(100_000)).await;
 
 	ctx.generate_blocks(60).await;
-
-	// Wait for server's TipFetcher to update (polls every 1 second)
-	tokio::time::sleep(Duration::from_secs(2)).await;
+	srv.await_tip_fetcher_sync().await;
 
 	let err = bark1.try_send_oor(&addr2, sat(100_000), false).await.unwrap_err();
 	assert!(

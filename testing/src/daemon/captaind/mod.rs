@@ -15,13 +15,14 @@ use parking_lot::Mutex;
 use tokio::sync::{self, mpsc};
 use tokio::process::Command;
 
+use bitcoin_ext::BlockHeight;
 use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord, TipUpdated, TxIndexUpdateFinished};
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 
 use crate::daemon::captaind::proxy::{ArkRpcProxy, ArkRpcProxyServer, MailboxRpcProxy, MailboxRpcProxyServer};
 use crate::{secs, Bitcoind, Daemon, DaemonHelper, TestContext};
-use crate::daemon::LogHandler;
+use crate::daemon::{LogHandler, STDOUT_LOGFILE};
 use crate::constants::env::CAPTAIND_EXEC;
 use crate::util::resolve_path;
 
@@ -168,6 +169,17 @@ impl Captaind {
 		last_line_stdout.to_string()
 	}
 
+	pub async fn await_tip_fetcher_sync(&self) {
+		let tip = self.bitcoind().get_block_count().await as BlockHeight;
+
+		loop {
+			let tip_updated = self.read_past_n_logs::<TipUpdated>(10);
+			if tip_updated.iter().any(|t| t.height >= tip) {
+				break;
+			}
+		}
+	}
+
 	pub fn ark_url(&self) -> String {
 		self.inner.ark_url()
 	}
@@ -240,6 +252,23 @@ impl Captaind {
 	pub fn add_slog_handler<L: SlogHandler>(&self, handler: L) {
 		self.inner.slog_handler_tx.lock().as_ref().expect("not started yet")
 			.try_send(Box::new(handler)).expect("too many slog handlers pending");
+	}
+
+	pub fn read_past_n_logs<L: LogMsg>(&self, n_last: usize) -> Vec<L> {
+		let mut logs = Vec::new();
+
+		let datadir = self.inner.datadir().join(STDOUT_LOGFILE);
+
+		let lines = fs::read_to_string(datadir).expect("failed to read stdout");
+		for line in lines.lines().rev().take(n_last) {
+			let log = serde_json::from_str::<ParsedRecord>(line).expect("failed to parse log");
+			if let Ok(msg) = log.try_as::<L>() {
+				logs.push(msg);
+			}
+		}
+
+		logs.reverse();
+		logs
 	}
 
 	/// Subscribe to all structured logs of the given type.
