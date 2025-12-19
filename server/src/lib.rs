@@ -692,11 +692,11 @@ impl Server {
 		&self,
 		inputs: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<()> {
-		let block_height = self.tip_fetcher.tip().height;
+		let tip = self.chain_tip();
 		let threshold = self.config.arkoor_spend_expiry_threshold as u32;
 		for input in inputs {
 			let expiry_height = input.borrow().expiry_height();
-			let blocks_until_expiry = expiry_height.saturating_sub(block_height);
+			let blocks_until_expiry = expiry_height.saturating_sub(tip.height);
 
 			if blocks_until_expiry <= threshold {
 				return badarg!(
