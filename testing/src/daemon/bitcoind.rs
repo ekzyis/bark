@@ -18,7 +18,7 @@ use crate::constants::bitcoind::BITCOINRPC_TEST_AUTH;
 use crate::constants::env::{BITCOIND_EXEC, BITCOINRPC_TIMEOUT_SECS};
 use crate::constants::TX_PROPAGATION_SLEEP_TIME;
 use crate::daemon::{Daemon, DaemonHelper};
-use crate::util::{FutureExt, resolve_path, get_tx_propagation_timeout_millis};
+use crate::util::{FutureExt, resolve_path, get_tx_propagation_timeout_millis, get_pregenerated_bitcoind_dir};
 
 #[derive(Clone)]
 pub struct BitcoindHelper {
@@ -70,6 +70,25 @@ impl Bitcoind {
 		let exec = Bitcoind::exec();
 		Daemon::wrap(BitcoindHelper { name, exec, config, state, add_node })
 	}
+
+	pub fn new_pregenerated(name: String, config: BitcoindConfig, add_node: Option<String>) -> Self {
+		// Copy all files from the pregenerated dir to the datadir.
+		// The copy is recursive and traverses the entire tree
+		println!("Copying pregenerated bitcoind files to {:?}", config.datadir);
+		println!("Copying from {:?}", get_pregenerated_bitcoind_dir());
+		std::fs::create_dir_all(&config.datadir).expect("Failed to create datadir");
+		fs_extra::copy_items(
+			&[get_pregenerated_bitcoind_dir()],
+			&config.datadir,
+			&fs_extra::dir::CopyOptions::new()
+		).expect("Failed to copy pregenerated bitcoind files");
+
+
+		let state = BitcoindState::default();
+		let exec = Bitcoind::exec();
+		Daemon::wrap(BitcoindHelper { name, exec, config, state, add_node })
+	}
+
 
 	pub fn sync_client(&self) -> rpc::Client {
 		self.inner.sync_client().unwrap()

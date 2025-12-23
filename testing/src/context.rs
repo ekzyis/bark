@@ -115,7 +115,7 @@ impl TestContext {
 
 	pub async fn init_central_bitcoind(&mut self) {
 		let bitcoind = {
-			let mut bitcoind = Bitcoind::new(
+			let mut bitcoind = Bitcoind::new_pregenerated(
 				"bitcoind".to_string(),
 				BitcoindConfig {
 					datadir: self.datadir.join("bitcoind"),
@@ -130,9 +130,6 @@ impl TestContext {
 			bitcoind.start().await.unwrap();
 			bitcoind
 		};
-
-		bitcoind.init_wallet().await;
-		bitcoind.prepare_funds().await;
 
 		self.bitcoind = Some(bitcoind);
 	}

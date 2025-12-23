@@ -114,6 +114,12 @@ pub async fn test_data_directory() -> PathBuf {
 	path.canonicalize().unwrap()
 }
 
+pub fn get_pregenerated_bitcoind_dir() -> PathBuf {
+	get_cargo_workspace().join("testing/pregenerated/bitcoind")
+	.canonicalize()
+	.expect("Failed to get pregenerated dir")
+}
+
 /// The root of the current cargo workspace
 fn get_cargo_workspace() -> PathBuf {
 	let output = std::process::Command::new("cargo")
