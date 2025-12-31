@@ -9,30 +9,13 @@ use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 use bitcoin_ext::{BlockHeight, BlockDelta, BlockRef};
 
 use crate::database::Db;
+use crate::sync::ChainEventListener;
 use crate::telemetry;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BlockData {
 	pub block_ref: BlockRef,
 	pub block: bitcoin::Block,
-}
-
-/// These events are emitted by the [BlockIndex] when it
-/// detects a new block or a re-org.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub enum BlockEvent {
-	/// A new block has been added to the index.
-	NewBlock(BlockData),
-	/// A re-org has occurred. All blocks above this height
-	/// have been orged out. The block at [BlockHeight] is the new tip.
-	Reorg(BlockHeight),
-}
-
-#[async_trait]
-pub trait BlockEventListener: Send + Sync {
-	async fn on_block_added(&self, block: &BlockData) -> anyhow::Result<()>;
-
-	async fn on_reorg(&self, block_ref: BlockRef) -> anyhow::Result<()>;
 }
 
 pub struct BlockIndex {
@@ -42,7 +25,7 @@ pub struct BlockIndex {
 	sync_height_tx: watch::Sender<BlockRef>,
 	bitcoind: BitcoinRpcClient,
 	db: Db,
-	listeners: Vec<Box<dyn BlockEventListener>>,
+	pub(super) listeners: Vec<Box<dyn ChainEventListener>>,
 }
 
 impl BlockIndex {
@@ -61,7 +44,7 @@ impl BlockIndex {
 	pub async fn new(
 		bitcoind: BitcoinRpcClient,
 		db: Db,
-		listeners: Vec<Box<dyn BlockEventListener>>,
+		listeners: Vec<Box<dyn ChainEventListener>>,
 		birthday: BlockRef,
 	) -> anyhow::Result<Self> {
 		let sync_tip = match db.get_highest_block().await.context("Failed to get tip from database")? {

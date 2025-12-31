@@ -7,7 +7,8 @@ use bitcoin::{Address, address::NetworkUnchecked};
 use bitcoin_ext::BlockRef;
 use bitcoin_ext::rpc::{BitcoinRpcExt, BitcoinRpcClient, RpcApi};
 
-use server::sync::block_index::{BlockIndex, BlockEventListener, BlockData};
+use server::sync::{ChainEventListener, RawMempool};
+use server::sync::block_index::{BlockIndex, BlockData};
 use server::database::Db;
 
 use ark_testing::TestContext;
@@ -37,7 +38,11 @@ impl BlockIndexListener {
 }
 
 #[async_trait]
-impl BlockEventListener for BlockIndexListener {
+impl ChainEventListener for BlockIndexListener {
+
+	async fn on_mempool_update(&self, _raw: &RawMempool) -> anyhow::Result<()> {
+		panic!("This should never be called")
+	}
 
 
 	async fn on_block_added(&self, block: &BlockData) -> anyhow::Result<()> {
@@ -97,7 +102,7 @@ async fn test_block_index_basic_sync() {
 	let bitcoind = ctx.bitcoind().sync_client();
 
 	// Create the BlockIndex (should sync tip with deep_tip from bitcoind)
-	let listeners = vec![Box::new(BlockIndexListener::new()) as Box<dyn BlockEventListener>];
+	let listeners = vec![Box::new(BlockIndexListener::new()) as Box<dyn ChainEventListener>];
 	let birthday = bitcoind.deep_tip().expect("deep tip");
 	let mut block_index = BlockIndex::new(bitcoind.clone(), db.clone(), listeners, birthday).await.expect("blockindex created");
 	check_block_index_is_consistent(&db, &bitcoind).await;
