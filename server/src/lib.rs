@@ -65,6 +65,7 @@ use ark::rounds::{RoundEvent, RoundId};
 use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, UnlockPreimage};
 use ark::tree::signed::builder::{SignedTreeBuilder, SignedTreeCosignResponse};
 use bitcoin_ext::{BlockHeight, BlockRef, TransactionExt, TxStatus, P2TR_DUST};
+use bitcoin_ext::bdk::KEYCHAIN;
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 
 use crate::bitcoind::BitcoinRpcClientExt;
@@ -82,7 +83,7 @@ use crate::system::RuntimeManager;
 use crate::txindex::TxIndex;
 use crate::txindex::broadcast::TxNursery;
 use crate::vtxopool::VtxoPool;
-use crate::wallet::{PersistedWallet, WalletKind, MNEMONIC_FILE};
+use crate::wallet::{BdkWalletExt, PersistedWallet, WalletKind, MNEMONIC_FILE};
 
 lazy_static::lazy_static! {
 	/// Global secp context.
@@ -168,6 +169,7 @@ pub struct Server {
 	ephemeral_master_key: Secret<Keypair>,
 	// NB this needs to be an Arc so we can take a static guard
 	rounds_wallet: Arc<tokio::sync::Mutex<PersistedWallet>>,
+	forfeits_wallet: Option<Arc<tokio::sync::Mutex<PersistedWallet>>>,
 	bitcoind: BitcoinRpcClient,
 	sync_manager: SyncManager,
 	rtmgr: RuntimeManager,
@@ -451,6 +453,7 @@ impl Server {
 
 		let srv = Server {
 			rounds_wallet: rounds_wallet.clone(),
+			forfeits_wallet: forfeits_wallet.clone(),
 			rounds: RoundHandle {
 				round_event_tx,
 				last_round_event: parking_lot::Mutex::new(None),
@@ -564,14 +567,14 @@ impl Server {
 	/// Sends funds from the rounds wallet to the forfeits wallet if the
 	/// forfeits balance drops below `forfeit_watcher_min_balance`.
 	pub async fn rebalance_wallets(&self) -> anyhow::Result<()> {
-		let Some(ref forfeits) = self.forfeits else {
+		let Some(ref forfeits_wallet) = self.forfeits_wallet else {
 			return Ok(());
 		};
 
 		let rounds_balance = self.rounds_wallet.lock().await.balance();
-		let forfeit_wallet = forfeits.wallet_status().await?;
+		let forfeits_balance = forfeits_wallet.lock().await.balance();
 
-		if forfeit_wallet.total_balance >= self.config.forfeit_watcher_min_balance {
+		if forfeits_balance.total() >= self.config.forfeit_watcher_min_balance {
 			return Ok(());
 		}
 
@@ -581,31 +584,30 @@ impl Server {
 			return Ok(());
 		}
 
-		let mut wallet = self.rounds_wallet.lock().await;
-		let addr = forfeit_wallet.address.assume_checked();
+		let addr = forfeits_wallet.lock().await.reveal_next_address(KEYCHAIN).address;
 		let feerate = self.config.round_tx_feerate; //TODO(stevenroose) fix this
 		info!("Sending {amount} to forfeit wallet address {addr}...");
-		let tx = match wallet.send(addr.script_pubkey(), amount, feerate).await {
-			Ok(tx) => tx,
-			Err(e) => {
-				warn!("Error sending from round to forfeit wallet: {:?}", e);
-				return Err(e).context("error sending tx from round to forfeit wallet");
-			},
-		};
-		drop(wallet);
 
-		let tx = self.tx_nursery.broadcast_tx(tx).await
-			.context("Failed to broadcast transaction")?;
-
-		// wait until it's actually broadcast
-		tokio::time::timeout(Duration::from_millis(5_000), async {
-			loop {
-				if tx.status().seen() {
-					break;
-				}
-				tokio::time::sleep(Duration::from_millis(500)).await;
+		let tx = {
+			let mut wallet = self.rounds_wallet.lock().await;
+			match wallet.send(addr.script_pubkey(), amount, feerate).await {
+				Ok(tx) => tx,
+				Err(e) => {
+					warn!("Error sending from round to forfeit wallet: {:?}", e);
+					return Err(e).context("error sending tx from round to forfeit wallet");
+				},
 			}
-		}).await.context("waiting for tx broadcast timed out")?;
+		};
+
+		// Apply the tx to the forfeits wallet immediately
+		{
+			let mut wallet = forfeits_wallet.lock().await;
+			wallet.commit_tx(&tx);
+			wallet.persist().await?;
+		}
+
+		self.tx_nursery.broadcast_tx(tx).await
+			.context("Failed to broadcast transaction")?;
 
 		Ok(())
 	}
