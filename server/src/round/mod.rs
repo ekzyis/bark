@@ -1231,10 +1231,6 @@ async fn perform_round(
 
 	// In this loop we will try to finish the round and make new attempts.
 	'attempt: loop {
-		if let Err(e) = srv.rounds_wallet.lock().await.sync(&srv.bitcoind, false).await {
-			slog!(RoundSyncError, error: format!("{:?}", e));
-		}
-
 		let state = round_state.collecting_payments();
 
 		// Release all vtxos in flux from a previous attempt
@@ -1500,11 +1496,7 @@ pub async fn run_round_coordinator(
 			},
 		}
 
-		// We sync all wallets now so that we are sure it doesn't interfere with
-		// rounds happening.
-		if let Err(e) = srv.sync_wallets().await {
-			slog!(RoundSyncError, error: format!("{:?}", e));
-		};
+		//TODO(erikdesmedt) Ensure we balance rounds and forfeit balance here
 
 		// Sleep for the round interval, but discard all incoming messages.
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_interval); }

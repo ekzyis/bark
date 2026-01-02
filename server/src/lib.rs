@@ -305,8 +305,9 @@ impl Server {
 		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 		let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
-		let mut rounds_wallet = Self::open_round_wallet(&cfg, db.clone(), &master_xpriv, deep_tip)
+		let rounds_wallet = Self::open_round_wallet(&cfg, db.clone(), &master_xpriv, deep_tip)
 			.await.context("error loading wallet")?;
+		let rounds_wallet = Arc::new(tokio::sync::Mutex::new(rounds_wallet));
 
 		let server_key = {
 			let path = bip32::DerivationPath::from_str(SERVER_KEY_PATH).unwrap();
@@ -362,6 +363,8 @@ impl Server {
 		);
 
 		let vtxo_sweeper = if let Some(c) = cfg.vtxo_sweeper.enabled() {
+			let sweep_address = rounds_wallet.lock().await
+				.reveal_next_address(bdk_wallet::KeychainKind::External).address;
 			let s = VtxoSweeper::start(
 				rtmgr.clone(),
 				c.clone(),
@@ -371,26 +374,42 @@ impl Server {
 				txindex.clone(),
 				tx_nursery.clone(),
 				server_key.clone(),
-				rounds_wallet.reveal_next_address(
-					bdk_wallet::KeychainKind::External,
-				).address,
+				sweep_address,
 			).await.context("failed to start VtxoSweeper")?;
 			Some(s)
 		} else {
 			None
 		};
 
+		// Create forfeits wallet if enabled, so it can be registered with SyncManager
+		let forfeits_wallet = if cfg.forfeit_watcher.enabled().is_some() {
+			let wallet_xpriv = master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
+				.expect("can't error");
+			let wallet = wallet::PersistedWallet::load_from_xpriv(
+				db.clone(),
+				cfg.network,
+				&wallet_xpriv,
+				WalletKind::Forfeits,
+				deep_tip,
+			).await.context("error loading ForfeitWatcher wallet")?;
+			Some(Arc::new(tokio::sync::Mutex::new(wallet)))
+		} else {
+			None
+		};
+
+
+
+		// Start ForfeitWatcher with the already-created wallet
 		let forfeits = if let Some(c) = cfg.forfeit_watcher.enabled() {
+			let wallet = forfeits_wallet.clone().expect("wallet created when enabled");
 			let s = ForfeitWatcher::start(
 				rtmgr.clone(),
 				c.clone(),
-				cfg.network,
 				bitcoind.clone(),
 				db.clone(),
 				txindex.clone(),
 				tx_nursery.clone(),
-				master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
-					.expect("can't error"),
+				wallet,
 				server_key.clone(),
 			).await.context("failed to start ForfeitWatcher")?;
 			Some(s)
@@ -398,11 +417,19 @@ impl Server {
 			None
 		};
 
+		// Build block event listeners for SyncManager
+		let mut chain_listeners: Vec<Box<dyn sync::ChainEventListener>> = vec![
+			Box::new(rounds_wallet.clone()),
+		];
+		if let Some(ref fw) = forfeits_wallet {
+			chain_listeners.push(Box::new(fw.clone()));
+		}
+
 		let sync_manager = SyncManager::start(
 			rtmgr.clone(),
 			bitcoind.clone(),
 			db.clone(),
-			vec![],
+			chain_listeners,
 			deep_tip,
 			cfg.sync_manager_block_poll_interval,
 			cfg.sync_manager_mempool_poll_interval,
@@ -423,7 +450,7 @@ impl Server {
 		let mailbox_manager = Arc::new(MailboxManager::new());
 
 		let srv = Server {
-			rounds_wallet: Arc::new(tokio::sync::Mutex::new(rounds_wallet)),
+			rounds_wallet: rounds_wallet.clone(),
 			rounds: RoundHandle {
 				round_event_tx,
 				last_round_event: parking_lot::Mutex::new(None),

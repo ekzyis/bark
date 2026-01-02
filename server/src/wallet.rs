@@ -18,6 +18,7 @@ use bitcoin_ext::bdk::{WalletExt, KEYCHAIN};
 use bitcoin_ext::rpc::{BitcoinRpcExt, RpcApi};
 
 use crate::{database, telemetry};
+use crate::sync::{BlockData, ChainEventListener, RawMempool};
 
 
 /// The location of the mnemonic file in server's datadir.
@@ -357,6 +358,89 @@ impl ops::Drop for WalletUtxoGuard {
 	fn drop(&mut self) {
 		let mut index_lock = self.index.0.lock();
 		index_lock.remove(&self.utxo);
+	}
+}
+
+/// Implementation of [BlockEventListener] for wallets wrapped in `Arc<Mutex<>>`.
+///
+/// This allows wallets to receive block events from the [SyncManager] and stay
+/// in sync with the blockchain without needing to poll bitcoind independently.
+///
+/// The implementation:
+/// - On new blocks: applies the block to the BDK wallet and persists changes
+/// - On reorgs: logs the event; BDK handles reorgs internally when subsequent
+///   blocks are applied that connect to a different chain
+///
+/// Note: Initial wallet sync (catchup from checkpoint to current tip) still uses
+/// BDK's Emitter. This listener is only used for ongoing sync after the wallet
+/// is caught up.
+#[async_trait]
+impl ChainEventListener for Arc<tokio::sync::Mutex<PersistedWallet>> {
+	async fn on_block_added(&self, block: &BlockData) -> anyhow::Result<()> {
+		let mut wallet = self.lock().await;
+		let height = block.block_ref.height;
+
+		// BDK requires the BlockId of the parent block to verify the chain connection
+		let connected_to = bdk_wallet::chain::BlockId {
+			height: height.saturating_sub(1),
+			hash: block.block.header.prev_blockhash,
+		};
+
+		wallet.wallet.apply_block_connected_to(&block.block, height, connected_to)
+			.with_context(|| format!(
+				"failed applying block {} to {} wallet", height, wallet.kind.name(),
+			))?;
+
+		wallet.persist().await
+			.with_context(|| format!(
+				"failed persisting {} wallet after block {}", wallet.kind.name(), height,
+			))?;
+
+		Ok(())
+	}
+
+	async fn on_reorg(&self, _reorg_to: BlockRef) -> anyhow::Result<()> {
+		// No action needed on reorg notification.
+		//
+		// BDK handles reorgs automatically when apply_block_connected_to is called
+		// with blocks that connect to a different chain. When the SyncManager detects
+		// a reorg and starts sending blocks from the new chain, BDK will internally
+		// update its chain state to match.
+		Ok(())
+	}
+
+
+	/// The implementation only handles evictions: it detects transactions that were
+	/// previously unconfirmed in the wallet but are no longer in the mempool.
+	///
+	/// When someone attempts to send money to it will only be added
+	/// to the wallet when it is confirmed in at least one block. Transactions
+	/// created by this server will be added manually.
+	async fn on_mempool_update(&self, mempool: &RawMempool) -> anyhow::Result<()> {
+		let mut wallet = self.lock().await;
+
+		// Find unconfirmed transactions in our wallet that are no longer in the mempool
+		let mempool_set: std::collections::HashSet<_> = mempool.txids.iter().collect();
+		let evicted: Vec<_> = wallet.wallet.unconfirmed_txs()
+			.filter(|tx| !mempool_set.contains(&tx.compute_txid()))
+			.map(|tx| tx.compute_txid())
+			.collect();
+
+		if evicted.is_empty() {
+			return Ok(());
+		}
+
+		trace!("Marking {} evicted txs in {} wallet", evicted.len(), wallet.kind.name());
+		let now = SystemTime::now().duration_since(UNIX_EPOCH)
+			.expect("Unix epoch is in the past").as_secs();
+		wallet.wallet.apply_evicted_txs(evicted.into_iter().map(|txid| (txid, now)));
+
+		wallet.persist().await
+			.with_context(|| format!(
+				"failed persisting {} wallet after mempool update", wallet.kind.name(),
+			))?;
+
+		Ok(())
 	}
 }
 
