@@ -125,6 +125,11 @@ impl IndexedTx {
 	pub fn confirmed(&self) -> bool {
 		self.status().confirmed()
 	}
+
+	/// Mark this transaction as seen in the mempool.
+	pub fn mark_in_mempool(&self, time: DateTime<Local>) {
+		self.status.lock().update_mempool(time);
+	}
 }
 
 impl fmt::Debug for IndexedTx {
