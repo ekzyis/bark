@@ -1496,7 +1496,9 @@ pub async fn run_round_coordinator(
 			},
 		}
 
-		//TODO(erikdesmedt) Ensure we balance rounds and forfeit balance here
+		if let Err(e) = srv.rebalance_wallets().await {
+			warn!("Error rebalancing wallets: {:?}", e);
+		}
 
 		// Sleep for the round interval, but discard all incoming messages.
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_interval); }
