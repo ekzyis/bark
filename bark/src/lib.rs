@@ -463,7 +463,6 @@ impl VtxoSeed {
 ///     - [Wallet::offboard_all]
 ///   - sending and receiving Ark payments (including to BOLT11/BOLT12 invoices)
 ///     - [Wallet::send_arkoor_payment],
-///     - [Wallet::send_round_onchain_payment],
 ///     - [Wallet::pay_lightning_invoice],
 ///     - [Wallet::pay_lightning_address],
 ///     - [Wallet::pay_lightning_offer]
