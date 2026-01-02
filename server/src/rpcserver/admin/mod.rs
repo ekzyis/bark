@@ -1,9 +1,10 @@
 use std::str::FromStr;
 use std::sync::{atomic, Arc};
+use bitcoin::hashes::Hash;
 use log::{info, trace, warn};
 use server_rpc::{self as rpc, protos};
 use crate::rpcserver::{middleware, StatusContext, ToStatusResult, RPC_RICH_ERRORS};
-use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
+use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_TIP, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
 use crate::Server;
 
 #[tonic::async_trait]
@@ -107,6 +108,22 @@ impl rpc::server::SweepAdminService for Server {
 	}
 }
 
+#[tonic::async_trait]
+impl rpc::server::SyncAdminService for Server {
+	async fn get_tip(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::TipResponse>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_GET_TIP);
+
+		let tip = self.chain_tip();
+		Ok(tonic::Response::new(protos::TipResponse {
+			height: tip.height,
+			block_hash: tip.hash.to_byte_array().to_vec(),
+		}))
+	}
+}
+
 /// Run the public gRPC endpoint.
 pub async fn run_rpc_server(srv: Arc<Server>) -> anyhow::Result<()> {
 	RPC_RICH_ERRORS.store(srv.config.rpc_rich_errors, atomic::Ordering::Relaxed);
@@ -120,7 +137,8 @@ pub async fn run_rpc_server(srv: Arc<Server>) -> anyhow::Result<()> {
 		.add_service(rpc::server::WalletAdminServiceServer::from_arc(srv.clone()))
 		.add_service(rpc::server::RoundAdminServiceServer::from_arc(srv.clone()))
 		.add_service(rpc::server::LightningAdminServiceServer::from_arc(srv.clone()))
-		.add_service(rpc::server::SweepAdminServiceServer::from_arc(srv.clone()));
+		.add_service(rpc::server::SweepAdminServiceServer::from_arc(srv.clone()))
+		.add_service(rpc::server::SyncAdminServiceServer::from_arc(srv.clone()));
 
 	if srv.config.otel_collector_endpoint.is_some() {
 		tonic::transport::Server::builder()

@@ -549,6 +549,15 @@ service SweepAdminService {
 	rpc TriggerSweep(core.Empty) returns (core.Empty) {}
 }
 
+service SyncAdminService {
+	rpc GetTip(core.Empty) returns (TipResponse) {}
+}
+
+message TipResponse {
+	uint32 height = 1;
+	bytes block_hash = 2;
+}
+
 message WalletStatus {
 	string address = 1;
 	uint64 total_balance = 2;
