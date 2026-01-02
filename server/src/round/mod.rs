@@ -1506,6 +1506,11 @@ pub async fn run_round_coordinator(
 			slog!(RoundSyncError, error: format!("{:?}", e));
 		};
 
+		// Rebalance tthe wallet after each round
+		if let Err(e) = srv.rebalance_wallets().await {
+			error!("Failed to rebalance wallet: {:?}", e);
+		}
+
 		// Sleep for the round interval, but discard all incoming messages.
 		tokio::pin! { let timeout = tokio::time::sleep(srv.config.round_interval); }
 		'sleep: loop {
