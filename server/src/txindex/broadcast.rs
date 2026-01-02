@@ -4,6 +4,7 @@ use std::time::Duration;
 use bitcoin::{Txid, Transaction, Wtxid};
 use bitcoin::consensus::encode::serialize;
 use bitcoin_ext::rpc::{BitcoinRpcClient, RpcApi};
+use chrono::Local;
 use log::{trace, debug, info, warn};
 use tokio::sync::mpsc;
 
@@ -220,7 +221,26 @@ impl Process {
 			Err(e) => {
 				warn!("Error broadcasting tx package: {}", e);
 			},
-			Ok(_) => {},
+			Ok(pkg) => {
+				let txids = pkg.tx_results.iter()
+					.filter_map(|(_wtxid, txinfo)| {
+						match &txinfo.error {
+							None => Some(txinfo.txid),
+							Some(e) => {
+								warn!("Failed to broadcast tx as part of package {}: {}", txinfo.txid, e);
+								None
+							}
+						}})
+					.collect::<Vec<_>>();
+
+				for txid in txids {
+					match self.txindex.get(txid).await {
+						Ok(Some(tx)) => tx.mark_in_mempool(Local::now()),
+						Ok(None) => warn!("Failed to find tx {} in index", txid),
+						Err(e) => warn!("Failed to find tx in index: {}", e),
+					}
+				}
+			},
 		}
 	}
 }
