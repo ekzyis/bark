@@ -8,7 +8,7 @@ use anyhow::Context;
 use bitcoin::Txid;
 use chrono::{DateTime, Local};
 use futures::future::join_all;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use log::{error, info};
 
@@ -73,9 +73,22 @@ pub trait ChainEventListener: Send + Sync {
 	async fn on_mempool_update(&self, mempool: &RawMempool) -> anyhow::Result<()>;
 }
 
+/// Commands that can be sent to the sync process.
+enum SyncCommand {
+	/// Request a block sync. Returns when sync is complete.
+	SyncBlocks {
+		response_tx: oneshot::Sender<anyhow::Result<()>>,
+	},
+	/// Request a mempool sync. Returns when sync is complete.
+	SyncMempool {
+		response_tx: oneshot::Sender<anyhow::Result<()>>,
+	},
+}
+
 struct Process {
 	block_index: BlockIndex,
 	bitcoind: BitcoinRpcClient,
+	command_rx: mpsc::Receiver<SyncCommand>,
 }
 
 impl Process {
@@ -85,6 +98,7 @@ impl Process {
 	/// - Polls for new blocks every second and updates the block index
 	/// - Polls the mempool every 10 seconds to track unconfirmed transactions
 	/// - Additionally polls the mempool immediately after a new block is found
+	/// - Handles sync commands from the SyncManager
 	async fn run(mut self, rtmgr: RuntimeManager) -> anyhow::Result<()> {
 		let _worker = rtmgr.spawn_critical("SyncManager");
 
@@ -123,6 +137,9 @@ impl Process {
 						tokio::time::sleep(Duration::from_secs(10)).await;
 					}
 				},
+				Some(cmd) = self.command_rx.recv() => {
+					self.handle_command(cmd).await;
+				},
 				_ = rtmgr.shutdown_signal() => {
 					info!("Shutdown signal received. Exiting SyncManager loop...");
 					break;
@@ -132,6 +149,21 @@ impl Process {
 
 		info!("SyncManager loop terminated gracefully.");
 		Ok(())
+	}
+
+	async fn handle_command(&mut self, cmd: SyncCommand) {
+		match cmd {
+			SyncCommand::SyncBlocks { response_tx } => {
+				let result = self.block_index.sync().await.map(|_| ());
+				// Ignore send error - receiver may have dropped
+				let _ = response_tx.send(result);
+			},
+			SyncCommand::SyncMempool { response_tx } => {
+				let result = self.poll_mempool().await;
+				// Ignore send error - receiver may have dropped
+				let _ = response_tx.send(result);
+			},
+		}
 	}
 
 	async fn poll_mempool(&self) -> anyhow::Result<()> {
@@ -156,30 +188,61 @@ impl Process {
 }
 
 pub struct SyncManager {
-	receiver: watch::Receiver<BlockRef>,
+	command_tx: mpsc::Sender<SyncCommand>,
+	tip_receiver: watch::Receiver<BlockRef>,
 }
 
 impl SyncManager {
-	pub async fn start<'a>(
+	pub async fn start(
 		rtmgr: RuntimeManager,
 		bitcoind: BitcoinRpcClient,
 		db: Db,
 		listeners: Vec<Box<dyn ChainEventListener>>,
 		birthday: BlockRef,
 	) -> anyhow::Result<Self> {
-		// Create the block index and copy the listener for new blocks
-		let block_index = BlockIndex::new(bitcoind.clone(), db, listeners, birthday).await.context("Failed to create BlockIndex")?;
-		let receiver = block_index.tip_receiver.clone();
+		// Create the block index
+		let block_index = BlockIndex::new(bitcoind.clone(), db, listeners, birthday).await
+			.context("Failed to create BlockIndex")?;
+		let tip_receiver = block_index.tip_receiver.clone();
+
+		// Create the command channel
+		let (command_tx, command_rx) = mpsc::channel(16);
 
 		// Create the process and start running it in a separate task
-		let process = Process { block_index, bitcoind };
+		let process = Process { block_index, bitcoind, command_rx };
+
 		tokio::spawn(process.run(rtmgr));
 
-		Ok(SyncManager { receiver })
+		Ok(SyncManager {
+			command_tx,
+			tip_receiver,
+		})
+	}
+
+	/// Sync blocks from bitcoind. Returns when sync is complete.
+	///
+	/// Sends a sync request to the process and waits for completion.
+	pub async fn sync_blocks(&self) -> anyhow::Result<()> {
+		let (response_tx, response_rx) = oneshot::channel();
+		self.command_tx.send(SyncCommand::SyncBlocks { response_tx }).await
+			.map_err(|_| anyhow::anyhow!("SyncManager process has terminated"))?;
+		response_rx.await
+			.map_err(|_| anyhow::anyhow!("SyncManager process dropped the response channel"))?
+	}
+
+	/// Poll mempool and notify listeners. Returns when complete.
+	///
+	/// Sends a sync request to the process and waits for completion.
+	pub async fn sync_mempool(&self) -> anyhow::Result<()> {
+		let (response_tx, response_rx) = oneshot::channel();
+		self.command_tx.send(SyncCommand::SyncMempool { response_tx }).await
+			.map_err(|_| anyhow::anyhow!("SyncManager process has terminated"))?;
+		response_rx.await
+			.map_err(|_| anyhow::anyhow!("SyncManager process dropped the response channel"))?
 	}
 
 	/// Fetches the current tip
 	pub fn tip(&self) -> BlockRef {
-		self.receiver.borrow().clone()
+		self.tip_receiver.borrow().clone()
 	}
 }
