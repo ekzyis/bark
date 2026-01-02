@@ -549,6 +549,15 @@ service SweepAdminService {
 	rpc TriggerSweep(core.Empty) returns (core.Empty) {}
 }
 
+service SyncAdminService {
+	rpc GetSyncHeight(core.Empty) returns (SyncHeightResponse) {}
+}
+
+message SyncHeightResponse {
+	uint32 height = 1;
+	bytes block_hash = 2;
+}
+
 message WalletStatus {
 	string address = 1;
 	uint64 total_balance = 2;

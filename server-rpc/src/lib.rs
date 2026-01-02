@@ -60,6 +60,7 @@ pub mod admin {
 	pub use crate::protos::bark_server::round_admin_service_client::RoundAdminServiceClient;
 	pub use crate::protos::bark_server::lightning_admin_service_client::LightningAdminServiceClient;
 	pub use crate::protos::bark_server::sweep_admin_service_client::SweepAdminServiceClient;
+	pub use crate::protos::bark_server::sync_admin_service_client::SyncAdminServiceClient;
 }
 
 #[cfg(feature = "intman")]
@@ -74,6 +75,7 @@ pub mod server {
 	pub use crate::protos::bark_server::round_admin_service_server::{RoundAdminService, RoundAdminServiceServer};
 	pub use crate::protos::bark_server::lightning_admin_service_server::{LightningAdminService, LightningAdminServiceServer};
 	pub use crate::protos::bark_server::sweep_admin_service_server::{SweepAdminService, SweepAdminServiceServer};
+	pub use crate::protos::bark_server::sync_admin_service_server::{SyncAdminService, SyncAdminServiceServer};
 	pub use crate::protos::intman::integration_service_server::{IntegrationService, IntegrationServiceServer};
 	pub use crate::protos::mailbox_server::mailbox_service_server::{MailboxService, MailboxServiceServer};
 }

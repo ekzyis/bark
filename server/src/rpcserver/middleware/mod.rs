@@ -103,8 +103,9 @@ pub const RPC_SERVICE_ADMIN_TRIGGER_SWEEP: &'static str = "trigger_sweep";
 pub const RPC_SERVICE_ADMIN_START_LIGHTNING_NODE: &'static str = "start_lightning_node";
 pub const RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE: &'static str = "stop_lightning_node";
 pub const RPC_SERVICE_ADMIN_STOP: &'static str = "stop";
+pub const RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT: &'static str = "get_sync_height";
 
-const RPC_SERVICE_ADMIN_METHODS: [&str; 7] = [
+const RPC_SERVICE_ADMIN_METHODS: [&str; 8] = [
 	RPC_SERVICE_ADMIN_WALLET_SYNC,
 	RPC_SERVICE_ADMIN_WALLET_STATUS,
 	RPC_SERVICE_ADMIN_TRIGGER_ROUND,
@@ -112,6 +113,7 @@ const RPC_SERVICE_ADMIN_METHODS: [&str; 7] = [
 	RPC_SERVICE_ADMIN_START_LIGHTNING_NODE,
 	RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE,
 	RPC_SERVICE_ADMIN_STOP,
+	RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT,
 ];
 
 const RPC_SERVICE_INTEGRATION: &'static str = "IntegrationService";
