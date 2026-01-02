@@ -224,7 +224,6 @@ impl Captaind {
 
 	pub async fn wallet_status(&self) -> WalletStatuses {
 		let mut rpc = self.get_wallet_rpc().await;
-		rpc.wallet_sync(protos::Empty{}).await.expect("sync error");
 		let res = rpc.wallet_status(protos::Empty{}).await.expect("sync error").into_inner();
 		WalletStatuses {
 			rounds: res.rounds.unwrap().try_into().unwrap(),

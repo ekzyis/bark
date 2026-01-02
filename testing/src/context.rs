@@ -15,7 +15,6 @@ use tokio::{fs, join};
 use tonic::transport::Uri;
 
 use server::config::{self, Config, HodlInvoiceClnPlugin};
-use server_rpc as rpc;
 
 use crate::daemon::captaind::proxy::ArkRpcProxyServer;
 use crate::postgres::{self, PostgresDatabaseManager};
@@ -496,12 +495,11 @@ impl TestContext {
 	pub async fn fund_captaind(&self, srv: &Captaind, amount: Amount) {
 		info!("Fund {} {}", srv.name, amount);
 		let rounds_address = srv.get_rounds_funding_address().await;
-		self.bitcoind().fund_addr(rounds_address, amount).await;
-		tokio::time::sleep(Duration::from_millis(1000)).await;
+		let txid = self.bitcoind().fund_addr(rounds_address, amount).await;
+		self.bitcoind().await_transaction(txid).await;
 		self.bitcoind().generate(1).await;
-		tokio::time::sleep(Duration::from_millis(1000)).await;
-		srv.get_wallet_rpc().await.wallet_sync(rpc::protos::Empty {}).await
-			.expect("error calling wallet status after funding server");
+		let height = self.bitcoind().get_block_count().await;
+		srv.wait_for_block_height(height).await;
 	}
 
 	/// Send `amount` to an onchain address of this Bark client.

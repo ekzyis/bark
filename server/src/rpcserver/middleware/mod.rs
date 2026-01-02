@@ -96,7 +96,6 @@ const RPC_SERVICE_ARK_METHODS: &[&str] = &[
 
 const RPC_SERVICE_ADMIN: &'static str = "AdminService";
 
-pub const RPC_SERVICE_ADMIN_WALLET_SYNC: &'static str = "wallet_sync";
 pub const RPC_SERVICE_ADMIN_WALLET_STATUS: &'static str = "wallet_status";
 pub const RPC_SERVICE_ADMIN_TRIGGER_ROUND: &'static str = "trigger_round";
 pub const RPC_SERVICE_ADMIN_TRIGGER_SWEEP: &'static str = "trigger_sweep";
@@ -107,8 +106,7 @@ pub const RPC_SERVICE_ADMIN_GET_TIP: &'static str = "get_tip";
 pub const RPC_SERVICE_ADMIN_SYNC_BLOCKS: &'static str = "sync_blocks";
 pub const RPC_SERVICE_ADMIN_SYNC_MEMPOOL: &'static str = "sync_mempool";
 
-const RPC_SERVICE_ADMIN_METHODS: [&str; 10] = [
-	RPC_SERVICE_ADMIN_WALLET_SYNC,
+const RPC_SERVICE_ADMIN_METHODS: [&str; 9] = [
 	RPC_SERVICE_ADMIN_WALLET_STATUS,
 	RPC_SERVICE_ADMIN_TRIGGER_ROUND,
 	RPC_SERVICE_ADMIN_TRIGGER_SWEEP,

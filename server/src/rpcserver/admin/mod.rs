@@ -4,21 +4,11 @@ use bitcoin::hashes::Hash;
 use log::{info, trace, warn};
 use server_rpc::{self as rpc, protos};
 use crate::rpcserver::{middleware, StatusContext, ToStatusResult, RPC_RICH_ERRORS};
-use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_TIP, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_SYNC_BLOCKS, RPC_SERVICE_ADMIN_SYNC_MEMPOOL, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
+use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_TIP, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_SYNC_BLOCKS, RPC_SERVICE_ADMIN_SYNC_MEMPOOL, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS};
 use crate::Server;
 
 #[tonic::async_trait]
 impl rpc::server::WalletAdminService for Server {
-	async fn wallet_sync(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_WALLET_SYNC);
-
-		self.sync_wallets().await.to_status()?;
-
-		Ok(tonic::Response::new(protos::Empty {}))
-	}
 
 	async fn wallet_status(
 		&self,

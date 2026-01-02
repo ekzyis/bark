@@ -546,22 +546,6 @@ impl Server {
 		self.sync_manager.tip()
 	}
 
-	/// Sync all the system's wallets.
-	pub async fn sync_wallets(&self) -> anyhow::Result<()> {
-		tokio::try_join!(
-			async {
-				self.rounds_wallet.lock().await.sync(&self.bitcoind, false).await
-			},
-			async {
-				if let Some(ref fw) = self.forfeits {
-					fw.wallet_sync().await?;
-				}
-				Ok(())
-			},
-		)?;
-		Ok(())
-	}
-
 	/// Rebalance wallets if the forfeits wallet is running low.
 	///
 	/// Sends funds from the rounds wallet to the forfeits wallet if the
