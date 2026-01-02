@@ -551,6 +551,8 @@ service SweepAdminService {
 
 service SyncAdminService {
 	rpc GetTip(core.Empty) returns (TipResponse) {}
+	rpc SyncBlocks(core.Empty) returns (core.Empty) {}
+	rpc SyncMempool(core.Empty) returns (core.Empty) {}
 }
 
 message TipResponse {

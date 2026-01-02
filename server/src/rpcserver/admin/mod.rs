@@ -4,7 +4,7 @@ use bitcoin::hashes::Hash;
 use log::{info, trace, warn};
 use server_rpc::{self as rpc, protos};
 use crate::rpcserver::{middleware, StatusContext, ToStatusResult, RPC_RICH_ERRORS};
-use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_TIP, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
+use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_TIP, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_SYNC_BLOCKS, RPC_SERVICE_ADMIN_SYNC_MEMPOOL, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
 use crate::Server;
 
 #[tonic::async_trait]
@@ -121,6 +121,26 @@ impl rpc::server::SyncAdminService for Server {
 			height: tip.height,
 			block_hash: tip.hash.to_byte_array().to_vec(),
 		}))
+	}
+
+	async fn sync_blocks(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_SYNC_BLOCKS);
+
+		self.sync_manager.sync_blocks().await.to_status()?;
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
+	async fn sync_mempool(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_SYNC_MEMPOOL);
+
+		self.sync_manager.sync_mempool().await.to_status()?;
+		Ok(tonic::Response::new(protos::Empty {}))
 	}
 }
 
