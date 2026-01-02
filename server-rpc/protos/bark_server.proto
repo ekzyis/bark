@@ -551,6 +551,7 @@ service SweepAdminService {
 
 service SyncAdminService {
 	rpc GetSyncHeight(core.Empty) returns (SyncHeightResponse) {}
+	rpc SyncBlocks(core.Empty) returns (core.Empty) {}
 }
 
 message SyncHeightResponse {

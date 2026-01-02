@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use tokio::sync::{self, mpsc};
 use tokio::process::Command;
 
-use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord, TipUpdated, TxIndexUpdateFinished};
+use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord};
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 
@@ -32,6 +32,7 @@ pub type MailboxClient = rpc::mailbox::MailboxServiceClient<tonic::transport::Ch
 pub type WalletAdminClient = rpc::admin::WalletAdminServiceClient<tonic::transport::Channel>;
 pub type RoundAdminClient = rpc::admin::RoundAdminServiceClient<tonic::transport::Channel>;
 pub type SweepAdminClient = rpc::admin::SweepAdminServiceClient<tonic::transport::Channel>;
+pub type SyncAdminClient = rpc::admin::SyncAdminServiceClient<tonic::transport::Channel>;
 
 
 pub const CAPTAIND_CONFIG_FILE: &str = "config.toml";
@@ -200,6 +201,22 @@ impl Captaind {
 		SweepAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server wallet rpc")
 	}
 
+	pub async fn get_sync_rpc(&self) -> SyncAdminClient {
+		SyncAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server sync rpc")
+	}
+
+	/// Wait for captaind to sync to at least the given block height.
+	pub async fn wait_for_sync_height(&self, height: u64) {
+		let mut sync_rpc = self.get_sync_rpc().await;
+		loop {
+			let tip = sync_rpc.get_sync_height(protos::Empty {}).await.unwrap().into_inner();
+			if tip.height as u64 >= height {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+	}
+
 	pub async fn ark_info(&self) -> ark::ArkInfo {
 		self.get_public_rpc().await.get_ark_info(protos::Empty {}).await.unwrap()
 			.into_inner().try_into().expect("invalid ark info")
@@ -224,17 +241,19 @@ impl Captaind {
 
 	pub async fn trigger_round(&self) {
 		let start = Instant::now();
-		let minimum_wait = tokio::time::sleep(Duration::from_millis(500));
-		let mut l1 = self.subscribe_log::<TipUpdated>();
-		let mut l2 = self.subscribe_log::<TxIndexUpdateFinished>();
+		let expected_height = self.bitcoind().get_block_count().await + 1;
 		self.bitcoind().generate(1).await;
-		let _ = tokio::join!(l1.recv(), l2.recv(), minimum_wait);
+		self.wait_for_sync_height(expected_height).await;
 		trace!("Waited {} ms before starting round", start.elapsed().as_millis());
 		self.get_round_rpc().await.trigger_round(protos::Empty {}).await.unwrap();
 	}
 
 	pub async fn trigger_sweep(&self) {
 		self.get_sweep_rpc().await.trigger_sweep(protos::Empty {}).await.unwrap();
+	}
+
+	pub async fn sync_blocks(&self) {
+		self.get_sync_rpc().await.sync_blocks(protos::Empty {}).await.unwrap();
 	}
 
 	pub fn add_slog_handler<L: SlogHandler>(&self, handler: L) {

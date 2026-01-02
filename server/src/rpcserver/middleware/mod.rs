@@ -104,8 +104,10 @@ pub const RPC_SERVICE_ADMIN_START_LIGHTNING_NODE: &'static str = "start_lightnin
 pub const RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE: &'static str = "stop_lightning_node";
 pub const RPC_SERVICE_ADMIN_STOP: &'static str = "stop";
 pub const RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT: &'static str = "get_sync_height";
+pub const RPC_SERVICE_ADMIN_SYNC_BLOCKS: &'static str = "sync_blocks";
+pub const RPC_SERVICE_ADMIN_SYNC_MEMPOOL: &'static str = "sync_mempool";
 
-const RPC_SERVICE_ADMIN_METHODS: [&str; 8] = [
+const RPC_SERVICE_ADMIN_METHODS: [&str; 10] = [
 	RPC_SERVICE_ADMIN_WALLET_SYNC,
 	RPC_SERVICE_ADMIN_WALLET_STATUS,
 	RPC_SERVICE_ADMIN_TRIGGER_ROUND,
@@ -114,6 +116,8 @@ const RPC_SERVICE_ADMIN_METHODS: [&str; 8] = [
 	RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE,
 	RPC_SERVICE_ADMIN_STOP,
 	RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT,
+	RPC_SERVICE_ADMIN_SYNC_BLOCKS,
+	RPC_SERVICE_ADMIN_SYNC_MEMPOOL,
 ];
 
 const RPC_SERVICE_INTEGRATION: &'static str = "IntegrationService";
