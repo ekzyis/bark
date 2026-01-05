@@ -506,7 +506,6 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 
 			let vtxos = vtxos.into_iter().map(|v| v.id()).collect::<Vec<_>>();
 
-			info!("Refreshing {} vtxos...", vtxos.len());
 			if let Some(res) = wallet.refresh_vtxos(vtxos).await? {
 				output_json(&json::RoundStatus::from(res));
 			} else {
