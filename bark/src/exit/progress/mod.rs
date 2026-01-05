@@ -26,7 +26,7 @@ pub(crate) trait ExitStateProgress {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError>;
+	) -> Result<ExitState, ExitProgressError>;
 }
 
 pub(crate) enum ProgressStep {
@@ -97,7 +97,7 @@ impl<'a> ProgressContext<'a> {
 
 	pub async fn check_status_from_inputs(
 		&mut self, exit: &ExitTx, inputs: &HashSet<Txid>,
-	) -> anyhow::Result<ExitTxStatus, ExitError> {
+	) -> Result<ExitTxStatus, ExitError> {
 		let mut txids = HashSet::with_capacity(inputs.len());
 		for txid in inputs.iter() {
 			debug!("Checking if exit tx {} has the following confirmed input: {}",
@@ -122,7 +122,7 @@ impl<'a> ProgressContext<'a> {
 		exit_tx: &Transaction,
 		onchain: &mut dyn ExitUnilaterally,
 		min_rbf_fees: Option<(FeeRate, Amount)>,
-	) -> anyhow::Result<Transaction, ExitError> {
+	) -> Result<Transaction, ExitError> {
 		let fees = if let Some((min_fee_rate, min_fee)) = min_rbf_fees {
 			MakeCpfpFees::Rbf {
 				min_effective_fee_rate: if min_fee_rate < self.fee_rate {
@@ -148,7 +148,7 @@ impl<'a> ProgressContext<'a> {
 			})
 	}
 
-	pub async fn get_block_ref(&self, height: BlockHeight) -> anyhow::Result<BlockRef, ExitError> {
+	pub async fn get_block_ref(&self, height: BlockHeight) -> Result<BlockRef, ExitError> {
 		self.wallet.chain.block_ref(height).await
 			.map_err(|e| ExitError::BlockRetrievalFailure { height, error: e.to_string() })
 	}
@@ -157,7 +157,7 @@ impl<'a> ProgressContext<'a> {
 		&mut self,
 		exit: &ExitTx,
 		child_txid: Txid,
-	) -> anyhow::Result<ExitTxStatus, ExitError> {
+	) -> Result<ExitTxStatus, ExitError> {
 		let current_child_txid = self.tx_manager.get_child_txid(exit.txid).await?;
 		if let Some(current) = current_child_txid {
 			if current != child_txid {
@@ -174,7 +174,7 @@ impl<'a> ProgressContext<'a> {
 	pub async fn get_exit_tx_status(
 		&mut self,
 		exit: &ExitTx,
-	) -> anyhow::Result<ExitTxStatus, ExitError> {
+	) -> Result<ExitTxStatus, ExitError> {
 		if let Some(child) = self.tx_manager.get_child_status(exit.txid).await? {
 			match child.status {
 				TxStatus::NotFound => Ok(ExitTxStatus::NeedsBroadcasting {
@@ -233,7 +233,7 @@ impl<'a> ProgressContext<'a> {
 		)
 	}
 
-	pub async fn tip_height(&self) -> anyhow::Result<u32, ExitError> {
+	pub async fn tip_height(&self) -> Result<u32, ExitError> {
 		self.wallet.chain.tip().await
 			.map_err(|e| ExitError::TipRetrievalFailure { error: e.to_string() })
 	}

@@ -34,7 +34,9 @@ pub trait RowExt<'a>: Borrow<Row<'a>> {
 impl<'a> RowExt<'a> for Row<'a> {}
 
 pub(crate) fn row_to_movement(row: &Row) -> anyhow::Result<Movement> {
-	fn from_json_text_to_vec<T: for<'de> Deserialize<'de>>(json: String) -> anyhow::Result<Vec<T>, rusqlite::Error> {
+	fn from_json_text_to_vec<T: for<'de> Deserialize<'de>>(
+		json: String,
+	) -> Result<Vec<T>, rusqlite::Error> {
 		if json == "null" {
 			Ok(Vec::new())
 		} else {
@@ -42,7 +44,7 @@ pub(crate) fn row_to_movement(row: &Row) -> anyhow::Result<Movement> {
 			Ok(r)
 		}
 	}
-	fn from_json_text<T: for<'de> Deserialize<'de>>(json: &str) -> anyhow::Result<T, rusqlite::Error> {
+	fn from_json_text<T: for<'de> Deserialize<'de>>(json: &str) -> Result<T, rusqlite::Error> {
 		serde_json::from_str(json)
 			.map_err(|e| rusqlite::Error::FromSqlConversionFailure(
 				12, rusqlite::types::Type::Text, Box::new(e),

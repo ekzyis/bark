@@ -169,7 +169,7 @@ pub trait MakeCpfp {
 	) -> Result<Transaction, CpfpError>;
 
 	/// Persist the signed CPFP transaction so it can be rebroadcast or retrieved as needed.
-	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError>;
+	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> Result<(), CpfpError>;
 }
 
 /// Trait alias for wallets that support boarding.

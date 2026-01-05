@@ -43,7 +43,7 @@ impl ExitTransactionManager {
 		&mut self,
 		vtxo: &Vtxo,
 		onchain: &dyn ExitUnilaterally,
-	) -> anyhow::Result<Vec<Txid>, ExitError> {
+	) -> Result<Vec<Txid>, ExitError> {
 		let exit_txs = vtxo.transactions();
 		let mut txids = Vec::with_capacity(exit_txs.len());
 		for tx in exit_txs {
@@ -56,7 +56,7 @@ impl ExitTransactionManager {
 		&mut self,
 		tx: Transaction,
 		onchain: &dyn ExitUnilaterally,
-	) -> anyhow::Result<Txid, ExitError> {
+	) -> Result<Txid, ExitError> {
 		let txid = tx.compute_txid();
 		if self.index.contains_key(&txid) {
 			return Ok(txid);
@@ -91,7 +91,7 @@ impl ExitTransactionManager {
 		Ok(txid)
 	}
 
-	pub async fn sync(&mut self) -> anyhow::Result<(), ExitError> {
+	pub async fn sync(&mut self) -> Result<(), ExitError> {
 		info!("Syncing exit transaction manager");
 		let tip = self.tip().await?;
 
@@ -155,7 +155,7 @@ impl ExitTransactionManager {
 	pub async fn get_child_status(
 		&self,
 		exit_txid: Txid,
-	) -> anyhow::Result<Option<ExitChildStatus>, ExitError> {
+	) -> Result<Option<ExitChildStatus>, ExitError> {
 		let package = self.get_package(exit_txid)?;
 		let guard = package.read().await;
 		if let Some(child) = &guard.child {
@@ -172,7 +172,7 @@ impl ExitTransactionManager {
 	pub async fn get_child_txid(
 		&self,
 		exit_txid: Txid,
-	) -> anyhow::Result<Option<Txid>, ExitError> {
+	) -> Result<Option<Txid>, ExitError> {
 		let package = self.get_package(exit_txid)?;
 		let guard = package.read().await;
 		if let Some(child) = &guard.child {
@@ -185,7 +185,7 @@ impl ExitTransactionManager {
 	pub fn get_package(
 		&self,
 		exit_txid: Txid,
-	) -> anyhow::Result<Arc<RwLock<ExitTransactionPackage>>, ExitError> {
+	) -> Result<Arc<RwLock<ExitTransactionPackage>>, ExitError> {
 		self.index.get(&exit_txid)
 			.ok_or(ExitError::InternalError {
 				error: format!("Attempt to get package for untracked exit tx: {}", exit_txid),
@@ -195,7 +195,7 @@ impl ExitTransactionManager {
 			})
 	}
 
-	pub async fn tx_status(&mut self, txid: Txid) -> anyhow::Result<TxStatus, ExitError> {
+	pub async fn tx_status(&mut self, txid: Txid) -> Result<TxStatus, ExitError> {
 		if let Some(status) = self.status.get(&txid) {
 			Ok(status.clone())
 		} else {
@@ -210,7 +210,7 @@ impl ExitTransactionManager {
 		exit_txid: Txid,
 		child_tx: Transaction,
 		origin: ExitTxOrigin,
-	) -> anyhow::Result<Txid, ExitError> {
+	) -> Result<Txid, ExitError> {
 		let package = self.get_package(exit_txid)?;
 		let child_txid = child_tx.compute_txid();
 		package.write().await.child = Some(ChildTransactionInfo {
@@ -255,12 +255,12 @@ impl ExitTransactionManager {
 		Ok(status)
 	}
 
-	async fn tip(&self) -> anyhow::Result<BlockHeight, ExitError> {
+	async fn tip(&self) -> Result<BlockHeight, ExitError> {
 		self.chain_source.tip().await
 			.map_err(|e| ExitError::TipRetrievalFailure { error: e.to_string() })
 	}
 
-	async fn get_tx_status(&self, txid: Txid) -> anyhow::Result<TxStatus, ExitError> {
+	async fn get_tx_status(&self, txid: Txid) -> Result<TxStatus, ExitError> {
 		self.chain_source.tx_status(txid).await
 			.map_err(|e| ExitError::TransactionRetrievalFailure { txid, error: e.to_string() })
 	}
@@ -269,7 +269,7 @@ impl ExitTransactionManager {
 		&self,
 		exit_info: &TransactionInfo,
 		onchain: &dyn ExitUnilaterally,
-	) -> anyhow::Result<Option<ChildTransactionInfo>, ExitError> {
+	) -> Result<Option<ChildTransactionInfo>, ExitError> {
 		let wallet = self.find_child_in_wallet(exit_info, onchain).await?;
 		if wallet.is_some() {
 			Ok(wallet)
@@ -282,7 +282,7 @@ impl ExitTransactionManager {
 		&self,
 		exit_info: &TransactionInfo,
 		onchain: &dyn ExitUnilaterally,
-	) -> anyhow::Result<Option<ChildTransactionInfo>, ExitError> {
+	) -> Result<Option<ChildTransactionInfo>, ExitError> {
 		// Check if we have a CPFP tx in our wallet
 		let (outpoint, _) = exit_info.tx.fee_anchor()
 			.ok_or_else(|| ExitError::InternalError { error: format!("Exit tx {} has no P2A output", exit_info.txid) })?;
@@ -329,7 +329,7 @@ impl ExitTransactionManager {
 		&self,
 		package: &RwLock<ExitTransactionPackage>,
 		block_scan_start: BlockHeight,
-	) -> anyhow::Result<TxStatus, ExitError> {
+	) -> Result<TxStatus, ExitError> {
 		// Scan the mempool and chain to see if the anchor output is spent
 		let outpoint = {
 			let guard = package.read().await;

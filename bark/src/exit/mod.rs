@@ -537,7 +537,7 @@ impl Exit {
 		wallet: &Wallet,
 		address: Address,
 		fee_rate_override: Option<FeeRate>,
-	) -> anyhow::Result<Psbt, ExitError> {
+	) -> Result<Psbt, ExitError> {
 		let tip = self.chain_source.tip().await
 			.map_err(|e| ExitError::TipRetrievalFailure { error: e.to_string() })?;
 

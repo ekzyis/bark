@@ -31,7 +31,7 @@ impl MovementManager {
 	/// Registers a subsystem with the movement manager. Subsystems are identified using unique
 	/// names, to maintain this guarantee a unique [SubsystemId] will be generated and returned by
 	/// this function. Future calls to register or modify movements must provide this ID.
-	pub async fn register_subsystem(&self, id: Subsystem) -> anyhow::Result<(), MovementError> {
+	pub async fn register_subsystem(&self, id: Subsystem) -> Result<(), MovementError> {
 		let mut guard = self.subsystem_ids.write().await;
 		if guard.contains(&id) {
 			Err(MovementError::SubsystemError {
@@ -62,7 +62,7 @@ impl MovementManager {
 		&self,
 		subsystem_id: Subsystem,
 		movement_kind: String,
-	) -> anyhow::Result<MovementId, MovementError> {
+	) -> Result<MovementId, MovementError> {
 		self.db.create_new_movement(
 			MovementStatus::Pending,
 			&MovementSubsystem {
@@ -89,7 +89,7 @@ impl MovementManager {
 		subsystem_id: Subsystem,
 		movement_kind: String,
 		on_drop: OnDropStatus,
-	) -> anyhow::Result<MovementGuard, MovementError> {
+	) -> Result<MovementGuard, MovementError> {
 		Ok(MovementGuard::new(
 			self.new_movement(subsystem_id, movement_kind).await?, self.clone(), on_drop,
 		))
@@ -112,7 +112,7 @@ impl MovementManager {
 		subsystem_id: Subsystem,
 		movement_kind: String,
 		update: MovementUpdate,
-	) -> anyhow::Result<MovementId, MovementError> {
+	) -> Result<MovementId, MovementError> {
 		let id = self.new_movement(subsystem_id, movement_kind).await?;
 		self.update_movement(id, update).await?;
 		Ok(id)
@@ -137,7 +137,7 @@ impl MovementManager {
 		movement_kind: String,
 		on_drop: OnDropStatus,
 		update: MovementUpdate,
-	) -> anyhow::Result<MovementGuard, MovementError> {
+	) -> Result<MovementGuard, MovementError> {
 		Ok(MovementGuard::new(
 			self.new_movement_with_update(subsystem_id, movement_kind, update).await?,
 			self.clone(),
@@ -167,7 +167,7 @@ impl MovementManager {
 		movement_kind: String,
 		status: MovementStatus,
 		details: MovementUpdate,
-	) -> anyhow::Result<MovementId, MovementError> {
+	) -> Result<MovementId, MovementError> {
 		if status == MovementStatus::Pending {
 			return Err(MovementError::IncorrectPendingStatus);
 		}
@@ -200,7 +200,7 @@ impl MovementManager {
 		&self,
 		id: MovementId,
 		update: MovementUpdate,
-	) -> anyhow::Result<(), MovementError> {
+	) -> Result<(), MovementError> {
 		// Ensure the movement is loaded.
 		self.load_movement_into_cache(id).await?;
 
@@ -236,7 +236,7 @@ impl MovementManager {
 		&self,
 		id: MovementId,
 		new_status: MovementStatus,
-	) -> anyhow::Result<(), MovementError> {
+	) -> Result<(), MovementError> {
 		if new_status == MovementStatus::Pending {
 			return Err(MovementError::IncorrectPendingStatus);
 		}
@@ -271,7 +271,7 @@ impl MovementManager {
 		id: MovementId,
 		new_status: MovementStatus,
 		update: MovementUpdate,
-	) -> anyhow::Result<(), MovementError> {
+	) -> Result<(), MovementError> {
 		self.update_movement(id, update).await?;
 		self.finish_movement(id, new_status).await
 	}
@@ -279,7 +279,7 @@ impl MovementManager {
 	async fn get_movement_lock(
 		&self,
 		id: MovementId,
-	) -> anyhow::Result<Arc<RwLock<Movement>>, MovementError> {
+	) -> Result<Arc<RwLock<Movement>>, MovementError> {
 		self.active_movements
 			.read()
 			.await
@@ -288,7 +288,7 @@ impl MovementManager {
 			.ok_or(MovementError::CacheError { id })
 	}
 
-	async fn load_movement_into_cache(&self, id: MovementId) -> anyhow::Result<(), MovementError> {
+	async fn load_movement_into_cache(&self, id: MovementId) -> Result<(), MovementError> {
 		if self.active_movements.read().await.contains_key(&id) {
 			return Ok(());
 		}
@@ -303,7 +303,7 @@ impl MovementManager {
 		Ok(())
 	}
 
-	async fn unload_movement_from_cache(&self, id: MovementId) -> anyhow::Result<(), MovementError> {
+	async fn unload_movement_from_cache(&self, id: MovementId) -> Result<(), MovementError> {
 		let mut lock = self.active_movements.write().await;
 		lock.remove(&id);
 		Ok(())
@@ -387,18 +387,18 @@ impl<'a> MovementGuard {
 	pub async fn apply_update(
 		&self,
 		update: MovementUpdate,
-	) -> anyhow::Result<(), MovementError> {
+	) -> Result<(), MovementError> {
 		self.manager.update_movement(self.id, update).await
 	}
 
 	/// Same as [MovementGuard::success] but sets [Movement::status] to [MovementStatus::Canceled].
-	pub async fn cancel(&mut self) -> anyhow::Result<(), MovementError> {
+	pub async fn cancel(&mut self) -> Result<(), MovementError> {
 		self.stop();
 		self.manager.finish_movement(self.id, MovementStatus::Canceled).await
 	}
 
 	/// Same as [MovementGuard::success] but sets [Movement::status] to [MovementStatus::Failed].
-	pub async fn fail(&mut self) -> anyhow::Result<(), MovementError> {
+	pub async fn fail(&mut self) -> Result<(), MovementError> {
 		self.stop();
 		self.manager.finish_movement(self.id, MovementStatus::Failed).await
 	}
@@ -409,7 +409,7 @@ impl<'a> MovementGuard {
 	/// See [MovementManager::finish_movement] for more information.
 	pub async fn success(
 		&mut self,
-	) -> anyhow::Result<(), MovementError> {
+	) -> Result<(), MovementError> {
 		self.stop();
 		self.manager.finish_movement(self.id, MovementStatus::Successful).await
 	}

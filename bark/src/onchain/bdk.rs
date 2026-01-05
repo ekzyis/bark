@@ -202,7 +202,7 @@ impl MakeCpfp for BdkWallet {
 			 })
 	}
 
-	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError> {
+	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> Result<(), CpfpError> {
 		let unix = SystemTime::now().duration_since(UNIX_EPOCH)
 			.map_err(|e| CpfpError::InternalError(
 				format!("Unable to calculate time since UNIX epoch: {}", e.to_string()))
@@ -270,7 +270,7 @@ impl MakeCpfp for OnchainWallet {
 		MakeCpfp::make_signed_p2a_cpfp(&mut self.inner, tx, fees)
 	}
 
-	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError> {
+	fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> Result<(), CpfpError> {
 		self.inner.store_signed_p2a_cpfp(tx)?;
 		self.persist()
 			.map_err(|e| CpfpError::StoreError(e.to_string()))

@@ -17,7 +17,7 @@ impl ExitStateProgress for ExitState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		match self {
 			ExitState::Start(s) => s.progress(ctx, onchain).await,
 			ExitState::Processing(s) => s.progress(ctx, onchain).await,
@@ -35,7 +35,7 @@ impl ExitStateProgress for ExitStartState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		let id = ctx.vtxo.id();
 		info!("Checking if VTXO can be exited: {}", id);
 
@@ -69,7 +69,7 @@ impl ExitStateProgress for ExitProcessingState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		assert_eq!(self.transactions.len(), ctx.exit_txids.len());
 
 		let tip = ctx.tip_height().await?;
@@ -148,7 +148,7 @@ async fn progress_exit_tx(
 	exit: &ExitTx,
 	ctx: &mut ProgressContext<'_>,
 	onchain: &mut dyn ExitUnilaterally,
-) -> anyhow::Result<ExitTxStatus, ExitError> {
+) -> Result<ExitTxStatus, ExitError> {
 	match &exit.status {
 		ExitTxStatus::VerifyInputs => {
 			debug!("Verifying inputs for exit tx {}", exit.txid);
@@ -297,7 +297,7 @@ impl ExitStateProgress for ExitAwaitingDeltaState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		_onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		let tip = ctx.tip_height().await?;
 
 		// Ensure the exit transaction hasn't disappeared from the mempool due to a reorg
@@ -330,7 +330,7 @@ impl ExitStateProgress for ExitClaimableState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		_onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		let tip = ctx.tip_height().await?;
 
 		// We should verify the current block hasn't been reorganized.
@@ -389,7 +389,7 @@ impl ExitStateProgress for ExitClaimInProgressState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		_onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		// Wait for confirmation of the spending transaction
 		let tip = ctx.tip_height().await?;
 		match ctx.tx_manager.tx_status(self.claim_txid).await? {
@@ -417,7 +417,7 @@ impl ExitStateProgress for ExitClaimedState {
 		self,
 		ctx: &mut ProgressContext<'_>,
 		_onchain: &mut dyn ExitUnilaterally,
-	) -> anyhow::Result<ExitState, ExitProgressError> {
+	) -> Result<ExitState, ExitProgressError> {
 		trace!("Exit for VTXO {} is spent!", ctx.vtxo.id());
 		Ok(self.into())
 	}

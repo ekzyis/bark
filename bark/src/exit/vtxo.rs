@@ -118,7 +118,7 @@ impl ExitVtxo {
 		tx_manager: &mut ExitTransactionManager,
 		persister: &dyn BarkPersister,
 		onchain: &dyn ExitUnilaterally,
-	) -> anyhow::Result<(), ExitError> {
+	) -> Result<(), ExitError> {
 		trace!("Initializing VTXO for exit {}", self.vtxo_id);
 		let vtxo = self.get_vtxo(persister)?;
 		self.txids = Some(tx_manager.track_vtxo_exits(&vtxo, onchain).await?);
@@ -147,7 +147,7 @@ impl ExitVtxo {
 		onchain: &mut dyn ExitUnilaterally,
 		fee_rate_override: Option<FeeRate>,
 		continue_until_finished: bool,
-	) -> anyhow::Result<(), ExitError> {
+	) -> Result<(), ExitError> {
 		if self.txids.is_none() {
 			return Err(ExitError::InternalError {
 				error: String::from("Unilateral exit not yet initialized"),
@@ -190,7 +190,7 @@ impl ExitVtxo {
 		Ok(())
 	}
 
-	pub fn get_vtxo(&self, persister: &dyn BarkPersister) -> anyhow::Result<WalletVtxo, ExitError> {
+	pub fn get_vtxo(&self, persister: &dyn BarkPersister) -> Result<WalletVtxo, ExitError> {
 		persister.get_wallet_vtxo(self.vtxo_id)
 			.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
 			.ok_or_else(|| ExitError::InternalError {
@@ -202,7 +202,7 @@ impl ExitVtxo {
 		&mut self,
 		new: ExitState,
 		persister: &dyn BarkPersister,
-	) -> anyhow::Result<(), ExitError> {
+	) -> Result<(), ExitError> {
 		// We don't want to push a new history item unless the state has changed logically
 		if new != self.state {
 			self.history.push(self.state.clone());
@@ -213,7 +213,7 @@ impl ExitVtxo {
 		}
 	}
 
-	fn persist(&self, persister: &dyn BarkPersister) -> anyhow::Result<(), ExitError> {
+	fn persist(&self, persister: &dyn BarkPersister) -> Result<(), ExitError> {
 		persister.store_exit_vtxo_entry(&StoredExit::new(self))
 			.map_err(|e| ExitError::DatabaseVtxoStoreFailure {
 				vtxo_id: self.id(), error: e.to_string(),
