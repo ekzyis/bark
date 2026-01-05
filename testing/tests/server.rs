@@ -9,7 +9,7 @@ use bitcoin::hex::FromHex;
 use bitcoin::{absolute, transaction, Amount, Network, OutPoint, Transaction};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Keypair, PublicKey};
-use bitcoin_ext::P2TR_DUST_SAT;
+use bitcoin_ext::{P2TR_DUST, P2TR_DUST_SAT};
 use bitcoin_ext::rpc::BitcoinRpcExt;
 use futures::future::join_all;
 use futures::{Stream, StreamExt, TryStreamExt};
@@ -2113,6 +2113,41 @@ async fn server_can_use_multi_input_from_vtxo_pool() {
 	res1.ready().await.unwrap();
 
 	assert_eq!(balance, pay_amount + board_amount);
+}
+
+#[tokio::test]
+async fn server_dont_create_subdust_vtxos() {
+	let ctx = TestContext::new("server/server_can_use_multi_input_from_vtxo_pool").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Start a server and link it to our cln installation
+	let srv = ctx.new_captaind_with_cfg("server", Some(&lightning.receiver), |cfg| {
+		cfg.vtxopool.vtxo_targets = vec![
+			// Need to issue 2 vtxos minimum
+			VtxoTarget { count: 2, amount: sat(100_000) },
+		];
+	}).await;
+	ctx.fund_captaind(&srv, btc(10)).await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	// Start a bark and create a VTXO to be able to board
+	let bark = Arc::new(ctx.new_bark_with_funds("bark", &srv, btc(3)).await);
+	let board_amount = btc(2);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	let invoice_info = bark.bolt11_invoice(sat(200_001) - P2TR_DUST).await;
+
+	let cloned_invoice_info = invoice_info.clone();
+	tokio::spawn(async move {
+		lightning.sender.pay_bolt11(cloned_invoice_info.invoice).await
+	});
+
+	let res = bark.try_lightning_receive(invoice_info.invoice.clone())
+		.wait_millis(10_000).await;
+
+	let err = res.unwrap_err();
+	assert!(err.to_string().contains("vtxo pool is empty"), "err: {err}");
 }
 
 #[tokio::test]
