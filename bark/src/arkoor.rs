@@ -13,7 +13,7 @@ use server_rpc::protos;
 use crate::subsystem::Subsystem;
 use crate::{ArkoorMovement, VtxoDelivery, MovementUpdate, Wallet};
 use crate::movement::MovementDestination;
-use crate::movement::manager::OnDropStatus;
+use crate::movement::manager::OnDropAction;
 
 /// The result of creating an arkoor transaction
 pub struct ArkoorCreateResult {
@@ -152,7 +152,7 @@ impl Wallet {
 		let mut movement = self.movements.new_guarded_movement_with_update(
 			Subsystem::ARKOOR,
 			ArkoorMovement::Send.to_string(),
-			OnDropStatus::Failed,
+			OnDropAction::fail(),
 			MovementUpdate::new()
 				.intended_and_effective_balance(negative_amount)
 				.consumed_vtxos(&arkoor.input)

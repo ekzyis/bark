@@ -2,6 +2,7 @@ use std::cmp::PartialEq;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use log::{debug, error};
 use tokio::sync::RwLock;
 
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem};
@@ -9,6 +10,7 @@ use crate::movement::error::MovementError;
 use crate::movement::update::MovementUpdate;
 use crate::persist::BarkPersister;
 use crate::subsystem::Subsystem;
+
 
 /// A minimalist helper class to handle movement registration and updating based on unique
 /// [SubsystemId] values.
@@ -88,7 +90,7 @@ impl MovementManager {
 		self: &Arc<Self>,
 		subsystem_id: Subsystem,
 		movement_kind: impl Into<String>,
-		on_drop: OnDropStatus,
+		on_drop: OnDropAction,
 	) -> Result<MovementGuard, MovementError> {
 		Ok(MovementGuard::new(
 			self.new_movement(subsystem_id, movement_kind).await?, self.clone(), on_drop,
@@ -135,7 +137,7 @@ impl MovementManager {
 		self: &Arc<Self>,
 		subsystem_id: Subsystem,
 		movement_kind: impl Into<String>,
-		on_drop: OnDropStatus,
+		on_drop: OnDropAction,
 		update: MovementUpdate,
 	) -> Result<MovementGuard, MovementError> {
 		Ok(MovementGuard::new(
@@ -276,6 +278,16 @@ impl MovementManager {
 		self.finish_movement(id, new_status).await
 	}
 
+	/// Deletes the movement as if it never happened
+	///
+	/// This should only be used in the scenario where an error happens before
+	/// any changes were made to the wallet.
+	pub async fn delete_movement(&self, id: MovementId) -> Result<(), MovementError> {
+		self.db.delete_movement(id).map_err(|e| MovementError::PersisterError { id, e })?;
+		self.unload_movement_from_cache(id).await?;
+		Ok(())
+	}
+
 	async fn get_movement_lock(
 		&self,
 		id: MovementId,
@@ -314,19 +326,30 @@ impl MovementManager {
 ///
 /// See [MovementGuard::new] for more information.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum OnDropStatus {
-	/// Marks the [Movement] as [MovementStatus::Canceled].
-	Canceled,
-	/// Marks the [Movement] as [MovementStatus::Failed].
-	Failed,
+pub enum OnDropAction {
+	/// Marks the [Movement] with the given status
+	SetStatus(MovementStatus),
+	/// Deletes the [Movement] as if it never happened
+	///
+	/// This should only be used in the scenario where an error happens before
+	/// any changes were made to the wallet.
+	Delete,
 }
 
-impl From<OnDropStatus> for MovementStatus {
-	fn from(status: OnDropStatus) -> Self {
-		match status {
-			OnDropStatus::Canceled => MovementStatus::Canceled,
-			OnDropStatus::Failed => MovementStatus::Failed,
-		}
+impl OnDropAction {
+	/// Marks the [Movement] as [MovementStatus::Canceled]
+	pub fn cancel() -> Self {
+		Self::SetStatus(MovementStatus::Canceled)
+	}
+
+	/// Marks the [Movement] as [MovementStatus::Failed]
+	pub fn fail() -> Self {
+		Self::SetStatus(MovementStatus::Failed)
+	}
+
+	/// Deletes the [Movement] as if it never happened
+	pub fn delete() -> Self {
+		Self::Delete
 	}
 }
 
@@ -340,7 +363,7 @@ impl From<OnDropStatus> for MovementStatus {
 pub struct MovementGuard {
 	id: MovementId,
 	manager: Arc<MovementManager>,
-	on_drop: OnDropStatus,
+	on_drop: OnDropAction,
 	has_finished: bool,
 }
 
@@ -350,11 +373,11 @@ impl<'a> MovementGuard {
 	/// Parameters:
 	/// - id: The ID of the [Movement] to update.
 	/// - manager: A reference to the [MovementManager] so the guard can update the [Movement].
-	/// - on_drop: Determines what status the movement will be set to when the guard is dropped.
+	/// - on_drop: Determines what action will be performed when the guard is dropped.
 	pub fn new(
 		id: MovementId,
 		manager: Arc<MovementManager>,
-		on_drop: OnDropStatus,
+		on_drop: OnDropAction,
 	) -> Self {
 		Self {
 			id,
@@ -369,12 +392,13 @@ impl<'a> MovementGuard {
 		self.id
 	}
 
-	/// Sets a different [OnDropStatus] to apply to the movement upon dropping the [MovementGuard].
+	/// Sets a different [OnDropAction] to apply to the movement upon dropping
+	/// the [MovementGuard].
 	///
 	/// Parameters:
-	/// - on_drop: Determines what status the movement will be set to when the guard is dropped.
-	pub fn set_on_drop_status(&mut self, status: OnDropStatus) {
-		self.on_drop = status;
+	/// - on_drop: Determines what action will be performed when the guard is dropped.
+	pub fn set_on_drop_action(&mut self, action: OnDropAction) {
+		self.on_drop = action;
 	}
 
 	/// Applies an update to the managed [Movement].
@@ -389,6 +413,19 @@ impl<'a> MovementGuard {
 		update: MovementUpdate,
 	) -> Result<(), MovementError> {
 		self.manager.update_movement(self.id, update).await
+	}
+
+	/// Delete the movement as if it never started
+	///
+	/// This should only be used in the scenario where an error happens before
+	/// any changes were made to the wallet.
+	///
+	/// If the [MovementGuard] is dropped after calling this function,
+	/// no further changes will be made to the [Movement].
+	pub async fn delete(&mut self) -> Result<(), MovementError> {
+		self.stop();
+		self.manager.delete_movement(self.id).await?;
+		Ok(())
 	}
 
 	/// Same as [MovementGuard::success] but sets [Movement::status] to [MovementStatus::Canceled].
@@ -429,8 +466,21 @@ impl Drop for MovementGuard {
 			let id = self.id;
 			let on_drop = self.on_drop;
 			tokio::spawn(async move {
-				if let Err(e) = manager.finish_movement(id, on_drop.into()).await {
-					log::error!("An error occurred in MovementGuard::drop(): {:#}", e);
+				match on_drop {
+					OnDropAction::SetStatus(status) => {
+						debug!("Marking movement {} with status {} because guard got dropped",
+							id, status,
+						);
+						if let Err(e) = manager.finish_movement(id, status).await {
+							error!("An error occurred in MovementGuard::drop(): {:#}", e);
+						}
+					},
+					OnDropAction::Delete => {
+						debug!("Deleting movement {} because guard got dropped", id);
+						if let Err(e) = manager.delete_movement(id).await {
+							error!("An error occurred in MovementGuard::drop(): {:#}", e);
+						}
+					},
 				}
 			});
 		}

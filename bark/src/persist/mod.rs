@@ -176,6 +176,15 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// - Returns an error if updating the movement fails for any reason.
 	fn update_movement(&self, movement: &Movement) -> anyhow::Result<()>;
 
+	/// Delete the given movement state
+	///
+	/// Parameters:
+	/// - movement_id: The id of the movement to be deleted
+	///
+	/// Errors:
+	/// - Returns an error if deleting the movement fails for any reason.
+	fn delete_movement(&self, movement_id: MovementId) -> anyhow::Result<()>;
+
 	/// Gets the movement with the given [MovementId].
 	///
 	/// Parameters:

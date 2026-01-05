@@ -294,6 +294,10 @@ impl BarkPersister for Dummy {
 		Ok(())
 	}
 
+	fn delete_movement(&self, _movement_id: MovementId) -> anyhow::Result<()> {
+		Ok(())
+	}
+
 	fn get_movement_by_id(&self, _movement_id: MovementId) -> anyhow::Result<Movement> {
 		Ok(dummy_movement(MovementStatus::Pending))
 	}

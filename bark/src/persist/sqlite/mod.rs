@@ -116,6 +116,14 @@ impl BarkPersister for SqliteClient {
 		Ok(())
 	}
 
+	fn delete_movement(&self, movement_id: MovementId) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+		query::delete_movement(&tx, movement_id)?;
+		tx.commit()?;
+		Ok(())
+	}
+
 	fn get_movement_by_id(&self, movement_id: MovementId) -> anyhow::Result<Movement> {
 		let conn = self.connect()?;
 		query::get_movement_by_id(&conn, movement_id)

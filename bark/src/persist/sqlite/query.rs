@@ -167,6 +167,23 @@ pub fn update_movement(tx: &Transaction, movement: &Movement) -> anyhow::Result<
 	Ok(())
 }
 
+pub fn delete_movement(tx: &Transaction, movement_id: MovementId) -> anyhow::Result<()> {
+	let id = movement_id.0;
+	tx.execute("DELETE FROM bark_movements WHERE id = :id", params![id])?;
+
+	let tables = [
+		"bark_movements_sent_to",
+		"bark_movements_received_on",
+		"bark_movements_input_vtxos",
+		"bark_movements_output_vtxos",
+		"bark_movements_exited_vtxos",
+	];
+	for table in tables {
+		tx.execute(&format!("DELETE FROM {} WHERE movement_id = ?1", table), params![id])?;
+	}
+	Ok(())
+}
+
 pub fn get_all_movements(conn: &Connection) -> anyhow::Result<Vec<Movement>> {
 	let mut statement = conn.prepare(
 		"SELECT * FROM bark_movements_view ORDER BY created_at DESC, id DESC",
