@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use log::{error, info};
 
 use bitcoin_ext::rpc::{BitcoinRpcClient, RpcApi};
-use bitcoin_ext::BlockRef;
+use bitcoin_ext::{BlockDelta, BlockHeight, BlockRef};
 
 use crate::database::Db;
 use crate::system::RuntimeManager;
@@ -79,6 +79,16 @@ enum SyncCommand {
 	SyncBlocks {
 		response_tx: oneshot::Sender<anyhow::Result<()>>,
 	},
+	/// Resync from a specific height.
+	ResyncFromHeight {
+		height: BlockHeight,
+		response_tx: oneshot::Sender<anyhow::Result<()>>,
+	},
+	/// Resync the latest N blocks.
+	ResyncLatestBlocks {
+		block_count: BlockDelta,
+		response_tx: oneshot::Sender<anyhow::Result<()>>,
+	},
 }
 
 struct Process {
@@ -139,6 +149,7 @@ impl Process {
 	async fn handle_command(&mut self, cmd: SyncCommand) {
 		match cmd {
 			SyncCommand::SyncBlocks { response_tx } => {
+				info!("Manual sync requested");
 				let result = match self.block_index.sync().await {
 					Ok(true) => self.poll_mempool().await.map(|_| ()),
 					Ok(false) => Ok(()),
@@ -146,6 +157,16 @@ impl Process {
 				};
 
 				// Ignore send error - receiver may have dropped
+				let _ = response_tx.send(result);
+			}
+			SyncCommand::ResyncFromHeight { height, response_tx } => {
+				info!("Manual resync requested from height {}", height);
+				let result = self.block_index.resync_height(height).await;
+				let _ = response_tx.send(result);
+			}
+			SyncCommand::ResyncLatestBlocks { block_count, response_tx } => {
+				info!("Manual resync requested for latest {} blocks", block_count);
+				let result = self.block_index.resync_latest_blocks(block_count).await;
 				let _ = response_tx.send(result);
 			}
 		}
@@ -214,6 +235,28 @@ impl SyncManager {
 	pub async fn sync_blocks(&self) -> anyhow::Result<()> {
 		let (response_tx, response_rx) = oneshot::channel();
 		self.command_tx.send(SyncCommand::SyncBlocks { response_tx }).await
+			.map_err(|_| anyhow::anyhow!("SyncManager process has terminated"))?;
+		response_rx.await
+			.map_err(|_| anyhow::anyhow!("SyncManager process dropped the response channel"))?
+	}
+
+	/// Resync from a specific block height.
+	///
+	/// Rolls back to the specified height and resyncs forward.
+	pub async fn resync_from_height(&self, height: BlockHeight) -> anyhow::Result<()> {
+		let (response_tx, response_rx) = oneshot::channel();
+		self.command_tx.send(SyncCommand::ResyncFromHeight { height, response_tx }).await
+			.map_err(|_| anyhow::anyhow!("SyncManager process has terminated"))?;
+		response_rx.await
+			.map_err(|_| anyhow::anyhow!("SyncManager process dropped the response channel"))?
+	}
+
+	/// Resync the latest N blocks.
+	///
+	/// Rolls back N blocks from the current tip and resyncs forward.
+	pub async fn resync_latest_blocks(&self, block_count: BlockDelta) -> anyhow::Result<()> {
+		let (response_tx, response_rx) = oneshot::channel();
+		self.command_tx.send(SyncCommand::ResyncLatestBlocks { block_count, response_tx }).await
 			.map_err(|_| anyhow::anyhow!("SyncManager process has terminated"))?;
 		response_rx.await
 			.map_err(|_| anyhow::anyhow!("SyncManager process dropped the response channel"))?

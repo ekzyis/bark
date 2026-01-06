@@ -552,6 +552,16 @@ service SweepAdminService {
 service SyncAdminService {
 	rpc GetSyncHeight(core.Empty) returns (SyncHeightResponse) {}
 	rpc SyncBlocks(core.Empty) returns (core.Empty) {}
+	rpc ResyncFromHeight(ResyncFromHeightRequest) returns (core.Empty) {}
+	rpc ResyncLatestBlocks(ResyncLatestBlocksRequest) returns (core.Empty) {}
+}
+
+message ResyncFromHeightRequest {
+	uint32 height = 1;
+}
+
+message ResyncLatestBlocksRequest {
+	uint32 block_count = 1;
 }
 
 message SyncHeightResponse {

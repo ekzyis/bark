@@ -4,7 +4,7 @@ use bitcoin::hashes::Hash;
 use log::{info, trace, warn};
 use server_rpc::{self as rpc, protos};
 use crate::rpcserver::{middleware, StatusContext, ToStatusResult, RPC_RICH_ERRORS};
-use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_SYNC_BLOCKS, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
+use crate::rpcserver::middleware::{RpcMethodDetails, RPC_SERVICE_ADMIN_GET_SYNC_HEIGHT, RPC_SERVICE_ADMIN_RESYNC_FROM_HEIGHT, RPC_SERVICE_ADMIN_RESYNC_LATEST_BLOCKS, RPC_SERVICE_ADMIN_START_LIGHTNING_NODE, RPC_SERVICE_ADMIN_STOP_LIGHTNING_NODE, RPC_SERVICE_ADMIN_SYNC_BLOCKS, RPC_SERVICE_ADMIN_TRIGGER_ROUND, RPC_SERVICE_ADMIN_TRIGGER_SWEEP, RPC_SERVICE_ADMIN_WALLET_STATUS, RPC_SERVICE_ADMIN_WALLET_SYNC};
 use crate::Server;
 
 #[tonic::async_trait]
@@ -130,6 +130,29 @@ impl rpc::server::SyncAdminService for Server {
 		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_SYNC_BLOCKS);
 
 		self.sync_manager.sync_blocks().await.to_status()?;
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
+	async fn resync_from_height(
+		&self,
+		req: tonic::Request<protos::ResyncFromHeightRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_RESYNC_FROM_HEIGHT);
+
+		let height = req.into_inner().height;
+		self.sync_manager.resync_from_height(height).await.to_status()?;
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
+	async fn resync_latest_blocks(
+		&self,
+		req: tonic::Request<protos::ResyncLatestBlocksRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_RESYNC_LATEST_BLOCKS);
+
+		let block_count: u16 = req.into_inner().block_count.try_into()
+			.map_err(|_| tonic::Status::invalid_argument("block_count exceeds u16::MAX"))?;
+		self.sync_manager.resync_latest_blocks(block_count).await.to_status()?;
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
 }
