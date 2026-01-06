@@ -85,19 +85,20 @@ struct Process {
 	block_index: BlockIndex,
 	bitcoind: BitcoinRpcClient,
 	command_rx: mpsc::Receiver<SyncCommand>,
+	block_poll_interval: Duration,
 }
 
 impl Process {
 	/// Runs the sync process loop.
 	///
 	/// This loop is responsible for keeping the server in sync with the blockchain:
-	/// - Polls for new blocks every second and updates the block index
-	/// - Polls the mempool immediately after a new blocks are found
+	/// - Polls for new blocks at the configured block poll interval
+	/// - Additionally polls the mempool immediately after a new block is found
 	/// - Handles sync commands from the SyncManager
 	async fn run(mut self, rtmgr: RuntimeManager) -> anyhow::Result<()> {
 		let _worker = rtmgr.spawn_critical("SyncManager");
 
-		let mut block_interval = tokio::time::interval(Duration::from_secs(1));
+		let mut block_interval = tokio::time::interval(self.block_poll_interval);
 		block_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
 		loop {
@@ -184,6 +185,7 @@ impl SyncManager {
 		db: Db,
 		listeners: Vec<Box<dyn ChainEventListener>>,
 		birthday: BlockRef,
+		block_poll_interval: Duration,
 	) -> anyhow::Result<Self> {
 		// Create the block index
 		let block_index = BlockIndex::new(bitcoind.clone(), db, listeners, birthday).await
@@ -196,8 +198,7 @@ impl SyncManager {
 		let (command_tx, command_rx) = mpsc::channel(16);
 
 		// Create the process and start running it in a separate task
-		let process = Process { block_index, bitcoind, command_rx };
-
+		let process = Process { block_index, bitcoind, command_rx, block_poll_interval };
 		tokio::spawn(process.run(rtmgr));
 
 		Ok(SyncManager {
