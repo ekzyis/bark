@@ -379,7 +379,7 @@ impl Process {
 			(requests, leaf_keys)
 		};
 
-		let expiry = self.srv.chain_tip().height + self.config.vtxo_lifetime as BlockHeight;
+		let expiry = self.srv.network_height() + self.config.vtxo_lifetime as BlockHeight;
 
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());
 		let server_cosign_key = self.srv.generate_ephemeral_cosign_key(

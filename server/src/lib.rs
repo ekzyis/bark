@@ -515,6 +515,10 @@ impl Server {
 		self.sync_manager.chain_tip()
 	}
 
+	pub fn network_height(&self) -> BlockHeight {
+		self.sync_manager.network_height()
+	}
+
 	/// Sync all the system's wallets.
 	///
 	/// This includes the rounds wallet sending new funds to the forfeits

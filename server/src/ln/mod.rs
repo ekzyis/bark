@@ -57,7 +57,7 @@ impl Server {
 		//TODO(stevenroose) check that vtxos are valid
 
 		let expiry = {
-			let tip = self.sync_manager.chain_tip();
+			let block_height = self.sync_manager.network_height();
 			let sub = self.db.get_htlc_subscription_by_payment_hash(invoice_payment_hash).await?;
 
 			// If we have a subscription for that invoice, it means user is
@@ -69,7 +69,7 @@ impl Server {
 				self.config.htlc_send_expiry_delta as u64
 			};
 
-			tip.height + expiry_delta as BlockHeight
+			block_height + expiry_delta as BlockHeight
 		};
 
 		let policy = VtxoPolicy::new_server_htlc_send(user_pubkey, invoice_payment_hash, expiry);
@@ -192,7 +192,7 @@ impl Server {
 		htlc_vtxo_ids: Vec<VtxoId>,
 		user_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<Vec<ArkoorCosignResponse>> {
-		let tip = self.chain_tip().height as BlockHeight;
+		let block_height = self.sync_manager.network_height();
 		let db = self.db.clone();
 
 		let htlc_vtxos = self.db.get_vtxos_by_id(&htlc_vtxo_ids).await?;
@@ -227,7 +227,7 @@ impl Server {
 						error!("This lightning payment has completed, but no preimage found. Accepting revocation");
 					}
 				},
-				_ if tip > first_policy.htlc_expiry => {
+				_ if block_height > first_policy.htlc_expiry => {
 					// Check one last time to see if it completed
 					let res = self.cln.get_payment_status(&invoice.payment_hash, false).await;
 					if let Ok(PaymentStatus::Success(preimage)) = res {

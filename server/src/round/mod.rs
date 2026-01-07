@@ -663,13 +663,13 @@ impl CollectingPayments {
 	}
 
 	async fn progress(mut self, srv: &Server) -> Result<SigningVtxoTree, RoundError> {
-		let tip = srv.chain_tip().height;
-		let expiry_height = tip + srv.config.vtxo_lifetime as BlockHeight;
+		let block_height = srv.network_height();
+		let expiry_height = block_height + srv.config.vtxo_lifetime as BlockHeight;
 
 		let round_step = self.next_step(RoundStep::ConstructVtxoTree);
 		let mut span = trace_round_step(&round_step);
 		span.set_int_attr("expiry_height", expiry_height);
-		span.set_int_attr("block_height", tip);
+		span.set_int_attr("block_height", block_height);
 
 		// In later versions, it is very likely that the server
 		// will actually want to create change vtxos, so temporarily, this
@@ -712,14 +712,14 @@ impl CollectingPayments {
 		//TODO(stevenroose) think about if we can release lock sooner
 		let trusted_height = match srv.config.round_tx_untrusted_input_confirmations {
 			0 => None,
-			n => Some(tip.saturating_sub(n as BlockHeight - 1)),
+			n => Some(block_height.saturating_sub(n as BlockHeight - 1)),
 		};
 		let mut wallet_lock = srv.rounds_wallet.clone().lock_owned().await;
 		let round_tx_psbt = {
 			let unavailable = wallet_lock.unavailable_outputs(trusted_height);
 			let mut b = wallet_lock.build_tx();
 			b.ordering(bdk_wallet::TxOrdering::Untouched);
-			b.current_height(tip);
+			b.current_height(block_height);
 			b.unspendable(unavailable);
 			// NB: manual selection overrides unspendable
 			if let Some(ref common_round_tx_input) = self.common_round_tx_input {
@@ -781,7 +781,7 @@ impl CollectingPayments {
 		};
 
 		server_rslog!(ConstructingRoundVtxoTree, round_step,
-			tip_block_height: tip,
+			tip_block_height: block_height,
 			vtxo_expiry_block_height: expiry_height,
 		);
 		telemetry::set_round_step_duration(round_step);
