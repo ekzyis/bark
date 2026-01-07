@@ -10,12 +10,13 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::{Amount, Network, Txid};
 use bitcoin::address::{Address, NetworkUnchecked};
-use log::{info, trace};
+use log::{debug, info, trace};
 use parking_lot::Mutex;
 use tokio::sync::{self, mpsc, watch};
 use tokio::process::Command;
 
-use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord, TipUpdated, TxIndexUpdateFinished};
+use bitcoin_ext::BlockHeight;
+use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord, SyncedToHeight, TipUpdated, TxIndexUpdateFinished};
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 
@@ -75,12 +76,17 @@ impl Default for VtxoPoolState {
 
 pub struct State {
 	vtxopool_state: watch::Sender<VtxoPoolState>,
+	synced_height: watch::Sender<BlockHeight>,
 }
 
 impl Default for State {
 	fn default() -> Self {
-		let (tx, _) = watch::channel(VtxoPoolState::NotReady);
-		State { vtxopool_state: tx }
+		let (vtxopool_tx, _) = watch::channel(VtxoPoolState::NotReady);
+		let (synced_height_tx, _) = watch::channel(0);
+		State {
+			vtxopool_state: vtxopool_tx,
+			synced_height: synced_height_tx,
+		}
 	}
 }
 
@@ -88,6 +94,9 @@ impl SlogHandler for Arc<State> {
 	fn process_slog(&self, log: &ParsedRecord) -> bool {
 		if let Ok(FinishedPoolIssuance { txid, .. }) = log.try_as::<FinishedPoolIssuance>() {
 			self.vtxopool_state.send_replace(VtxoPoolState::Ready(txid));
+		}
+		if let Ok(SyncedToHeight { height, .. }) = log.try_as::<SyncedToHeight>() {
+			self.synced_height.send_replace(height);
 		}
 		false
 	}
@@ -211,8 +220,10 @@ impl Captaind {
 	}
 
 	pub async fn wallet_status(&self) -> WalletStatuses {
+		let block_count = self.bitcoind().get_block_count().await;
+		self.wait_for_block_sync(block_count).await;
+
 		let mut rpc = self.get_wallet_rpc().await;
-		rpc.wallet_sync(protos::Empty{}).await.expect("sync error");
 		let res = rpc.wallet_status(protos::Empty{}).await.expect("sync error").into_inner();
 		WalletStatuses {
 			rounds: res.rounds.unwrap().try_into().unwrap(),
@@ -289,6 +300,20 @@ impl Captaind {
 				return;
 			}
 			rx.changed().await.expect("vtxopool channel closed");
+		}
+	}
+
+	/// Wait until the server has synced to at least the given height
+	pub async fn wait_for_block_sync(&self, height: BlockHeight) {
+		debug!("Waiting for block sync to height {}...", height);
+		let mut rx = self.inner.state.synced_height.subscribe();
+		loop {
+			let synced = *rx.borrow();
+			if synced >= height {
+				debug!("Synced to height {}", synced);
+				return;
+			}
+			rx.changed().await.expect("synced_height channel closed");
 		}
 	}
 }
