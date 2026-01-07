@@ -12,7 +12,7 @@ use bitcoin::{Amount, Network, Txid};
 use bitcoin::address::{Address, NetworkUnchecked};
 use log::{info, trace};
 use parking_lot::Mutex;
-use tokio::sync::{self, mpsc};
+use tokio::sync::{self, mpsc, watch};
 use tokio::process::Command;
 
 use server_log::{FinishedPoolIssuance, LogMsg, ParsedRecord, TipUpdated, TxIndexUpdateFinished};
@@ -20,7 +20,7 @@ use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 
 use crate::daemon::captaind::proxy::{ArkRpcProxy, ArkRpcProxyServer, MailboxRpcProxy, MailboxRpcProxyServer};
-use crate::{secs, Bitcoind, Daemon, DaemonHelper, TestContext};
+use crate::{Bitcoind, Daemon, DaemonHelper, TestContext};
 use crate::daemon::LogHandler;
 use crate::constants::env::CAPTAIND_EXEC;
 use crate::util::resolve_path;
@@ -39,14 +39,14 @@ pub const CAPTAIND_CONFIG_FILE: &str = "config.toml";
 
 pub trait SlogHandler: Send + Sync + 'static {
 	/// Process a log line. Return true when you're done.
-	fn process_slog(&mut self, log: &ParsedRecord) -> bool;
+	fn process_slog(&self, log: &ParsedRecord) -> bool;
 }
 
 impl<F> SlogHandler for F
 where
-	F: FnMut(&ParsedRecord) -> bool + Send + Sync + 'static,
+	F: Fn(&ParsedRecord) -> bool + Send + Sync + 'static,
 {
-	fn process_slog(&mut self, log: &ParsedRecord) -> bool {
+	fn process_slog(&self, log: &ParsedRecord) -> bool {
 		self(log)
 	}
 }
@@ -73,17 +73,22 @@ impl Default for VtxoPoolState {
 	fn default() -> Self { VtxoPoolState::NotReady }
 }
 
-#[derive(Debug, Default)]
 pub struct State {
-	vtxopool_state: VtxoPoolState,
+	vtxopool_state: watch::Sender<VtxoPoolState>,
 }
 
-impl SlogHandler for Arc<parking_lot::Mutex<State>> {
-	fn process_slog(&mut self, log: &ParsedRecord) -> bool {
-	    if let Ok(FinishedPoolIssuance { txid, .. }) = log.try_as::<FinishedPoolIssuance>() {
-			self.lock().vtxopool_state = VtxoPoolState::Ready(txid);
-		}
+impl Default for State {
+	fn default() -> Self {
+		let (tx, _) = watch::channel(VtxoPoolState::NotReady);
+		State { vtxopool_state: tx }
+	}
+}
 
+impl SlogHandler for Arc<State> {
+	fn process_slog(&self, log: &ParsedRecord) -> bool {
+		if let Ok(FinishedPoolIssuance { txid, .. }) = log.try_as::<FinishedPoolIssuance>() {
+			self.vtxopool_state.send_replace(VtxoPoolState::Ready(txid));
+		}
 		false
 	}
 }
@@ -93,7 +98,7 @@ pub struct CaptaindHelper {
 	cfg: Config,
 	bitcoind: Bitcoind,
 	slog_handler_tx: Mutex<Option<mpsc::Sender<Box<dyn SlogHandler>>>>,
-	state: Arc<parking_lot::Mutex<State>>,
+	state: Arc<State>,
 }
 
 impl Captaind {
@@ -135,7 +140,7 @@ impl Captaind {
 			cfg,
 			bitcoind,
 			slog_handler_tx: Mutex::new(None),
-			state: Arc::new(parking_lot::Mutex::new(State::default())),
+			state: Arc::new(State::default()),
 		};
 
 		Daemon::wrap(helper)
@@ -276,14 +281,14 @@ impl Captaind {
 	/// Wait until the vtxopool is ready
 	pub async fn wait_for_vtxopool(&self, ctx: &TestContext) {
 		info!("Waiting for VtxoPool...");
+		let mut rx = self.inner.state.vtxopool_state.subscribe();
 		loop {
-			let vtxopool_state = self.inner.state.lock().vtxopool_state.clone();
-			if let VtxoPoolState::Ready(txid) = vtxopool_state {
+			if let VtxoPoolState::Ready(txid) = *rx.borrow() {
 				info!("VtxoPool ready: waiting for tx {} propagation", txid);
 				ctx.await_transaction(txid).await;
 				return;
 			}
-			tokio::time::sleep(secs(1)).await;
+			rx.changed().await.expect("vtxopool channel closed");
 		}
 	}
 }
