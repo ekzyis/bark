@@ -205,6 +205,7 @@ struct Metrics {
 	wallet_balance_gauge: Gauge<u64>,
 	block_height_gauge: Gauge<u64>,
 	sync_height_gauge: Gauge<u64>,
+	network_height_gauge: Gauge<u64>,
 	round_seq_gauge: Gauge<u64>,
 	round_state_gauge: Gauge<u64>,
 	round_step_duration_gauge: Gauge<u64>,
@@ -335,8 +336,15 @@ impl Metrics {
 		let bark_version_counter = meter.u64_counter("bark_version_counter").build();
 		let protocol_version_counter = meter.u64_counter("protocol_version_counter").build();
 		let wallet_balance_gauge = meter.u64_gauge("wallet_balance_gauge").build();
-		let block_height_gauge = meter.u64_gauge("block_gauge").build();
-		let sync_height_gauge = meter.u64_gauge("sync_height_gauge").build();
+		let block_height_gauge = meter.u64_gauge("block_gauge")
+			.with_description("The latest observed tip height from bitcoind")
+			.build();
+		let sync_height_gauge = meter.u64_gauge("sync_height_gauge")
+			.with_description("The block height up to which the server has fully synced")
+			.build();
+		let network_height_gauge = meter.u64_gauge("network_height_gauge")
+			.with_description("The best known network tip height based on PoW-verified headers")
+			.build();
 		let round_seq_gauge = meter.u64_gauge("round_seq_gauge").build();
 		let round_state_gauge = meter.u64_gauge("round_state_gauge").build();
 		let round_step_duration_gauge = meter.u64_gauge("round_step_duration_gauge").build();
@@ -397,6 +405,7 @@ impl Metrics {
 			wallet_balance_gauge,
 			block_height_gauge,
 			sync_height_gauge,
+			network_height_gauge,
 			round_seq_gauge,
 			round_state_gauge,
 			round_step_duration_gauge,
@@ -542,6 +551,12 @@ pub fn set_sync_height(block_height: BlockHeight) {
 	SYNC_HEIGHT_TIP.store(block_height as u64, Ordering::Relaxed);
 	if let Some(m) = TELEMETRY.get() {
 		m.sync_height_gauge.record(block_height as u64, m.global_labels());
+	}
+}
+
+pub fn set_network_height(network_height: BlockHeight) {
+	if let Some(m) = TELEMETRY.get() {
+		m.network_height_gauge.record(network_height as u64, m.global_labels());
 	}
 }
 

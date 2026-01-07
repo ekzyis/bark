@@ -93,6 +93,11 @@ impl BlockIndex {
 		slog!(SyncedToHeight, height: tip.height, hash: tip.hash);
 	}
 
+	fn update_network_height(&self, height: BlockHeight) {
+		self.network_height_tx.send_replace(height);
+		telemetry::set_network_height(height);
+	}
+
 	/// Returns the latest observed tip of the Bitcoin blockchain.
 	///
 	/// This is updated immediately when a new tip is detected from bitcoind,
@@ -127,9 +132,9 @@ impl BlockIndex {
 	///
 	/// Returns `Ok(true)` if blocks were synced, `Ok(false)` if already in sync.
 	pub async fn sync(&mut self) -> anyhow::Result<bool> {
-		let header_height = self.bitcoind.header_height().context("Failed to get header height")?;
-		if self.header_height() != header_height {
-			self.header_height_tx.send_replace(header_height);
+		let network_height = self.bitcoind.network_height().context("Failed to get network height")?;
+		if self.network_height() != network_height {
+			self.update_network_height(network_height);
 		}
 
 		let bitcoind_tip = self.bitcoind.tip().context("Failed to get bitcoind tip")?;
