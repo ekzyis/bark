@@ -196,6 +196,7 @@ impl Process {
 pub struct SyncManager {
 	chain_tip_rx: watch::Receiver<BlockRef>,
 	sync_height_rx: watch::Receiver<BlockRef>,
+	network_height_rx: watch::Receiver<BlockHeight>,
 	command_tx: mpsc::Sender<SyncCommand>,
 }
 
@@ -213,7 +214,7 @@ impl SyncManager {
 			.context("failed to create BlockIndex")?;
 		let chain_tip_rx = block_index.chain_tip_watcher();
 		let sync_height_rx = block_index.sync_height_watcher();
-
+		let network_height_rx = block_index.network_height_watcher();
 
 		// Create the command channel
 		let (command_tx, command_rx) = mpsc::channel(16);
@@ -225,7 +226,8 @@ impl SyncManager {
 		Ok(SyncManager {
 			chain_tip_rx,
 			sync_height_rx,
-			command_tx
+			network_height_rx,
+			command_tx,
 		})
 	}
 
@@ -271,5 +273,13 @@ impl SyncManager {
 	/// Fetches the current sync-height
 	pub fn sync_height(&self) -> BlockRef {
 		self.sync_height_rx.borrow().clone()
+	}
+
+	/// Fetches the current network height.
+	///
+	/// This represents the best known network tip based on PoW-verified headers,
+	/// even if the corresponding blocks haven't been fully validated yet.
+	pub fn network_height(&self) -> BlockHeight {
+		*self.network_height_rx.borrow()
 	}
 }

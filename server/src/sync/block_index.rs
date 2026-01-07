@@ -23,6 +23,8 @@ pub struct BlockIndex {
 	chain_tip_tx: watch::Sender<BlockRef>,
 	/// The block index has synced up-to and including this height
 	sync_height_tx: watch::Sender<BlockRef>,
+	/// The height of the network tip (best known tip based on PoW-verified headers)
+	network_height_tx: watch::Sender<BlockHeight>,
 	bitcoind: BitcoinRpcClient,
 	db: Db,
 	pub(super) listeners: Vec<Box<dyn ChainEventListener>>,
@@ -56,10 +58,12 @@ impl BlockIndex {
 		};
 
 		let chain_tip = bitcoind.tip().context("Failed to get bitcoind tip")?;
+		let network_height = bitcoind.network_height().context("Failed to get network height")?;
 
 		let (chain_tip_tx, _) = watch::channel(chain_tip);
-		let (sync_height_tx, _ ) = watch::channel(sync_tip);
-		Ok(Self { chain_tip_tx, sync_height_tx, bitcoind, db, listeners })
+		let (sync_height_tx, _) = watch::channel(sync_tip);
+		let (network_height_tx, _) = watch::channel(network_height);
+		Ok(Self { chain_tip_tx, sync_height_tx, network_height_tx, bitcoind, db, listeners })
 	}
 
 	/// Get the latest observed tip of bitcoind
@@ -70,6 +74,11 @@ impl BlockIndex {
 	/// Get the block height up to which we are fully synced
 	pub fn sync_height_watcher(&self) -> watch::Receiver<BlockRef> {
 		self.sync_height_tx.subscribe()
+	}
+
+	/// Get the height of the network tip
+	pub fn network_height_watcher(&self) -> watch::Receiver<BlockHeight> {
+		self.network_height_tx.subscribe()
 	}
 
 	fn update_tip(&self, tip: BlockRef) {
@@ -101,14 +110,28 @@ impl BlockIndex {
 		*self.sync_height_tx.borrow()
 	}
 
+	/// Returns the height of the network tip.
+	///
+	/// This represents the best known network tip based on PoW-verified headers,
+	/// even if the corresponding blocks haven't been fully validated yet.
+	/// During IBD or when catching up, this will be ahead of `chain_tip()`.
+	pub fn network_height(&self) -> BlockHeight {
+		*self.network_height_tx.borrow()
+	}
+
 	/// Syncs the block index with the blockchain.
 	///
-	/// Updates both `chain_tip` and `sync_tip`.
+	/// Updates `chain_tip`, `sync_tip`, and `network_height`.
 	/// Handles chain reorganizations by rolling back to the common ancestor.
 	/// Adds new blocks to the index if needed and notifies all listeners.
 	///
 	/// Returns `Ok(true)` if blocks were synced, `Ok(false)` if already in sync.
 	pub async fn sync(&mut self) -> anyhow::Result<bool> {
+		let header_height = self.bitcoind.header_height().context("Failed to get header height")?;
+		if self.header_height() != header_height {
+			self.header_height_tx.send_replace(header_height);
+		}
+
 		let bitcoind_tip = self.bitcoind.tip().context("Failed to get bitcoind tip")?;
 
 		if self.chain_tip() != bitcoind_tip {
