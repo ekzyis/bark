@@ -349,6 +349,16 @@ pub trait BitcoinRpcExt: RpcApi {
 			None => Ok(TxStatus::NotFound)
 		}
 	}
+
+	/// Returns the height of the network tip based on PoW-verified headers.
+	///
+	/// This represents the best known network tip, even if the corresponding
+	/// blocks haven't been fully validated yet. During IBD or when catching up,
+	/// this will be ahead of `tip()`.
+	fn network_height(&self) -> Result<BlockHeight, Error> {
+		let info = self.get_blockchain_info()?;
+		Ok(info.headers as BlockHeight)
+	}
 }
 
 impl <T: RpcApi> BitcoinRpcExt for T {}
