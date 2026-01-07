@@ -147,6 +147,16 @@ impl BlockIndex {
 			return Ok(false);
 		}
 
+		// If bitcoind is behind both us and the header chain, it's catching up after a restart
+		// or during IBD. Wait for it to sync rather than treating this as a reorg.
+		if bitcoind_tip.height < self.sync_tip().height && bitcoind_tip.height < network_height {
+			debug!(
+				"Bitcoind is syncing (tip={}, network={}, our sync={}), waiting for catch-up",
+				bitcoind_tip.height, network_height, self.sync_tip().height
+			);
+			return Ok(false);
+		}
+
 		debug!("Discovered new tip with height={} and hash={}", bitcoind_tip.height, bitcoind_tip.hash);
 
 		// Try and find the common ancestor
