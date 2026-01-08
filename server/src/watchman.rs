@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -169,18 +170,26 @@ impl Watchman {
 				.require_network(cfg.network).context("sweep address for wrong network")?,
 		).await.context("failed to start VtxoSweeper")?;
 
+		let forfeit_wallet = {
+			let wallet_xpriv = master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
+				.expect("can't error");
+			Arc::new(tokio::sync::Mutex::new(
+				PersistedWallet::load_from_xpriv(
+					db.clone(), cfg.network, &wallet_xpriv, WalletKind::Forfeits, deep_tip,
+				).await.context("error loading forfeit wallet")?
+			))
+		};
+
 		let forfeit_watcher = ForfeitWatcher::start(
 			rtmgr.clone(),
 			cfg.forfeit_watcher.clone(),
-			cfg.network,
 			bitcoind.clone(),
 			db.clone(),
 			txindex.clone(),
 			tx_nursery.clone(),
-			master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
-				.expect("can't error"),
+			forfeit_wallet,
 			server_key.clone(),
-		).await.context("failed to start VtxoSweeper")?;
+		).await.context("failed to start ForfeitWatcher")?;
 
 		let sync_manager = SyncManager::start(
 			rtmgr.clone(),

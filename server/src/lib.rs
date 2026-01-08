@@ -168,6 +168,7 @@ pub struct Server {
 	ephemeral_master_key: Secret<Keypair>,
 	// NB this needs to be an Arc so we can take a static guard
 	rounds_wallet: Arc<tokio::sync::Mutex<PersistedWallet>>,
+	forfeit_wallet: Option<Arc<tokio::sync::Mutex<PersistedWallet>>>,
 	bitcoind: BitcoinRpcClient,
 	sync_manager: SyncManager,
 	rtmgr: RuntimeManager,
@@ -306,7 +307,7 @@ impl Server {
 		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 		let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
-		let mut rounds_wallet = Self::open_wallet(&cfg, db.clone(), &master_xpriv, deep_tip, WalletKind::Rounds)
+		let mut rounds_wallet = Self::open_wallet(db.clone(), cfg.network, &master_xpriv, deep_tip, WalletKind::Rounds)
 			.await.context("error loading wallet")?;
 
 		let server_key = {
@@ -381,17 +382,24 @@ impl Server {
 			None
 		};
 
+		let forfeit_wallet = if cfg.forfeit_watcher.enabled().is_some() {
+			Some(Arc::new(tokio::sync::Mutex::new(
+				Self::open_wallet(db.clone(), cfg.network, &master_xpriv, deep_tip, WalletKind::Forfeits)
+					.await.context("error loading forfeit wallet")?
+			)))
+		} else {
+			None
+		};
+
 		let forfeits = if let Some(c) = cfg.forfeit_watcher.enabled() {
 			let s = ForfeitWatcher::start(
 				rtmgr.clone(),
 				c.clone(),
-				cfg.network,
 				bitcoind.clone(),
 				db.clone(),
 				txindex.clone(),
 				tx_nursery.clone(),
-				master_xpriv.derive_priv(&*SECP, &[WalletKind::Forfeits.child_number()])
-					.expect("can't error"),
+				forfeit_wallet.clone().expect("wallet created when forfeit_watcher is configured"),
 				server_key.clone(),
 			).await.context("failed to start ForfeitWatcher")?;
 			Some(s)
@@ -424,6 +432,7 @@ impl Server {
 
 		let srv = Server {
 			rounds_wallet: Arc::new(tokio::sync::Mutex::new(rounds_wallet)),
+			forfeit_wallet,
 			rounds: RoundHandle {
 				round_event_tx,
 				last_round_event: parking_lot::Mutex::new(None),

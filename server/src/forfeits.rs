@@ -1,6 +1,7 @@
 #![allow(unused)]
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -130,9 +131,9 @@ impl ClaimState {
 	) -> anyhow::Result<(Tx, Tx)> {
 		//TODO(stevenroose) use fee estimation here once available
 		let fees = MakeCpfpFees::Effective(proc.config.claim_fallback_feerate);
-		let cpfp = proc.wallet.make_signed_p2a_cpfp(&connector_tx, fees)
+		let cpfp = proc.wallet.lock().await.make_signed_p2a_cpfp(&connector_tx, fees)
 			.context("error making cpfp tx for connector")?;
-		proc.wallet.commit_tx(&cpfp);
+		proc.wallet.lock().await.commit_tx(&cpfp);
 
 		let txs = proc.tx_nursery.broadcast_pkg([connector_tx, cpfp]).await
 			.context("Failed to broadcast pkg with connector and cpfp")?;
@@ -174,7 +175,7 @@ struct Process {
 	txindex: TxIndex,
 	tx_nursery: TxNursery,
 	bitcoind: BitcoinRpcClient,
-	wallet: PersistedWallet,
+	wallet: Arc<tokio::sync::Mutex<PersistedWallet>>,
 	server_key: Keypair,
 
 	// runtime state
@@ -276,9 +277,9 @@ impl Process {
 			// Let's broadcast the forfeit then finally.
 			//TODO(stevenroose) use fee estimationi here
 			let fees = MakeCpfpFees::Effective(self.config.claim_fallback_feerate);
-			let cpfp = self.wallet.make_signed_p2a_cpfp(&claim.forfeit_tx.tx, fees)
-				.context("error making cpfp tx for forfeit")?;
-			self.wallet.commit_tx(&cpfp);
+			let cpfp = self.wallet.lock().await.make_signed_p2a_cpfp(&claim.forfeit_tx.tx, fees)
+				.context("error making cpfp tx tx for forfeit")?;
+			self.wallet.lock().await.commit_tx(&cpfp);
 
 			let txs = self.tx_nursery.broadcast_pkg([claim.forfeit_tx.tx.clone(), cpfp]).await
 				.context("Failed to broadcast package of connector and cpfp")?;
@@ -320,11 +321,11 @@ impl Process {
 				Some(ctrl) = ctrl_rx.recv() => {
 					match ctrl {
 						Ctrl::WalletSync(resp) => {
-							let _ = self.wallet.sync(&self.bitcoind, true).await;
+							let _ = self.wallet.lock().await.sync(&self.bitcoind, true).await;
 							let _ = resp.send(());
 						},
 						Ctrl::WalletStatus(resp) => {
-							let _ = resp.send(self.wallet.status());
+							let _ = resp.send(self.wallet.lock().await.status());
 						},
 					}
 					continue;
@@ -342,7 +343,7 @@ impl Process {
 			}
 
 			// Sync our wallet
-			if let Err(e) = self.wallet.sync(&self.bitcoind, true).await {
+			if let Err(e) = self.wallet.lock().await.sync(&self.bitcoind, true).await {
 				error!("Error syncing ForfeitWatcher wallet: {:#}", e);
 			}
 
@@ -389,23 +390,13 @@ impl ForfeitWatcher {
 	pub async fn start(
 		rtmgr: RuntimeManager,
 		config: Config,
-		network: Network,
 		bitcoind: BitcoinRpcClient,
 		db: database::Db,
 		txindex: TxIndex,
 		tx_nursery: TxNursery,
-		wallet_xpriv: bip32::Xpriv,
+		wallet: Arc<tokio::sync::Mutex<PersistedWallet>>,
 		server_key: Keypair,
 	) -> anyhow::Result<Self> {
-		let deep_tip = bitcoind.deep_tip().context("failed to fetch deep tip from bitcoind")?;
-		let wallet = PersistedWallet::load_from_xpriv(
-			db.clone(),
-			network,
-			&wallet_xpriv,
-			WalletKind::Forfeits,
-			deep_tip,
-		).await.context("error loading ForfeitWatcher wallet")?;
-
 		let mut proc = Process {
 			config, db: db.clone(), txindex, bitcoind, wallet, server_key, tx_nursery,
 			exit_txs: Vec::new(),
