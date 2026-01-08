@@ -69,7 +69,7 @@ use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 use bitcoin_ext::bdk::KEYCHAIN;
 
 use crate::bitcoind::BitcoinRpcClientExt;
-use crate::sync::SyncManager;
+use crate::sync::{ChainEventListener, SyncManager};
 use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
@@ -308,8 +308,10 @@ impl Server {
 		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 		let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
-		let mut rounds_wallet = Self::open_wallet(db.clone(), cfg.network, &master_xpriv, deep_tip, WalletKind::Rounds)
-			.await.context("error loading wallet")?;
+		let rounds_wallet = Arc::new(tokio::sync::Mutex::new(
+			Self::open_wallet(db.clone(), cfg.network, &master_xpriv, deep_tip, WalletKind::Rounds)
+				.await.context("error loading wallet")?
+		));
 
 		let server_key = {
 			let path = bip32::DerivationPath::from_str(SERVER_KEY_PATH).unwrap();
@@ -374,7 +376,7 @@ impl Server {
 				txindex.clone(),
 				tx_nursery.clone(),
 				server_key.clone(),
-				rounds_wallet.reveal_next_address(
+				rounds_wallet.lock().await.reveal_next_address(
 					bdk_wallet::KeychainKind::External,
 				).address,
 			).await.context("failed to start VtxoSweeper")?;
@@ -408,11 +410,19 @@ impl Server {
 			None
 		};
 
+
+		// Initiate the sync manager and ensure the wallets listen to it
+		let mut onchain_listeners = Vec::<Box<dyn ChainEventListener>>::with_capacity(2);
+		onchain_listeners.push(Box::new(rounds_wallet.clone()));
+		if let Some(ref fw) = forfeit_wallet {
+			onchain_listeners.push(Box::new(fw.clone()));
+		}
+
 		let sync_manager = SyncManager::start(
 			rtmgr.clone(),
 			bitcoind.clone(),
 			db.clone(),
-			vec![],
+			onchain_listeners,
 			deep_tip,
 			cfg.sync_manager_block_poll_interval,
 		).await.context("Failed to start SyncManager")?;
@@ -432,7 +442,7 @@ impl Server {
 		let mailbox_manager = Arc::new(MailboxManager::new());
 
 		let srv = Server {
-			rounds_wallet: Arc::new(tokio::sync::Mutex::new(rounds_wallet)),
+			rounds_wallet: rounds_wallet,
 			forfeit_wallet,
 			rounds: RoundHandle {
 				round_event_tx,
