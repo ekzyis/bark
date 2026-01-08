@@ -11,7 +11,7 @@ use log::{debug, info};
 use tokio::process::Command;
 
 use bark::chain::ChainSourceSpec;
-use bitcoin_ext::FeeRateExt;
+use bitcoin_ext::{BlockHeight, FeeRateExt};
 use bitcoin_ext::rpc::{self, RpcApi};
 
 use crate::constants::bitcoind::BITCOINRPC_TEST_AUTH;
@@ -165,9 +165,9 @@ impl Bitcoind {
 		).unwrap()
 	}
 
-	pub async fn get_block_count(&self) -> u64 {
+	pub async fn get_block_count(&self) -> BlockHeight {
 		let client = self.sync_client();
-		client.get_block_count().unwrap()
+		client.get_block_count().unwrap() as BlockHeight
 	}
 
 	pub fn get_new_address(&self) -> Address {

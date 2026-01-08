@@ -8,6 +8,7 @@ use log::trace;
 use tokio::fs;
 use tokio::process::Command;
 
+use bitcoin_ext::BlockHeight;
 use bark::chain::ChainSourceSpec;
 
 use crate::constants::bitcoind::{BITCOINRPC_TEST_PASSWORD, BITCOINRPC_TEST_USER};
@@ -110,9 +111,9 @@ impl Electrs {
 		panic!("Failed to get raw transaction: {}", txid);
 	}
 
-	pub async fn get_block_count(&self) -> u32 {
+	pub async fn get_block_count(&self) -> BlockHeight {
 		let client = self.async_client();
-		client.get_height().await.unwrap()
+		client.get_height().await.unwrap() as BlockHeight
 	}
 }
 

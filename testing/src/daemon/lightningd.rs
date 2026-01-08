@@ -16,6 +16,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tonic::transport::{Certificate, Channel, channel::ClientTlsConfig, Identity, Uri};
 
+use bitcoin_ext::BlockHeight;
 use cln_rpc::node_client::NodeClient;
 
 use crate::Bitcoind;
@@ -346,7 +347,7 @@ impl Lightningd {
 	}
 
 	/// Wait for block
-	pub async fn wait_for_block(&self, blockheight: u64) {
+	pub async fn wait_for_block(&self, blockheight: BlockHeight) {
 		trace!("{} - Wait for block {}", self.name, blockheight);
 		let mut client = self.grpc_client().await;
 		client.wait_block_height(cln_rpc::WaitblockheightRequest {

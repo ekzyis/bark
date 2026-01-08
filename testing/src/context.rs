@@ -527,7 +527,7 @@ impl TestContext {
 	pub async fn await_block_count_sync(&self) {
 		match (self.bitcoind.as_ref(), self.electrs.as_ref()) {
 			(Some(bitcoind), Some(electrs)) => {
-				while bitcoind.get_block_count().await != (electrs.get_block_count().await as u64) {
+				while bitcoind.get_block_count().await != electrs.get_block_count().await {
 					tokio::time::sleep(Duration::from_millis(100)).await;
 				}
 			},
