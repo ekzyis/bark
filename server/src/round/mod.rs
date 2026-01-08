@@ -1500,12 +1500,6 @@ pub async fn run_round_coordinator(
 			},
 		}
 
-		// We sync all wallets now so that we are sure it doesn't interfere with
-		// rounds happening.
-		if let Err(e) = srv.sync_wallets().await {
-			slog!(RoundSyncError, error: format!("{:?}", e));
-		};
-
 		// Rebalance tthe wallet after each round
 		if let Err(e) = srv.rebalance_wallets().await {
 			error!("Failed to rebalance wallet: {:?}", e);

@@ -8,17 +8,6 @@ use crate::Server;
 
 #[tonic::async_trait]
 impl rpc::server::WalletAdminService for Server {
-	async fn wallet_sync(
-		&self,
-		_req: tonic::Request<protos::Empty>,
-	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		let _ = RpcMethodDetails::grpc_admin(RPC_SERVICE_ADMIN_WALLET_SYNC);
-
-		self.sync_wallets().await.to_status()?;
-
-		Ok(tonic::Response::new(protos::Empty {}))
-	}
-
 	async fn wallet_status(
 		&self,
 		_req: tonic::Request<protos::Empty>,
