@@ -272,7 +272,7 @@ async fn inner_main() -> anyhow::Result<()> {
 			let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 			let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
-			let mut w = Server::open_round_wallet(&cfg, db.clone(), &master_xpriv, deep_tip).await?;
+			let mut w = Server::open_wallet(db.clone(), cfg.network, &master_xpriv, deep_tip, server::wallet::WalletKind::Rounds).await?;
 
 			let tx = w.drain(address, &bitcoind).await?;
 			println!("{}", tx.compute_txid());

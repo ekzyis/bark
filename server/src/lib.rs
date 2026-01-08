@@ -47,7 +47,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::{bip32, Address, Amount, OutPoint, Transaction};
+use bitcoin::{bip32, Address, Amount, Network, OutPoint, Transaction};
 use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
 use futures::Stream;
 use log::{info, trace, warn};
@@ -265,16 +265,17 @@ impl Server {
 		&self.db
 	}
 
-	pub async fn open_round_wallet(
-		cfg: &Config,
+	pub async fn open_wallet(
 		db: database::Db,
+		network: Network,
 		master_xpriv: &bip32::Xpriv,
 		deep_tip: BlockRef,
+		kind: WalletKind,
 	) -> anyhow::Result<PersistedWallet> {
-		let wallet_xpriv = master_xpriv.derive_priv(&*SECP, &[WalletKind::Rounds.child_number()])
+		let wallet_xpriv = master_xpriv.derive_priv(&*SECP, &[kind.child_number()])
 			.expect("can't error");
 		Ok(PersistedWallet::load_from_xpriv(
-			db, cfg.network, &wallet_xpriv, WalletKind::Rounds, deep_tip,
+			db, network, &wallet_xpriv, kind, deep_tip,
 		).await?)
 	}
 
@@ -305,7 +306,7 @@ impl Server {
 		let master_xpriv = bip32::Xpriv::new_master(cfg.network, &seed).unwrap();
 
 		let deep_tip = bitcoind.deep_tip().context("failed to query node for deep tip")?;
-		let mut rounds_wallet = Self::open_round_wallet(&cfg, db.clone(), &master_xpriv, deep_tip)
+		let mut rounds_wallet = Self::open_wallet(&cfg, db.clone(), &master_xpriv, deep_tip, WalletKind::Rounds)
 			.await.context("error loading wallet")?;
 
 		let server_key = {
