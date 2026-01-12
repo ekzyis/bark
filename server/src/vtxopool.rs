@@ -9,7 +9,7 @@ use anyhow::Context;
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use bitcoin::secp256k1::{rand, Keypair};
 use bitcoin::{Amount, FeeRate, OutPoint};
-use bitcoin_ext::{BlockDelta, BlockHeight};
+use bitcoin_ext::{BlockDelta, BlockHeight, P2TR_DUST};
 use futures::{stream, StreamExt, TryStreamExt};
 use tracing::{info, warn};
 use ark::{musig, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
@@ -220,6 +220,42 @@ impl Data {
 				self.insert(v, h, a);
 			}
 			return vec![];
+		}
+
+		// Ensure we don't have subdust change
+		let total_selected: Amount = ret.iter().map(|(_, _, a)| *a).sum();
+		let change = total_selected.checked_sub(required_amount).unwrap_or(Amount::ZERO);
+		if change > Amount::ZERO && change < P2TR_DUST {
+			// Change is subdust, try to add another vtxo to push change above dust.
+			// Prioritise earliest expiry (use it before it expires), then smallest
+			// amount (minimise waste).
+			let extra = 'search: {
+				for (height, for_height) in self.pool.iter_mut() {
+					// Find smallest amount in this expiry bucket
+					let smallest_amount = for_height.iter()
+						.filter(|(_, v)| !v.is_empty())
+						.map(|(a, _)| *a)
+						.min();
+
+					if let Some(amount) = smallest_amount {
+						if let Some(id) = for_height.get_mut(&amount).and_then(|v| v.pop()) {
+							break 'search Some((id, *height, amount));
+						}
+					}
+				}
+				None
+			};
+
+			if let Some(extra) = extra {
+				ret.push(extra);
+			} else {
+				// No additional vtxos available so we cannot avoid subdust change.
+				// Put everything back
+				for (v, h, a) in ret {
+					self.insert(v, h, a);
+				}
+				return vec![];
+			}
 		}
 
 		self.prune();
