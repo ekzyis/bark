@@ -7,7 +7,7 @@ use log::{info, error};
 use ark::{VtxoRequest, ProtocolEncoding};
 use ark::arkoor::checkpointed_package::{CheckpointedPackageBuilder, PackageCosignResponse};
 use ark::vtxo::{Vtxo, VtxoId, VtxoPolicyKind};
-use bitcoin_ext::P2TR_DUST;
+use bitcoin_ext::{BlockHeight, P2TR_DUST};
 use server_rpc::protos;
 
 use crate::subsystem::Subsystem;
@@ -73,7 +73,15 @@ impl Wallet {
 
 		// Find vtxos to cover
 		let mut srv = self.require_server()?;
-		let inputs = self.select_vtxos_to_cover(vtxo_request.amount).await?;
+		let ark_info = srv.ark_info().await?;
+		let tip = self.chain.tip().await?;
+
+		let expiry_threshold = tip +
+			ark_info.arkoor_spend_expiry_threshold as BlockHeight;
+		let inputs = self.select_vtxos_to_cover(
+			vtxo_request.amount,
+			Some(expiry_threshold),
+		).await?;
 		let input_ids = inputs.iter().map(|v| v.id()).collect();
 
 		let mut user_keypairs = vec![];
