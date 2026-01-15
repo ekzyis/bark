@@ -10,7 +10,7 @@ use ark::integration::TokenStatus;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{schnorr, PublicKey};
-use tracing::{error, info, trace};
+use tracing::{error, info, trace, Instrument, Span};
 use uuid::Uuid;
 
 use ark::{musig, ProtocolEncoding, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
@@ -360,9 +360,13 @@ impl Server {
 		htlc_recv_expiry: BlockHeight,
 		anti_dos: Option<protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos>,
 	) -> anyhow::Result<(LightningHtlcSubscription, Vec<Vtxo>)> {
-		let mut sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash).await?
+		let current_span = Span::current();
+		let mut sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash)
+			.instrument(current_span.clone()).await?
 			.not_found([payment_hash], "no pending payment with this payment hash")?;
 
+		let current_span = current_span.clone();
+		let _span_guard = current_span.enter();
 		slog!(LightningReceivePrepareRequested, payment_hash, user_pubkey, htlc_recv_expiry);
 
 		// first check whether we're in the right state to do this
@@ -370,7 +374,9 @@ impl Server {
 			LightningHtlcSubscriptionStatus::Accepted => {}, // we continue
 			LightningHtlcSubscriptionStatus::HtlcsReady => {
 				// we already did this, let's fetch the vtxos and return them
-				let vtxos = self.db.get_vtxos_by_id(&sub.htlc_vtxos).await?.into_iter()
+				let vtxos = self.db.get_vtxos_by_id(&sub.htlc_vtxos)
+					.instrument(current_span.clone()).await?
+					.into_iter()
 					.map(|v| v.vtxo)
 					.collect();
 				return Ok((sub, vtxos));
@@ -386,7 +392,9 @@ impl Server {
 			},
 		}
 
-		self.verify_ln_receive_anti_dos(anti_dos, payment_hash).await?;
+		self.verify_ln_receive_anti_dos(anti_dos, payment_hash).instrument(current_span.clone()).await?;
+		let current_span = current_span.clone();
+		let _span_guard = current_span.enter();
 
 		let vtxos = {
 			// We compare requested htlc expiry height with the lowest LN HTLC expiry height
@@ -415,13 +423,14 @@ impl Server {
 					user_pubkey, payment_hash, expiry, self.config.htlc_expiry_delta,
 				),
 			};
-			self.vtxopool.send_arkoor(self, request).await.context("vtxopool error")?
+			self.vtxopool.send_arkoor(self, request).instrument(current_span.clone()).await.context("vtxopool error")?
 		};
 
 		self.db.update_lightning_htlc_subscription_with_htlcs(
 			sub.id,
 			vtxos.iter().map(|v| v.id()),
-		).await.context("failed to store htlcs for ln receive")?;
+		).instrument(current_span.clone()).await.context("failed to store htlcs for ln receive")?;
+		let _span_guard = current_span.clone().entered();
 
 		sub.status = LightningHtlcSubscriptionStatus::HtlcsReady;
 		sub.htlc_vtxos = vtxos.iter().map(|v| v.id()).collect();

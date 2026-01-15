@@ -11,7 +11,7 @@ use bitcoin::secp256k1::{rand, Keypair};
 use bitcoin::{Amount, OutPoint};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use futures::{stream, StreamExt, TryStreamExt};
-use tracing::{info, warn};
+use tracing::{info, info_span, warn, Instrument};
 use ark::{musig, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::ArkoorPackageBuilder;
 use ark::tree::signed::builder::SignedTreeBuilder;
@@ -241,13 +241,20 @@ impl VtxoPool {
 		req: VtxoRequest,
 		inputs: &[(VtxoId, BlockHeight, Amount)],
 	) -> anyhow::Result<Vec<Vtxo>> {
+		let prepare_arkoor_span = info_span!(
+			"prepare_arkoor",
+			"amount" = req.amount.to_string(),
+			"policy_type" = req.policy.policy_type().to_string(),
+			"inputs_count" = inputs.len(),
+		);
 		let input_ids = inputs.iter().map(|v| v.0).collect::<Vec<_>>();
 		let vtxos = srv.db.get_pool_vtxos_by_ids(&input_ids).await?;
 
 		let keys = {
 			let mut ret = Vec::with_capacity(vtxos.len());
 			for v in &vtxos {
-				ret.push(srv.get_ephemeral_cosign_key(v.user_pubkey()).await
+				ret.push(srv.get_ephemeral_cosign_key(v.user_pubkey())
+					.instrument(prepare_arkoor_span.clone()).await
 					.with_context(|| format!(
 						"failed to fetch ephemeral keys for vtxo {}: {}",
 						v.id(), v.user_pubkey(),
@@ -261,7 +268,8 @@ impl VtxoPool {
 			.map(|key| musig::nonce_pair(key))
 			.collect::<(Vec<_>, Vec<_>)>();
 
-		let change_key = srv.generate_ephemeral_cosign_key(self.config.vtxo_key_lifetime()).await?;
+		let change_key = srv.generate_ephemeral_cosign_key(self.config.vtxo_key_lifetime())
+			.instrument(prepare_arkoor_span.clone()).await?;
 		let builder = ArkoorPackageBuilder::new(
 			vtxos.iter().map(|v| v.inner()),
 			&pub_nonces,
@@ -269,13 +277,16 @@ impl VtxoPool {
 			Some(change_key.public_key()),
 		).context("arkoor builder error")?;
 
-		let cosign = srv.cosign_oor_package_with_builder(&builder).await?;
+		let cosign = srv.cosign_oor_package_with_builder(&builder)
+			.instrument(prepare_arkoor_span.clone()).await?;
 
 		let (ret, change) = builder.build_vtxos(&cosign, &keys, sec_nonces)
 			.context("arkoor package error")?;
 
 		srv.db.mark_vtxopool_vtxos_spent(ret.iter().map(|v| v.id())).await
 			.context("failed to mark vtxopool vtxos as spent")?;
+		let prepare_arkoor_span = prepare_arkoor_span.clone();
+		let _guard = prepare_arkoor_span.enter();
 
 		for vtxo in &ret {
 			slog!(SpentPoolVtxo, vtxo: vtxo.id(), amount: vtxo.amount(), request: req.clone());
@@ -283,7 +294,10 @@ impl VtxoPool {
 
 		if let Some(ch) = change {
 			let new = PoolVtxo::new(ch.clone());
-			if let Err(e) = srv.db.store_vtxopool_vtxo(&new).await {
+			let store_result = srv.db.store_vtxopool_vtxo(&new).await;
+			let prepare_arkoor_span = prepare_arkoor_span.clone();
+			let _guard = prepare_arkoor_span.enter();
+			if let Err(e) = store_result {
 				// don't abort for this
 				warn!("Failed to store change from a vtxopool spend: {:#}", e);
 			} else {
@@ -296,13 +310,20 @@ impl VtxoPool {
 	}
 
 	pub async fn send_arkoor(&self, srv: &Server, req: VtxoRequest) -> anyhow::Result<Vec<Vtxo>> {
+		let send_arkoor_span = info_span!(
+			"send_arkoor",
+			"amount" = req.amount.to_string(),
+			"policy_type" = req.policy.policy_type().to_string(),
+		);
+		let _guard = send_arkoor_span.enter();
+
 		let inputs = self.data.lock().take_inputs(req.amount);
 		if inputs.is_empty() {
 			bail!("vtxo pool is empty");
 		}
 
 		// we try, but if we fail, we place back the inputs
-		match self.prepare_arkoor(srv, req, &inputs).await {
+		match self.prepare_arkoor(srv, req, &inputs).instrument(send_arkoor_span.clone()).await {
 			Ok(v) => Ok(v),
 			Err(e) => {
 				let mut guard = self.data.lock();
@@ -345,6 +366,10 @@ struct Process {
 
 impl Process {
 	async fn issue_vtxos(&self, issuance: Vec<(Amount, usize)>) -> anyhow::Result<()> {
+		let issue_vtxos_span = info_span!(
+			"issue_vtxos",
+			"issuance_count" = issuance.len(),
+		);
 		let nb_vtxos = issuance.iter().map(|i| i.1).sum();
 		if nb_vtxos < 2 {
 			warn!("Ignoring vtxopool issuance request for 1 VTXO");
@@ -359,8 +384,11 @@ impl Process {
 					self.srv.generate_ephemeral_cosign_key(self.config.vtxo_key_lifetime())
 				})
 				.buffer_unordered(10)
-				.collect::<Vec<_>>().await
+				.collect::<Vec<_>>().instrument(issue_vtxos_span.clone()).await
 				.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+				let issue_vtxos_span = issue_vtxos_span.clone();
+				let _guard = issue_vtxos_span.enter();
 
 				requests.extend(keys.iter().map(|key| {
 					VtxoRequest {
@@ -380,7 +408,7 @@ impl Process {
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());
 		let server_cosign_key = self.srv.generate_ephemeral_cosign_key(
 			Duration::from_secs(600),
-		).await?;
+		).instrument(issue_vtxos_span.clone()).await?;
 		let unlock_preimage = rand::random::<UnlockPreimage>();
 
 		let builder = SignedTreeBuilder::new(
@@ -398,9 +426,13 @@ impl Process {
 		let funding_txout = builder.funding_txout();
 
 		let mut wallet = self.srv.rounds_wallet.lock().await;
-		if let Err(e) = wallet.sync(&self.srv.bitcoind, false).await {
+		let sync_result = wallet.sync(&self.srv.bitcoind, false).instrument(issue_vtxos_span.clone()).await;
+		let issue_vtxos_span = issue_vtxos_span.clone();
+		let _guard = issue_vtxos_span.enter();
+		if let Err(e) = sync_result {
 			warn!("Wallet sync error before funding vtxo pool issuance tx: {:#}", e);
 		}
+
 		let funding_psbt = {
 			let unavailable = wallet.unavailable_outputs(None);
 			let mut b = wallet.build_tx();
@@ -429,7 +461,7 @@ impl Process {
 			expiry,
 			utxo,
 			builder.user_pub_nonces().to_vec(),
-		).await.context("server error cosigning vtxo tree")?;
+		).instrument(issue_vtxos_span.clone()).await.context("server error cosigning vtxo tree")?;
 		builder.verify_cosign_response(&cosign).context("invalid server tree cosign")?;
 
 		let tree = builder.build_tree(&cosign, &cosign_key)
@@ -446,13 +478,13 @@ impl Process {
 			ensure!(vtxo.provide_unlock_preimage(unlock_preimage), "invalid unlock preimage");
 		}
 
-		self.srv.register_vtxos(&vtxos).await
+		self.srv.register_vtxos(&vtxos).instrument(issue_vtxos_span.clone()).await
 			.context("failed to register newly created vtxos with server")?;
 
 		// finish and broadcast the tx
 		let tx = wallet.finish_tx(funding_psbt).context("error finishing tree funding tx")?;
 		wallet.commit_tx(&tx);
-		wallet.persist().await.context("error persisting wallet after signing tree funding tx")?;
+		wallet.persist().instrument(issue_vtxos_span.clone()).await.context("error persisting wallet after signing tree funding tx")?;
 		drop(wallet);
 		let txid = tx.compute_txid();
 
@@ -462,10 +494,12 @@ impl Process {
 		let pool_vtxos = vtxos.into_iter()
 			.map(|v| PoolVtxo::new(v)).collect::<Vec<_>>();
 		self.srv.db.store_vtxopool_vtxos(&pool_vtxos).await.context("storing pool vtxos")?;
+		let issue_vtxos_span = issue_vtxos_span.clone();
+		let _guard = issue_vtxos_span.enter();
 		self.data.lock().insert_vtxos(&pool_vtxos);
 		slog!(FinishedPoolIssuance, txid: funding_txid, total_count: requests.len(), total_amount);
 
-		self.srv.tx_nursery.broadcast_tx(tx).await
+		self.srv.tx_nursery.broadcast_tx(tx).instrument(issue_vtxos_span.clone()).await
 			.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
 
 		//TODO(stevenroose) should ensure tx gets confirmed
@@ -477,6 +511,7 @@ impl Process {
 		&self,
 		expiry_threshold: BlockHeight,
 	) -> (Vec<(Amount, usize)>, bool) {
+		info!("Checking vtxo pool issuance with expiry threshold {:?}", expiry_threshold);
 		let mut data = self.data.lock();
 		data.prune_expiring(expiry_threshold);
 
@@ -498,6 +533,12 @@ impl Process {
 
 	/// Check the status of the pool
 	async fn check_maybe_issue_vtxos(&self) -> anyhow::Result<()> {
+		let check_span = info_span!(
+			telemetry::TRACE_VTXO_POOL,
+			otel.kind = "server",
+		);
+		let _check_span_guard = check_span.enter();
+
 		let tip = self.srv.chain_tip().height;
 		let threshold = tip + self.config.vtxo_pre_expiry as BlockHeight;
 
@@ -506,7 +547,7 @@ impl Process {
 		let (issuance, must_issue) = self.calculate_required_issuance(threshold);
 
 		if must_issue {
-			self.issue_vtxos(issuance).await?;
+			self.issue_vtxos(issuance).instrument(check_span.clone()).await?;
 		}
 
 		Ok(())

@@ -13,7 +13,7 @@ use bitcoin::{Transaction, Txid};
 use bitcoin_ext::{BlockHeight, BlockRef};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 use chrono::{DateTime, Local};
-use tracing::{info, trace, warn};
+use tracing::{info, trace, warn, Instrument, Span};
 use crate::database::Db;
 use crate::system::RuntimeManager;
 
@@ -201,8 +201,10 @@ impl TxIndexData {
 
 	/// Register a new tx in the index and return the tx handle.
 	async fn register_as(&self, tx: Transaction, status: TxStatus) -> Tx {
+		let current_span = Span::current();
 		let txid = tx.compute_txid();
 		let mut tx_map = self.tx_map.write().await;
+		let _guard = current_span.enter();
 		if let Some(original) = tx_map.get(&txid).map(|wtx| wtx.upgrade()).flatten() {
 			if original.tx != tx {
 				slog!(DifferentDuplicate,
@@ -341,12 +343,13 @@ impl TxIndex {
 	}
 
 	pub async fn register(&self, tx: Transaction) -> anyhow::Result<Tx> {
+		let current_span = Span::current();
 		let txid = tx.compute_txid();
 		self.db.upsert_bitcoin_transaction(txid, &tx).await
 			.context("failed to store bitcoin tx in db")?;
 		let status = self.rpc.tx_status(&txid)
 			.context("failed to get bitcoin tx status")?;
-		Ok(self.data.register_as(tx, status.into()).await)
+		Ok(self.data.register_as(tx, status.into()).instrument(current_span.clone()).await)
 	}
 
 	pub async fn register_as(&self, tx: Transaction, status: TxStatus) -> anyhow::Result<Tx> {

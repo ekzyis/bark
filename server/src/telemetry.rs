@@ -39,6 +39,7 @@ use crate::round::RoundStateKind;
 use crate::wallet::WalletKind;
 
 pub const TRACE_GRPC: &str = "grpc";
+pub const TRACE_VTXO_POOL: &str = "vtxo_pool";
 pub const TRACE_RUN_ROUND: &str = "round";
 
 pub const TRACE_RUN_ROUND_ATTEMPT: &str = "round_attempt";

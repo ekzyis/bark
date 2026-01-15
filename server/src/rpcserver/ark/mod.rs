@@ -15,7 +15,7 @@ use opentelemetry::KeyValue;
 use tokio::sync::oneshot;
 use tokio_stream::{Stream, StreamExt};
 use tonic_tracing_opentelemetry::middleware::server::OtelGrpcLayer;
-use tracing::info;
+use tracing::{info, Instrument, Span};
 
 use ark::{
 	musig, ProtocolEncoding, Vtxo, VtxoId, VtxoIdInput, VtxoPolicy,
@@ -428,6 +428,7 @@ impl rpc::server::ArkService for Server {
 		&self,
 		req: tonic::Request<protos::PrepareLightningReceiveClaimRequest>
 	) -> Result<tonic::Response<protos::PrepareLightningReceiveClaimResponse>, tonic::Status> {
+		let current_span = Span::current();
 		let _ = RpcMethodDetails::grpc_ark(middleware::rpc_names::ark::CLAIM_LIGHTNING_RECEIVE);
 		let req = req.into_inner();
 
@@ -441,7 +442,7 @@ impl rpc::server::ArkService for Server {
 
 		let (sub, htlcs) = self.prepare_lightning_claim(
 			payment_hash, user_pubkey, htlc_recv_expiry, req.lightning_receive_anti_dos,
-		).await.to_status()?;
+		).instrument(current_span.clone()).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::PrepareLightningReceiveClaimResponse {
 			receive: Some(sub.into()),

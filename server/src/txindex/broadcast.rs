@@ -4,7 +4,7 @@ use bitcoin::{Txid, Transaction};
 use bitcoin::consensus::encode::serialize;
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 use tokio::sync::mpsc;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, info, trace, warn, Instrument, Span};
 use crate::system::RuntimeManager;
 use crate::txindex::{Tx, TxIndex};
 
@@ -36,7 +36,8 @@ impl TxNursery {
 	/// Adds the transaction to TxIndex and ensures
 	/// it will be broadcast
 	pub async fn broadcast_tx(&self, tx: Transaction) -> anyhow::Result<Tx> {
-		let ret = self.txindex.register(tx).await?;
+		let current_span = Span::current();
+		let ret = self.txindex.register(tx).instrument(current_span.clone()).await?;
 		self.inner_broadcast(vec![ret.txid]);
 		Ok(ret)
 	}

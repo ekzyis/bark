@@ -54,7 +54,7 @@ use futures::Stream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
-use tracing::{info, warn, trace};
+use tracing::{info, warn, trace, Span, Instrument};
 
 use ark::{Vtxo, VtxoId, VtxoRequest};
 use ark::vtxo::VtxoRef;
@@ -734,6 +734,7 @@ impl Server {
 		&self,
 		builder: &ArkoorPackageBuilder<'_, VtxoRequest>,
 	) -> anyhow::Result<Vec<ArkoorCosignResponse>> {
+		let current_span = Span::current();
 		let inputs = builder.inputs();
 		let input_ids = inputs.iter().map(|input| input.id()).collect::<Vec<_>>();
 		let _guard = self.vtxos_in_flux.lock(&input_ids)
@@ -745,6 +746,7 @@ impl Server {
 				badarg!("attempted to sign arkoor tx for already spent vtxo {}", dup)
 			},
 			Ok(None) => {
+				let _guard = current_span.enter();
 				let output_vtxo_ids = builder.new_vtxos().into_iter().flatten()
 					.map(|v| v.id()).collect::<Vec<_>>();
 				let input_vtxo_ids = input_ids.into_iter().map(|id| id).collect::<Vec<_>>();
@@ -795,17 +797,19 @@ impl Server {
 		&self,
 		lifetime: Duration,
 	) -> anyhow::Result<Keypair> {
+		let current_span = Span::current();
 		let secret = rand::random::<[u8; 32]>();
 		let tweak = secp256k1::Scalar::from_be_bytes(secret).expect("very improbable");
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
 		let key = Keypair::from_secret_key(&*SECP, &seckey);
-		self.db.store_ephemeral_tweak(key.public_key(), tweak, lifetime).await?;
+		self.db.store_ephemeral_tweak(key.public_key(), tweak, lifetime).instrument(current_span.clone()).await?;
 		Ok(key)
 	}
 
 	pub async fn get_ephemeral_cosign_key(&self, pubkey: PublicKey) -> anyhow::Result<Keypair> {
-		let tweak = self.db.fetch_ephemeral_tweak(pubkey).await?
+		let current_span = Span::current();
+		let tweak = self.db.fetch_ephemeral_tweak(pubkey).instrument(current_span.clone()).await?
 			.context("ephemeral pubkey unknown")?;
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
@@ -813,7 +817,8 @@ impl Server {
 	}
 
 	pub async fn drop_ephemeral_cosign_key(&self, pubkey: PublicKey) -> anyhow::Result<Keypair> {
-		let tweak = self.db.drop_ephemeral_tweak(pubkey).await?
+		let current_span = Span::current();
+		let tweak = self.db.drop_ephemeral_tweak(pubkey).instrument(current_span.clone()).await?
 			.context("ephemeral pubkey unknown")?;
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
