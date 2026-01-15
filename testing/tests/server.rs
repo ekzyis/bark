@@ -485,9 +485,9 @@ async fn double_spend_oor() {
 	let pk1 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
 	let pk2 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
 
-	let builder1 = CheckpointedPackageBuilder::new([vtxo.clone()], VtxoRequest { amount: sat(100_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk1).unwrap();
-	let builder2 = CheckpointedPackageBuilder::new([vtxo.clone()], VtxoRequest { amount: sat(200_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk1).unwrap();
-	let builder3 = CheckpointedPackageBuilder::new([vtxo.clone()], VtxoRequest { amount: sat(100_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk2).unwrap();
+	let builder1 = CheckpointedPackageBuilder::new_with_checkpoints([vtxo.clone()], VtxoRequest { amount: sat(100_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk1).unwrap();
+	let builder2 = CheckpointedPackageBuilder::new_with_checkpoints([vtxo.clone()], VtxoRequest { amount: sat(200_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk1).unwrap();
+	let builder3 = CheckpointedPackageBuilder::new_with_checkpoints([vtxo.clone()], VtxoRequest { amount: sat(100_000), policy: VtxoPolicy::new_pubkey(*RANDOM_PK)}, pk2).unwrap();
 
 	// And the corresponding requests to the server
 	use protos::CheckpointedPackageCosignRequest;
