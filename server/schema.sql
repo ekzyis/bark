@@ -1133,6 +1133,18 @@ CREATE TABLE public.vtxo (
 
 
 --
+-- Name: vtxo_frontier; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vtxo_frontier (
+    vtxo_id text NOT NULL,
+    confirmed_height integer,
+    spent_height integer,
+    spent_txid text
+);
+
+
+--
 -- Name: vtxo_history; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1576,6 +1588,14 @@ ALTER TABLE ONLY public.sweep
 
 ALTER TABLE ONLY public.virtual_transaction
     ADD CONSTRAINT virtual_transaction_pkey PRIMARY KEY (txid);
+
+
+--
+-- Name: vtxo_frontier vtxo_frontier_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vtxo_frontier
+    ADD CONSTRAINT vtxo_frontier_pkey PRIMARY KEY (vtxo_id);
 
 
 --
@@ -2069,6 +2089,14 @@ ALTER TABLE ONLY public.round_part_output
 
 ALTER TABLE ONLY public.vtxo
     ADD CONSTRAINT vtxo_forfeit_round_id_fkey FOREIGN KEY (spent_in_round) REFERENCES public.round(id);
+
+
+--
+-- Name: vtxo_frontier vtxo_frontier_vtxo_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vtxo_frontier
+    ADD CONSTRAINT vtxo_frontier_vtxo_id_fkey FOREIGN KEY (vtxo_id) REFERENCES public.vtxo(vtxo_id);
 
 
 --
