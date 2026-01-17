@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use bark::BarkNetwork;
 use bitcoin::{Amount, FeeRate, Network, Txid};
+use bitcoin_ext::FeeRateExt;
 use bitcoincore_rpc::RpcApi;
 use futures::future::join_all;
 use log::{info, trace};
@@ -259,7 +260,16 @@ impl TestContext {
 			otel_collector_endpoint: None,
 			otel_tracing_sampler: Some(1f64),
 			otel_deployment_name: db_name,
-			watchman: config::OptionalService::Disabled,
+			watchman: server::config::OptionalService::Enabled(
+				server::watchman::Config {
+					process_interval: std::time::Duration::from_secs(1),
+					progress_grace_period: 2,
+					claim_chunksize: 15,
+					fee_rate: FeeRate::from_sat_per_vb(8).unwrap(),
+					incremental_relay_fee: FeeRate::from_sat_per_kvb_ceil(100),
+					min_cpfp_amount: Amount::from_sat(10_000),
+				}
+			),
 			watchman_min_balance: Amount::from_sat(1_000_000),
 			vtxopool: server::vtxopool::Config {
 				vtxo_targets: vec![
