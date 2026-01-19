@@ -38,9 +38,11 @@
 
 mod sort;
 
+pub mod memory;
 #[cfg(feature = "filestore")]
 pub mod filestore;
-pub mod memory;
+#[cfg(feature = "indexed-db")]
+pub mod indexed_db;
 
 pub use sort::SortKey;
 
