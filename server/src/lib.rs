@@ -264,6 +264,7 @@ impl Server {
 			offboard_feerate: self.config.offboard_feerate,
 			offboard_fixed_fee_vb: self.config.offboard_fixed_fee_vb,
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: self.config.arkoor_spend_expiry_threshold,
 		}
 	}
 
@@ -736,6 +737,32 @@ impl Server {
 		Ok(())
 	}
 
+	/// Validate all arkoor inputs have sufficient blocks before expiry.
+	/// We only check the expiry of vtxos against a threshold block height for arkoor payments.
+	/// This check is not required for Lightning payments as we swap the vtxo for a HTLC with the server.
+	fn validate_arkoor_inputs_expiry<V: Borrow<Vtxo>>(
+		&self,
+		inputs: impl IntoIterator<Item = V>,
+	) -> anyhow::Result<()> {
+		let block_height = self.sync_manager.chain_tip().height;
+		let threshold = self.config.arkoor_spend_expiry_threshold as u32;
+		for input in inputs {
+			let expiry_height = input.borrow().expiry_height();
+			let blocks_until_expiry = expiry_height.saturating_sub(block_height);
+
+			if blocks_until_expiry <= threshold {
+				return badarg!(
+					"vtxo {} expires too soon (in {} blocks, threshold is {})",
+					input.borrow().id(),
+					blocks_until_expiry,
+					threshold
+				);
+			}
+		}
+
+		Ok(())
+	}
+
 	/// Perform the arkoor cosign from the builder.
 	/// Assumes that sanity checks on the input have been performed.
 	/// Will lock the input vtxo in flux.
@@ -785,6 +812,8 @@ impl Server {
 			.collect::<anyhow::Result<Vec<_>>>()?;
 
 		self.check_vtxos_not_exited(&input_vtxos).await?;
+
+		self.validate_arkoor_inputs_expiry(&input_vtxos)?;
 
 		let builder = ArkoorPackageBuilder::from_arkoors(arkoors)
 			.badarg("error creating arkoor package")?;

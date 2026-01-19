@@ -145,6 +145,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			offboard_fixed_fee_vb: v.offboard_fixed_fee_vb,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: v.arkoor_spend_expiry_threshold as u32,
 		}
 	}
 }
@@ -176,6 +177,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			offboard_fixed_fee_vb: v.offboard_fixed_fee_vb,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			arkoor_spend_expiry_threshold: v.arkoor_spend_expiry_threshold as u16,
 		})
 	}
 }

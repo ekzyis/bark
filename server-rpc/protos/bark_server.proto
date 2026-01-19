@@ -111,8 +111,9 @@ message ArkInfo {
 	// permanent into another struct for bark to check
 	uint64 offboard_feerate_sat_vkb = 14;
 	uint64 offboard_fixed_fee_vb = 17;
+	uint32 arkoor_spend_expiry_threshold = 18;
 
-	// last index: 17
+	// last index: 18
 }
 
 message FreshRoundsRequest {

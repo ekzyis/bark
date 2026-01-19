@@ -30,6 +30,9 @@ impl Server {
 		// Check if the vtxo is not exited
 		self.check_vtxos_not_exited(&input_vtxo_ids).await?;
 
+		// Check if any input vtxos expire too soon
+		self.validate_arkoor_inputs_expiry(&input_vtxos)?;
+
 		// TODO: Check if the client actually owns the VTXO
 		// We don't want users to be able to lock other
 		// peoples VTXOs

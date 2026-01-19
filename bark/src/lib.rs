@@ -1735,10 +1735,13 @@ impl Wallet {
 	///
 	/// VTXOs are selected soonest-expiring-first.
 	///
+	/// If an expiry threshold is provided, VTXOs that expire before the threshold are skipped.
+	///
 	/// Returns an error if amount cannot be reached.
 	async fn select_vtxos_to_cover(
 		&self,
 		amount: Amount,
+		expiry_threshold: Option<BlockHeight>,
 	) -> anyhow::Result<Vec<WalletVtxo>> {
 		let mut vtxos = self.spendable_vtxos().await?;
 		vtxos.sort_by_key(|v| v.expiry_height());
@@ -1747,6 +1750,17 @@ impl Wallet {
 		let mut result = Vec::new();
 		let mut total_amount = Amount::ZERO;
 		for input in vtxos {
+			if let Some(threshold) = expiry_threshold {
+				if input.expiry_height() < threshold {
+					trace!("VTXO {} is expiring soon (expires at {}, threshold {}), \
+						skipping for arkoor payment",
+						input.id(), input.expiry_height(), threshold,
+					);
+
+					continue;
+				}
+			}
+
 			total_amount += input.amount();
 			result.push(input);
 

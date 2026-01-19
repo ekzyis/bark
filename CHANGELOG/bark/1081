@@ -1,0 +1,5 @@
+- Added `arkoor_spend_expiry_threshold` field to `ArkInfo` struct exposing the
+  server's minimum blocks before expiry threshold for arkoor spends.
+- Skip VTXOs expiring before `arkoor_spend_expiry_threshold` with selecting
+  for arkoor send
+  [1081](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1081)

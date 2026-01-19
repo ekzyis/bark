@@ -1,0 +1,7 @@
+- Added `arkoor_spend_expiry_threshold` config option to set the minimum number
+  of blocks before expiry required to allow arkoor spends. If a VTXO expires in
+  fewer blocks than this threshold, server will not cosign. Defaults to 144 blocks.
+  [1081](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1081)
+- Server now validates that arkoor input VTXOs have sufficient blocks remaining
+  before expiry when cosigning arkoor transactions.
+  [1081](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1081)
