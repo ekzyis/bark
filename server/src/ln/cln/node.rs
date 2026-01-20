@@ -2,6 +2,7 @@
 use std::str::FromStr;
 use std::{cmp, fmt ,str};
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use bitcoin_ext::BlockHeight;
 use chrono::{DateTime, Local};
 use cln_rpc::plugins::hold::{self, InvoiceState};
 use cln_rpc::ClnGrpcClient;
+use futures::Stream;
 use lightning_invoice::Bolt11Invoice;
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
@@ -739,26 +741,41 @@ impl ClnNodeMonitorProcess {
 		} else {
 			TrackAllStreamState::Disabled
 		};
+		// NB we can't change the state while we have a mutable borrow on the state
+		// so we use this variable to trigger reconnects in the event loop
+		// it holds the attempt number we should set on failure
+		let mut track_all_reconnect_attempt = None;
 
-		// we have two nested loops so that we can keep the gRPC requests
-		// alive while we receive messages over other channels
+		// we have two nested loops so that we can keep the various streams
+		// alive while we receive messages over all channels
 		'requests: loop {
 			let created_request = rpc1.wait(cln_rpc::WaitRequest {
 				subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
 				indexname: cln_rpc::wait_request::WaitIndexname::Created as i32,
 				nextvalue: self.created_index.map(|i| i + 1).unwrap_or(0),
 			});
+			tokio::pin!(created_request);
 			let updated_request = rpc2.wait(cln_rpc::WaitRequest {
 				subsystem: cln_rpc::wait_request::WaitSubsystem::Sendpays as i32,
 				indexname: cln_rpc::wait_request::WaitIndexname::Updated as i32,
 				nextvalue: self.updated_index.map(|i| i + 1).unwrap_or(0),
 			});
-
-			tokio::pin!(created_request);
 			tokio::pin!(updated_request);
 
 			// Attempt TrackAll connection if needed
-			if matches!(track_all_state, TrackAllStreamState::NeedsConnect) {
+			match track_all_state {
+				TrackAllStreamState::NeedsConnect => {
+					track_all_reconnect_attempt = Some(1);
+				},
+				TrackAllStreamState::Backoff { attempt, retry_at }
+					if tokio::time::Instant::now() > retry_at =>
+				{
+					track_all_reconnect_attempt = Some(attempt + 1);
+				},
+				_ => {},
+			}
+			if let Some(next_attempt) = track_all_reconnect_attempt {
+				track_all_reconnect_attempt = None;
 				match self.connect_track_all().await {
 					Ok(stream) => {
 						info!("TrackAll stream connected");
@@ -767,122 +784,88 @@ impl ClnNodeMonitorProcess {
 							warn!("TrackAll post-connect reconciliation failed: {:#}", e);
 						}
 						track_all_state = TrackAllStreamState::Connected(stream);
-					}
+					},
 					Err(e) => {
 						warn!("TrackAll connect failed: {:#}", e);
-						let backoff_delay = self.track_all_backoff(0);
-						track_all_state = TrackAllStreamState::Backoff {
-							attempt: 0,
-							retry_at: tokio::time::Instant::now() + backoff_delay,
-						};
-					}
+						let attempt = next_attempt;
+						let backoff_delay = self.track_all_backoff(attempt);
+						let retry_at = tokio::time::Instant::now() + backoff_delay;
+						track_all_state = TrackAllStreamState::Backoff { attempt, retry_at };
+					},
 				}
 			}
 
-			loop {
-				match &mut track_all_state {
-					TrackAllStreamState::Connected(stream) => {
-						tokio::select! {
-							_ = rtmgr.shutdown_signal() => return Ok(()),
-							ctrl = self.ctrl_rx.recv() => match ctrl {
-								None | Some(Ctrl::Stop) => return Ok(()),
-							},
-							_ = &mut created_request => {
-								self.process_sendpay(ListsendpaysIndex::Created).await
-									.context("error processing created events")?;
-								continue 'requests;
-							},
-							_ = &mut updated_request => {
-								self.process_sendpay(ListsendpaysIndex::Updated).await
-									.context("error processing updated events")?;
-								continue 'requests;
-							},
-							event = stream.next() => {
-								match event {
-									Some(Ok(resp)) => {
-										if let Err(e) = self.handle_track_all_event(resp).await {
-											warn!("TrackAll event error: {:#}", e);
-										}
-									}
-									Some(Err(e)) => {
-										warn!("TrackAll stream error: {:#}", e);
-										let backoff_delay = self.track_all_backoff(0);
-										track_all_state = TrackAllStreamState::Backoff {
-											attempt: 0,
-											retry_at: tokio::time::Instant::now() + backoff_delay,
-										};
-										continue 'requests;
-									}
-									None => {
-										info!("TrackAll stream ended");
-										track_all_state = TrackAllStreamState::NeedsConnect;
-										continue 'requests;
-									}
-								}
-							},
-							_ = invoice_interval.tick() => {
-								self.process_payment_attempts().await?;
-								// Timeout checks still run
-								self.check_htlc_subscription_timeouts().await?;
-							},
-						}
-					}
-					TrackAllStreamState::Backoff { attempt, retry_at } => {
-						let sleep = tokio::time::sleep_until(*retry_at);
-						tokio::pin!(sleep);
-						let current_attempt = *attempt;
+			// whether our invoice_interval should handle subscriptions or only timeouts
+			let interval_handle_subscriptions = match track_all_state {
+				TrackAllStreamState::Connected(_) => false,
+				TrackAllStreamState::Backoff { .. } => false,
+				TrackAllStreamState::Disabled | TrackAllStreamState::NeedsConnect => true,
+			};
 
-						tokio::select! {
-							_ = rtmgr.shutdown_signal() => return Ok(()),
-							ctrl = self.ctrl_rx.recv() => match ctrl {
-								None | Some(Ctrl::Stop) => return Ok(()),
-							},
-							_ = &mut created_request => {
-								self.process_sendpay(ListsendpaysIndex::Created).await
-									.context("error processing created events")?;
+			// to simplify the select event loop below, we first extract the two possible
+			// futures for the track_all system.
+			// note that we place never-ending `pending` stubs if we don't need them
+			let (mut track_all_stream, mut track_all_backoff): (
+				Pin<Box<dyn Stream<Item = Result<_, _>> + Send>>,
+				Pin<Box<dyn Future<Output = ()> + Send>>,
+			) = match track_all_state {
+				TrackAllStreamState::Connected(ref mut stream) => {
+					(Box::pin(stream), Box::pin(futures::future::pending()))
+				},
+				TrackAllStreamState::Backoff { retry_at, .. } => {
+					let sleep = tokio::time::sleep_until(retry_at);
+					(Box::pin(tokio_stream::pending()), Box::pin(sleep))
+				},
+				_ => (Box::pin(tokio_stream::pending()), Box::pin(futures::future::pending())),
+			};
+
+			loop {
+				tokio::select! {
+					_ = rtmgr.shutdown_signal() => return Ok(()),
+					ctrl = self.ctrl_rx.recv() => match ctrl {
+						None | Some(Ctrl::Stop) => return Ok(()),
+					},
+					_ = &mut created_request => {
+						self.process_sendpay(ListsendpaysIndex::Created).await
+							.context("error processing created events")?;
+						continue 'requests;
+					},
+					_ = &mut updated_request => {
+						self.process_sendpay(ListsendpaysIndex::Updated).await
+							.context("error processing updated events")?;
+						continue 'requests;
+					},
+					event = track_all_stream.next() => {
+						match event {
+							Some(Ok(resp)) => {
+								if let Err(e) = self.handle_track_all_event(resp).await {
+									warn!("TrackAll event error: {:#}", e);
+								}
+							}
+							Some(Err(e)) => {
+								warn!("TrackAll stream error: {:#}", e);
+								track_all_reconnect_attempt = Some(0);
 								continue 'requests;
-							},
-							_ = &mut updated_request => {
-								self.process_sendpay(ListsendpaysIndex::Updated).await
-									.context("error processing updated events")?;
+							}
+							None => {
+								info!("TrackAll stream ended");
+								track_all_reconnect_attempt = Some(0);
 								continue 'requests;
-							},
-							_ = &mut sleep => {
-								info!("TrackAll backoff expired (attempt {}), reconnecting", current_attempt);
-								track_all_state = TrackAllStreamState::NeedsConnect;
-								continue 'requests;
-							},
-							_ = invoice_interval.tick() => {
-								self.process_payment_attempts().await?;
-								// During backoff: only run timeout checks
-								// Reconciliation happens once after reconnecting
-								self.check_htlc_subscription_timeouts().await?;
-							},
+							}
 						}
-					}
-					TrackAllStreamState::Disabled | TrackAllStreamState::NeedsConnect => {
-						// Disabled or brief NeedsConnect: use legacy behavior
-						tokio::select! {
-							_ = rtmgr.shutdown_signal() => return Ok(()),
-							ctrl = self.ctrl_rx.recv() => match ctrl {
-								None | Some(Ctrl::Stop) => return Ok(()),
-							},
-							_ = &mut created_request => {
-								self.process_sendpay(ListsendpaysIndex::Created).await
-									.context("error processing created events")?;
-								continue 'requests;
-							},
-							_ = &mut updated_request => {
-								self.process_sendpay(ListsendpaysIndex::Updated).await
-									.context("error processing updated events")?;
-								continue 'requests;
-							},
-							_ = invoice_interval.tick() => {
-								self.process_payment_attempts().await?;
-								self.process_htlc_subscriptions().await?;
-							},
+					},
+					_ = &mut track_all_backoff => {
+						info!("TrackAll backoff expired, reconnecting");
+						continue 'requests;
+					},
+					_ = invoice_interval.tick() => {
+						self.process_payment_attempts().await?;
+						if interval_handle_subscriptions {
+							self.process_htlc_subscriptions().await?;
+						} else {
+							self.check_htlc_subscription_timeouts().await?;
 						}
-					}
+					},
 				}
 			}
 		}
