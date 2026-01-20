@@ -521,22 +521,41 @@ impl Db {
 	) -> anyhow::Result<()> {
 		let conn = self.get_conn().await?;
 
+		// Set accepted_at when transitioning to Accepted status
+		let set_accepted_at = status == LightningHtlcSubscriptionStatus::Accepted;
+
 		if let Some(lowest_incoming_htlc_expiry) = lowest_incoming_htlc_expiry {
-			let stmt = conn.prepare("
-				UPDATE lightning_htlc_subscription
-				SET status = $2, lowest_incoming_htlc_expiry = $3, updated_at = NOW()
-				WHERE id = $1
-			").await?;
-
-			conn.execute(&stmt, &[&id, &status, &(lowest_incoming_htlc_expiry as i64)]).await?;
+			if set_accepted_at {
+				let stmt = conn.prepare("
+					UPDATE lightning_htlc_subscription
+					SET status = $2, lowest_incoming_htlc_expiry = $3, accepted_at = NOW(), updated_at = NOW()
+					WHERE id = $1
+				").await?;
+				conn.execute(&stmt, &[&id, &status, &(lowest_incoming_htlc_expiry as i64)]).await?;
+			} else {
+				let stmt = conn.prepare("
+					UPDATE lightning_htlc_subscription
+					SET status = $2, lowest_incoming_htlc_expiry = $3, updated_at = NOW()
+					WHERE id = $1
+				").await?;
+				conn.execute(&stmt, &[&id, &status, &(lowest_incoming_htlc_expiry as i64)]).await?;
+			}
 		} else {
-			let stmt = conn.prepare("
-				UPDATE lightning_htlc_subscription
-				SET status = $2, updated_at = NOW()
-				WHERE id = $1
-			").await?;
-
-			conn.execute(&stmt, &[&id, &status]).await?;
+			if set_accepted_at {
+				let stmt = conn.prepare("
+					UPDATE lightning_htlc_subscription
+					SET status = $2, accepted_at = NOW(), updated_at = NOW()
+					WHERE id = $1
+				").await?;
+				conn.execute(&stmt, &[&id, &status]).await?;
+			} else {
+				let stmt = conn.prepare("
+					UPDATE lightning_htlc_subscription
+					SET status = $2, updated_at = NOW()
+					WHERE id = $1
+				").await?;
+				conn.execute(&stmt, &[&id, &status]).await?;
+			}
 		}
 
 		Ok(())
