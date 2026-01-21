@@ -165,17 +165,18 @@ impl Wallet {
 		}
 	}
 
-	/// Attempts to unlock VTXOs with the given [VtxoId](ark::VtxoId) values. This will only work if the current
-	/// [VtxoState] is [VtxoStateKind::Locked].
+	/// Attempts to unlock VTXOs with the given [VtxoId](ark::VtxoId) values
+	///
+	/// This will pass if the VTXO is already unlocked.
 	///
 	/// # Errors
-	/// - If the VTXO is not currently locked.
-	/// - If the VTXO doesn't exist.
+	/// - If one of the VTXOs doesn't exist.
 	/// - If a database error occurs.
 	pub async fn unlock_vtxos(
 		&self,
 		vtxos: impl IntoIterator<Item = impl VtxoRef>,
 	) -> anyhow::Result<()> {
-		self.set_vtxo_states(vtxos, &VtxoState::Spendable, &[VtxoStateKind::Locked]).await
+		let states = &[VtxoStateKind::Locked, VtxoStateKind::Spendable];
+		self.set_vtxo_states(vtxos, &VtxoState::Spendable, states).await
 	}
 }
