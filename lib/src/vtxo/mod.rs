@@ -679,11 +679,10 @@ impl Vtxo {
 		self.genesis.len() as u16
 	}
 
-	/// The public key used to cosign arkoor txs spending this [Vtxo].
-	/// This will return [None] if [VtxoPolicy::is_arkoor_compatible] returns false
-	/// for this VTXO's policy.
-	pub fn arkoor_pubkey(&self) -> Option<PublicKey> {
-		self.policy.arkoor_pubkey()
+	/// The public key is associated with the Vtxo.
+	/// It can be used to sign spending on the A + S path.
+	pub fn user_pubkey(&self) -> Option<PublicKey> {
+		self.policy.user_pubkey()
 	}
 
 	/// Iterate over all arkoor pubkeys in the arkoor chain of this vtxo.
@@ -695,7 +694,7 @@ impl Vtxo {
 			match g.transition {
 				// NB in principle, a genesis item's transition MUST have
 				// an arkoor pubkey, otherwise the vtxo is invalid
-				GenesisTransition::Arkoor { ref policy, .. } => policy.arkoor_pubkey(),
+				GenesisTransition::Arkoor { ref policy, .. } => policy.user_pubkey(),
 				_ => None,
 			}
 		})
@@ -706,7 +705,7 @@ impl Vtxo {
 	///
 	/// Returns [None] if the vtxo has no user pubkey.
 	pub fn forfeit_agg_pubkey(&self) -> Option<XOnlyPublicKey> {
-		let user_pk = self.arkoor_pubkey()?;
+		let user_pk = self.user_pubkey()?;
 		Some(musig::combine_keys([user_pk, self.server_pubkey()]))
 	}
 
@@ -742,7 +741,7 @@ impl Vtxo {
 	/// of the VTXO exit path.
 	pub fn arkoor_pubkeys(&self) -> HashSet<PublicKey> {
 		self.genesis.iter().filter_map(|i| match &i.transition {
-			GenesisTransition::Arkoor { policy, .. } => policy.arkoor_pubkey(),
+			GenesisTransition::Arkoor { policy, .. } => policy.user_pubkey(),
 			GenesisTransition::Cosigned { .. } => None,
 			GenesisTransition::HashLockedCosigned { .. } => None,
 		}).collect()

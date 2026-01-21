@@ -250,10 +250,10 @@ impl VtxoPool {
 		let keys = {
 			let mut ret = Vec::with_capacity(input_vtxos.len());
 			for v in &input_vtxos {
-				ret.push(srv.get_ephemeral_cosign_key(v.arkoor_pubkey().expect("vtxo has user pubkey")).await
+				ret.push(srv.get_ephemeral_cosign_key(v.user_pubkey().expect("vtxo has user pubkey")).await
 					.with_context(|| format!(
 						"failed to fetch ephemeral keys for vtxo {}: {}",
-						v.id(), v.arkoor_pubkey().expect("vtxo has user pubkey"),
+						v.id(), v.user_pubkey().expect("vtxo has user pubkey"),
 					))?
 				);
 			}

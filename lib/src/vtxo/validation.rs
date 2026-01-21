@@ -187,7 +187,7 @@ pub fn validate(
 				}
 			},
 			GenesisTransition::Arkoor { policy, .. } => {
-				if policy.arkoor_pubkey().is_none() {
+				if policy.user_pubkey().is_none() {
 					return Err(VtxoValidationError::InvalidArkoorPolicy {
 						policy: policy.policy_type(),
 						msg: "arkoor transition without arkoor pubkey",

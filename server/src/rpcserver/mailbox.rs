@@ -44,8 +44,8 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let blinded_mailbox_id = BlindedMailboxIdentifier::from_bytes(&req.blinded_id.as_slice())?;
 		// should all have same pubkey
-		let vtxo_pubkey = vtxos[0].arkoor_pubkey().expect("vtxo has user pubkey");
-		if !vtxos.iter().skip(1).all(|v| v.arkoor_pubkey() == Some(vtxo_pubkey)) {
+		let vtxo_pubkey = vtxos[0].user_pubkey().expect("vtxo has user pubkey");
+		if !vtxos.iter().skip(1).all(|v| v.user_pubkey() == Some(vtxo_pubkey)) {
 			macros::badarg!("all vtxos should share vtxo pubkey when mailbox is provided");
 		}
 

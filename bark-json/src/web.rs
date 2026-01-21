@@ -290,7 +290,7 @@ impl<'a> From<&'a ark::VtxoRequest> for VtxoRequestInfo {
 		Self {
 			amount: v.amount,
 			policy_type: v.policy.policy_type(),
-			user_pubkey: v.policy.arkoor_pubkey(),
+			user_pubkey: v.policy.user_pubkey(),
 		}
 	}
 }

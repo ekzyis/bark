@@ -261,7 +261,7 @@ impl BoardBuilder<state::CanGenerateNonces> {
 			user_pub_nonce: None,
 			user_sec_nonce: None,
 			amount: Some(vtxo.amount()),
-			user_pubkey: vtxo.arkoor_pubkey().expect("vtxo has user pubkey"),
+			user_pubkey: vtxo.user_pubkey().expect("vtxo has user pubkey"),
 			server_pubkey,
 			expiry_height: vtxo.expiry_height,
 			exit_delta: vtxo.exit_delta,

@@ -114,7 +114,7 @@ impl BoardSweepInput {
 	fn psbt(&self) -> psbt::Input {
 		let spec = &self.vtxo_spec;
 		let combined_pubkey = musig::combine_keys([
-			self.vtxo_spec.policy.arkoor_pubkey().expect("vtxo has user pubkey"), spec.server_pubkey,
+			self.vtxo_spec.policy.user_pubkey().expect("vtxo has user pubkey"), spec.server_pubkey,
 		]);
 		let taproot = cosign_taproot(combined_pubkey, spec.server_pubkey, spec.expiry_height);
 		let utxo = TxOut {

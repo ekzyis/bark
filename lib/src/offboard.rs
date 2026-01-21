@@ -324,7 +324,7 @@ fn user_sign_vtxo_forfeit_input(
 	);
 	debug_assert!({
 		let (key_agg, _) = musig::tweaked_key_agg(
-			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()], tweak,
+			[vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()], tweak,
 		);
 		let agg_nonce = musig::nonce_agg(&[&pub_nonce, server_nonce]);
 		let ff_session = musig::Session::new(
@@ -336,7 +336,7 @@ fn user_sign_vtxo_forfeit_input(
 			&key_agg,
 			&partial_sig,
 			&pub_nonce,
-			musig::pubkey_to(vtxo.arkoor_pubkey().expect("vtxo has user pubkey")),
+			musig::pubkey_to(vtxo.user_pubkey().expect("vtxo has user pubkey")),
 		)
 	}, "invalid partial offboard forfeit signature");
 
@@ -371,7 +371,7 @@ fn server_check_finalize_forfeit_tx(
 		// it is customary to do that insted
 
 		let (_our_part_sig, final_sig) = musig::partial_sign(
-			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
+			[vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			agg_nonce,
 			server_key,
 			server_nonces.1,
@@ -381,7 +381,7 @@ fn server_check_finalize_forfeit_tx(
 		);
 		debug_assert!({
 			let (key_agg, _) = musig::tweaked_key_agg(
-				[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()], tweak,
+				[vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()], tweak,
 			);
 			let ff_session = musig::Session::new(
 				&key_agg,

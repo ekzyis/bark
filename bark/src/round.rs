@@ -661,10 +661,10 @@ async fn hark_cosign_leaf(
 	funding_tx: &Transaction,
 	vtxo: &mut Vtxo,
 ) -> anyhow::Result<()> {
-	let key = wallet.pubkey_keypair(&vtxo.arkoor_pubkey().expect("vtxo has user pubkey")).await
+	let key = wallet.pubkey_keypair(&vtxo.user_pubkey().expect("vtxo has user pubkey")).await
 		.context("error fetching keypair").map_err(HarkForfeitError::Err)?
 		.with_context(|| format!(
-			"keypair {} not found for VTXO {}", vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.id(),
+			"keypair {} not found for VTXO {}", vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.id(),
 		))?.1;
 	let (ctx, cosign_req) = LeafVtxoCosignContext::new(vtxo, funding_tx, &key);
 	let cosign_resp = srv.client.request_leaf_vtxo_cosign(
@@ -727,9 +727,9 @@ async fn hark_vtxo_swap(
 
 	let mut forfeit_bundles = Vec::with_capacity(participation.inputs.len());
 	for (input, nonces) in participation.inputs.iter().zip(server_nonces.into_iter()) {
-		let user_key = wallet.pubkey_keypair(&input.arkoor_pubkey().expect("vtxo has user pubkey")).await
+		let user_key = wallet.pubkey_keypair(&input.user_pubkey().expect("vtxo has user pubkey")).await
 			.ok().flatten().with_context(|| format!(
-				"failed to fetch keypair for vtxo user pubkey {}", input.arkoor_pubkey().expect("vtxo has user pubkey"),
+				"failed to fetch keypair for vtxo user pubkey {}", input.user_pubkey().expect("vtxo has user pubkey"),
 			)).map_err(HarkForfeitError::Err)?.1;
 		forfeit_bundles.push(HashLockedForfeitBundle::forfeit_vtxo(
 			&input, unlock_hash, &user_key, &nonces,

@@ -94,7 +94,7 @@ impl<'a> From<&'a Vtxo> for VtxoInfo {
 			id: v.id(),
 			amount: v.amount(),
 			policy_type: v.policy().policy_type(),
-			user_pubkey: v.arkoor_pubkey(),
+			user_pubkey: v.user_pubkey(),
 			server_pubkey: v.server_pubkey(),
 			expiry_height: v.expiry_height(),
 			exit_delta: v.exit_delta(),

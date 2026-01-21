@@ -427,10 +427,9 @@ impl VtxoPolicy {
 		}
 	}
 
-	/// The public key used to cosign arkoor txs spending a [Vtxo](crate::Vtxo)
-	/// with this output.
-	/// This will return [None] if [VtxoPolicy::is_arkoor_compatible] returns false.
-	pub fn arkoor_pubkey(&self) -> Option<PublicKey> {
+	/// The `PublicKey` that is associated with this `Vtxo`. It can be used
+	/// to cosign arkoors or forfeits on the A + S path.
+	pub fn user_pubkey(&self) -> Option<PublicKey> {
 		match self {
 			Self::Pubkey(PubkeyVtxoPolicy { user_pubkey }) => Some(*user_pubkey),
 			Self::Checkpoint(CheckpointVtxoPolicy { user_pubkey }) => Some(*user_pubkey),

@@ -67,7 +67,7 @@ impl Wallet {
 		arkoor_dest: ArkoorDestination,
 		change_pubkey: PublicKey,
 	) -> anyhow::Result<ArkoorCreateResult> {
-		if arkoor_dest.policy.arkoor_pubkey() == Some(change_pubkey) {
+		if arkoor_dest.policy.user_pubkey() == Some(change_pubkey) {
 			bail!("Cannot create arkoor to same address as change");
 		}
 
@@ -159,7 +159,7 @@ impl Wallet {
 
 		let req = protos::ArkoorPackage {
 			arkoors: arkoor.created.iter().map(|v| protos::ArkoorVtxo {
-				pubkey: dest.policy.arkoor_pubkey().expect("dest has user pubkey").serialize().to_vec(),
+				pubkey: dest.policy.user_pubkey().expect("dest has user pubkey").serialize().to_vec(),
 				vtxo: v.serialize().to_vec(),
 			}).collect(),
 		};

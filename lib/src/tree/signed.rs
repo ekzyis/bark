@@ -222,7 +222,7 @@ impl VtxoTreeSpec {
 			output: children.map(|child| match child {
 				ChildSpec::Leaf { spec } => {
 					let taproot = self.leaf_taproot(
-						spec.vtxo.policy.arkoor_pubkey().expect("vtxo has user pubkey"),
+						spec.vtxo.policy.user_pubkey().expect("vtxo has user pubkey"),
 						spec.unlock_hash,
 					);
 					TxOut {
@@ -259,7 +259,7 @@ impl VtxoTreeSpec {
 		Tree::new(self.nb_leaves()).into_iter().map(|node| {
 			if node.is_leaf() {
 				musig::combine_keys([
-					self.vtxos[node.idx()].vtxo.policy.arkoor_pubkey().expect("vtxo has user pubkey"),
+					self.vtxos[node.idx()].vtxo.policy.user_pubkey().expect("vtxo has user pubkey"),
 					self.server_pubkey,
 				])
 			} else {
@@ -870,7 +870,7 @@ impl CachedSignedVtxoTree {
 			let leaf_node = branch.next().unwrap();
 			genesis.push(GenesisItem {
 				transition: GenesisTransition::HashLockedCosigned {
-					user_pubkey: req.vtxo.policy.arkoor_pubkey().expect("vtxo has user pubkey"),
+					user_pubkey: req.vtxo.policy.user_pubkey().expect("vtxo has user pubkey"),
 					signature: None,
 					unlock: MaybePreimage::Hash(req.unlock_hash),
 				},
@@ -963,7 +963,7 @@ fn hashlocked_leaf_sighash_from_vtxo(
 		},
 		_ => panic!("VTXO is not a HashLockedCosigned VTXO")
 	};
-	debug_assert_eq!(Some(user_pubkey), vtxo.arkoor_pubkey());
+	debug_assert_eq!(Some(user_pubkey), vtxo.user_pubkey());
 
 	// we need the penultimate TxOut and last tx
 	let mut preleaf_txout = chain_anchor.output[vtxo.chain_anchor().vout as usize].clone();
@@ -1026,7 +1026,7 @@ impl<'a> LeafVtxoCosignContext<'a> {
 	) -> bool {
 		let agg_nonce = musig::nonce_agg(&[&self.pub_nonce, &response.public_nonce]);
 		let (_part_sig, final_sig) = musig::partial_sign(
-			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
+			[vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			agg_nonce,
 			self.key,
 			self.sec_nonce,
@@ -1036,9 +1036,9 @@ impl<'a> LeafVtxoCosignContext<'a> {
 		);
 		let final_sig = final_sig.expect("has other sigs");
 
-		let pubkey = musig::combine_keys([vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()]);
+		let pubkey = musig::combine_keys([vtxo.user_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()]);
 		debug_assert_eq!(pubkey, leaf_cosign_taproot(
-			vtxo.arkoor_pubkey().expect("vtxo has user pubkey"),
+			vtxo.user_pubkey().expect("vtxo has user pubkey"),
 			vtxo.server_pubkey(),
 			vtxo.expiry_height(),
 			vtxo.unlock_hash().expect("checked is hark vtxo"),
@@ -1069,7 +1069,7 @@ impl LeafVtxoCosignResponse {
 		let sighash = hashlocked_leaf_sighash_from_vtxo(&vtxo, chain_anchor);
 		let (public_nonce, partial_signature) = musig::deterministic_partial_sign(
 			server_key,
-			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey")],
+			[vtxo.user_pubkey().expect("vtxo has user pubkey")],
 			&[&request.pub_nonce],
 			sighash.to_byte_array(),
 			None,

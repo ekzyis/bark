@@ -480,7 +480,7 @@ async fn double_spend_arkoor() {
 	// Let's try to construct a few conflicting arkoor transactions
 	let vtxo = bark_client.vtxos().await
 		.unwrap().into_iter().next().unwrap().vtxo;
-	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.arkoor_pubkey().unwrap()).await
+	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.user_pubkey().unwrap()).await
 		.unwrap().unwrap().1;
 
 	let pk1 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
