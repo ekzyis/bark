@@ -450,7 +450,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 
 				info!("Sending on-chain payment of {} to {}", amount, addr);
 				let txid = wallet.send_onchain(addr, amount).await?;
-				output_json(&txid);
+				println!("{}", txid);
 			} else {
 				bail!("Invalid destination");
 			}
@@ -495,7 +495,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			} else {
 				bail!("Either --vtxos or --all argument must be provided to offboard");
 			};
-			output_json(&txid);
+			println!("{}", txid);
 		},
 		Command::Onchain(onchain_command) => {
 			onchain::execute_onchain_command(onchain_command, &mut wallet, &mut onchain).await?;
