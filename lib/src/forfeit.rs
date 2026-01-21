@@ -24,9 +24,9 @@ pub fn hark_forfeit_claim_taproot(
 	vtxo: &Vtxo,
 	unlock_hash: UnlockHash,
 ) -> TaprootSpendInfo {
-	let agg_pk = vtxo.forfeit_agg_pubkey();
+	let agg_pk = vtxo.forfeit_agg_pubkey().expect("vtxo has user pubkey");
 	taproot::TaprootBuilder::new()
-		.add_leaf(1, exit_clause(vtxo.user_pubkey(), vtxo.exit_delta())).unwrap()
+		.add_leaf(1, exit_clause(vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.exit_delta())).unwrap()
 		.add_leaf(1, unlock_clause(agg_pk, unlock_hash)).unwrap()
 		.finalize(&SECP, agg_pk).unwrap()
 }
@@ -79,7 +79,7 @@ pub fn create_hark_forfeit_claim_tx(
 				witness: witness.map(|(signature, unlock_preimage)| {
 					let taproot = hark_forfeit_claim_taproot(vtxo, unlock_hash);
 					let agg_pk = taproot.internal_key();
-					debug_assert_eq!(agg_pk, vtxo.forfeit_agg_pubkey());
+					debug_assert_eq!(agg_pk, vtxo.forfeit_agg_pubkey().expect("vtxo has user pubkey"));
 					let clause = unlock_clause(agg_pk, unlock_hash);
 					let script_leaf = (clause, LeafVersion::TapScript);
 					let cb = taproot.control_block(&script_leaf)
@@ -129,7 +129,7 @@ pub fn hark_forfeit_claim_sighash(
 	};
 	let tx = create_hark_forfeit_claim_tx(vtxo, forfeit_point, unlock_hash, None);
 	let agg_pk = claim_taproot.internal_key();
-	debug_assert_eq!(agg_pk, vtxo.forfeit_agg_pubkey());
+	debug_assert_eq!(agg_pk, vtxo.forfeit_agg_pubkey().expect("vtxo has user pubkey"));
 	let clause = unlock_clause(agg_pk, unlock_hash);
 	let leaf = TapLeafHash::from_script(&clause, LeafVersion::TapScript);
 	let sighash = SighashCache::new(&tx).taproot_script_spend_signature_hash(
@@ -199,7 +199,7 @@ impl HashLockedForfeitBundle {
 		let ff_agg_nonce = musig::nonce_agg(&[&ff_pub_nonce, &server_nonces.forfeit_tx_nonce]);
 		let ff_point = OutPoint::new(ff_tx.compute_txid(), 0);
 		let (ff_part_sig, _sig) = musig::partial_sign(
-			[vtxo.user_pubkey(), vtxo.server_pubkey()],
+			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			ff_agg_nonce,
 			user_key,
 			ff_sec_nonce,
@@ -216,7 +216,7 @@ impl HashLockedForfeitBundle {
 			&[&claim_pub_nonce, &server_nonces.forfeit_claim_tx_nonce],
 		);
 		let (claim_part_sig, _sig) = musig::partial_sign(
-			[vtxo.user_pubkey(), vtxo.server_pubkey()],
+			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			claim_agg_nonce,
 			user_key,
 			claim_sec_nonce,
@@ -254,7 +254,7 @@ impl HashLockedForfeitBundle {
 		let vtxo_exit_taproot = vtxo.output_taproot();
 		let (ff_sighash, ff_tx) = hark_forfeit_sighash(vtxo, self.unlock_hash);
 		let (ff_key_agg, _) = musig::tweaked_key_agg(
-			[vtxo.user_pubkey(), vtxo.server_pubkey()],
+			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			vtxo_exit_taproot.tap_tweak().to_byte_array(),
 		);
 		let ff_point = OutPoint::new(ff_tx.compute_txid(), 0);
@@ -267,7 +267,7 @@ impl HashLockedForfeitBundle {
 			&ff_key_agg,
 			&self.forfeit_tx_part_sig,
 			&self.user_nonces.forfeit_tx_nonce,
-			musig::pubkey_to(vtxo.user_pubkey()),
+			musig::pubkey_to(vtxo.arkoor_pubkey().expect("vtxo has user pubkey")),
 		);
 		if !success {
 			return Err("invalid partial sig for forfeit tx");
@@ -277,7 +277,7 @@ impl HashLockedForfeitBundle {
 			&[&self.user_nonces.forfeit_claim_tx_nonce, &server_nonces.forfeit_claim_tx_nonce],
 		);
 		let (claim_sighash, _tx) = hark_forfeit_claim_sighash(vtxo, ff_point, self.unlock_hash);
-		let claim_key_agg = musig::key_agg([vtxo.user_pubkey(), vtxo.server_pubkey()]);
+		let claim_key_agg = musig::key_agg([vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()]);
 		let claim_session = musig::Session::new(
 			&claim_key_agg,
 			claim_agg_nonce,
@@ -287,7 +287,7 @@ impl HashLockedForfeitBundle {
 			&claim_key_agg,
 			&self.forfeit_claim_tx_part_sig,
 			&self.user_nonces.forfeit_claim_tx_nonce,
-			musig::pubkey_to(vtxo.user_pubkey()),
+			musig::pubkey_to(vtxo.arkoor_pubkey().expect("vtxo has user pubkey")),
 		);
 		if !success {
 			return Err("invalid partial sig for forfeit claim tx");
@@ -315,7 +315,7 @@ impl HashLockedForfeitBundle {
 		let (ff_sighash, ff_tx) = hark_forfeit_sighash(vtxo, self.unlock_hash);
 		let ff_point = OutPoint::new(ff_tx.compute_txid(), 0);
 		let (_ff_part_sig, ff_sig) = musig::partial_sign(
-			[vtxo.user_pubkey(), vtxo.server_pubkey()],
+			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			ff_agg_nonce,
 			server_key,
 			ff_sec_nonce,
@@ -326,7 +326,7 @@ impl HashLockedForfeitBundle {
 		let ff_sig = ff_sig.expect("forfeit tx sig error");
 		debug_assert!({
 			let (ff_key_agg, _) = musig::tweaked_key_agg(
-				[vtxo.user_pubkey(), vtxo.server_pubkey()],
+				[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 				vtxo_exit_taproot.tap_tweak().to_byte_array(),
 			);
 			let ff_session = musig::Session::new(
@@ -351,7 +351,7 @@ impl HashLockedForfeitBundle {
 		let claim_taproot = hark_forfeit_claim_taproot(vtxo, self.unlock_hash);
 		let (claim_sighash, _tx) = hark_forfeit_claim_sighash(vtxo, ff_point, self.unlock_hash);
 		let (_claim_part_sig, claim_sig) = musig::partial_sign(
-			[vtxo.user_pubkey(), vtxo.server_pubkey()],
+			[vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()],
 			claim_agg_nonce,
 			server_key,
 			claim_sec_nonce,
@@ -361,7 +361,7 @@ impl HashLockedForfeitBundle {
 		);
 		let claim_sig = claim_sig.expect("forfeit claim tx sig error");
 		debug_assert!({
-			let claim_key_agg = musig::key_agg([vtxo.user_pubkey(), vtxo.server_pubkey()]);
+			let claim_key_agg = musig::key_agg([vtxo.arkoor_pubkey().expect("vtxo has user pubkey"), vtxo.server_pubkey()]);
 			let claim_session = musig::Session::new(
 				&claim_key_agg,
 				claim_agg_nonce,

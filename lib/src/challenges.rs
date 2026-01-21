@@ -68,7 +68,7 @@ impl RoundAttemptChallenge {
 		sig: &schnorr::Signature,
 	) -> Result<(), secp256k1::Error> {
 		let msg = self.as_signable_message(vtxo.id(), vtxo_reqs);
-		SECP.verify_schnorr( sig, &msg, &vtxo.user_pubkey().x_only_public_key().0)
+		SECP.verify_schnorr( sig, &msg, &vtxo.arkoor_pubkey().expect("vtxo has user pubkey").x_only_public_key().0)
 	}
 }
 
@@ -113,7 +113,7 @@ impl NonInteractiveRoundParticipationChallenge {
 		sig: &schnorr::Signature,
 	) -> Result<(), secp256k1::Error> {
 		let msg = Self::signable_message(vtxo.id(), vtxo_reqs);
-		SECP.verify_schnorr( sig, &msg, &vtxo.user_pubkey().x_only_public_key().0)
+		SECP.verify_schnorr( sig, &msg, &vtxo.arkoor_pubkey().expect("vtxo has user pubkey").x_only_public_key().0)
 	}
 }
 
@@ -165,7 +165,7 @@ impl LightningReceiveChallenge {
 		SECP.verify_schnorr(
 			sig,
 			&Self::as_signable_message(self, vtxo.id()),
-			&vtxo.user_pubkey().x_only_public_key().0,
+			&vtxo.arkoor_pubkey().expect("vtxo has user pubkey").x_only_public_key().0,
 		)
 	}
 }
@@ -222,7 +222,7 @@ impl VtxoStatusChallenge {
 		SECP.verify_schnorr(
 			sig,
 			&Self::as_signable_message(self, vtxo.id()),
-			&vtxo.user_pubkey().x_only_public_key().0,
+			&vtxo.arkoor_pubkey().expect("vtxo has user pubkey").x_only_public_key().0,
 		)
 	}
 }
@@ -273,7 +273,7 @@ impl OffboardRequestChallenge {
 		SECP.verify_schnorr(
 			sig,
 			&self.message,
-			&vtxo.user_pubkey().x_only_public_key().0,
+			&vtxo.arkoor_pubkey().expect("vtxo has user pubkey").x_only_public_key().0,
 		)
 	}
 }

@@ -77,8 +77,8 @@ pub struct VtxoInfo {
 	pub amount: Amount,
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 	pub policy_type: VtxoPolicyKind,
-	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
-	pub user_pubkey: PublicKey,
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
+	pub user_pubkey: Option<PublicKey>,
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 	pub server_pubkey: PublicKey,
 	pub expiry_height: BlockHeight,
@@ -94,7 +94,7 @@ impl<'a> From<&'a Vtxo> for VtxoInfo {
 			id: v.id(),
 			amount: v.amount(),
 			policy_type: v.policy().policy_type(),
-			user_pubkey: v.user_pubkey(),
+			user_pubkey: v.arkoor_pubkey(),
 			server_pubkey: v.server_pubkey(),
 			expiry_height: v.expiry_height(),
 			exit_delta: v.exit_delta(),

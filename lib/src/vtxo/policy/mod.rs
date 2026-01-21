@@ -439,16 +439,6 @@ impl VtxoPolicy {
 		}
 	}
 
-	/// Returns the user pubkey associated with a [Vtxo](crate::Vtxo) with this output.
-	pub fn user_pubkey(&self) -> PublicKey {
-		match self {
-			Self::Pubkey(PubkeyVtxoPolicy { user_pubkey }) => *user_pubkey,
-			Self::Checkpoint(CheckpointVtxoPolicy { user_pubkey }) => *user_pubkey,
-			Self::ServerHtlcSend(ServerHtlcSendVtxoPolicy { user_pubkey, .. }) => *user_pubkey,
-			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, .. }) => *user_pubkey,
-		}
-	}
-
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,

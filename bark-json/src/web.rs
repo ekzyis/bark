@@ -281,8 +281,8 @@ pub struct VtxoRequestInfo {
 	pub amount: Amount,
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 	pub policy_type: VtxoPolicyKind,
-	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
-	pub user_pubkey: PublicKey,
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
+	pub user_pubkey: Option<PublicKey>,
 }
 
 impl<'a> From<&'a ark::VtxoRequest> for VtxoRequestInfo {
@@ -290,7 +290,7 @@ impl<'a> From<&'a ark::VtxoRequest> for VtxoRequestInfo {
 		Self {
 			amount: v.amount,
 			policy_type: v.policy.policy_type(),
-			user_pubkey: v.policy.user_pubkey(),
+			user_pubkey: v.policy.arkoor_pubkey(),
 		}
 	}
 }

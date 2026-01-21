@@ -538,11 +538,11 @@ mod test {
 		let vtxos: Vec<Vtxo> = package_builder.build_unsigned_vtxos().collect();
 		assert_eq!(vtxos.len(), 3);
 		assert_eq!(vtxos[0].amount(), Amount::from_sat(670));
-		assert_eq!(vtxos[0].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[0].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[1].amount(), Amount::from_sat(230));
-		assert_eq!(vtxos[1].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[1].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[2].amount(), Amount::from_sat(100));
-		assert_eq!(vtxos[2].policy().user_pubkey(), alice_public_key());
+		assert_eq!(vtxos[2].arkoor_pubkey().unwrap(), alice_public_key());
 	}
 
 	#[test]
@@ -568,7 +568,7 @@ mod test {
 		assert_eq!(vtxos[1].amount(), Amount::from_sat(5_000));
 		assert_eq!(vtxos[2].amount(), Amount::from_sat(2_000));
 		assert_eq!(
-			vtxos.iter().map(|v| v.policy().user_pubkey()).collect::<Vec<_>>(),
+			vtxos.iter().map(|v| v.arkoor_pubkey().unwrap()).collect::<Vec<_>>(),
 			vec![bob_public_key(); 3],
 		);
 
@@ -609,10 +609,10 @@ mod test {
 			"Alice should receive a 1000 sats as change",
 		);
 
-		assert_eq!(vtxos[0].policy().user_pubkey(), bob_public_key());
-		assert_eq!(vtxos[1].policy().user_pubkey(), bob_public_key());
-		assert_eq!(vtxos[2].policy().user_pubkey(), bob_public_key());
-		assert_eq!(vtxos[3].policy().user_pubkey(), alice_public_key());
+		assert_eq!(vtxos[0].arkoor_pubkey().unwrap(), bob_public_key());
+		assert_eq!(vtxos[1].arkoor_pubkey().unwrap(), bob_public_key());
+		assert_eq!(vtxos[2].arkoor_pubkey().unwrap(), bob_public_key());
+		assert_eq!(vtxos[3].arkoor_pubkey().unwrap(), alice_public_key());
 
 		let funding_map = HashMap::from([
 			(funding_tx_1.compute_txid(), funding_tx_1),
@@ -644,13 +644,13 @@ mod test {
 		let vtxos: Vec<Vtxo> = package.build_unsigned_vtxos().collect();
 		assert_eq!(vtxos.len(), 4);
 		assert_eq!(vtxos[0].amount(), Amount::from_sat(5_000));
-		assert_eq!(vtxos[0].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[0].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[1].amount(), Amount::from_sat(670));
-		assert_eq!(vtxos[1].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[1].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[2].amount(), Amount::from_sat(30));
-		assert_eq!(vtxos[2].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[2].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[3].amount(), Amount::from_sat(300));
-		assert_eq!(vtxos[3].policy().user_pubkey(), alice_public_key());
+		assert_eq!(vtxos[3].arkoor_pubkey().unwrap(), alice_public_key());
 	}
 
 	#[test]
@@ -811,11 +811,11 @@ mod test {
 		let vtxos: Vec<Vtxo> = package.build_unsigned_vtxos().collect();
 		assert_eq!(vtxos.len(), 3);
 		assert_eq!(vtxos[0].amount(), Amount::from_sat(600));
-		assert_eq!(vtxos[0].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[0].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[1].amount(), Amount::from_sat(200));
-		assert_eq!(vtxos[1].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[1].arkoor_pubkey().unwrap(), bob_public_key());
 		assert_eq!(vtxos[2].amount(), Amount::from_sat(300));
-		assert_eq!(vtxos[2].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[2].arkoor_pubkey().unwrap(), bob_public_key());
 	}
 
 	#[test]

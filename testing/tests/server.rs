@@ -480,7 +480,7 @@ async fn double_spend_arkoor() {
 	// Let's try to construct a few conflicting arkoor transactions
 	let vtxo = bark_client.vtxos().await
 		.unwrap().into_iter().next().unwrap().vtxo;
-	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.user_pubkey()).await
+	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.arkoor_pubkey().unwrap()).await
 		.unwrap().unwrap().1;
 
 	let pk1 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
@@ -1117,7 +1117,7 @@ async fn reject_dust_vtxo_request() {
 			}).collect::<Vec<_>>();
 
 			// Spending input boarded with first derivation
-			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey).await.unwrap().unwrap();
+			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey.unwrap()).await.unwrap().unwrap();
 
 			let sig = self.challenge.lock().await.as_ref().unwrap()
 				.sign_with(self.vtxo.id, &vtxo_requests, &keypair);
@@ -1830,7 +1830,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 			&self, upstream: &mut ArkClient, mut req: protos::SubmitPaymentRequest,
 		) -> Result<protos::SubmitPaymentResponse, tonic::Status> {
 			// Spending input boarded with first derivation
-			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey).await.unwrap().unwrap();
+			let (_, keypair) = self.wallet.pubkey_keypair(&self.vtxo.user_pubkey.unwrap()).await.unwrap().unwrap();
 
 			let vtxo_requests = req.vtxo_requests.iter().map(|r| {
 				SignedVtxoRequest {

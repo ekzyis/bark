@@ -4175,7 +4175,6 @@
           "id",
           "amount_sat",
           "policy_type",
-          "user_pubkey",
           "server_pubkey",
           "expiry_height",
           "exit_delta",
@@ -4212,7 +4211,10 @@
             "type": "string"
           },
           "user_pubkey": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4220,8 +4222,7 @@
         "type": "object",
         "required": [
           "amount_sat",
-          "policy_type",
-          "user_pubkey"
+          "policy_type"
         ],
         "properties": {
           "amount_sat": {
@@ -4233,7 +4234,10 @@
             "type": "string"
           },
           "user_pubkey": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

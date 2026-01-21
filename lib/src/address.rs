@@ -498,7 +498,7 @@ impl Builder {
 	) -> Result<Self, AddressBuilderError> {
 		// check the vtxo key
 		let pol = self.policy.as_ref().ok_or("set policy first")?;
-		if vtxo_key.public_key() != pol.user_pubkey() {
+		if Some(vtxo_key.public_key()) != pol.arkoor_pubkey() {
 			return Err("VTXO key does not match policy".into());
 		}
 
@@ -626,7 +626,7 @@ mod test {
 		};
 
 		let unblinded = MailboxIdentifier::from_blinded(
-			blinded, addr.policy().user_pubkey(), &server_mailbox_key);
+			blinded, addr.policy().arkoor_pubkey().unwrap(), &server_mailbox_key);
 
 		assert_eq!(mailbox, unblinded);
 	}

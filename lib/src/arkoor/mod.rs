@@ -327,7 +327,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 		Vtxo {
 			amount: output.total_amount,
-			policy: VtxoPolicy::new_checkpoint(self.input.user_pubkey()),
+			policy: VtxoPolicy::new_checkpoint(self.input.arkoor_pubkey().expect("vtxo has user pubkey")),
 			expiry_height: self.input.expiry_height,
 			server_pubkey: self.input.server_pubkey,
 			exit_delta: self.input.exit_delta,
@@ -365,7 +365,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 		if let Some((checkpoint_tx, _txid)) = &self.checkpoint_data {
 			// Two-transition genesis: Input → Checkpoint → Arkoor
-			let checkpoint_policy = VtxoPolicy::new_checkpoint(self.input.user_pubkey());
+			let checkpoint_policy = VtxoPolicy::new_checkpoint(self.input.arkoor_pubkey().expect("vtxo has user pubkey"));
 
 			Vtxo {
 				amount: output.total_amount,
@@ -452,7 +452,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 		isolation_fanout_tx_sig: Option<schnorr::Signature>,
 	) -> Vtxo {
 		let output = &self.isolated_outputs[isolated_idx];
-		let checkpoint_policy = VtxoPolicy::new_checkpoint(self.input.user_pubkey());
+		let checkpoint_policy = VtxoPolicy::new_checkpoint(self.input.arkoor_pubkey().expect("vtxo has user pubkey"));
 
 		let fanout_tx = self.unsigned_isolation_fanout_tx.as_ref()
 			.expect("construct_dust_vtxo_at called without dust isolation");
@@ -617,7 +617,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 			Some(Vtxo {
 				amount: self.isolated_outputs.iter().map(|o| o.total_amount).sum(),
-				policy: VtxoPolicy::new_checkpoint(self.input.user_pubkey()),
+				policy: VtxoPolicy::new_checkpoint(self.input.arkoor_pubkey().expect("vtxo has user pubkey")),
 				expiry_height: self.input.expiry_height,
 				server_pubkey: self.input.server_pubkey,
 				exit_delta: self.input.exit_delta,
@@ -703,7 +703,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 	}
 
 	fn user_pubkey(&self) -> PublicKey {
-		self.input.user_pubkey()
+		self.input.arkoor_pubkey().expect("vtxo has user pubkey")
 	}
 
 	fn server_pubkey(&self) -> PublicKey {
@@ -720,7 +720,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 		dust_isolation_amount: Option<Amount>,
 	) -> Transaction {
 		// All outputs on the checkpoint transaction will use exactly the same policy.
-		let output_policy = VtxoPolicy::new_checkpoint(input.user_pubkey());
+		let output_policy = VtxoPolicy::new_checkpoint(input.arkoor_pubkey().expect("vtxo has user pubkey"));
 		let checkpoint_spk = output_policy
 			.script_pubkey(input.server_pubkey(), input.exit_delta(), input.expiry_height());
 
@@ -786,7 +786,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 			arkoor_txs
 		} else {
 			// Direct mode: create single arkoor tx with all outputs + optional isolation output
-			let checkpoint_policy = VtxoPolicy::new_checkpoint(input.user_pubkey());
+			let checkpoint_policy = VtxoPolicy::new_checkpoint(input.arkoor_pubkey().expect("vtxo has user pubkey"));
 			let checkpoint_spk = checkpoint_policy.script_pubkey(
 				input.server_pubkey(),
 				input.exit_delta(),
@@ -1104,7 +1104,7 @@ impl ArkoorBuilder<state::Initial> {
 		}
 
 		// Compute taptweaks
-		let policy = VtxoPolicy::new_checkpoint(input.user_pubkey());
+		let policy = VtxoPolicy::new_checkpoint(input.arkoor_pubkey().expect("vtxo has user pubkey"));
 		let input_tweak = input.output_taproot().tap_tweak();
 		let checkpoint_policy_tweak = policy.taproot(
 			input.server_pubkey(),
@@ -1210,7 +1210,7 @@ impl<'a> ArkoorBuilder<state::ServerCanCosign> {
 		for idx in 0..self.nb_sigs() {
 			let (server_pub_nonce, server_partial_sig) = musig::deterministic_partial_sign(
 				&server_keypair,
-				[self.input.user_pubkey()],
+				[self.input.arkoor_pubkey().expect("vtxo has user pubkey")],
 				&[&self.user_pub_nonces.as_ref().expect("state-invariant")[idx]],
 				self.sighashes[idx].to_byte_array(),
 				Some(self.taptweak_at(idx).to_byte_array()),
@@ -1286,7 +1286,7 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 				self.sighashes[idx],
 				self.taptweak_at(idx),
 				(self.input.server_pubkey(), &data.server_pub_nonces[idx]),
-				(self.input.user_pubkey(), &self.user_pub_nonces()[idx]),
+				(self.input.arkoor_pubkey().expect("vtxo has user pubkey"), &self.user_pub_nonces()[idx]),
 				&data.server_partial_sigs[idx]
 			);
 
@@ -1305,9 +1305,9 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 		server_cosign_data: &ArkoorCosignResponse,
 	) -> Result<ArkoorBuilder<state::UserSigned>, ArkoorSigningError> {
 		// Verify that the correct user keypair is provided
-		if user_keypair.public_key() != self.input.user_pubkey() {
+		if user_keypair.public_key() != self.input.arkoor_pubkey().expect("vtxo has user pubkey") {
 			return Err(ArkoorSigningError::IncorrectKey {
-				expected: self.input.user_pubkey(),
+				expected: self.input.arkoor_pubkey().expect("vtxo has user pubkey"),
 				got: user_keypair.public_key(),
 			});
 		}

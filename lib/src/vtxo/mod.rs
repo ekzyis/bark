@@ -701,18 +701,13 @@ impl Vtxo {
 		})
 	}
 
-
-	/// Returns the user pubkey associated with this [Vtxo].
-	pub fn user_pubkey(&self) -> PublicKey {
-		self.policy.user_pubkey()
-	}
-
 	/// Return the aggregate pubkey of the user and server pubkey used in
-	/// hArk forfeit transactions
-	pub(crate) fn forfeit_agg_pubkey(&self) -> XOnlyPublicKey {
-		let ret = musig::combine_keys([self.user_pubkey(), self.server_pubkey()]);
-		debug_assert_eq!(ret, self.output_taproot().internal_key());
-		ret
+	/// hArk forfeit transactions.
+	///
+	/// Returns [None] if the vtxo has no user pubkey.
+	pub fn forfeit_agg_pubkey(&self) -> Option<XOnlyPublicKey> {
+		let user_pk = self.arkoor_pubkey()?;
+		Some(musig::combine_keys([user_pk, self.server_pubkey()]))
 	}
 
 	/// The taproot spend info for the output of this [Vtxo].
