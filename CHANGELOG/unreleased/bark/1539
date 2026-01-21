@@ -1,0 +1,2 @@
+- `user_pubkey` is now optional in `VtxoInfo` and `VtxoRequestInfo` responses.
+  [!1539](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1539)

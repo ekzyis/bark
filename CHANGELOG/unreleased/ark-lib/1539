@@ -1,0 +1,4 @@
+- `Vtxo::user_pubkey()` and `VtxoPolicy::user_pubkey()` now returns `Option<PublicKey>`
+  instead of `PublicKey`. The `Vtxo::arkoor_pubkey` and `VtxoPolicy::arkoor_pubkey` method
+  have been removed.
+  [!1539](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1539)
