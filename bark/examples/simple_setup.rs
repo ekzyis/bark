@@ -4,6 +4,7 @@ use bitcoin::Network;
 
 use bark::{Config, Wallet};
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn example() -> anyhow::Result<()> {
 	use bark::persist::adaptor::StorageAdaptorWrapper;
 
@@ -35,8 +36,11 @@ async fn example() -> anyhow::Result<()> {
 	Ok(())
 }
 
-
-#[tokio::main]
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
 	example().await.unwrap();
 }
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}

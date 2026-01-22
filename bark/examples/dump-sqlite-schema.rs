@@ -6,7 +6,8 @@
 use std::{fs, process};
 use std::path::PathBuf;
 
-fn main() {
+#[cfg(all(not(target_arch = "wasm32"), feature = "sqlite"))]
+fn dump_sqlite_schema() {
 	let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
 	let tmp_file = root.join("tmp-bark-schema.sqlite");
@@ -30,3 +31,7 @@ fn main() {
 	process::exit(status);
 }
 
+fn main() {
+	#[cfg(all(not(target_arch = "wasm32"), feature = "sqlite"))]
+	dump_sqlite_schema();
+}
