@@ -21,6 +21,7 @@ pub mod adaptor;
 pub mod models;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+pub mod kv;
 
 
 use bitcoin::{Amount, Transaction, Txid};
