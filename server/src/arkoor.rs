@@ -90,6 +90,11 @@ impl Server {
 			badarg_err!("some VTXO is already locked by another process: {}", e.id)
 		})?;
 
+		self.vtxo_bans.check_not_banned(builder.input_ids()).await.map_err(|e| {
+			slog!(VtxoIsBanned, vtxo: e.id);
+			badarg_err!("some VTXO is banned: {}", e.id)
+		})?;
+
 		// Check if the vtxo is not exited
 		self.check_vtxos_not_exited(builder.input_ids()).await?;
 

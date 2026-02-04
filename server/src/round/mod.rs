@@ -451,6 +451,11 @@ impl CollectingPayments {
 			.map_err(|e| { client_rslog!(RoundUserVtxoInFlux, self.round_step, vtxo: e.id); e })
 			.badarg("input VTXO already locked")?;
 
+		srv.vtxo_bans.check_not_banned(input_ids.clone()).await.map_err(|e| {
+			client_rslog!(RoundUserVtxoIsBanned, self.round_step, vtxo: e.id);
+			badarg_err!("{}", e.to_string())
+		})?;
+
 		// Check if the input vtxos exist and are unspent.
 		let input_vtxos = match self.check_fetch_round_input_vtxos(srv, &input_ids).await {
 			Ok(i) => i,
@@ -543,6 +548,11 @@ impl CollectingPayments {
 				));
 			},
 		};
+
+		srv.vtxo_bans.check_not_banned(input_ids.iter().cloned()).await.map_err(|e| {
+			client_rslog!(RoundUserVtxoIsBanned, self.round_step, vtxo: e.id);
+			ProcessHarkParticipationError::BadParticipation(anyhow!(e))
+		})?;
 
 		for input in &participation.inputs {
 			if self.all_inputs.contains_key(&input.vtxo_id) {
@@ -1590,6 +1600,9 @@ impl Server {
 			Ok(g) => g,
 			Err(v) => return badarg!("vtxo already in flux: {}", v),
 		};
+
+		self.vtxo_bans.check_not_banned(input_ids.clone()).await
+			.map_err(|e| badarg_err!("{}", e.to_string()))?;
 
 		// check input proofs
 		let vtxos = self.db.get_vtxos_by_id(&input_ids).await?;

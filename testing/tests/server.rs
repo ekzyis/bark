@@ -130,6 +130,159 @@ async fn integration() {
 }
 
 #[tokio::test]
+async fn ban() {
+	let ctx = TestContext::new("server/ban").await;
+	let srv = ctx.new_captaind("server", None).await;
+
+	// Instantiate bark
+	let bark = ctx.new_bark_with_funds("bark".to_string(), &srv, sat(1_000_000)).await;
+	bark.board(sat(800_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let bark_client = bark.client().await;
+	bark_client.maintenance().await.unwrap();
+
+	let vtxo = bark_client.vtxos().await
+		.unwrap().into_iter().next().unwrap().vtxo;
+
+	let mut vtxo_rpc = srv.get_vtxo_rpc().await;
+
+	// Ban vtxo
+	let vtxoid_string = vtxo.id().to_string();
+	let vtxoid_str = vtxoid_string.as_str();
+	let vtxoid_ser = vtxo.id().serialize();
+	let stdout = srv.ban_cmd(&["add", vtxoid_str, "1h"]).await;
+	assert_eq!(stdout, format!("{} banned", vtxoid_str));
+
+	vtxo_rpc.reload_vtxo_ban_list(protos::Empty {}).await.unwrap();
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(true),
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser.clone());
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::Ban as i32);
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(true),
+		vtxo_ids: vec![],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser.clone());
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::Ban as i32);
+
+	// List banned vtxos
+	let stdout = srv.ban_cmd(&["list"]).await;
+	assert_eq!(stdout, format!("{} banned", vtxoid_str));
+
+	// Unban vtxo
+	let stdout = srv.ban_cmd(&["remove", vtxoid_str]).await;
+	assert_eq!(stdout, format!("{} unbanned", vtxoid_str));
+
+	vtxo_rpc.reload_vtxo_ban_list(protos::Empty {}).await.unwrap();
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(true),
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 0);
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(false),
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser);
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::BanRemoved as i32);
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: None,
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser);
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::BanRemoved as i32);
+
+	// List banned vtxos
+	let stdout = srv.ban_cmd(&["list"]).await;
+	assert_eq!(stdout, "");
+
+	let stdout = srv.ban_cmd(&["add", vtxoid_str, "1s"]).await;
+	assert_eq!(stdout, format!("{} banned", vtxoid_str));
+
+	vtxo_rpc.reload_vtxo_ban_list(protos::Empty {}).await.unwrap();
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(true),
+		vtxo_ids: vec![],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser.clone());
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::Ban as i32);
+
+	// List banned vtxos
+	let stdout = srv.ban_cmd(&["list"]).await;
+	assert_eq!(stdout, format!("{} banned", vtxoid_str));
+
+	tokio::time::sleep(Duration::from_millis(1100)).await;
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: Some(true),
+		vtxo_ids: vec![],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 0);
+
+	let ban_list = vtxo_rpc.vtxo_ban_list(protos::VtxoBanListRequest {
+		ban: None,
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.unwrap().into_inner().list;
+	assert_eq!(ban_list.len(), 1);
+	assert_eq!(ban_list[0].vtxo_id, vtxoid_ser);
+	assert_eq!(ban_list[0].status, protos::VtxoBanStatus::BanExpired as i32);
+
+	// List banned vtxos
+	let stdout = srv.ban_cmd(&["list"]).await;
+	assert_eq!(stdout, "");
+
+	let tomorrow = chrono::Utc::now() + chrono::Duration::days(1);
+	let _ = vtxo_rpc.set_vtxo_ban_status(protos::SetVtxoBanStatusRequest {
+		status: protos::VtxoBanStatus::Ban as i32,
+		expires_at: Some(tomorrow.timestamp_millis() as u64),
+		vtxo_ids: vec![vtxoid_ser.clone()],
+	}).await.expect("set_vtxo_ban_status");
+
+	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.user_pubkey()).await
+		.unwrap().unwrap().1;
+
+	let vtxo_pk = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
+
+	let builder = ArkoorPackageBuilder::new_single_output_with_checkpoints(
+		[vtxo.clone()],
+		ArkoorDestination {
+			total_amount: sat(100_000),
+			policy: VtxoPolicy::new_pubkey(*RANDOM_PK),
+		},
+		VtxoPolicy::new_pubkey(vtxo_pk),
+	).unwrap();
+
+	let arkoor_req: protos::ArkoorPackageCosignRequest = builder
+		.generate_user_nonces(&[vtxo_keypair]).unwrap()
+		.cosign_request()
+		.convert_vtxo(|vtxo| vtxo.id())
+		.into();
+
+	let mut public_rpc = srv.get_public_rpc().await;
+
+	debug!("Requesting arkoor cosign with banned vtxo: {:?}", arkoor_req);
+
+	let resp = public_rpc.request_arkoor_cosign(arkoor_req.clone()).await;
+	if resp.is_ok() {
+		panic!("Expected error, got {:?}", resp.unwrap().into_inner());
+	}
+
+	debug!("Request arkoor response for banned vtxo: {:?}", resp.unwrap_err());
+}
+
+#[tokio::test]
 async fn bitcoind_auth_connection() {
 	let ctx = TestContext::new("server/bitcoind_auth_connection").await;
 

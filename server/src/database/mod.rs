@@ -10,6 +10,7 @@ pub mod ln;
 pub mod oor;
 pub mod rounds;
 pub mod vtxopool;
+pub mod vtxo_bans;
 
 mod model;
 mod query;

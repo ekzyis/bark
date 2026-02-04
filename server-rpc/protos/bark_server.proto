@@ -527,3 +527,59 @@ message WalletStatusResponse {
 message LightningNodeUri {
 	string uri = 1;
 }
+
+service VtxoAdminService {
+	// After manual database manipulation you can reload the in-memory ban list.
+	rpc ReloadVtxoBanList(core.Empty) returns (core.Empty) {}
+	// Ban a VTXO or Resolve a ban before expiry.
+	rpc SetVtxoBanStatus(SetVtxoBanStatusRequest) returns (core.Empty) {}
+	// Obtain list of banned VTXOs or verify the ban status of a set of VTXO's.
+	rpc VtxoBanList(VtxoBanListRequest) returns (VtxoBanListResponse) {}
+}
+
+enum VtxoBanStatus {
+	// VTXO was never banned
+	CLEAN = 0;
+	// VTXO is currently banned
+	BAN = 1;
+	// VTXO's ban got resolved
+	BAN_REMOVED = 2;
+	// VTXO's ban got expired
+	BAN_EXPIRED = 3;
+}
+
+message SetVtxoBanStatusRequest {
+	// The status you want to put the Vtxo in. (You cannot choose CLEAN nor BAN_EXPIRED)
+	VtxoBanStatus status = 1;
+	// The expiry time (Epoch/UNIX time). (24 hour review if not specified)
+	optional uint64 expires_at = 2;
+	// The VTXO IDs of the VTXOs to be banned/unbanned
+	repeated bytes vtxo_ids = 3;
+}
+
+// Requesting ban = false with an empty vxto_ids' list is not allowed.
+// Requesting ban = true with an empty vtxo_ids' list will return all vtxos that are banned.
+// If both are provided then resultset might be incomplete.
+// i.e. with ban = true and a list of vtxo_ids,
+//   then the vtxo_ids that aren't banned will not be in the response.
+// with ban = false and a list of vtxo_ids,
+//   then the vtxo_ids that are banned will not be in the response.
+message VtxoBanListRequest {
+	optional bool ban = 1;
+	repeated bytes vtxo_ids = 2;
+}
+
+message VtxoBanListResponse {
+	repeated VtxoBan list = 1;
+}
+
+message VtxoBan {
+	bytes vtxo_id = 1;
+	VtxoBanStatus status = 2;
+	// The first time the VTXO was banned (Epoch/UNIX time).
+	optional uint64 created_at = 3;
+	// The ban expiry time (Epoch/UNIX time).
+	optional uint64 expires_at = 4;
+	// The last time the VTXO ban status was updated (Epoch/UNIX time).
+	optional uint64 updated_at = 5;
+}

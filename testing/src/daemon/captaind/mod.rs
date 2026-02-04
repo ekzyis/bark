@@ -36,6 +36,7 @@ pub type MailboxClient = rpc::mailbox::MailboxServiceClient<tonic::transport::Ch
 pub type WalletAdminClient = rpc::admin::WalletAdminServiceClient<tonic::transport::Channel>;
 pub type RoundAdminClient = rpc::admin::RoundAdminServiceClient<tonic::transport::Channel>;
 pub type SweepAdminClient = rpc::admin::SweepAdminServiceClient<tonic::transport::Channel>;
+pub type VtxoAdminClient = rpc::admin::VtxoAdminServiceClient<tonic::transport::Channel>;
 
 
 pub const CAPTAIND_CONFIG_FILE: &str = "config.toml";
@@ -164,25 +165,42 @@ impl Captaind {
 		self.inner.get_custom_command(args).await
 	}
 
+	pub async fn ban_cmd(&self, args: &[&str]) -> String {
+		let mut full_args = Vec::with_capacity(args.len() + 1);
+		full_args.push("ban");
+		full_args.extend_from_slice(args);
+
+		self.custom_cmd(full_args.as_slice()).await
+	}
+
 	pub async fn integration_cmd(&self, args: &[&str]) -> String {
 		let mut full_args = Vec::with_capacity(args.len() + 1);
 		full_args.push("integration");
 		full_args.extend_from_slice(args);
-		let output = self.get_custom_command(full_args.as_slice()).await.unwrap().output().await
+
+		self.custom_cmd(full_args.as_slice()).await
+	}
+
+	async fn custom_cmd(&self, full_args: &[&str]) -> String {
+		let output = self.get_custom_command(full_args).await.unwrap().output().await
 			.expect("Failed to spawn process and capture output");
 
 		let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
-		trace!("captaind command '{:?}' stdout: {}", args, stdout);
+		trace!("captaind command '{:?}' stdout: {}", full_args, stdout);
 
 		let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
-		trace!("captaind command '{:?}' stderr: {}", args, stderr);
+		trace!("captaind command '{:?}' stderr: {}", full_args, stderr);
 		// Filter out lines that start with '['
 		let filtered_stdout = stdout
 			.lines()
 			.filter(|line| !line.trim_start().starts_with('['))
 			.collect::<Vec<_>>();
+		if filtered_stdout.is_empty() {
+			return "".to_string();
+		}
+
 		let last_line_stdout = filtered_stdout[filtered_stdout.len() - 1];
-		trace!("captaind command '{:?}' stdout-filtered: {}", args, last_line_stdout);
+		trace!("captaind command '{:?}' stdout-filtered: {}", full_args, last_line_stdout);
 
 		last_line_stdout.to_string()
 	}
@@ -213,6 +231,10 @@ impl Captaind {
 
 	pub async fn get_wallet_rpc(&self) -> WalletAdminClient {
 		WalletAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server wallet rpc")
+	}
+
+	pub async fn get_vtxo_rpc(&self) -> VtxoAdminClient {
+		VtxoAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server vtxo rpc")
 	}
 
 	pub async fn get_round_rpc(&self) -> RoundAdminClient {
@@ -426,9 +448,10 @@ impl CaptaindHelper {
 		let config_file = self.get_config_file().await;
 
 		let mut cmd = Captaind::base_cmd();
-		let mut new_args = args.to_vec();
+		let mut new_args = Vec::new();
 		new_args.push("--config");
 		new_args.push(config_file.to_str().unwrap());
+		new_args.extend_from_slice(args);
 
 		trace!("base_cmd={:?}; args={:?}", cmd, new_args);
 		cmd.args(new_args);

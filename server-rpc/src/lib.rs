@@ -64,6 +64,7 @@ pub mod admin {
 	pub use crate::protos::bark_server::round_admin_service_client::RoundAdminServiceClient;
 	pub use crate::protos::bark_server::lightning_admin_service_client::LightningAdminServiceClient;
 	pub use crate::protos::bark_server::sweep_admin_service_client::SweepAdminServiceClient;
+	pub use crate::protos::bark_server::vtxo_admin_service_client::VtxoAdminServiceClient;
 }
 
 #[cfg(feature = "intman")]
@@ -75,6 +76,7 @@ pub mod intman {
 pub mod server {
 	pub use crate::protos::bark_server::ark_service_server::{ArkService, ArkServiceServer};
 	pub use crate::protos::bark_server::wallet_admin_service_server::{WalletAdminService, WalletAdminServiceServer};
+	pub use crate::protos::bark_server::vtxo_admin_service_server::{VtxoAdminService, VtxoAdminServiceServer};
 	pub use crate::protos::bark_server::round_admin_service_server::{RoundAdminService, RoundAdminServiceServer};
 	pub use crate::protos::bark_server::lightning_admin_service_server::{LightningAdminService, LightningAdminServiceServer};
 	pub use crate::protos::bark_server::sweep_admin_service_server::{SweepAdminService, SweepAdminServiceServer};

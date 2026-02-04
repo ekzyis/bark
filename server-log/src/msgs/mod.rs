@@ -21,6 +21,8 @@ mod system;
 pub use self::system::*;
 mod vtxopool;
 pub use self::vtxopool::*;
+mod ban;
+pub use self::ban::*;
 mod wallet;
 pub use self::wallet::*;
 

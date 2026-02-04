@@ -260,6 +260,7 @@ struct Metrics {
 	vtxo_pool_amount_gauge: Gauge<u64>,
 	vtxo_pool_amount_max_gauge: Gauge<u64>,
 	vtxo_pool_count_gauge: Gauge<u64>,
+	vtxo_bans_gauge: Gauge<u64>,
 	grpc_in_progress_counter: UpDownCounter<i64>,
 	grpc_latency_histogram: Histogram<u64>,
 	grpc_request_counter: Counter<u64>,
@@ -465,6 +466,7 @@ impl Metrics {
 		let vtxo_pool_amount_gauge = meter.u64_gauge("vtxo_pool_amount_gauge").build();
 		let vtxo_pool_amount_max_gauge = meter.u64_gauge("vtxo_pool_amount_max_gauge").build();
 		let vtxo_pool_count_gauge = meter.u64_gauge("vtxo_pool_count_gauge").build();
+		let vtxo_bans_gauge = meter.u64_gauge("vtxo_bans_gauge").build();
 		// gRPC metrics
 		let grpc_in_progress_counter = meter.i64_up_down_counter("grpc_requests_in_progress").build();
 		let grpc_latency_histogram = meter.u64_histogram("grpc_request_duration_ms").build();
@@ -533,6 +535,7 @@ impl Metrics {
 			vtxo_pool_amount_gauge,
 			vtxo_pool_amount_max_gauge,
 			vtxo_pool_count_gauge,
+			vtxo_bans_gauge,
 			grpc_in_progress_counter,
 			grpc_latency_histogram,
 			grpc_request_counter,
@@ -1051,6 +1054,12 @@ pub fn set_fee_estimator_metrics(
 		m.fee_rate_gauge.record(regular_sat_vb, &regular_labels);
 		m.fee_rate_gauge.record(slow_sat_vb, &slow_labels);
 		m.fee_rate_using_fallback_gauge.record(if using_fallback { 1 } else { 0 }, global_labels);
+	}
+}
+
+pub fn set_vtxo_bans_metrics(count: usize) {
+	if let Some(m) = TELEMETRY.get() {
+		m.vtxo_bans_gauge.record(count as u64, m.global_labels());
 	}
 }
 

@@ -22,6 +22,7 @@ pub mod wallet;
 pub mod watchman;
 
 pub(crate) mod flux;
+pub(crate) mod ban;
 pub(crate) mod system;
 
 mod bitcoind;
@@ -76,6 +77,7 @@ use crate::forfeits::ForfeitWatcher;
 use crate::ln::cln::ClnManager;
 use crate::mailbox_manager::MailboxManager;
 use crate::fee_estimator::FeeEstimator;
+use crate::ban::VtxoBans;
 use crate::round::RoundInput;
 use crate::round::forfeit::HarkForfeitNonces;
 use crate::secret::Secret;
@@ -203,6 +205,8 @@ pub struct Server {
 	/// All vtxos that are currently being processed in any way.
 	/// (Plus a small buffer to optimize allocations.)
 	vtxos_in_flux: VtxosInFlux,
+	/// All vtxos that are currently under review.
+	vtxo_bans: VtxoBans,
 	cln: ClnManager,
 	vtxopool: VtxoPool,
 	pending_offboards: parking_lot::Mutex<TimedEntryMap<Txid, Option<offboards::PendingOffboard>>>,
@@ -450,6 +454,9 @@ impl Server {
 		let vtxopool = VtxoPool::new(cfg.vtxopool.clone(), &db).await
 			.context("failed to initiate vtxopool")?;
 
+		let vtxo_bans = VtxoBans::new(&db).await
+			.context("failed to initiate vtxo bans")?;
+
 		let (round_event_tx, _rx) = broadcast::channel(8);
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
@@ -468,6 +475,7 @@ impl Server {
 			},
 			forfeit_nonces: parking_lot::Mutex::new(TimedEntryMap::new()),
 			vtxos_in_flux: VtxosInFlux::new(),
+			vtxo_bans,
 			config: cfg.clone(),
 			db,
 			server_pubkey: server_key.public_key(),

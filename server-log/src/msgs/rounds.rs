@@ -85,6 +85,16 @@ pub struct RoundUserVtxoInFlux {
 impl_slog!(RoundUserVtxoInFlux, TRACE, "user attempted to submit vtxo already in flux to round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundUserVtxoIsBanned {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub vtxo: VtxoId,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+}
+impl_slog!(RoundUserVtxoIsBanned, TRACE, "user attempted to submit a banned vtxo to round");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoUnknown {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,

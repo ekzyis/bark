@@ -62,6 +62,17 @@ CREATE TYPE public.token_type AS ENUM (
 
 
 --
+-- Name: vtxo_ban_status; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.vtxo_ban_status AS ENUM (
+    'ban',
+    'ban_removed',
+    'ban_expired'
+);
+
+
+--
 -- Name: wallet_kind; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -373,6 +384,35 @@ BEGIN
 	END IF;
 
 	RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: vtxo_ban_update_trigger(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.vtxo_ban_update_trigger() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO vtxo_ban_history (
+        id, vtxo_id, status,
+        created_at, expires_at, updated_at
+    ) VALUES (
+        OLD.id, OLD.vtxo_id, OLD.status,
+        OLD.created_at, OLD.expires_at, OLD.updated_at
+    );
+
+    IF NEW.updated_at = OLD.updated_at THEN
+        RAISE EXCEPTION 'updated_at must be updated';
+    END IF;
+
+    IF NEW.created_at <> OLD.created_at THEN
+        RAISE EXCEPTION 'created_at cannot be updated';
+    END IF;
+
+    RETURN NEW;
 END;
 $$;
 
@@ -1132,6 +1172,54 @@ CREATE TABLE public.vtxo (
 
 
 --
+-- Name: vtxo_ban; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vtxo_ban (
+    id bigint NOT NULL,
+    vtxo_id text NOT NULL,
+    status public.vtxo_ban_status NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: vtxo_ban_history; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vtxo_ban_history (
+    id bigint NOT NULL,
+    vtxo_id text NOT NULL,
+    status public.vtxo_ban_status NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    history_created_at timestamp with time zone DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text) NOT NULL
+);
+
+
+--
+-- Name: vtxo_ban_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.vtxo_ban_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: vtxo_ban_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.vtxo_ban_id_seq OWNED BY public.vtxo_ban.id;
+
+
+--
 -- Name: vtxo_history; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1373,6 +1461,13 @@ ALTER TABLE ONLY public.vtxo ALTER COLUMN id SET DEFAULT nextval('public.vtxo_id
 
 
 --
+-- Name: vtxo_ban id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vtxo_ban ALTER COLUMN id SET DEFAULT nextval('public.vtxo_ban_id_seq'::regclass);
+
+
+--
 -- Name: vtxo_mailbox id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1575,6 +1670,14 @@ ALTER TABLE ONLY public.sweep
 
 ALTER TABLE ONLY public.virtual_transaction
     ADD CONSTRAINT virtual_transaction_pkey PRIMARY KEY (txid);
+
+
+--
+-- Name: vtxo_ban vtxo_ban_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vtxo_ban
+    ADD CONSTRAINT vtxo_ban_pkey PRIMARY KEY (id);
 
 
 --
@@ -1793,6 +1896,13 @@ CREATE UNIQUE INDEX sweep_txid_pending_uix ON public.sweep USING btree (txid) IN
 
 
 --
+-- Name: vtxo_ban_vtxo_id_uix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX vtxo_ban_vtxo_id_uix ON public.vtxo_ban USING btree (vtxo_id) INCLUDE (status);
+
+
+--
 -- Name: vtxo_mailbox_unblinded_mailbox_id_checkpoint_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1909,6 +2019,13 @@ CREATE TRIGGER lightning_payment_attempt_update BEFORE UPDATE ON public.lightnin
 --
 
 CREATE TRIGGER virtual_transaction_history_update BEFORE UPDATE ON public.virtual_transaction FOR EACH ROW EXECUTE FUNCTION public.virtual_transaction_history_trigger();
+
+
+--
+-- Name: vtxo_ban vtxo_ban_update; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER vtxo_ban_update BEFORE UPDATE ON public.vtxo_ban FOR EACH ROW EXECUTE FUNCTION public.vtxo_ban_update_trigger();
 
 
 --
@@ -2060,6 +2177,14 @@ ALTER TABLE ONLY public.round_part_input
 
 ALTER TABLE ONLY public.round_part_output
     ADD CONSTRAINT round_part_output_participation_id_fkey FOREIGN KEY (participation_id) REFERENCES public.round_participation(id);
+
+
+--
+-- Name: vtxo_ban vtxo_ban_vtxo_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vtxo_ban
+    ADD CONSTRAINT vtxo_ban_vtxo_id_fkey FOREIGN KEY (vtxo_id) REFERENCES public.vtxo(vtxo_id);
 
 
 --

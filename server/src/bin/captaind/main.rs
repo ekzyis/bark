@@ -16,8 +16,9 @@ use tracing::{debug, error, info};
 use ark::integration::{TokenStatus, TokenType};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt};
 use uuid::Uuid;
-
+use ark::VtxoId;
 use server::{filters, Config, Server, CAPTAIND_CLI_API_KEY};
+use server::database::vtxo_bans::VtxoBanStatus;
 use server_rpc::{self as rpc, protos};
 
 /// Defaults to our default port on localhost.
@@ -79,6 +80,13 @@ enum Command {
 	Integration {
 		#[command(subcommand)]
 		cmd: IntegrationCommand,
+	},
+
+	/// Run integration management commands
+	#[command()]
+	Ban {
+		#[command(subcommand)]
+		cmd: BanCommand,
 	}
 }
 
@@ -198,6 +206,25 @@ enum IntegrationCommand {
 		#[command(flatten)]
 		filters: Filters,
 	},
+}
+
+
+#[derive(clap::Subcommand)]
+enum BanCommand {
+	/// Ban a vtxo
+	#[command()]
+	Add {
+		vtxo_id: String,
+		expiry: String,
+	},
+	/// Unban a vtxo
+	#[command()]
+	Remove {
+		vtxo_id: String,
+	},
+	/// List all banned vtxos
+	#[command()]
+	List,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, Args)]
@@ -441,6 +468,29 @@ async fn inner_main() -> anyhow::Result<()> {
 						&filters,
 					).await?;
 					println!("{}", integration_token.id);
+				}
+			}
+		},
+		Command::Ban { cmd } => {
+			info!("Running with config: {:#?}", cfg);
+			let db = server::database::Db::connect(&cfg.postgres).await?;
+			match cmd {
+				BanCommand::Add { vtxo_id, expiry } => {
+					let expiry_duration = humantime::parse_duration(expiry.as_str())
+						.context("Invalid value for <EXPIRY>")?;
+					let expiry = Local::now() + chrono::Duration::seconds(expiry_duration.as_secs() as i64);
+					db.store_vtxo_ban(VtxoId::from_str(vtxo_id.as_str())?, expiry).await?;
+					println!("{} banned", vtxo_id);
+				}
+				BanCommand::Remove { vtxo_id } => {
+					db.store_vtxo_ban_status(vec![VtxoId::from_str(vtxo_id.as_str())?], VtxoBanStatus::Removed).await?;
+					println!("{} unbanned", vtxo_id);
+				}
+				BanCommand::List => {
+					let bans = db.load_vtxo_bans().await?;
+					for ban in bans {
+						println!("{} banned", ban.vtxo_id);
+					}
 				}
 			}
 		}
