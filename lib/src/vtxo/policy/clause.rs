@@ -9,9 +9,10 @@ use bitcoin::{secp256k1::PublicKey, ScriptBuf};
 
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
-use crate::lightning::{PREIMAGE_SIZE, PaymentHash, Preimage};
-use crate::vtxo::policy::Policy;
+use crate::lightning::{PREIMAGE_SIZE, Preimage};
+use crate::vtxo::policy::{InvalidPolicyError, Policy};
 use crate::{Vtxo, scripts};
+
 
 /// A trait describing a VTXO policy clause.
 ///
@@ -46,11 +47,23 @@ pub trait TapScriptClause: Sized + Clone {
 /// timelock.
 #[derive(Debug, Clone)]
 pub struct DelayedSignClause {
-	pub pubkey: PublicKey,
-	pub block_delta: BlockDelta,
+	pubkey: PublicKey,
+	block_delta: BlockDelta,
 }
 
 impl DelayedSignClause {
+	pub fn new(pubkey: PublicKey, block_delta: BlockDelta) -> Self {
+		Self { pubkey, block_delta }
+	}
+
+	pub fn public_key(&self) -> PublicKey {
+		self.pubkey
+	}
+
+	pub fn delay_block_delta(&self) -> BlockDelta {
+		self.block_delta
+	}
+
 	/// Returns the input sequence value for this clause.
 	pub fn sequence(&self) -> Sequence {
 		Sequence::from_height(self.block_delta)
@@ -101,14 +114,36 @@ impl Into<VtxoClause> for DelayedSignClause {
 /// timelock.
 #[derive(Debug, Clone)]
 pub struct TimelockSignClause {
-	pub pubkey: PublicKey,
-	pub timelock_height: BlockHeight,
+	// type invariants:
+	// - timelock_height is a valid locktime height
+
+	pubkey: PublicKey,
+	timelock_height: BlockHeight,
 }
 
 impl TimelockSignClause {
+	pub fn new(
+		pubkey: PublicKey,
+		timelock_height: BlockHeight,
+	) -> Result<Self, InvalidPolicyError> {
+		if LockTime::from_height(timelock_height).is_err() {
+			return Err(InvalidPolicyError::new("invalid timelock height"));
+		}
+
+		Ok(Self { pubkey, timelock_height })
+	}
+
+	pub fn public_key(&self) -> PublicKey {
+		self.pubkey
+	}
+
+	pub fn timelock_height(&self) -> BlockHeight {
+		self.timelock_height
+	}
+
 	/// Returns the absolute locktime for this clause.
 	pub fn locktime(&self) -> LockTime {
-		LockTime::from_height(self.timelock_height).expect("timelock height is valid")
+		LockTime::from_height(self.timelock_height).expect("type invariant")
 	}
 }
 
@@ -116,7 +151,10 @@ impl TapScriptClause for TimelockSignClause {
 	type WitnessData = schnorr::Signature;
 
 	fn tapscript(&self) -> ScriptBuf {
-		scripts::timelock_sign(self.timelock_height, self.pubkey.x_only_public_key().0)
+		scripts::timelock_sign(
+			LockTime::from_height(self.timelock_height).expect("type invariant"),
+			self.pubkey.x_only_public_key().0,
+		)
 	}
 
 	fn witness(
@@ -155,12 +193,39 @@ impl Into<VtxoClause> for TimelockSignClause {
 /// timelock, with an additional absolute one.
 #[derive(Debug, Clone)]
 pub struct DelayedTimelockSignClause {
-	pub pubkey: PublicKey,
-	pub timelock_height: BlockHeight,
-	pub block_delta: BlockDelta,
+	// type invariants:
+	// - timelock_height is a valid locktime height
+
+	pubkey: PublicKey,
+	timelock_height: BlockHeight,
+	block_delta: BlockDelta,
 }
 
 impl DelayedTimelockSignClause {
+	pub fn new(
+		pubkey: PublicKey,
+		timelock_height: BlockHeight,
+		block_delta: BlockDelta,
+	) -> Result<Self, InvalidPolicyError> {
+		if LockTime::from_height(timelock_height).is_err() {
+			return Err(InvalidPolicyError::new("invalid timelock height"));
+		}
+
+		Ok(Self { pubkey, timelock_height, block_delta })
+	}
+
+	pub fn public_key(&self) -> PublicKey {
+		self.pubkey
+	}
+
+	pub fn timelock_height(&self) -> BlockHeight {
+		self.timelock_height
+	}
+
+	pub fn delay_block_delta(&self) -> BlockDelta {
+		self.block_delta
+	}
+
 	/// Returns the input sequence for this clause.
 	pub fn sequence(&self) -> Sequence {
 		Sequence::from_height(self.block_delta)
@@ -168,7 +233,7 @@ impl DelayedTimelockSignClause {
 
 	/// Returns the absolute locktime for this clause.
 	pub fn locktime(&self) -> LockTime {
-		LockTime::from_height(self.timelock_height).expect("timelock height is valid")
+		LockTime::from_height(self.timelock_height).expect("type invariant")
 	}
 }
 
@@ -178,7 +243,7 @@ impl TapScriptClause for DelayedTimelockSignClause {
 	fn tapscript(&self) -> ScriptBuf {
 		scripts::delay_timelock_sign(
 			self.block_delta,
-			self.timelock_height,
+			LockTime::from_height(self.timelock_height).expect("type invariant"),
 			self.pubkey.x_only_public_key().0,
 		)
 	}
@@ -219,12 +284,32 @@ impl Into<VtxoClause> for DelayedTimelockSignClause {
 /// timelock, if preimage matching the payment hash is provided.
 #[derive(Debug, Clone)]
 pub struct HashDelaySignClause {
-	pub pubkey: PublicKey,
-	pub payment_hash: PaymentHash,
-	pub block_delta: BlockDelta,
+	pubkey: PublicKey,
+	preimage_hash: sha256::Hash,
+	block_delta: BlockDelta,
 }
 
 impl HashDelaySignClause {
+	pub fn new(
+		pubkey: PublicKey,
+		preimage_hash: sha256::Hash,
+		block_delta: BlockDelta,
+	) -> Self {
+		Self { pubkey, preimage_hash, block_delta }
+	}
+
+	pub fn public_key(&self) -> PublicKey {
+		self.pubkey
+	}
+
+	pub fn preimage_hash(&self) -> sha256::Hash {
+		self.preimage_hash
+	}
+
+	pub fn delay_block_delta(&self) -> BlockDelta {
+		self.block_delta
+	}
+
 	/// Returns the input sequence for this clause.
 	pub fn sequence(&self) -> Sequence {
 		Sequence::from_height(self.block_delta)
@@ -236,7 +321,7 @@ impl TapScriptClause for HashDelaySignClause {
 
 	fn tapscript(&self) -> ScriptBuf {
 		scripts::hash_delay_sign(
-			self.payment_hash.to_sha256_hash(),
+			self.preimage_hash,
 			self.block_delta,
 			self.pubkey.x_only_public_key().0,
 		)
@@ -580,7 +665,7 @@ mod tests {
 
 		let clause = HashDelaySignClause {
 			pubkey: USER_KEYPAIR.public_key(),
-			payment_hash: preimage.compute_payment_hash(),
+			preimage_hash: preimage.compute_payment_hash().to_sha256_hash(),
 			block_delta: 24,
 		};
 

@@ -2,9 +2,11 @@
 pub mod clause;
 pub mod signing;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use bitcoin::absolute::LockTime;
 use bitcoin::{Amount, ScriptBuf, TxOut, taproot};
 use bitcoin::secp256k1::PublicKey;
 
@@ -18,6 +20,20 @@ use crate::vtxo::policy::clause::{
 	DelayedSignClause, DelayedTimelockSignClause, HashDelaySignClause, HashSignClause,
 	TimelockSignClause, VtxoClause,
 };
+
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid script clause: {msg}")]
+pub struct InvalidPolicyError {
+	msg: Cow<'static, str>,
+}
+
+impl InvalidPolicyError {
+	fn new(msg: impl Into<Cow<'static, str>>) -> Self {
+		Self { msg: msg.into() }
+	}
+}
+
 
 /// Trait for policy types that can be used in a Vtxo.
 pub trait Policy: Clone + Send + Sync + 'static {
@@ -150,7 +166,7 @@ impl From<PubkeyVtxoPolicy> for VtxoPolicy {
 impl PubkeyVtxoPolicy {
 	/// Allows Alice to spend the VTXO after a delay.
 	pub fn user_pubkey_claim_clause(&self, exit_delta: BlockDelta) -> DelayedSignClause {
-		DelayedSignClause { pubkey: self.user_pubkey, block_delta: exit_delta }
+		DelayedSignClause::new(self.user_pubkey, exit_delta)
 	}
 
 	pub fn clauses(&self, exit_delta: BlockDelta) -> Vec<VtxoClause> {
@@ -198,7 +214,7 @@ impl CheckpointVtxoPolicy {
 		expiry_height: BlockHeight,
 		server_pubkey: PublicKey,
 	) -> TimelockSignClause {
-		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
+		TimelockSignClause::new(server_pubkey, expiry_height)
 	}
 
 	pub fn clauses(
@@ -343,9 +359,12 @@ impl HarkLeafVtxoPolicy {
 /// or give Alice her money back.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ServerHtlcSendVtxoPolicy {
-	pub user_pubkey: PublicKey,
-	pub payment_hash: PaymentHash,
-	pub htlc_expiry: BlockHeight,
+	// type invariants:
+	// - htlc_expiry is a valid locktime height
+
+	user_pubkey: PublicKey,
+	payment_hash: PaymentHash,
+	htlc_expiry: BlockHeight,
 }
 
 impl From<ServerHtlcSendVtxoPolicy> for VtxoPolicy {
@@ -355,6 +374,30 @@ impl From<ServerHtlcSendVtxoPolicy> for VtxoPolicy {
 }
 
 impl ServerHtlcSendVtxoPolicy {
+	pub fn new(
+		user_pubkey: PublicKey,
+		payment_hash: PaymentHash,
+		htlc_expiry: BlockHeight,
+	) -> Result<Self, InvalidPolicyError> {
+		if LockTime::from_height(htlc_expiry).is_err() {
+			return Err(InvalidPolicyError::new("invalid htlc_expiry block height"));
+		}
+
+		Ok(Self { user_pubkey, payment_hash, htlc_expiry })
+	}
+
+	pub fn user_pubkey(&self) -> PublicKey {
+		self.user_pubkey
+	}
+
+	pub fn payment_hash(&self) -> PaymentHash {
+		self.payment_hash
+	}
+
+	pub fn htlc_expiry(&self) -> BlockHeight {
+		self.htlc_expiry
+	}
+
 	/// Allows Server to spend the HTLC after the delta, if it knows the
 	/// preimage. Server can use this path if Alice tries to spend using her
 	/// clause.
@@ -363,11 +406,7 @@ impl ServerHtlcSendVtxoPolicy {
 		server_pubkey: PublicKey,
 		exit_delta: BlockDelta,
 	) -> HashDelaySignClause {
-		HashDelaySignClause {
-			pubkey: server_pubkey,
-			payment_hash: self.payment_hash,
-			block_delta: exit_delta
-		}
+		HashDelaySignClause::new(server_pubkey, self.payment_hash.to_sha256_hash(), exit_delta)
 	}
 
 	/// Allows Alice to spend the HTLC after its expiry and with a delay.
@@ -378,12 +417,11 @@ impl ServerHtlcSendVtxoPolicy {
 	pub fn user_claim_after_expiry_clause(
 		&self,
 		exit_delta: BlockDelta,
-	) -> DelayedTimelockSignClause {
-		DelayedTimelockSignClause {
-			pubkey: self.user_pubkey,
-			timelock_height: self.htlc_expiry,
-			block_delta: 2 * exit_delta
-		}
+	) -> Result<DelayedTimelockSignClause, InvalidPolicyError> {
+		let total_delta = exit_delta.checked_mul(2)
+			.ok_or_else(|| InvalidPolicyError::new("invalid exit_delta"))?;
+		Ok(DelayedTimelockSignClause::new(self.user_pubkey, self.htlc_expiry, total_delta)
+			.expect("type invariant on htlc_expiry"))
 	}
 
 
@@ -426,23 +464,55 @@ impl ServerHtlcSendVtxoPolicy {
 /// refused to collaborate.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ServerHtlcRecvVtxoPolicy {
-	pub user_pubkey: PublicKey,
-	pub payment_hash: PaymentHash,
-	pub htlc_expiry_delta: BlockDelta,
-	pub htlc_expiry: BlockHeight,
+	// type invariants:
+	// - htlc_expiry is a valid locktime height
+
+	user_pubkey: PublicKey,
+	payment_hash: PaymentHash,
+	htlc_expiry_delta: BlockDelta,
+	htlc_expiry: BlockHeight,
 }
 
 impl ServerHtlcRecvVtxoPolicy {
+	pub fn new(
+		user_pubkey: PublicKey,
+		payment_hash: PaymentHash,
+		htlc_expiry_delta: BlockDelta,
+		htlc_expiry: BlockHeight,
+	) -> Result<Self, InvalidPolicyError> {
+		if LockTime::from_height(htlc_expiry).is_err() {
+			return Err(InvalidPolicyError::new("invalid htlc_expiry block height"));
+		}
+
+		Ok(Self { user_pubkey, payment_hash, htlc_expiry_delta, htlc_expiry })
+	}
+
+	pub fn user_pubkey(&self) -> PublicKey {
+		self.user_pubkey
+	}
+
+	pub fn payment_hash(&self) -> PaymentHash {
+		self.payment_hash
+	}
+
+	pub fn htlc_expiry_delta(&self) -> BlockDelta {
+		self.htlc_expiry_delta
+	}
+
+	pub fn htlc_expiry(&self) -> BlockHeight {
+		self.htlc_expiry
+	}
+
 	/// Allows Alice to spend the HTLC if she knows the preimage, but with a
 	/// greater exit delta delay than server's clause. Alice must use this
 	/// path if she revealed the preimage but server refused to cosign
 	/// claim VTXO.
 	pub fn user_reveals_preimage_clause(&self, exit_delta: BlockDelta) -> HashDelaySignClause {
-		HashDelaySignClause {
-			pubkey: self.user_pubkey,
-			payment_hash: self.payment_hash,
-			block_delta: self.htlc_expiry_delta + exit_delta
-		}
+		HashDelaySignClause::new(
+			self.user_pubkey,
+			self.payment_hash.to_sha256_hash(),
+			self.htlc_expiry_delta + exit_delta,
+		)
 	}
 
 	/// Allows Server to spend the HTLC after the HTLC expiry, with an exit
@@ -453,11 +523,8 @@ impl ServerHtlcRecvVtxoPolicy {
 		server_pubkey: PublicKey,
 		exit_delta: BlockDelta,
 	) -> DelayedTimelockSignClause {
-		DelayedTimelockSignClause {
-			pubkey: server_pubkey,
-			timelock_height: self.htlc_expiry,
-			block_delta: exit_delta
-		}
+		DelayedTimelockSignClause::new(server_pubkey, self.htlc_expiry, exit_delta)
+			.expect("type invariant on htlc_expiry")
 	}
 
 	pub fn clauses(&self, exit_delta: BlockDelta, server_pubkey: PublicKey) -> Vec<VtxoClause> {

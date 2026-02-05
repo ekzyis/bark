@@ -138,10 +138,11 @@ impl AsRef<VtxoRequest> for SignedVtxoRequest {
 
 pub mod scripts {
 	use bitcoin::{opcodes, ScriptBuf, TapSighash, TapTweakHash, Transaction};
+	use bitcoin::absolute::LockTime;
 	use bitcoin::hashes::{sha256, ripemd160, Hash};
 	use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 
-	use bitcoin_ext::{BlockDelta, BlockHeight, TAPROOT_KEYSPEND_WEIGHT};
+	use bitcoin_ext::{BlockDelta, TAPROOT_KEYSPEND_WEIGHT};
 
 	use crate::musig;
 
@@ -158,10 +159,9 @@ pub mod scripts {
 	}
 
 	/// Create a tapscript that is a checksig and an absolute timelock.
-	pub fn timelock_sign(timelock_height: BlockHeight, pubkey: XOnlyPublicKey) -> ScriptBuf {
-		let lt = bitcoin::absolute::LockTime::from_height(timelock_height).unwrap();
+	pub fn timelock_sign(locktime: LockTime, pubkey: XOnlyPublicKey) -> ScriptBuf {
 		bitcoin::Script::builder()
-			.push_int(lt.to_consensus_u32() as i64)
+			.push_int(locktime.to_consensus_u32() as i64)
 			.push_opcode(opcodes::all::OP_CLTV)
 			.push_opcode(opcodes::all::OP_DROP)
 			.push_x_only_key(&pubkey)
@@ -172,13 +172,12 @@ pub mod scripts {
 	/// Create a tapscript
 	pub fn delay_timelock_sign(
 		delay_blocks: BlockDelta,
-		timelock_height: BlockHeight,
+		locktime: LockTime,
 		pubkey: XOnlyPublicKey,
 	) -> ScriptBuf {
 		let csv = bitcoin::Sequence::from_height(delay_blocks);
-		let lt = bitcoin::absolute::LockTime::from_height(timelock_height).unwrap();
 		bitcoin::Script::builder()
-			.push_int(lt.to_consensus_u32().try_into().unwrap())
+			.push_int(locktime.to_consensus_u32().try_into().unwrap())
 			.push_opcode(opcodes::all::OP_CLTV)
 			.push_opcode(opcodes::all::OP_DROP)
 			.push_int(csv.to_consensus_u32().try_into().unwrap())
