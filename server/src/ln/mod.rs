@@ -10,6 +10,7 @@ use ark::arkoor::ArkoorDestination;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{schnorr, PublicKey};
+use chrono::Local;
 use tracing::{error, info, trace};
 use uuid::Uuid;
 
@@ -521,10 +522,16 @@ impl Server {
 					let vtxos = self.db.get_vtxos_by_id(&[vtxo_id]).await?;
 					let vtxo = vtxos.first().badarg("vtxo for proof not found")?;
 					if !vtxo.is_spendable() {
+						let expires_at = Local::now() + chrono::Duration::days(1);
+						let _ = self.vtxo_bans.ban([vtxo_id], expires_at).await;
 						return badarg!("vtxo for proof is not spendable");
 					}
 
-					challenge.verify_input_vtxo_sig(&vtxo.vtxo, &ownership_proof).context("vtxo ownership proof invalid")?;
+					if let Err(e) = challenge.verify_input_vtxo_sig(&vtxo.vtxo, &ownership_proof) {
+						let expires_at = Local::now() + chrono::Duration::days(1);
+						let _ = self.vtxo_bans.ban([vtxo_id], expires_at).await;
+						return Err(e).context("vtxo ownership proof invalid");
+					}
 				},
 				LightningReceiveAntiDos::Token(token_string) => {
 					let api_key = self.db.get_integration_api_key_by_api_key(Uuid::parse_str(CAPTAIND_API_KEY)
