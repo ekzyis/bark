@@ -217,6 +217,16 @@ impl TryFrom<BlockDelta> for PolicyBlockDelta {
 	}
 }
 
+// this is useful for conversion from protobuf that doesn't support u16
+impl TryFrom<u32> for PolicyBlockDelta {
+	type Error = PolicyError;
+	fn try_from(v: u32) -> Result<Self, Self::Error> {
+	    Self::new(v.try_into()
+			.map_err(|_| PolicyError::new("block height delta exceeds maximum value"))?
+		)
+	}
+}
+
 impl fmt::Display for PolicyBlockDelta {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 	    fmt::Display::fmt(&self.to_block_delta(), f)

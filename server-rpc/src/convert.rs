@@ -162,23 +162,18 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 				.map_err(|_| "invalid mailbox pubkey")?,
 			round_interval: Duration::from_secs(v.round_interval_secs as u64),
 			nb_round_nonces: v.nb_round_nonces as usize,
-			vtxo_exit_delta: v.vtxo_exit_delta.try_into().ok()
-				.and_then(|v| PolicyBlockDelta::new(v).ok())
-				.ok_or("invalid vtxo exit delta")?,
-			vtxo_expiry_delta: v.vtxo_expiry_delta.try_into().ok()
-				.and_then(|v| PolicyBlockDelta::new(v).ok())
-				.ok_or("invalid vtxo expiry delta")?,
-			htlc_send_expiry_delta: v.htlc_send_expiry_delta.try_into().ok()
-				.and_then(|v| PolicyBlockDelta::new(v).ok())
-				.ok_or("invalid htlc send expiry delta")?,
-			htlc_expiry_delta: v.htlc_expiry_delta.try_into().ok()
-				.and_then(|v| PolicyBlockDelta::new(v).ok())
-				.ok_or("invalid htlc expiry delta")?,
+			vtxo_exit_delta: v.vtxo_exit_delta.try_into()
+				.map_err(|_| "invalid VTXO exit delta")?,
+			vtxo_expiry_delta: v.vtxo_expiry_delta.try_into()
+				.map_err(|_| "invalid VTXO expiry delta")?,
+			htlc_send_expiry_delta: v.htlc_send_expiry_delta.try_into()
+				.map_err(|_| "invalid HTLC send expiry delta")?,
+			htlc_expiry_delta: v.htlc_expiry_delta.try_into()
+				.map_err(|_| "invalid HTLC expiry delta")?,
 			max_vtxo_amount: v.max_vtxo_amount.map(|v| Amount::from_sat(v)),
 			required_board_confirmations: v.required_board_confirmations as usize,
-			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.try_into().ok()
-				.and_then(|v| PolicyBlockDelta::new(v).ok())
-				.ok_or("invalid max user invoice cltv delta")?,
+			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.try_into()
+				.map_err(|_| "invalid max user invoice cltv delta")?,
 			min_board_amount: Amount::from_sat(v.min_board_amount),
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			offboard_fixed_fee_vb: v.offboard_fixed_fee_vb,

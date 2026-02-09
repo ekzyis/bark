@@ -311,8 +311,7 @@ impl rpc::server::ArkService for Server {
 		let payment_hash = PaymentHash::from_bytes(req.payment_hash)?;
 		let amount = Amount::from_sat(req.amount_sat);
 		//TODO(stevenroose) continue
-		let min_cltv_delta = req.min_cltv_delta.try_into().ok()
-			.and_then(PolicyBlockDelta::new)
+		let min_cltv_delta = req.min_cltv_delta.try_into()
 			.badarg("invalid min_cltv_delta")?;
 
 		let resp = self.start_lightning_receive(payment_hash, amount, min_cltv_delta).await
