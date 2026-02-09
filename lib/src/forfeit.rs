@@ -26,7 +26,7 @@ pub fn hark_forfeit_claim_taproot(
 ) -> TaprootSpendInfo {
 	let agg_pk = vtxo.forfeit_agg_pubkey();
 	taproot::TaprootBuilder::new()
-		.add_leaf(1, exit_clause(vtxo.user_pubkey(), vtxo.exit_delta())).unwrap()
+		.add_leaf(1, exit_clause(vtxo.user_pubkey(), vtxo.exit_delta().to_block_delta())).unwrap()
 		.add_leaf(1, unlock_clause(agg_pk, unlock_hash)).unwrap()
 		.finalize(&SECP, agg_pk).unwrap()
 }

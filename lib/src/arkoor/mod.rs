@@ -1567,8 +1567,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1640,8 +1640,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1735,8 +1735,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1808,8 +1808,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1900,8 +1900,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1989,8 +1989,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta : 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2040,8 +2040,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(200),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2130,8 +2130,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(500),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2219,8 +2219,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2260,8 +2260,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(400),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2301,8 +2301,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2348,8 +2348,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2400,8 +2400,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(600),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2446,8 +2446,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();

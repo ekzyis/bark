@@ -1,11 +1,29 @@
+//!
+//! VTXO policies
+//! =============
+//!
+//! # Block height and block height delta invariants
+//!
+//! In order to ensure that block heights and block height deltas never result in
+//! invalid absolute locktimes (`nLockTimes`) or invalid relative locktimes (`nSequence`),
+//! we can't accept all possible [BlockHeight] or [BlockDelta] values in our policies.
+//!
+//! We enforce the following invariants:
+//!
+//! * Any [PolicyBlockDelta] can be multiplied by 4 and result in a valid
+//!   relative locktime.
+//! * Any [PolicyBlockHeight] plus up to 4 times any [PolicyBlockDelta] will
+//!   result in a valid absolute locktime.
+//!
 
 pub mod clause;
 pub mod signing;
 
 use std::fmt;
+use std::ops::Deref;
 use std::str::FromStr;
 
-use bitcoin::{Amount, ScriptBuf, TxOut, taproot};
+use bitcoin::{taproot, Amount, ScriptBuf, Sequence, TxOut};
 use bitcoin::secp256k1::PublicKey;
 
 use bitcoin_ext::{BlockDelta, BlockHeight, TaprootSpendInfoExt};
@@ -19,6 +37,145 @@ use crate::vtxo::policy::clause::{
 	TimelockSignClause, VtxoClause,
 };
 
+
+
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid policy data: {msg}")]
+pub struct PolicyError {
+	// intentionally very limited and lightweight
+	msg: &'static str,
+}
+
+impl PolicyError {
+	fn new(msg: &'static str) -> Self {
+		Self { msg }
+	}
+}
+
+/// The number of times a block delta used in policies can be multiplied
+/// and still produce a valid relative locktime
+const MAX_BLOCK_DELTA_MULTIPLIER: u16 = 4;
+
+/// The maximum value of a block delta used in policies
+const MAX_BLOCK_DELTA: BlockDelta = u16::MAX / MAX_BLOCK_DELTA_MULTIPLIER;
+
+/// The maximum value of a block height used in policies
+const MAX_BLOCK_HEIGHT: BlockHeight =
+	bitcoin::absolute::LOCK_TIME_THRESHOLD - 1 - (u16::MAX as u32);
+
+
+/// A block height used in VTXO policies
+///
+/// For the invariant of this type, see the module documentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct PolicyBlockHeight(BlockHeight);
+
+impl PolicyBlockHeight {
+	/// Create a new [ExpiryBlockHeight]
+	pub fn new(block_height: BlockHeight) -> Result<PolicyBlockHeight, PolicyError> {
+		if block_height > MAX_BLOCK_HEIGHT {
+			Err(PolicyError::new("block height exceeds maximum value"))
+		} else {
+			Ok(Self(block_height))
+		}
+	}
+
+	/// Convert into a regular [BlockHeight]
+	pub fn to_block_height(&self) -> BlockHeight {
+		self.0
+	}
+
+	/// Create an absolute locktime with this block height value
+	pub fn to_lock_time(&self) -> bitcoin::absolute::LockTime {
+		bitcoin::absolute::LockTime::from_height(self.to_block_height())
+			.expect("type invariant ensures that this is valid")
+	}
+}
+
+impl Deref for PolicyBlockHeight {
+	type Target = BlockHeight;
+	fn deref(&self) -> &Self::Target {
+	    &self.0
+	}
+}
+
+impl From<PolicyBlockHeight> for BlockHeight {
+	fn from(v: PolicyBlockHeight) -> Self {
+	    v.to_block_height()
+	}
+}
+
+impl TryFrom<BlockHeight> for PolicyBlockHeight {
+	type Error = PolicyError;
+	fn try_from(v: BlockHeight) -> Result<Self, Self::Error> {
+	    Self::new(v)
+	}
+}
+
+impl fmt::Display for PolicyBlockHeight {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+	    fmt::Display::fmt(&self.to_block_height(), f)
+	}
+}
+
+
+/// A block height delta used in VTXO policies
+///
+/// For the invariant of this type, see the module documentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct PolicyBlockDelta(BlockDelta);
+
+impl PolicyBlockDelta {
+	/// Create a new [ExitDelta]
+	pub fn new(block_delta: BlockDelta) -> Result<PolicyBlockDelta, PolicyError> {
+		if block_delta > MAX_BLOCK_DELTA {
+			Err(PolicyError::new("block height delta exceeds maximum value"))
+		} else {
+			Ok(Self(block_delta))
+		}
+	}
+
+	/// Convert into a regular [BlockDelta]
+	pub fn to_block_delta(&self) -> BlockDelta {
+		self.0
+	}
+
+	/// Conver to an input sequence number to be used as a relative locktime
+	pub fn to_relative_locktime_sequence(&self) -> Sequence {
+		Sequence::from_height(self.to_block_delta())
+	}
+}
+
+impl Deref for PolicyBlockDelta {
+	type Target = BlockDelta;
+	fn deref(&self) -> &Self::Target {
+	    &self.0
+	}
+}
+
+impl From<PolicyBlockDelta> for BlockDelta {
+	fn from(v: PolicyBlockDelta) -> Self {
+	    v.to_block_delta()
+	}
+}
+
+impl TryFrom<BlockDelta> for PolicyBlockDelta {
+	type Error = PolicyError;
+	fn try_from(v: BlockDelta) -> Result<Self, Self::Error> {
+	    Self::new(v)
+	}
+}
+
+impl fmt::Display for PolicyBlockDelta {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+	    fmt::Display::fmt(&self.to_block_delta(), f)
+	}
+}
+
+
 /// Trait for policy types that can be used in a Vtxo.
 pub trait Policy: Clone + Send + Sync + 'static {
 	fn policy_type(&self) -> VtxoPolicyKind;
@@ -26,15 +183,15 @@ pub trait Policy: Clone + Send + Sync + 'static {
 	fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo;
 
 	fn script_pubkey(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> ScriptBuf {
 		Policy::taproot(self, server_pubkey, exit_delta, expiry_height).script_pubkey()
 	}
@@ -43,8 +200,8 @@ pub trait Policy: Clone + Send + Sync + 'static {
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> TxOut {
 		TxOut {
 			script_pubkey: Policy::script_pubkey(self, server_pubkey, exit_delta, expiry_height),
@@ -54,8 +211,8 @@ pub trait Policy: Clone + Send + Sync + 'static {
 
 	fn clauses(
 		&self,
-		exit_delta: u16,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause>;
 }
@@ -149,18 +306,18 @@ impl From<PubkeyVtxoPolicy> for VtxoPolicy {
 
 impl PubkeyVtxoPolicy {
 	/// Allows Alice to spend the VTXO after a delay.
-	pub fn user_pubkey_claim_clause(&self, exit_delta: BlockDelta) -> DelayedSignClause {
-		DelayedSignClause { pubkey: self.user_pubkey, block_delta: exit_delta }
+	pub fn user_pubkey_claim_clause(&self, exit_delta: PolicyBlockDelta) -> DelayedSignClause {
+		DelayedSignClause { pubkey: self.user_pubkey, block_delta: exit_delta.to_block_delta() }
 	}
 
-	pub fn clauses(&self, exit_delta: BlockDelta) -> Vec<VtxoClause> {
+	pub fn clauses(&self, exit_delta: PolicyBlockDelta) -> Vec<VtxoClause> {
 		vec![self.user_pubkey_claim_clause(exit_delta).into()]
 	}
 
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 	) -> taproot::TaprootSpendInfo {
 		let combined_pk = musig::combine_keys([self.user_pubkey, server_pubkey])
 			.x_only_public_key().0;
@@ -195,7 +352,7 @@ impl CheckpointVtxoPolicy {
 	/// Allows Server to spend the checkpoint after expiry height.
 	pub fn server_sweeping_clause(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> TimelockSignClause {
 		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
@@ -203,7 +360,7 @@ impl CheckpointVtxoPolicy {
 
 	pub fn clauses(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		vec![self.server_sweeping_clause(expiry_height, server_pubkey).into()]
@@ -212,7 +369,7 @@ impl CheckpointVtxoPolicy {
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let combined_pk = musig::combine_keys([self.user_pubkey, server_pubkey])
 			.x_only_public_key().0;
@@ -239,7 +396,7 @@ impl ExpiryVtxoPolicy {
 	/// Allows Server to spend after expiry height.
 	pub fn server_sweeping_clause(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> TimelockSignClause {
 		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
@@ -247,7 +404,7 @@ impl ExpiryVtxoPolicy {
 
 	pub fn clauses(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		vec![self.server_sweeping_clause(expiry_height, server_pubkey).into()]
@@ -256,7 +413,7 @@ impl ExpiryVtxoPolicy {
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let server_sweeping_clause = self.server_sweeping_clause(expiry_height, server_pubkey);
 
@@ -284,7 +441,7 @@ impl HarkLeafVtxoPolicy {
 	/// Creates the expiry clause allowing the server to sweep after expiry.
 	pub fn expiry_clause(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> TimelockSignClause {
 		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
@@ -299,7 +456,7 @@ impl HarkLeafVtxoPolicy {
 	/// Returns the clauses for this policy.
 	pub fn clauses(
 		&self,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		vec![
@@ -312,7 +469,7 @@ impl HarkLeafVtxoPolicy {
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let agg_pk = musig::combine_keys([self.user_pubkey, server_pubkey]);
 		let expiry_clause = self.expiry_clause(expiry_height, server_pubkey);
@@ -345,7 +502,7 @@ impl HarkLeafVtxoPolicy {
 pub struct ServerHtlcSendVtxoPolicy {
 	pub user_pubkey: PublicKey,
 	pub payment_hash: PaymentHash,
-	pub htlc_expiry: BlockHeight,
+	pub htlc_expiry: PolicyBlockHeight,
 }
 
 impl From<ServerHtlcSendVtxoPolicy> for VtxoPolicy {
@@ -361,12 +518,12 @@ impl ServerHtlcSendVtxoPolicy {
 	pub fn server_reveals_preimage_clause(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 	) -> HashDelaySignClause {
 		HashDelaySignClause {
 			pubkey: server_pubkey,
 			payment_hash: self.payment_hash,
-			block_delta: exit_delta
+			block_delta: exit_delta.to_block_delta(),
 		}
 	}
 
@@ -377,24 +534,26 @@ impl ServerHtlcSendVtxoPolicy {
 	/// money back.
 	pub fn user_claim_after_expiry_clause(
 		&self,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 	) -> DelayedTimelockSignClause {
 		DelayedTimelockSignClause {
 			pubkey: self.user_pubkey,
 			timelock_height: self.htlc_expiry,
-			block_delta: 2 * exit_delta
+			block_delta: exit_delta.to_block_delta()
+				.checked_mul(2)
+				.expect("type invariant ensures we can multiply delta by 2"),
 		}
 	}
 
 
-	pub fn clauses(&self, exit_delta: BlockDelta, server_pubkey: PublicKey) -> Vec<VtxoClause> {
+	pub fn clauses(&self, exit_delta: PolicyBlockDelta, server_pubkey: PublicKey) -> Vec<VtxoClause> {
 		vec![
 			self.server_reveals_preimage_clause(server_pubkey, exit_delta).into(),
 			self.user_claim_after_expiry_clause(exit_delta).into(),
 		]
 	}
 
-	pub fn taproot(&self, server_pubkey: PublicKey, exit_delta: BlockDelta) -> taproot::TaprootSpendInfo {
+	pub fn taproot(&self, server_pubkey: PublicKey, exit_delta: PolicyBlockDelta) -> taproot::TaprootSpendInfo {
 		let server_reveals_preimage_clause = self.server_reveals_preimage_clause(server_pubkey, exit_delta);
 		let user_claim_after_expiry_clause = self.user_claim_after_expiry_clause(exit_delta);
 
@@ -428,8 +587,8 @@ impl ServerHtlcSendVtxoPolicy {
 pub struct ServerHtlcRecvVtxoPolicy {
 	pub user_pubkey: PublicKey,
 	pub payment_hash: PaymentHash,
-	pub htlc_expiry_delta: BlockDelta,
-	pub htlc_expiry: BlockHeight,
+	pub htlc_expiry_delta: PolicyBlockDelta,
+	pub htlc_expiry: PolicyBlockHeight,
 }
 
 impl ServerHtlcRecvVtxoPolicy {
@@ -437,11 +596,16 @@ impl ServerHtlcRecvVtxoPolicy {
 	/// greater exit delta delay than server's clause. Alice must use this
 	/// path if she revealed the preimage but server refused to cosign
 	/// claim VTXO.
-	pub fn user_reveals_preimage_clause(&self, exit_delta: BlockDelta) -> HashDelaySignClause {
+	pub fn user_reveals_preimage_clause(
+		&self,
+		exit_delta: PolicyBlockDelta,
+	) -> HashDelaySignClause {
 		HashDelaySignClause {
 			pubkey: self.user_pubkey,
 			payment_hash: self.payment_hash,
-			block_delta: self.htlc_expiry_delta + exit_delta
+			block_delta: self.htlc_expiry_delta.to_block_delta()
+				.checked_add(exit_delta.to_block_delta())
+				.expect("type invariant ensures we can add two deltas together"),
 		}
 	}
 
@@ -451,24 +615,34 @@ impl ServerHtlcRecvVtxoPolicy {
 	pub fn server_claim_after_expiry_clause(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 	) -> DelayedTimelockSignClause {
 		DelayedTimelockSignClause {
 			pubkey: server_pubkey,
 			timelock_height: self.htlc_expiry,
-			block_delta: exit_delta
+			block_delta: exit_delta.to_block_delta(),
 		}
 	}
 
-	pub fn clauses(&self, exit_delta: BlockDelta, server_pubkey: PublicKey) -> Vec<VtxoClause> {
+	pub fn clauses(
+		&self,
+		exit_delta: PolicyBlockDelta,
+		server_pubkey: PublicKey,
+	) -> Vec<VtxoClause> {
 		vec![
 			self.user_reveals_preimage_clause(exit_delta).into(),
 			self.server_claim_after_expiry_clause(server_pubkey, exit_delta).into(),
 		]
 	}
 
-	pub fn taproot(&self, server_pubkey: PublicKey, exit_delta: BlockDelta) -> taproot::TaprootSpendInfo {
-		let server_claim_after_expiry_clause = self.server_claim_after_expiry_clause(server_pubkey, exit_delta);
+	pub fn taproot(
+		&self,
+		server_pubkey: PublicKey,
+		exit_delta: PolicyBlockDelta,
+	) -> taproot::TaprootSpendInfo {
+		let server_claim_after_expiry_clause = self.server_claim_after_expiry_clause(
+			server_pubkey, exit_delta,
+		);
 		let user_reveals_preimage_clause = self.user_reveals_preimage_clause(exit_delta);
 
 		let combined_pk = musig::combine_keys([self.user_pubkey, server_pubkey])
@@ -514,7 +688,7 @@ impl VtxoPolicy {
 	pub fn new_server_htlc_send(
 		user_pubkey: PublicKey,
 		payment_hash: PaymentHash,
-		htlc_expiry: BlockHeight,
+		htlc_expiry: PolicyBlockHeight,
 	) -> Self {
 		Self::ServerHtlcSend(ServerHtlcSendVtxoPolicy { user_pubkey, payment_hash, htlc_expiry })
 	}
@@ -530,8 +704,8 @@ impl VtxoPolicy {
 	pub fn new_server_htlc_recv(
 		user_pubkey: PublicKey,
 		payment_hash: PaymentHash,
-		htlc_expiry: BlockHeight,
-		htlc_expiry_delta: BlockDelta,
+		htlc_expiry: PolicyBlockHeight,
+		htlc_expiry_delta: PolicyBlockDelta,
 	) -> Self {
 		Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
 			user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta,
@@ -600,8 +774,8 @@ impl VtxoPolicy {
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let _ = expiry_height; // not used by user-facing policies
 		match self {
@@ -614,8 +788,8 @@ impl VtxoPolicy {
 	pub fn script_pubkey(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> ScriptBuf {
 		self.taproot(server_pubkey, exit_delta, expiry_height).script_pubkey()
 	}
@@ -624,8 +798,8 @@ impl VtxoPolicy {
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> TxOut {
 		TxOut {
 			value: amount,
@@ -635,8 +809,8 @@ impl VtxoPolicy {
 
 	pub fn clauses(
 		&self,
-		exit_delta: u16,
-		_expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		_expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		match self {
@@ -721,8 +895,8 @@ impl ServerVtxoPolicy {
 	pub fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let _ = exit_delta; // not used by server-only policies
 		match self {
@@ -736,16 +910,16 @@ impl ServerVtxoPolicy {
 	pub fn script_pubkey(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> ScriptBuf {
 		self.taproot(server_pubkey, exit_delta, expiry_height).script_pubkey()
 	}
 
 	pub fn clauses(
 		&self,
-		exit_delta: u16,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		let _ = exit_delta; // not used for server-only policies
@@ -779,16 +953,16 @@ impl Policy for VtxoPolicy {
 	fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		VtxoPolicy::taproot(self, server_pubkey, exit_delta, expiry_height)
 	}
 
 	fn clauses(
 		&self,
-		exit_delta: u16,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		VtxoPolicy::clauses(self, exit_delta, expiry_height, server_pubkey)
@@ -803,16 +977,16 @@ impl Policy for ServerVtxoPolicy {
 	fn taproot(
 		&self,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		ServerVtxoPolicy::taproot(self, server_pubkey, exit_delta, expiry_height)
 	}
 
 	fn clauses(
 		&self,
-		exit_delta: u16,
-		expiry_height: BlockHeight,
+		exit_delta: PolicyBlockDelta,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		ServerVtxoPolicy::clauses(self, exit_delta, expiry_height, server_pubkey)
@@ -841,6 +1015,27 @@ mod tests {
 		static ref SERVER_KEYPAIR: Keypair = Keypair::from_str("1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426").unwrap();
 	}
 
+	#[test]
+	fn test_block_height_and_delta_invariant() {
+		// since all u16 values are valid relative locktimes, we only have to check that
+		// multiplying doesn't overflow in the u16 sphere
+		(MAX_BLOCK_DELTA as u16).checked_mul(MAX_BLOCK_DELTA_MULTIPLIER as u16)
+			.expect("block delta multiplication overflow");
+		let max_delta_multiplied = (MAX_BLOCK_DELTA as u32)
+			.checked_mul(MAX_BLOCK_DELTA_MULTIPLIER as u32)
+			.expect("block delta multiplication overflow");
+		assert!(max_delta_multiplied <= (u16::MAX as u32));
+
+		// for block heights, the maximum valid block height limit is
+		// one less than the following constant:
+		//     pub const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
+
+		let max_height_added = MAX_BLOCK_HEIGHT.checked_add(max_delta_multiplied)
+			.expect("max height add overflow");
+		bitcoin::absolute::LockTime::from_height(max_height_added)
+			.expect("max height added with max delta is invalid locktime");
+	}
+
 	fn transaction() -> bitcoin::Transaction {
 		let address = bitcoin::Address::from_str("tb1q00h5delzqxl7xae8ufmsegghcl4jwfvdnd8530")
 			.unwrap().assume_checked();
@@ -866,7 +1061,7 @@ mod tests {
 			unlock_hash,
 		};
 
-		let expiry_height = 100_000;
+		let expiry_height = 100_000.try_into().unwrap();
 
 		// Build the taproot spend info using the policy
 		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), expiry_height);
@@ -939,7 +1134,7 @@ mod tests {
 			unlock_hash,
 		};
 
-		let expiry_height = 100;
+		let expiry_height = 100.try_into().unwrap();
 
 		// Build the taproot spend info using the policy
 		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), expiry_height);

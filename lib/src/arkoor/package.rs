@@ -467,8 +467,8 @@ mod test {
 		DummyTestVtxoSpec {
 			amount: amt + P2TR_DUST,
 			fee: P2TR_DUST,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: 1000.try_into().unwrap(),
+			exit_delta: 128.try_into().unwrap(),
 			user_keypair: alice_keypair(),
 			server_keypair: server_keypair()
 		}.build()

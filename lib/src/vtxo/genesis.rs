@@ -7,12 +7,12 @@ use bitcoin::key::TweakedPublicKey;
 use bitcoin::sighash;
 use bitcoin::taproot::{self, TapLeafHash, LeafVersion, TapTweakHash};
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt};
+use bitcoin_ext::{fee, TaprootSpendInfoExt};
 
-use crate::SECP;
-use crate::musig;
+use crate::{musig, SECP};
 use crate::tree::signed::{cosign_taproot, leaf_cosign_taproot, unlock_clause};
 use crate::vtxo::MaybePreimage;
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 
 /// Represents the kind of [GenesisTransition]
 pub enum TransitionKind {
@@ -59,7 +59,7 @@ impl CosignedGenesis {
 	pub fn input_taproot(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		let agg_pk = musig::combine_keys(self.pubkeys.iter().copied())
 			.x_only_public_key().0;
@@ -70,7 +70,7 @@ impl CosignedGenesis {
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> TxOut {
 		TxOut {
 			value: amount,
@@ -96,7 +96,7 @@ impl CosignedGenesis {
 		input_idx: usize,
 		prev_txout: &TxOut,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> Result<(), &'static str> {
 		let signature = match self.signature {
 			Some(sig) => sig,
@@ -135,7 +135,7 @@ impl HashLockedCosignedGenesis {
 	pub fn input_taproot(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> taproot::TaprootSpendInfo {
 		leaf_cosign_taproot(self.user_pubkey, server_pubkey, expiry_height, self.unlock.hash())
 	}
@@ -144,7 +144,7 @@ impl HashLockedCosignedGenesis {
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> TxOut {
 		TxOut {
 			value: amount,
@@ -155,7 +155,7 @@ impl HashLockedCosignedGenesis {
 	pub fn witness(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> Witness {
 		// No witness if the preimage or sig is missing
 		let preimage = match self.unlock {
@@ -204,7 +204,7 @@ impl HashLockedCosignedGenesis {
 		input_idx: usize,
 		prev_txout: &TxOut,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> Result<(), &'static str> {
 		match self.unlock {
 			MaybePreimage::Preimage(_) => {},
@@ -357,8 +357,8 @@ impl GenesisTransition {
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
-		_exit_delta: BlockDelta,
+		expiry_height: PolicyBlockHeight,
+		_exit_delta: PolicyBlockDelta,
 	) -> TxOut {
 		match self {
 			Self::Cosigned(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
@@ -371,7 +371,7 @@ impl GenesisTransition {
 	pub fn witness(
 		&self,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> Witness {
 		match self {
 			Self::Cosigned(inner) => inner.witness(),
@@ -436,7 +436,7 @@ impl GenesisItem {
 		prev: OutPoint,
 		next: TxOut,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 	) -> Transaction {
 		Transaction {
 			version: bitcoin::transaction::Version(3),

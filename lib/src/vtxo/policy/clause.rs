@@ -1,16 +1,14 @@
 
-use bitcoin::absolute::LockTime;
 use bitcoin::hashes::sha256;
 use bitcoin::key::constants::SCHNORR_SIGNATURE_SIZE;
 use bitcoin::secp256k1::schnorr;
 use bitcoin::taproot::{self, ControlBlock};
 use bitcoin::{Sequence, VarInt, Witness};
 use bitcoin::{secp256k1::PublicKey, ScriptBuf};
-
-use bitcoin_ext::{BlockDelta, BlockHeight};
+use bitcoin_ext::BlockDelta;
 
 use crate::lightning::{PREIMAGE_SIZE, PaymentHash, Preimage};
-use crate::vtxo::policy::Policy;
+use crate::vtxo::policy::{Policy, PolicyBlockHeight};
 use crate::{Vtxo, scripts};
 
 /// A trait describing a VTXO policy clause.
@@ -102,13 +100,13 @@ impl Into<VtxoClause> for DelayedSignClause {
 #[derive(Debug, Clone)]
 pub struct TimelockSignClause {
 	pub pubkey: PublicKey,
-	pub timelock_height: BlockHeight,
+	pub timelock_height: PolicyBlockHeight
 }
 
 impl TimelockSignClause {
 	/// Returns the absolute locktime for this clause.
-	pub fn locktime(&self) -> LockTime {
-		LockTime::from_height(self.timelock_height).expect("timelock height is valid")
+	pub fn locktime(&self) -> bitcoin::absolute::LockTime {
+		self.timelock_height.to_lock_time()
 	}
 }
 
@@ -156,7 +154,7 @@ impl Into<VtxoClause> for TimelockSignClause {
 #[derive(Debug, Clone)]
 pub struct DelayedTimelockSignClause {
 	pub pubkey: PublicKey,
-	pub timelock_height: BlockHeight,
+	pub timelock_height: PolicyBlockHeight,
 	pub block_delta: BlockDelta,
 }
 
@@ -167,8 +165,8 @@ impl DelayedTimelockSignClause {
 	}
 
 	/// Returns the absolute locktime for this clause.
-	pub fn locktime(&self) -> LockTime {
-		LockTime::from_height(self.timelock_height).expect("timelock height is valid")
+	pub fn locktime(&self) -> bitcoin::absolute::LockTime {
+		self.timelock_height.to_lock_time()
 	}
 }
 
@@ -513,7 +511,7 @@ mod tests {
 	fn test_timelock_sign_clause() {
 		let clause = TimelockSignClause {
 			pubkey: USER_KEYPAIR.public_key(),
-			timelock_height: 100,
+			timelock_height: 100.try_into().unwrap(),
 		};
 
 		// We compute taproot material for the clause
@@ -545,7 +543,7 @@ mod tests {
 	fn test_delayed_timelock_clause() {
 		let clause = DelayedTimelockSignClause {
 			pubkey: USER_KEYPAIR.public_key(),
-			timelock_height: 100,
+			timelock_height: 100.try_into().unwrap(),
 			block_delta: 24,
 		};
 

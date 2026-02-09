@@ -85,8 +85,9 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 use bitcoin::taproot::TapTweakHash;
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, TxOutExt};
+use bitcoin_ext::{fee, BlockDelta, TxOutExt};
 
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use crate::{musig, scripts};
 use crate::encode::{
 	LengthPrefixedVector, OversizedVectorError, ProtocolDecodingError, ProtocolEncoding, ReadExt,
@@ -352,9 +353,9 @@ impl<'a, P: Policy> FusedIterator for VtxoTxIter<'a, P> {}
 pub struct VtxoSpec<P = VtxoPolicy> {
 	pub policy: P,
 	pub amount: Amount,
-	pub expiry_height: BlockHeight,
+	pub expiry_height: PolicyBlockHeight,
 	pub server_pubkey: PublicKey,
-	pub exit_delta: BlockDelta,
+	pub exit_delta: PolicyBlockDelta,
 }
 
 impl<P: Policy> VtxoSpec<P> {
@@ -391,10 +392,10 @@ impl<P: Policy> VtxoSpec<P> {
 pub struct Vtxo<P = VtxoPolicy> {
 	pub(crate) policy: P,
 	pub(crate) amount: Amount,
-	pub(crate) expiry_height: BlockHeight,
+	pub(crate) expiry_height: PolicyBlockHeight,
 
 	pub(crate) server_pubkey: PublicKey,
-	pub(crate) exit_delta: BlockDelta,
+	pub(crate) exit_delta: PolicyBlockDelta,
 
 	pub(crate) anchor_point: OutPoint,
 	pub(crate) genesis: Vec<genesis::GenesisItem>,
@@ -446,7 +447,7 @@ impl<P: Policy> Vtxo<P> {
 	}
 
 	/// The expiry height of the [Vtxo].
-	pub fn expiry_height(&self) -> BlockHeight {
+	pub fn expiry_height(&self) -> PolicyBlockHeight {
 		self.expiry_height
 	}
 
@@ -456,7 +457,7 @@ impl<P: Policy> Vtxo<P> {
 	}
 
 	/// The relative timelock block delta used for exits.
-	pub fn exit_delta(&self) -> BlockDelta {
+	pub fn exit_delta(&self) -> PolicyBlockDelta {
 		self.exit_delta
 	}
 
@@ -769,7 +770,7 @@ impl ProtocolEncoding for VtxoPolicy {
 				w.emit_u8(VTXO_POLICY_SERVER_HTLC_SEND)?;
 				user_pubkey.encode(w)?;
 				payment_hash.to_sha256_hash().encode(w)?;
-				w.emit_u32(*htlc_expiry)?;
+				w.emit_u32(htlc_expiry.to_block_height())?;
 			},
 			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
 				user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta,
@@ -777,8 +778,8 @@ impl ProtocolEncoding for VtxoPolicy {
 				w.emit_u8(VTXO_POLICY_SERVER_HTLC_RECV)?;
 				user_pubkey.encode(w)?;
 				payment_hash.to_sha256_hash().encode(w)?;
-				w.emit_u32(*htlc_expiry)?;
-				w.emit_u16(*htlc_expiry_delta)?;
+				w.emit_u32(htlc_expiry.to_block_height())?;
+				w.emit_u16(htlc_expiry_delta.to_block_delta())?;
 			},
 		}
 		Ok(())
@@ -805,15 +806,22 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 		VTXO_POLICY_SERVER_HTLC_SEND => {
 			let user_pubkey = PublicKey::decode(r)?;
 			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
-			let htlc_expiry = r.read_u32()?;
-			Ok(VtxoPolicy::ServerHtlcSend(ServerHtlcSendVtxoPolicy { user_pubkey, payment_hash, htlc_expiry }))
+			let htlc_expiry = PolicyBlockHeight::new(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry height"))?;
+			Ok(VtxoPolicy::ServerHtlcSend(ServerHtlcSendVtxoPolicy {
+				user_pubkey, payment_hash, htlc_expiry,
+			}))
 		},
 		VTXO_POLICY_SERVER_HTLC_RECV => {
 			let user_pubkey = PublicKey::decode(r)?;
 			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
-			let htlc_expiry = r.read_u32()?;
-			let htlc_expiry_delta = r.read_u16()?;
-			Ok(VtxoPolicy::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
+			let htlc_expiry = PolicyBlockHeight::new(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry height"))?;
+			let htlc_expiry_delta = PolicyBlockDelta::new(r.read_u16()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry delta"))?;
+			Ok(VtxoPolicy::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
+				user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta,
+			}))
 		},
 		v => Err(ProtocolDecodingError::invalid(format_args!(
 			"invalid VtxoPolicy type byte: {v:#x}",
@@ -946,9 +954,9 @@ impl<P: Policy + ProtocolEncoding> ProtocolEncoding for Vtxo<P> {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		w.emit_u16(VTXO_ENCODING_VERSION)?;
 		w.emit_u64(self.amount.to_sat())?;
-		w.emit_u32(self.expiry_height)?;
+		w.emit_u32(self.expiry_height.to_block_height())?;
 		self.server_pubkey.encode(w)?;
-		w.emit_u16(self.exit_delta)?;
+		w.emit_u16(self.exit_delta.to_block_delta())?;
 		self.anchor_point.encode(w)?;
 
 		w.emit_compact_size(self.genesis.len() as u64)?;
@@ -978,9 +986,11 @@ impl<P: Policy + ProtocolEncoding> ProtocolEncoding for Vtxo<P> {
 		}
 
 		let amount = Amount::from_sat(r.read_u64()?);
-		let expiry_height = r.read_u32()?;
+		let expiry_height = PolicyBlockHeight::new(r.read_u32()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid VTXO expiry height"))?;
 		let server_pubkey = PublicKey::decode(r)?;
-		let exit_delta = r.read_u16()?;
+		let exit_delta = PolicyBlockDelta::new(r.read_u16()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid VTXO exit delta"))?;
 		let anchor_point = OutPoint::decode(r)?;
 
 		let nb_genesis_items = r.read_compact_size()? as usize;
@@ -1138,9 +1148,9 @@ mod test {
 		let vtxo = Vtxo {
 			policy: VtxoPolicy::new_pubkey(DUMMY_USER_KEY.public_key()),
 			amount: Amount::from_sat(10_000),
-			expiry_height: 101_010,
+			expiry_height: 101_010.try_into().unwrap(),
 			server_pubkey: DUMMY_SERVER_KEY.public_key(),
-			exit_delta: 2016,
+			exit_delta: 2016.try_into().unwrap(),
 			anchor_point: OutPoint::new(Txid::from_slice(&[1u8; 32]).unwrap(), 1),
 			genesis: (0..257).map(|_| {
 				GenesisItem {
