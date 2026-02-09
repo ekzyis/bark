@@ -1745,8 +1745,8 @@ mod test {
 		let spec = VtxoTreeSpec::new(
 			reqs.iter().map(|r| r.to_vtxo()).collect(),
 			server_key.public_key(),
-			101_000.try_into().unwrap(),
-			2016.try_into().unwrap(),
+			101_000u32.try_into().unwrap(),
+			2016u16.try_into().unwrap(),
 			vec![server_cosign_key.public_key()],
 		);
 		assert_eq!(spec.nb_leaves(), nb_leaves);
@@ -1798,8 +1798,8 @@ mod test {
 
 	#[test]
 	fn test_tree_builder() {
-		let expiry = 100_000.try_into().unwrap();
-		let exit_delta = 24.try_into().unwrap();
+		let expiry = 100_000u32.try_into().unwrap();
+		let exit_delta = 24u16.try_into().unwrap();
 
 		let vtxo_key = Keypair::from_str("985247fb0ef008f8043b6be28add87710d42d482433ef287235bfe041ee6cc11").unwrap();
 		let policy = VtxoPolicy::new_pubkey(vtxo_key.public_key());

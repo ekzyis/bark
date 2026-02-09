@@ -127,7 +127,7 @@ impl Data {
 
 		let mut ret = Data::default();
 		while let Some(v) = stream.try_next().await? {
-			ret.insert(v.id(), v.expiry_height(), v.amount());
+			ret.insert(v.id(), v.expiry_height().to_block_height(), v.amount());
 		}
 
 		telemetry::set_vtxo_pool_metrics(&ret.pool);
@@ -395,7 +395,7 @@ impl Process {
 		};
 
 		let expiry = PolicyBlockHeight::new(
-			self.srv.chain_tip().height + self.config.vtxo_lifetime.to_block_delta() as BlockHeight
+			self.srv.chain_tip().height + self.config.vtxo_lifetime as BlockHeight
 		).context("vtxo expiry height overflow")?;
 
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());

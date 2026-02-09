@@ -3,7 +3,6 @@ use std::borrow::Borrow;
 use std::convert::TryFrom;
 use std::time::Duration;
 
-use ark::vtxo::policy::PolicyBlockDelta;
 use bitcoin::hashes::sha256;
 use bitcoin::secp256k1::{schnorr, PublicKey};
 use bitcoin::{self, Amount, FeeRate, OutPoint, ScriptBuf, Transaction, Txid};

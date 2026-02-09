@@ -337,7 +337,7 @@ async fn double_exit_call() {
 	assert!(
 		vtxos.iter().all(|v| last_moves.iter().any(|m| {
 				let exit_spk = VtxoPolicy::new_pubkey(v.user_pubkey)
-					.taproot(v.server_pubkey, v.exit_delta, v.expiry_height).script_pubkey();
+					.taproot(v.server_pubkey, v.exit_delta.to_block_delta(), v.expiry_height.to_block_height()).script_pubkey();
 				let address = Address::from_script(&exit_spk, Params::REGTEST)
 					.unwrap().to_string();
 				*m.input_vtxos.first().unwrap() == v.id &&
@@ -367,7 +367,7 @@ async fn double_exit_call() {
 	assert_eq!(bark1.vtxos().await.len(), 0, "vtxo should be marked as spent");
 
 	let exit_spk = VtxoPolicy::new_pubkey(vtxo.user_pubkey)
-		.taproot(vtxo.server_pubkey, vtxo.exit_delta, vtxo.expiry_height).script_pubkey();
+		.taproot(vtxo.server_pubkey, vtxo.exit_delta.to_block_delta(), vtxo.expiry_height.to_block_height()).script_pubkey();
 	let address = Address::from_script(&exit_spk, Params::REGTEST).unwrap().to_string();
 	assert_eq!(last_move.sent_to[0].destination, PaymentMethod::Bitcoin(address), "movement destination should be exit_spk");
 

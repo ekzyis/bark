@@ -55,7 +55,7 @@ impl Db {
 				&round_txid.to_string(),
 				&serialize(&round_tx),
 				&signed_tree.spec.serialize(),
-				&(signed_tree.spec.spec.expiry_height as i32)
+				&(signed_tree.spec.spec.expiry_height.to_block_height() as i32)
 			]
 		).await?;
 		let round_id = row.get::<_, i64>("id");

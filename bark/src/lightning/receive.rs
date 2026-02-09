@@ -12,6 +12,7 @@ use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::challenges::{LightningReceiveChallenge};
 use ark::lightning::{PaymentHash, Preimage};
 use ark::util::IteratorExt;
+use ark::vtxo::policy::PolicyBlockDelta;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
@@ -41,13 +42,15 @@ impl Wallet {
 		// - vtxo exit delta + htlc expiry delta (to give him time to exit the vtxo before htlc expires)
 		// - vtxo exit margin (to give him time to exit the vtxo before htlc expires)
 		// - htlc recv claim delta (to give him time to claim the htlc before it expires)
-		let requested_min_cltv_delta = ark_info.vtxo_exit_delta.to_block_delta() +
-			ark_info.htlc_expiry_delta.to_block_delta() +
-			config.vtxo_exit_margin +
-			config.htlc_recv_claim_delta +
-			LIGHTNING_PREPARE_CLAIM_DELTA;
+		let requested_min_cltv_delta = PolicyBlockDelta::new(
+			ark_info.vtxo_exit_delta.to_block_delta() +
+				ark_info.htlc_expiry_delta.to_block_delta() +
+				config.vtxo_exit_margin.to_block_delta() +
+				config.htlc_recv_claim_delta.to_block_delta() +
+				LIGHTNING_PREPARE_CLAIM_DELTA
+		).context("requested min cltv delta overflow")?;
 
-		if requested_min_cltv_delta > ark_info.max_user_invoice_cltv_delta {
+		if requested_min_cltv_delta.to_block_delta() > ark_info.max_user_invoice_cltv_delta.to_block_delta() {
 			bail!("HTLC CLTV delta ({}) is greater than Server's max HTLC recv CLTV delta: {}",
 				requested_min_cltv_delta,
 				ark_info.max_user_invoice_cltv_delta,
@@ -62,7 +65,7 @@ impl Wallet {
 		let req = protos::StartLightningReceiveRequest {
 			payment_hash: payment_hash.to_vec(),
 			amount_sat: amount.to_sat(),
-			min_cltv_delta: requested_min_cltv_delta as u32,
+			min_cltv_delta: requested_min_cltv_delta.to_block_delta() as u32,
 		};
 
 		let resp = srv.client.start_lightning_receive(req).await?.into_inner();
@@ -75,7 +78,7 @@ impl Wallet {
 			payment_hash,
 			preimage,
 			&invoice,
-			requested_min_cltv_delta,
+			requested_min_cltv_delta.to_block_delta(),
 		).await?;
 
 		Ok(invoice)
@@ -537,9 +540,9 @@ impl Wallet {
 				let vtxo_htlc_expiry = policy.as_server_htlc_recv()
 					.expect("only server htlc recv vtxos can be pending lightning recv").htlc_expiry;
 
-				let safe_exit_margin = exit_delta +
-					ark_info.htlc_expiry_delta +
-					self.config.vtxo_exit_margin;
+				let safe_exit_margin = exit_delta.to_block_delta() +
+					ark_info.htlc_expiry_delta.to_block_delta() +
+					self.config.vtxo_exit_margin.to_block_delta();
 
 				if tip > vtxo_htlc_expiry.saturating_sub(safe_exit_margin as BlockHeight) {
 					warn!("HTLC-recv VTXOs are about to expire, interupting lightning receive");

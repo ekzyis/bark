@@ -557,7 +557,7 @@ impl Process {
 				amount: s.amount(),
 				sweep_type: "board".into(),
 				surplus: s.surplus(feerate).unwrap(),
-				expiry_height: s.vtxo_spec.expiry_height,
+				expiry_height: s.vtxo_spec.expiry_height.to_block_height(),
 			);
 		}
 

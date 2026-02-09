@@ -13,6 +13,7 @@ use server_rpc::protos::{self, lightning_payment_status::PaymentStatus};
 use ark::{musig, VtxoPolicy};
 use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, Preimage};
 use ark::util::IteratorExt;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin_ext::BlockHeight;
 
 use crate::Wallet;
@@ -255,7 +256,7 @@ impl Wallet {
 			.map(|r| r.into_inner().payment_status);
 
 		let tip = self.chain.tip().await?;
-		let expired = tip > policy.htlc_expiry;
+		let expired = tip > policy.htlc_expiry.to_block_height();
 
 		let should_revoke = match response {
 			Ok(Some(PaymentStatus::Success(status))) => {
@@ -522,7 +523,9 @@ impl Wallet {
 			input_ids.push(input.id());
 		}
 
-		let expiry = tip + ark_info.htlc_send_expiry_delta as BlockHeight;
+		let expiry = PolicyBlockHeight::new(
+			tip + ark_info.htlc_send_expiry_delta.to_block_delta() as BlockHeight
+		).context("htlc send expiry height overflow")?;
 		let policy = VtxoPolicy::new_server_htlc_send(
 			user_keypair.public_key(), invoice.payment_hash(), expiry,
 		);

@@ -197,11 +197,11 @@ impl Server {
 		self.cln.pay_invoice(
 			&invoice,
 			htlc_vtxo_sum,
-			min_expiry_height
+			min_expiry_height.to_block_height()
 		).await?;
 
 		slog!(LightningPaymentInitiated, invoice_payment_hash, amount: htlc_vtxo_sum,
-			min_expiry: min_expiry_height.to_block_height,
+			min_expiry: min_expiry_height.to_block_height(),
 		);
 
 		Ok(())
@@ -439,7 +439,8 @@ impl Server {
 		let mut sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash).await?
 			.not_found([payment_hash], "no pending payment with this payment hash")?;
 
-		slog!(LightningReceivePrepareRequested, payment_hash, user_pubkey, htlc_recv_expiry);
+		slog!(LightningReceivePrepareRequested, payment_hash, user_pubkey,
+			htlc_recv_expiry: htlc_recv_expiry.to_block_height());
 
 		// first check whether we're in the right state to do this
 		match sub.status {

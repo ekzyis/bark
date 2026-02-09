@@ -37,8 +37,8 @@ impl Default for DummyTestVtxoSpec {
 		Self {
 			amount: Amount::ONE_BTC + Amount::from_btc(0.1).unwrap(),
 			fee: Amount::from_btc(0.1).unwrap(),
-			expiry_height: 10_000.try_into().unwrap(),
-			exit_delta: 144.try_into().unwrap(),
+			expiry_height: 10_000u32.try_into().unwrap(),
+			exit_delta: 144u16.try_into().unwrap(),
 			user_keypair: *DUMMY_USER_KEY,
 			server_keypair: *DUMMY_SERVER_KEY,
 		}
@@ -108,8 +108,8 @@ fn create_dummy_output() {
 	let board = DummyTestVtxoSpec {
 		amount: Amount::from_sat(1_330),
 		fee: Amount::from_sat(330),
-		expiry_height: 100000.try_into().unwrap(),
-		exit_delta: 1000.try_into().unwrap(),
+		expiry_height: 100000u32.try_into().unwrap(),
+		exit_delta: 1000u16.try_into().unwrap(),
 		user_keypair: Keypair::new(&crate::SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
 		server_keypair: Keypair::new(&crate::SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
 	};

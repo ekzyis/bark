@@ -117,7 +117,7 @@ pub async fn upsert_vtxos<T, V: Borrow<ServerVtxo>>(
 		vtxo_ids.push(vtxo.id().to_string());
 		vtxo_txids.push(vtxo.point().txid.to_string());
 		data.push(vtxo.serialize());
-		expiry.push(vtxo.expiry_height() as i32);
+		expiry.push(vtxo.expiry_height().to_block_height() as i32);
 	}
 
 	client.execute(

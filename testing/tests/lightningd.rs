@@ -433,7 +433,7 @@ async fn bark_refresh_payment_revocation() {
 	bark_1.pay_lightning_wait(invoice, None).await;
 
 	bark_1.refresh_all().await;
-	ctx.generate_blocks(srv.config().htlc_send_expiry_delta as u32 + 6).await;
+	ctx.generate_blocks(srv.config().htlc_send_expiry_delta.to_block_delta() as u32 + 6).await;
 	let vtxos = bark_1.vtxos().await;
 	assert_eq!(vtxos.len(), 1, "there should be only one vtxo after refresh {:?}", vtxos);
 	assert_eq!(vtxos[0].amount, btc(2));
@@ -914,7 +914,7 @@ async fn bark_revoke_expired_pending_ln_payment() {
 	bark_1.pay_lightning(invoice, None).await;
 
 	// htlc expiry is 6 ahead of current block
-	ctx.generate_blocks(srv.config().htlc_send_expiry_delta as u32 + 6).await;
+	ctx.generate_blocks(srv.config().htlc_send_expiry_delta.to_block_delta() as u32 + 6).await;
 	bark_1.maintain().await;
 
 	let vtxos = bark_1.vtxos().await;

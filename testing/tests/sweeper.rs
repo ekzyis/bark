@@ -24,7 +24,7 @@ async fn sweep_board_and_oor() {
 	let vtxo_lifetime = 64;
 	let srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
 		cfg.round_interval = Duration::from_millis(500000000);
-		cfg.vtxo_lifetime = vtxo_lifetime;
+		cfg.vtxo_lifetime = vtxo_lifetime.try_into().expect("valid");
 		cfg.vtxo_sweeper.enabled_mut().unwrap().sweep_threshold = sat(100_000);
 	}).await;
 	ctx.fund_captaind(&srv, sat(1_000_000)).await;
@@ -67,7 +67,7 @@ async fn sweep_vtxos() {
 	let vtxo_lifetime = 64;
 	let srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
 		cfg.round_interval = Duration::from_millis(500000000);
-		cfg.vtxo_lifetime = vtxo_lifetime;
+		cfg.vtxo_lifetime = vtxo_lifetime.try_into().expect("valid");
 		cfg.vtxo_sweeper.enabled_mut().unwrap().sweep_threshold = sat(100_000);
 	}).await;
 	ctx.fund_captaind(&srv, sat(1_000_000)).await;

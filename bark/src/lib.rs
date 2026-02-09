@@ -331,6 +331,7 @@ use ark::address::VtxoDelivery;
 use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
 use ark::mailbox::MailboxIdentifier;
 use ark::vtxo::{PubkeyVtxoPolicy, VtxoRef};
+use ark::vtxo::policy::PolicyBlockHeight;
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, P2TR_DUST, TxStatus};
 use server_rpc::{protos, ServerConnection};
@@ -1527,7 +1528,9 @@ impl Wallet {
 		let properties = self.db.read_properties().await?.context("Missing config")?;
 		let current_height = self.chain.tip().await?;
 
-		let expiry_height = current_height + ark_info.vtxo_expiry_delta as BlockHeight;
+		let expiry_height = PolicyBlockHeight::new(
+			current_height + ark_info.vtxo_expiry_delta.to_block_delta() as BlockHeight
+		).context("board expiry height overflow")?;
 		let builder = BoardBuilder::new(
 			user_keypair.public_key(),
 			expiry_height,
@@ -1566,7 +1569,7 @@ impl Wallet {
 		let cosign_resp = srv.client.request_board_cosign(protos::BoardCosignRequest {
 			amount: amount.to_sat(),
 			utxo: bitcoin::consensus::serialize(&utxo), //TODO(stevenroose) change to own
-			expiry_height,
+			expiry_height: expiry_height.to_block_height(),
 			user_pubkey: user_keypair.public_key().serialize().to_vec(),
 			pub_nonce: builder.user_pub_nonce().serialize().to_vec(),
 		}).await.context("error requesting board cosign")?
@@ -1797,7 +1800,8 @@ impl Wallet {
 	pub async fn get_first_expiring_vtxo_blockheight(
 		&self,
 	) -> anyhow::Result<Option<BlockHeight>> {
-		Ok(self.spendable_vtxos().await?.iter().map(|v| v.expiry_height()).min())
+		Ok(self.spendable_vtxos().await?.iter()
+			.map(|v| v.expiry_height().to_block_height()).min())
 	}
 
 	/// Returns the next block height at which we have a VTXO that we

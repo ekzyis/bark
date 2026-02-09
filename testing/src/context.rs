@@ -239,8 +239,8 @@ impl TestContext {
 		Config {
 			data_dir: data_dir.clone(),
 			network: Network::Regtest,
-			vtxo_lifetime: 144,
-			vtxo_exit_delta: 12,
+			vtxo_lifetime: 144u16.try_into().expect("valid"),
+			vtxo_exit_delta: 12u16.try_into().expect("valid"),
 			round_interval: Duration::from_millis(2000),
 			round_submit_time: Duration::from_millis(2000),
 			// this one can be long cuz in most tests all users are ready and we don't wait
@@ -310,9 +310,9 @@ impl TestContext {
 			invoice_poll_interval: Duration::from_secs(10),
 			track_all_base_delay: Duration::from_secs(1),
 			track_all_max_delay: Duration::from_secs(60),
-			htlc_expiry_delta: 6,
-			htlc_send_expiry_delta: 258,
-			max_user_invoice_cltv_delta: 58,
+			htlc_expiry_delta: 6u16.try_into().expect("valid"),
+			htlc_send_expiry_delta: 258u16.try_into().expect("valid"),
+			max_user_invoice_cltv_delta: 58u16.try_into().expect("valid"),
 			invoice_expiry: Duration::from_secs(10 * 60),
 			receive_htlc_forward_timeout: Duration::from_secs(30),
 			min_board_amount: Amount::from_sat(20_000),
@@ -391,8 +391,8 @@ impl TestContext {
 			bitcoind_pass: None,
 
 			vtxo_refresh_expiry_threshold: 24,
-			vtxo_exit_margin: 12,
-			htlc_recv_claim_delta: 18,
+			vtxo_exit_margin: 12u16.try_into().expect("valid"),
+			htlc_recv_claim_delta: 18u16.try_into().expect("valid"),
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_unchecked(5)),
 			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
 		}

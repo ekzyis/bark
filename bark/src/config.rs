@@ -145,8 +145,8 @@ impl Config {
 			bitcoind_user: None,
 			bitcoind_pass: None,
 			vtxo_refresh_expiry_threshold: 144,
-			vtxo_exit_margin: 12.try_into().expect("valid delta value"),
-			htlc_recv_claim_delta: 18.try_into().expect("valid delta value"),
+			vtxo_exit_margin: 12u16.try_into().expect("valid delta value"),
+			htlc_recv_claim_delta: 18u16.try_into().expect("valid delta value"),
 			fallback_fee_rate: None,
 			round_tx_required_confirmations: 2,
 		};

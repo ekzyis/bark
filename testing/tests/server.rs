@@ -353,7 +353,7 @@ async fn restart_funded_server() {
 async fn restart_custom_cfg_server() {
 	let ctx = TestContext::new("server/restart_custom_cfg_server").await;
 	let mut srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
-		cfg.vtxo_exit_delta = 24;
+		cfg.vtxo_exit_delta = 24u16.try_into().expect("valid");
 	}).await;
 	srv.stop().await.unwrap();
 	srv.start().await.unwrap();
@@ -1556,7 +1556,7 @@ async fn should_refuse_paying_invoice_whose_amount_is_higher_than_htlcs() {
 async fn captaind_config_change(){
 	let ctx = TestContext::new("server/captaind_config_change").await;
 	let mut srv = ctx.new_captaind_with_cfg("server", None, |cfg| {
-		cfg.vtxo_exit_delta = 12;
+		cfg.vtxo_exit_delta = 12u16.try_into().expect("valid");
 	}).await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 	let bark1 = ctx.new_bark("bark1", &srv).await;
@@ -1572,7 +1572,7 @@ async fn captaind_config_change(){
 
 	srv.stop().await.unwrap();
 
-	srv.config_mut().vtxo_exit_delta = 24;
+	srv.config_mut().vtxo_exit_delta = 24u16.try_into().expect("valid");
 
 	srv.start().await.unwrap();
 

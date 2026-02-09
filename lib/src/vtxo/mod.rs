@@ -1148,9 +1148,9 @@ mod test {
 		let vtxo = Vtxo {
 			policy: VtxoPolicy::new_pubkey(DUMMY_USER_KEY.public_key()),
 			amount: Amount::from_sat(10_000),
-			expiry_height: 101_010.try_into().unwrap(),
+			expiry_height: 101_010u32.try_into().unwrap(),
 			server_pubkey: DUMMY_SERVER_KEY.public_key(),
-			exit_delta: 2016.try_into().unwrap(),
+			exit_delta: 2016u16.try_into().unwrap(),
 			anchor_point: OutPoint::new(Txid::from_slice(&[1u8; 32]).unwrap(), 1),
 			genesis: (0..257).map(|_| {
 				GenesisItem {
