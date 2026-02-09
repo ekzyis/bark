@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use ark::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
@@ -525,7 +526,7 @@ struct ClnManagerProcess {
 	node_monitor_config: ClnNodeMonitorConfig,
 	sync_manager: Arc<SyncManager>,
 
-	htlc_expiry_delta: BlockDelta,
+	htlc_expiry_delta: PolicyBlockDelta,
 }
 
 impl ClnManagerProcess {
@@ -779,9 +780,14 @@ impl ClnManagerProcess {
 		}
 
 		// NB: we don't want lightning payment to take more time than the htlc-send expiry
-		let max_cltv_expiry_delta = htlc_send_expiry_height
-			.checked_sub(tip + self.htlc_expiry_delta as BlockHeight)
-			.context("HTLC expiry height is too soon to perform a lightning payment")?;
+		let max_cltv_expiry_delta = PolicyBlockDelta::new(
+			htlc_send_expiry_height
+				.checked_sub(tip + self.htlc_expiry_delta.to_block_delta() as BlockHeight)
+				.context("HTLC expiry height is too soon to perform a lightning payment")?
+				.try_into()
+				.context("max_cltv_expiry_delta u16 overflow")?
+		).context("invalid max_cltv_expiry_delta calculated")?;
+
 
 		// Call pay over GRPC
 		// If it returns a pre-image we know the call succeeded,
@@ -796,7 +802,7 @@ impl ClnManagerProcess {
 			node.rpc.clone(),
 			invoice,
 			user_amount,
-			max_cltv_expiry_delta as BlockDelta,
+			max_cltv_expiry_delta.to_block_delta(),
 		));
 
 		Ok(())

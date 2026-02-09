@@ -10,9 +10,9 @@
 //!
 //! We enforce the following invariants:
 //!
-//! * Any [PolicyBlockDelta] can be multiplied by 4 and result in a valid
+//! * Any [PolicyBlockDelta] can be multiplied by 5 and result in a valid
 //!   relative locktime.
-//! * Any [PolicyBlockHeight] plus up to 4 times any [PolicyBlockDelta] will
+//! * Any [PolicyBlockHeight] plus up to 5 times any [PolicyBlockDelta] will
 //!   result in a valid absolute locktime.
 //!
 
@@ -55,7 +55,9 @@ impl PolicyError {
 
 /// The number of times a block delta used in policies can be multiplied
 /// and still produce a valid relative locktime
-const MAX_BLOCK_DELTA_MULTIPLIER: u16 = 4;
+const MAX_BLOCK_DELTA_MULTIPLIER: u16 = 5;
+// NB we need 5 because when receiving HTLC we add 5 deltas somewhere
+// NB this value gives about 3 months as max delta
 
 /// The maximum value of a block delta used in policies
 const MAX_BLOCK_DELTA: BlockDelta = u16::MAX / MAX_BLOCK_DELTA_MULTIPLIER;
@@ -73,6 +75,11 @@ const MAX_BLOCK_HEIGHT: BlockHeight =
 pub struct PolicyBlockHeight(BlockHeight);
 
 impl PolicyBlockHeight {
+	pub const ZERO: PolicyBlockHeight = PolicyBlockHeight(0);
+
+	/// The maximum value of [PolicyBlockHeight]
+	pub const MAX: PolicyBlockHeight = PolicyBlockHeight(MAX_BLOCK_HEIGHT);
+
 	/// Create a new [ExpiryBlockHeight]
 	pub fn new(block_height: BlockHeight) -> Result<PolicyBlockHeight, PolicyError> {
 		if block_height > MAX_BLOCK_HEIGHT {
@@ -101,6 +108,18 @@ impl Deref for PolicyBlockHeight {
 	}
 }
 
+impl PartialEq<BlockHeight> for PolicyBlockHeight {
+	fn eq(&self, other: &BlockHeight) -> bool {
+	    PartialEq::eq(&self.to_block_height(), other)
+	}
+}
+
+impl PartialOrd<BlockHeight> for PolicyBlockHeight {
+	fn partial_cmp(&self, other: &BlockHeight) -> Option<std::cmp::Ordering> {
+		PartialOrd::partial_cmp(&self.to_block_height(), other)
+	}
+}
+
 impl From<PolicyBlockHeight> for BlockHeight {
 	fn from(v: PolicyBlockHeight) -> Self {
 	    v.to_block_height()
@@ -120,6 +139,18 @@ impl fmt::Display for PolicyBlockHeight {
 	}
 }
 
+impl serde::Serialize for PolicyBlockHeight {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		self.to_block_height().serialize(s)
+	}
+}
+
+impl<'de> serde::Deserialize<'de> for PolicyBlockHeight {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		PolicyBlockHeight::new(u32::deserialize(d)?).map_err(serde::de::Error::custom)
+	}
+}
+
 
 /// A block height delta used in VTXO policies
 ///
@@ -129,6 +160,11 @@ impl fmt::Display for PolicyBlockHeight {
 pub struct PolicyBlockDelta(BlockDelta);
 
 impl PolicyBlockDelta {
+	pub const ZERO: PolicyBlockDelta = PolicyBlockDelta(0);
+
+	/// The maximum value of [PolicyBlockDelta]
+	pub const MAX: PolicyBlockDelta = PolicyBlockDelta(MAX_BLOCK_DELTA);
+
 	/// Create a new [ExitDelta]
 	pub fn new(block_delta: BlockDelta) -> Result<PolicyBlockDelta, PolicyError> {
 		if block_delta > MAX_BLOCK_DELTA {
@@ -156,6 +192,18 @@ impl Deref for PolicyBlockDelta {
 	}
 }
 
+impl PartialEq<BlockDelta> for PolicyBlockDelta {
+	fn eq(&self, other: &BlockDelta) -> bool {
+	    PartialEq::eq(&self.to_block_delta(), other)
+	}
+}
+
+impl PartialOrd<BlockDelta> for PolicyBlockDelta {
+	fn partial_cmp(&self, other: &BlockDelta) -> Option<std::cmp::Ordering> {
+		PartialOrd::partial_cmp(&self.to_block_delta(), other)
+	}
+}
+
 impl From<PolicyBlockDelta> for BlockDelta {
 	fn from(v: PolicyBlockDelta) -> Self {
 	    v.to_block_delta()
@@ -172,6 +220,18 @@ impl TryFrom<BlockDelta> for PolicyBlockDelta {
 impl fmt::Display for PolicyBlockDelta {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 	    fmt::Display::fmt(&self.to_block_delta(), f)
+	}
+}
+
+impl serde::Serialize for PolicyBlockDelta {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		self.to_block_delta().serialize(s)
+	}
+}
+
+impl<'de> serde::Deserialize<'de> for PolicyBlockDelta {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		PolicyBlockDelta::new(u16::deserialize(d)?).map_err(serde::de::Error::custom)
 	}
 }
 

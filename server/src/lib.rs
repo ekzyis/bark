@@ -49,6 +49,7 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction, Txid};
 use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
 use futures::Stream;
@@ -651,7 +652,7 @@ impl Server {
 		&self,
 		amount: Amount,
 		user_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		utxo: OutPoint,
 		user_pub_nonce: PublicNonce,
 	) -> anyhow::Result<ark::board::BoardCosignResponse> {
@@ -880,7 +881,7 @@ impl Server {
 		cosign_pubkey: PublicKey,
 		unlock_preimage: UnlockPreimage,
 		server_cosign_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		utxo: OutPoint,
 		pub_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<SignedTreeCosignResponse> {

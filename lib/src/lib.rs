@@ -71,7 +71,7 @@ pub struct ArkInfo {
 	pub required_board_confirmations: usize,
 	/// Maximum CLTV delta server will allow clients to request an
 	/// invoice generation with.
-	pub max_user_invoice_cltv_delta: u16,
+	pub max_user_invoice_cltv_delta: PolicyBlockDelta,
 	/// Minimum amount for a board the server will cosign
 	pub min_board_amount: Amount,
 

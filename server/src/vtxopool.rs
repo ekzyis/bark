@@ -6,6 +6,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use anyhow::Context;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin::secp256k1::{rand, Keypair};
 use bitcoin::{Amount, OutPoint, Transaction};
 use futures::{stream, StreamExt, TryStreamExt};
@@ -116,7 +117,7 @@ impl Data {
 	/// Shorthand to insert a series of vtxos at once
 	pub fn insert_vtxos(&mut self, vtxos: &[PoolVtxo]) {
 		for v in vtxos {
-			self.insert(v.id(), v.expiry_height(), v.amount());
+			self.insert(v.id(), v.expiry_height().to_block_height(), v.amount());
 		}
 	}
 
@@ -393,7 +394,9 @@ impl Process {
 			(requests, leaf_keys)
 		};
 
-		let expiry = self.srv.chain_tip().height + self.config.vtxo_lifetime as BlockHeight;
+		let expiry = PolicyBlockHeight::new(
+			self.srv.chain_tip().height + self.config.vtxo_lifetime.to_block_delta() as BlockHeight
+		).context("vtxo expiry height overflow")?;
 
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());
 		let server_cosign_key = self.srv.generate_ephemeral_cosign_key(

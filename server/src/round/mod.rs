@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::{Amount, OutPoint, Psbt, Txid};
 use bitcoin::hashes::{sha256, Hash};
@@ -650,14 +651,16 @@ impl CollectingPayments {
 
 	async fn progress(mut self, srv: &Server) -> Result<SigningVtxoTree, RoundError> {
 		let tip = srv.chain_tip().height;
-		let expiry_height = tip + srv.config.vtxo_lifetime as BlockHeight;
+		let expiry_height = PolicyBlockHeight::new(
+			tip.saturating_add(srv.config.vtxo_lifetime.to_block_delta() as u32)
+		).context("VTXO expiry height overflow").map_err(|e| RoundError::Recoverable(e))?;
 
 		let round_step = self.next_step(RoundStep::ConstructVtxoTree);
 		let round_step_span = info_span!(
 			RoundStep::CONSTRUCT_VTXO_TREE,
 			{ telemetry::ATTRIBUTE_ROUND_SEQ } = %round_step.round_seq(),
 			{ telemetry::ATTRIBUTE_ATTEMPT_SEQ } = round_step.attempt_seq(),
-			"expiry_height" = expiry_height,
+			"expiry_height" = expiry_height.to_block_height(),
 			"block_height" = tip,
 		);
 		let round_step_span_guard = round_step_span.enter();
@@ -776,7 +779,7 @@ impl CollectingPayments {
 
 		server_rslog!(ConstructingRoundVtxoTree, round_step,
 			tip_block_height: tip,
-			vtxo_expiry_block_height: expiry_height,
+			vtxo_expiry_block_height: expiry_height.to_block_height(),
 		);
 		telemetry::set_round_step_duration(round_step);
 
@@ -842,7 +845,7 @@ enum ProcessHarkParticipationError {
 
 pub struct SigningVtxoTree {
 	round_data: RoundData,
-	expiry_height: BlockHeight,
+	expiry_height: PolicyBlockHeight,
 
 	cosign_key: Keypair,
 	cosign_sec_nonces: Vec<SecretNonce>,
@@ -1076,7 +1079,7 @@ impl SigningVtxoTree {
 
 		server_rslog!(RoundFinished, round_step,
 			txid: self.round_txid,
-			vtxo_expiry_block_height: self.expiry_height,
+			vtxo_expiry_block_height: self.expiry_height.to_block_height(),
 			nb_input_vtxos: self.all_inputs.len(),
 		);
 

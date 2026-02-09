@@ -5,6 +5,8 @@ use std::sync::atomic;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
+use ark::vtxo::policy::PolicyBlockDelta;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin::consensus::serialize;
 use bitcoin::Txid;
 use bitcoin::{Amount, OutPoint};
@@ -23,7 +25,7 @@ use ark::forfeit::HashLockedForfeitBundle;
 use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmount, PaymentHash, Preimage};
 use ark::tree::signed::{LeafVtxoCosignRequest, UnlockHash, UnlockPreimage};
 use ark::rounds::RoundId;
-use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
+use bitcoin_ext::AmountExt;
 use server_rpc::{self as rpc, protos, TryFromBytes};
 
 use crate::Server;
@@ -80,7 +82,9 @@ impl rpc::server::ArkService for Server {
 			Some(t) => Some(RoundId::from_str(&t).badarg("invalid last_round_txid")?),
 			None => None,
 		};
-		let lifetime = Duration::from_secs(10 * 60 * self.config.vtxo_lifetime as u64);
+		let lifetime = Duration::from_secs(
+			10 * 60 * self.config.vtxo_lifetime.to_block_delta() as u64,
+		);
 		let ids = self.db.get_fresh_round_ids(txid, Some(lifetime)).await
 			.context("db error")?;
 
@@ -126,7 +130,8 @@ impl rpc::server::ArkService for Server {
 
 		let amount = Amount::from_sat(req.amount);
 		let user_pubkey = PublicKey::from_bytes(&req.user_pubkey)?;
-		let expiry_height = req.expiry_height;
+		let expiry_height = PolicyBlockHeight::new(req.expiry_height)
+			.badarg("invalid expiry height")?;
 		let utxo = OutPoint::from_bytes(&req.utxo)?;
 		let pub_nonce = musig::PublicNonce::from_bytes(&req.pub_nonce)?;
 
@@ -305,12 +310,13 @@ impl rpc::server::ArkService for Server {
 
 		let payment_hash = PaymentHash::from_bytes(req.payment_hash)?;
 		let amount = Amount::from_sat(req.amount_sat);
+		//TODO(stevenroose) continue
+		let min_cltv_delta = req.min_cltv_delta.try_into().ok()
+			.and_then(PolicyBlockDelta::new)
+			.badarg("invalid min_cltv_delta")?;
 
-		let resp = self.start_lightning_receive(
-			payment_hash,
-			amount,
-			req.min_cltv_delta as BlockDelta
-		).await.to_status()?;
+		let resp = self.start_lightning_receive(payment_hash, amount, min_cltv_delta).await
+			.to_status()?;
 
 		Ok(tonic::Response::new(resp))
 	}
@@ -338,7 +344,8 @@ impl rpc::server::ArkService for Server {
 		let payment_hash = PaymentHash::from_bytes(req.payment_hash)?;
 
 		let user_pubkey = PublicKey::from_bytes(&req.user_pubkey)?;
-		let htlc_recv_expiry = req.htlc_recv_expiry as BlockHeight;
+		let htlc_recv_expiry = PolicyBlockHeight::new(req.htlc_recv_expiry)
+			.badarg("invalid HTLC receive expiry height")?;
 
 		let (sub, htlcs) = self.prepare_lightning_claim(
 			payment_hash, user_pubkey, htlc_recv_expiry, req.lightning_receive_anti_dos,

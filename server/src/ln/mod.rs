@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 use ark::arkoor::ArkoorDestination;
+use ark::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{schnorr, PublicKey};
@@ -91,8 +92,10 @@ impl Server {
 
 		// Verify that the proposed expiry makes sense for us
 		let tip = self.sync_manager.chain_tip().height;
-		let expiry =  tip + self.config.htlc_send_expiry_delta as BlockHeight;
-		if requested_policy.htlc_expiry < expiry - 1 {
+		let expiry =  PolicyBlockHeight::new(
+			tip + self.config.htlc_send_expiry_delta.to_block_delta() as BlockHeight,
+		).context("htlc send expiry overflow")?;
+		if requested_policy.htlc_expiry < expiry.to_block_height() - 1 {
 			return badarg!(
 				"requested expiry is too low. our tip is {tip}. \
 				sync your node and try again",
@@ -118,7 +121,7 @@ impl Server {
 		let builder = self.validate_cosign_request(validation, request)
 			.badarg("invalid cosign request")?;
 
-		slog!(LightningPayHtlcsRequested, invoice_payment_hash, amount, expiry);
+		slog!(LightningPayHtlcsRequested, invoice_payment_hash, amount, expiry: expiry.to_block_height());
 
 		let builder = self.cosign_oor_with_builder(builder).await?;
 		Ok(builder.cosign_response())
@@ -165,7 +168,7 @@ impl Server {
 		}
 
 		let mut htlc_vtxo_sum = Amount::ZERO;
-		let mut min_expiry_height = BlockHeight::MAX;
+		let mut min_expiry_height = PolicyBlockHeight::MAX;
 		for htlc_vtxo in &vtxos {
 			let htlc = htlc_vtxo.policy().as_server_htlc_send()
 				.context("vtxo provided is not an outgoing htlc vtxo")?;
@@ -198,7 +201,7 @@ impl Server {
 		).await?;
 
 		slog!(LightningPaymentInitiated, invoice_payment_hash, amount: htlc_vtxo_sum,
-			min_expiry: min_expiry_height,
+			min_expiry: min_expiry_height.to_block_height,
 		);
 
 		Ok(())
@@ -282,7 +285,7 @@ impl Server {
 						error!("This lightning payment has completed, but no preimage found. Accepting revocation");
 					}
 				},
-				_ if tip > input_policy.htlc_expiry => {
+				_ if input_policy.htlc_expiry < tip => {
 					// Check one last time to see if it completed
 					let res = self.cln.get_payment_status(&invoice_payment_hash, false).await;
 					if let Ok(PaymentStatus::Success(preimage)) = res {
@@ -330,7 +333,7 @@ impl Server {
 		&self,
 		payment_hash: PaymentHash,
 		amount: Amount,
-		min_cltv_delta: BlockDelta,
+		min_cltv_delta: PolicyBlockDelta,
 	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
 		info!("Starting bolt11 board with payment_hash: {}", payment_hash.as_hex());
 
@@ -383,7 +386,8 @@ impl Server {
 
 		// NB: we had user's requested cltv delta with the delta configured
 		// between last lightning htlc and htlc-recv vtxo one
-		let ln_cltv_delta = min_cltv_delta + self.config.htlc_expiry_delta;
+		let ln_cltv_delta = min_cltv_delta.to_block_delta()
+			+ self.config.htlc_expiry_delta.to_block_delta();
 
 		let invoice = self.cln.generate_invoice(payment_hash, amount, ln_cltv_delta).await?;
 		trace!("Hold invoice created. payment_hash: {}, amount: {}, {}",
@@ -429,7 +433,7 @@ impl Server {
 		&self,
 		payment_hash: PaymentHash,
 		user_pubkey: PublicKey,
-		htlc_recv_expiry: BlockHeight,
+		htlc_recv_expiry: PolicyBlockHeight,
 		anti_dos: Option<protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos>,
 	) -> anyhow::Result<(LightningHtlcSubscription, Vec<Vtxo>)> {
 		let mut sub = self.db.get_htlc_subscription_by_payment_hash(payment_hash).await?
@@ -465,7 +469,9 @@ impl Server {
 			// If the difference is lower than the configured delta, we refuse the request.
 			let expiry = match sub.lowest_incoming_htlc_expiry {
 				Some(lowest_incoming_htlc_expiry) => {
-					let max_htlc_recv_expiry = lowest_incoming_htlc_expiry + self.config.htlc_expiry_delta as BlockHeight;
+					let max_htlc_recv_expiry = PolicyBlockHeight::new(lowest_incoming_htlc_expiry)
+						.badarg("invalid max htlc recv expiry height")?.to_block_height()
+							+ self.config.htlc_expiry_delta.to_block_delta() as BlockHeight;
 					if htlc_recv_expiry > max_htlc_recv_expiry {
 						return badarg!("Requested HTLC recv expiry is too high. Requested {}. Max {}",
 							htlc_recv_expiry,

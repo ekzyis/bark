@@ -41,8 +41,8 @@ impl Wallet {
 		// - vtxo exit delta + htlc expiry delta (to give him time to exit the vtxo before htlc expires)
 		// - vtxo exit margin (to give him time to exit the vtxo before htlc expires)
 		// - htlc recv claim delta (to give him time to claim the htlc before it expires)
-		let requested_min_cltv_delta = ark_info.vtxo_exit_delta +
-			ark_info.htlc_expiry_delta +
+		let requested_min_cltv_delta = ark_info.vtxo_exit_delta.to_block_delta() +
+			ark_info.htlc_expiry_delta.to_block_delta() +
 			config.vtxo_exit_margin +
 			config.htlc_recv_claim_delta +
 			LIGHTNING_PREPARE_CLAIM_DELTA;

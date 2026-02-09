@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
+use ark::vtxo::policy::PolicyBlockDelta;
 use bitcoin::{Amount, FeeRate};
-use bitcoin_ext::BlockDelta;
-use cln_rpc::plugins::hold::hold_client::HoldClient;
 use config::{Environment, File, Value};
 use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+
+use cln_rpc::plugins::hold::hold_client::HoldClient;
 use cln_rpc::node_client::NodeClient;
 
 use crate::{forfeits, fee_estimator, utils, sweeps, vtxopool};
@@ -258,8 +259,8 @@ pub struct Config {
 	pub network: bitcoin::Network,
 	/// The number of blocks after which a VTXO expires, by default 6*24*30 so that
 	/// a VTXO can live for up to 30 days.
-	pub vtxo_lifetime: BlockDelta,
-	pub vtxo_exit_delta: BlockDelta,
+	pub vtxo_lifetime: PolicyBlockDelta,
+	pub vtxo_exit_delta: PolicyBlockDelta,
 
 	/// Maximum value any vtxo can have.
 	#[serde(default, with = "utils::serde::string::opt")]
@@ -357,7 +358,7 @@ pub struct Config {
 	/// The number of blocks to keep between Lightning and Ark HTLCs expiries.
 	///
 	/// Default is 6
-	pub htlc_expiry_delta: BlockDelta,
+	pub htlc_expiry_delta: PolicyBlockDelta,
 	/// The number of blocks after which an HTLC-send VTXO expires once granted.
 	/// When granting an HTLC-send VTXO, the Server doesn't know the lightning
 	/// route yet, so it needs this config to be sufficiently high to account
@@ -369,7 +370,7 @@ pub struct Config {
 	///
 	/// Note: it is added to [Config::htlc_expiry_delta] to provide `maxdelay` in
 	/// xpay call.
-	pub htlc_send_expiry_delta: BlockDelta,
+	pub htlc_send_expiry_delta: PolicyBlockDelta,
 	/// Maximum CLTV delta server will allow clients to request an
 	/// invoice generation with.
 	///
@@ -381,7 +382,7 @@ pub struct Config {
 	/// to set the actual invoice's min final cltv expiry delta.
 	///
 	/// Default is 250
-	pub max_user_invoice_cltv_delta: BlockDelta,
+	pub max_user_invoice_cltv_delta: PolicyBlockDelta,
 	/// The duration after which a generated invoice will expire.
 	#[serde(with = "utils::serde::duration")]
 	pub invoice_expiry: Duration,
