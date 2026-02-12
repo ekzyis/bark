@@ -23,12 +23,16 @@ pub enum ExitTxStatus {
 	},
 	NeedsSignedPackage,
 	NeedsReplacementPackage {
+		// We need this to be optional to maintain backward compatibility when loading from disk.
+		#[serde(skip_serializing_if = "Option::is_none", default)]
+		broadcast_txid: Option<Txid>,
+		#[serde(rename = "min_fee_rate_kwu", alias = "min_fee_rate")]
 		min_fee_rate: FeeRate,
-		min_fee: Amount,
+		#[serde(rename = "package_fee_sat", alias = "min_fee", with = "bitcoin::amount::serde::as_sat")]
+		package_fee: Amount,
 	},
 	NeedsBroadcasting {
 		child_txid: Txid,
-		origin: ExitTxOrigin,
 	},
 	BroadcastWithCpfp {
 		child_txid: Txid,
@@ -71,13 +75,7 @@ pub enum ExitTxOrigin {
 	Wallet {
 		confirmed_in: Option<BlockRef>
 	},
-	Mempool {
-		/// This is the effective fee rate of the transaction (including CPFP ancestors)
-		#[serde(rename = "fee_rate_kwu")]
-		fee_rate: FeeRate,
-		/// This includes the fees of the CPFP ancestors
-		total_fee: Amount,
-	},
+	Mempool,
 	Block {
 		confirmed_in: BlockRef
 	},
@@ -89,6 +87,15 @@ impl ExitTxOrigin {
 			ExitTxOrigin::Wallet { confirmed_in } => *confirmed_in,
 			ExitTxOrigin::Mempool { .. } => None,
 			ExitTxOrigin::Block { confirmed_in } => Some(*confirmed_in),
+		}
+	}
+
+	pub fn with_confirmed_in(self, confirmed_in: Option<BlockRef>) -> ExitTxOrigin {
+		match (self, confirmed_in) {
+			(ExitTxOrigin::Wallet { .. }, _) => ExitTxOrigin::Wallet { confirmed_in },
+			(ExitTxOrigin::Mempool { .. }, None) => ExitTxOrigin::Mempool,
+			(ExitTxOrigin::Block { .. }, None) => ExitTxOrigin::Mempool,
+			(_, Some(confirmed_in)) => ExitTxOrigin::Block { confirmed_in },
 		}
 	}
 }

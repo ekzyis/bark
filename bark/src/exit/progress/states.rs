@@ -4,7 +4,7 @@ use log::{debug, error, info, trace, warn};
 use bitcoin_ext::{BlockDelta, P2TR_DUST, TxStatus};
 use crate::exit::models::{
 	ExitError, ExitAwaitingDeltaState, ExitProcessingState, ExitClaimInProgressState, ExitClaimableState,
-	ExitClaimedState, ExitState, ExitStartState, ExitTx, ExitTxOrigin, ExitTxStatus,
+	ExitClaimedState, ExitState, ExitStartState, ExitTx, ExitTxStatus,
 };
 use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContext};
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
@@ -166,7 +166,7 @@ async fn progress_exit_tx(
 			let new_status = ctx.get_exit_tx_status(exit).await?;
 			if matches!(new_status, ExitTxStatus::NeedsSignedPackage) {
 				debug!("Creating exit package for exit tx {}", exit.txid);
-				let child_tx = {
+				let result = {
 					let package = ctx.tx_manager.get_package(exit.txid)?;
 					let guard = package.read().await;
 					assert_eq!(guard.child, None);
@@ -175,13 +175,9 @@ async fn progress_exit_tx(
 				};
 
 				// Update the transaction manager so our package can be broadcast later
-				let origin = ExitTxOrigin::Wallet { confirmed_in: None };
-				let child_txid = ctx.tx_manager.set_wallet_child_tx(
-					exit.txid, child_tx, origin,
-				).await?;
-
+				let child_txid = ctx.tx_manager.set_wallet_child_tx(exit.txid, result).await?;
 				debug!("CPFP created with txid {} for exit tx {}", child_txid, exit.txid);
-				Ok(ExitTxStatus::NeedsBroadcasting { child_txid, origin })
+				Ok(ExitTxStatus::NeedsBroadcasting { child_txid })
 			} else {
 				debug!("Exit tx {} has likely been broadcast by another party", exit.txid);
 				Ok(new_status)
@@ -190,25 +186,23 @@ async fn progress_exit_tx(
 		ExitTxStatus::NeedsReplacementPackage { .. } => {
 			// Ensure we still need to replace the package
 			match ctx.get_exit_tx_status(exit).await? {
-				ExitTxStatus::NeedsReplacementPackage { min_fee_rate, min_fee } => {
-					debug!("Creating replacement exit package with a fee rate of at least \
-						{}sats/kWu and a minimum fee of {} for exit tx {}",
-						min_fee_rate, min_fee, exit.txid,
+				ExitTxStatus::NeedsReplacementPackage {
+					broadcast_txid, min_fee_rate, package_fee,
+				} => {
+					debug!("Creating a replacement exit package with a fee rate of at least \
+						{}sats/kWu and to replace an existing package fee of {} for exit tx {}",
+						min_fee_rate, package_fee, exit.txid,
 					);
-					let child_tx = ctx.create_exit_cpfp_tx(
+					let result = ctx.create_exit_cpfp_tx(
 						&ctx.tx_manager.get_package(exit.txid)?.read().await.exit.tx,
 						onchain,
-						Some((min_fee_rate, min_fee)),
+						Some((broadcast_txid, min_fee_rate, package_fee)),
 					)?;
 
 					// Update the transaction manager so our package can be broadcast later
-					let origin = ExitTxOrigin::Wallet { confirmed_in: None };
-					let child_txid = ctx.tx_manager.set_wallet_child_tx(
-						exit.txid, child_tx, origin,
-					).await?;
-
+					let child_txid = ctx.tx_manager.set_wallet_child_tx(exit.txid, result).await?;
 					debug!("RBF CPFP created with txid {} for exit tx {}", child_txid, exit.txid);
-					Ok(ExitTxStatus::NeedsBroadcasting { child_txid, origin })
+					Ok(ExitTxStatus::NeedsBroadcasting { child_txid })
 				},
 				s => {
 					debug!("Status has changed for exit tx {}, no longer creating a replacement \

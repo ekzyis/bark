@@ -1,0 +1,12 @@
+- Remove fee info from ExitTxOrigin::Mempool and instead create a FeeInfo struct.
+  Fee information is now accessed via `ChildTransactionInfo.fee_info` instead of
+  the origin enum.
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Add the currently broadcast transaction ID to the NeedsReplacementPackage enum
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Rename JSON field `min_fee` to `package_fee_sat` in `NeedsReplacementPackage`
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Rename JSON field `min_fee_rate` to `min_fee_rate_kwu` in `NeedsReplacementPackage`
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Remove `origin` field from `NeedsBroadcasting` variant
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)

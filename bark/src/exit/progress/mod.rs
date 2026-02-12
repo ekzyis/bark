@@ -8,9 +8,9 @@ use log::{debug, error, warn};
 
 use ark::Vtxo;
 use bitcoin_ext::{BlockHeight, BlockRef, TxStatus};
-use bitcoin_ext::cpfp::{CpfpError, MakeCpfpFees};
+use bitcoin_ext::cpfp::{CpfpError, MakeCpfpFees, MakeCpfpResult};
 
-use crate::exit::models::{ExitError, ExitState, ExitTx, ExitTxOrigin, ExitTxStatus};
+use crate::exit::models::{ExitError, ExitState, ExitTx, ExitTxStatus};
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::onchain::ExitUnilaterally;
 use crate::Wallet;
@@ -120,16 +120,17 @@ impl<'a> ProgressContext<'a> {
 		&mut self,
 		exit_tx: &Transaction,
 		onchain: &mut dyn ExitUnilaterally,
-		min_rbf_fees: Option<(FeeRate, Amount)>,
-	) -> anyhow::Result<Transaction, ExitError> {
-		let fees = if let Some((min_fee_rate, min_fee)) = min_rbf_fees {
+		min_rbf_fees: Option<(Option<Txid>, FeeRate, Amount)>,
+	) -> anyhow::Result<MakeCpfpResult, ExitError> {
+		let fees = if let Some((txid, min_fee_rate, package_fee)) = min_rbf_fees {
 			MakeCpfpFees::Rbf {
-				min_effective_fee_rate: if min_fee_rate < self.fee_rate {
+				broadcast_txid: txid,
+				min_effective_fee_rate: if self.fee_rate > min_fee_rate {
 					self.fee_rate
 				} else {
 					min_fee_rate
 				},
-				current_package_fee: min_fee,
+				current_package_fee: package_fee,
 			}
 		} else {
 			MakeCpfpFees::Effective(self.fee_rate)
@@ -176,37 +177,24 @@ impl<'a> ProgressContext<'a> {
 	) -> anyhow::Result<ExitTxStatus, ExitError> {
 		if let Some(child) = self.tx_manager.get_child_status(exit.txid).await? {
 			match child.status {
-				TxStatus::NotFound => Ok(ExitTxStatus::NeedsBroadcasting {
-					child_txid: child.txid,
-					origin: child.origin,
-				}),
+				TxStatus::NotFound => Ok(
+					ExitTxStatus::NeedsBroadcasting { child_txid: child.txid }
+				),
 				TxStatus::Mempool => {
-					// Check if we need to RBF
-					match child.origin {
-						ExitTxOrigin::Wallet { .. } => {
-							Ok(ExitTxStatus::BroadcastWithCpfp {
-								child_txid: child.txid,
-								origin: child.origin,
+					// Check if we need to RBF.
+					match child.fee_info {
+						Some(fee_params) if fee_params.fee_rate < self.fee_rate => {
+							Ok(ExitTxStatus::NeedsReplacementPackage {
+								broadcast_txid: Some(child.txid),
+								min_fee_rate: fee_params.fee_rate,
+								package_fee: fee_params.total_fee,
 							})
 						},
-						ExitTxOrigin::Mempool { fee_rate, total_fee } => {
-							if fee_rate < self.fee_rate {
-								Ok(ExitTxStatus::NeedsReplacementPackage {
-									min_fee_rate: fee_rate,
-									min_fee: total_fee,
-								})
-							} else {
-								Ok(ExitTxStatus::BroadcastWithCpfp {
-									child_txid: child.txid,
-									origin: child.origin,
-								})
-							}
-						},
-						ExitTxOrigin::Block { .. } => Err(ExitError::InternalError {
-							error: format!("TxStatus was {:?} when origin is {}, this should never happen", child.status, child.origin),
+						_ => Ok(ExitTxStatus::BroadcastWithCpfp {
+							child_txid: child.txid,
+							origin: child.origin,
 						})
 					}
-
 				},
 				TxStatus::Confirmed(b) => Ok(ExitTxStatus::Confirmed {
 					child_txid: child.txid,

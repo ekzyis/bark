@@ -2042,6 +2042,16 @@
           "origin"
         ],
         "properties": {
+          "fee_info": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FeeInfo"
+              }
+            ]
+          },
           "info": {
             "$ref": "#/components/schemas/TransactionInfo"
           },
@@ -3153,12 +3163,12 @@
           {
             "type": "object",
             "required": [
-              "confirmed_in",
               "type"
             ],
             "properties": {
               "confirmed_in": {
-                "type": "string"
+                "type": "string",
+                "description": "The block a transaction was confirmed in, if any."
               },
               "type": {
                 "type": "string",
@@ -3171,23 +3181,9 @@
           {
             "type": "object",
             "required": [
-              "fee_rate_kwu",
-              "total_fee",
               "type"
             ],
             "properties": {
-              "fee_rate_kwu": {
-                "type": "integer",
-                "format": "int64",
-                "description": "This is the effective fee rate of the transaction (including CPFP ancestors)",
-                "minimum": 0
-              },
-              "total_fee": {
-                "type": "integer",
-                "format": "int64",
-                "description": "This includes the fees of the CPFP ancestors",
-                "minimum": 0
-              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -3204,7 +3200,8 @@
             ],
             "properties": {
               "confirmed_in": {
-                "type": "string"
+                "type": "string",
+                "description": "The block a transaction was confirmed in."
               },
               "type": {
                 "type": "string",
@@ -3271,18 +3268,24 @@
             "type": "object",
             "required": [
               "min_fee_rate_kwu",
-              "min_fee",
+              "package_fee_sat",
               "type"
             ],
             "properties": {
-              "min_fee": {
-                "type": "integer",
-                "format": "int64",
-                "minimum": 0
+              "broadcast_txid": {
+                "type": "string",
+                "description": "The transaction ID of the currently broadcast P2A-spending child transaction. This may\nor may not belong to the current wallet."
               },
               "min_fee_rate_kwu": {
                 "type": "integer",
                 "format": "int64",
+                "description": "This is the effective fee rate of the transaction (including CPFP ancestors) and must\nbe exceeded.",
+                "minimum": 0
+              },
+              "package_fee_sat": {
+                "type": "integer",
+                "format": "int64",
+                "description": "This is the sum of each unconfirmed ancestor's fee amount and the fee of the transaction\nbeing queried. To replace this transaction, you must add this amount to value of\n`mintxrelayfee` (typically 0.1 sat/vB) multiplied by the weight of the replacement\ntransaction.",
                 "minimum": 0
               },
               "type": {
@@ -3297,15 +3300,11 @@
             "type": "object",
             "required": [
               "child_txid",
-              "origin",
               "type"
             ],
             "properties": {
               "child_txid": {
                 "type": "string"
-              },
-              "origin": {
-                "$ref": "#/components/schemas/ExitTxOrigin"
               },
               "type": {
                 "type": "string",
@@ -3364,6 +3363,28 @@
             }
           }
         ]
+      },
+      "FeeInfo": {
+        "type": "object",
+        "description": "Contains the data required to bump the fee for a given transaction (including ancestors).",
+        "required": [
+          "fee_rate_kwu",
+          "total_fee_sat"
+        ],
+        "properties": {
+          "fee_rate_kwu": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This is the effective fee rate of the transaction (including CPFP ancestors).",
+            "minimum": 0
+          },
+          "total_fee_sat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This is the sum of each unconfirmed ancestor's fee amount and the fee of the transaction\nbeing queried. To replace this transaction, you must add this amount to value of\n`mintxrelayfee` (typically 0.1 sat/vB) multiplied by the weight of the replacement\ntransaction.",
+            "minimum": 0
+          }
+        }
       },
       "InternalServerError": {
         "type": "object",

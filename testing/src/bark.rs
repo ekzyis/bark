@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 
 use ark::VtxoId;
 use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, RoundStatus};
-use bark_json::primitives::{UtxoInfo, WalletVtxoInfo};
+use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bitcoin_ext::{BlockHeight, FeeRateExt};
 
 use crate::constants::BOARD_CONFIRMATIONS;
@@ -574,7 +574,7 @@ impl Bark {
 
 	pub async fn progress_exit_with_fee_rate(&self, fee_rate: FeeRate) -> json::ExitProgressResponse {
 		self.run_json(
-			["exit", "progress", "--fee-rate", &fee_rate.to_btc_per_kvb()],
+			["exit", "progress", "--fee-rate", &fee_rate.to_sat_per_kvb().to_string()],
 		).await
 	}
 
@@ -628,6 +628,10 @@ impl Bark {
 		command.push(destination.to_string());
 		command.extend(vtxos.into_iter().flat_map(|v| vec!["--vtxo".into(), v.to_string()]));
 		self.run(command).await;
+	}
+
+	pub async fn onchain_transactions_no_sync(&self) -> Vec<TransactionInfo> {
+		self.run_json(["onchain", "transactions", "--no-sync"]).await
 	}
 
 	pub async fn try_run<I,S>(&self, args: I) -> anyhow::Result<String>

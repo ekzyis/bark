@@ -3,17 +3,18 @@ use std::borrow::BorrowMut;
 use std::sync::Arc;
 
 use bdk_wallet::{AddressInfo, TxBuilder, Wallet};
-use bdk_wallet::chain::BlockId;
+use bdk_wallet::chain::{BlockId, ChainPosition};
 use bdk_wallet::coin_selection::InsufficientFunds;
 use bdk_wallet::error::CreateTxError;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::{BlockHash, FeeRate, OutPoint, Transaction, TxOut, Txid, Weight, Witness};
 use bitcoin::psbt::{ExtractTxError, Input};
-use log::{debug, trace};
+use log::{debug, trace, warn};
 
-use crate::{BlockHeight, TransactionExt};
-use crate::cpfp::MakeCpfpFees;
+use crate::{BlockHeight, FeeRateExt, TransactionExt};
+use crate::cpfp::{MakeCpfpFees, MakeCpfpResult};
 use crate::fee::FEE_ANCHOR_SPEND_WEIGHT;
+use crate::time::unix_now;
 
 /// The [bdk_wallet::KeychainKind] that is always used, because we only use a single keychain.
 pub const KEYCHAIN: bdk_wallet::KeychainKind = bdk_wallet::KeychainKind::External;
@@ -136,7 +137,57 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		&mut self,
 		tx: &Transaction,
 		fees: MakeCpfpFees,
-	) -> Result<Transaction, CpfpInternalError> {
+	) -> Result<MakeCpfpResult, CpfpInternalError> {
+		// HERE BE DRAGONS!!!!!!
+		// The "correct" way to fee bump a transaction with BDK is to use `Wallet::build_fee_bump`.
+		// We use BDK in a way it's really not designed for (yet?) to build exit packages. Any
+		// attempt to refactor this to avoid evicting a transaction which is currently in the
+		// mempool will result in the loss of hours of your time and likely the loss of your hair.
+		// `build_fee_bump` will ultimately fail and/or introduce more edge cases and bugs than
+		// simply evicting the old transaction and trying to create a brand-new child transaction.
+		let evicted = if let Some(txid) = fees.broadcast_txid() {
+			let wallet = self.borrow_mut();
+			if let Some(wallet_tx) = wallet.get_tx(txid) {
+				match wallet_tx.chain_position {
+					ChainPosition::Confirmed { .. } => return Err(CpfpInternalError::General(
+						format!("Attempt to RBF confirmed tx {}", wallet_tx.tx_node.txid),
+					)),
+					ChainPosition::Unconfirmed { first_seen, last_seen } => {
+						let evicted_tx = wallet_tx.tx_node.tx.clone();
+						let evicted_time = last_seen.or(first_seen).map(|t| t + 1)
+							.unwrap_or(unix_now()
+								.map_err(|e| CpfpInternalError::General(
+									format!("Unable to get the current time: {}", e),
+								))?
+							);
+						debug!("Evicting tx {} for RBF with time {}", wallet_tx.tx_node.txid, evicted_time);
+						wallet.apply_evicted_txs([(wallet_tx.tx_node.txid, evicted_time)]);
+						Some((evicted_tx, evicted_time))
+					},
+				}
+			} else {
+				None
+			}
+		} else {
+			None
+		};
+		self.make_signed_p2a_cpfp_inner(tx, fees)
+			.inspect_err(|_| {
+				// Reapply the evicted transaction if an error occurred.
+				if let Some((evicted_tx, evicted_time)) = evicted {
+					let last_seen = unix_now().unwrap_or(evicted_time + 1);
+
+					warn!("Reapplying evicted tx {} for RBF with time {}", evicted_tx.compute_txid(), last_seen);
+					self.borrow_mut().apply_unconfirmed_txs([(evicted_tx, last_seen)]);
+				}
+			})
+	}
+
+	fn make_signed_p2a_cpfp_inner(
+		&mut self,
+		tx: &Transaction,
+		fees: MakeCpfpFees,
+	) -> Result<MakeCpfpResult, CpfpInternalError> {
 		let wallet = self.borrow_mut();
 		let (outpoint, txout) = tx.fee_anchor()
 			.ok_or_else(|| CpfpInternalError::NoFeeAnchor(tx.compute_txid()))?;
@@ -154,7 +205,7 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		let mut spend_weight = Weight::ZERO;
 		let mut fee_needed = extra_fee_needed;
 		for i in 0..100 {
-			let mut b = wallet.build_tx();
+			let mut b = wallet.build_tx(); // build_fee_bump will not work
 			b.only_witness_utxo();
 			b.exclude_unconfirmed();
 			b.version(3); // for 1p1c package relay, all inputs must be confirmed
@@ -194,7 +245,7 @@ pub trait WalletExt: BorrowMut<Wallet> {
 				spend_weight = tx_weight;
 				fee_needed = match fees {
 					MakeCpfpFees::Effective(fr) => total_weight * fr,
-					MakeCpfpFees::Rbf { min_effective_fee_rate, current_package_fee } => {
+					MakeCpfpFees::Rbf { min_effective_fee_rate, current_package_fee, .. } => {
 						// RBF requires that you spend at least the total fee of every
 						// unconfirmed ancestor and the transaction you want to replace,
 						// then you must add mintxrelayfee * package_vbytes on top.
@@ -225,7 +276,12 @@ pub trait WalletExt: BorrowMut<Wallet> {
 				debug!("Created P2A CPFP with weight {} and fee {} in {} iterations",
 					total_weight, fee_needed, i,
 				);
-				return Ok(tx);
+				return Ok(MakeCpfpResult {
+					tx,
+					package_fee: fee_needed,
+					fee_rate: FeeRate::from_amount_and_weight_ceil(fee_needed, total_weight)
+						.ok_or_else(|| CpfpInternalError::Fee())?,
+				});
 			}
 		}
 		Err(CpfpInternalError::General("Reached max iterations".into()))

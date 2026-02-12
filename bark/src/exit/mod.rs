@@ -117,7 +117,7 @@ pub(crate) mod progress;
 pub(crate) mod transaction_manager;
 
 pub use self::models::{
-	ExitTransactionPackage, TransactionInfo, ChildTransactionInfo, ExitError, ExitState,
+	ExitTransactionPackage, TransactionInfo, ChildTransactionInfo, FeeInfo, ExitError, ExitState,
 	ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
 	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitProgressStatus,
 	ExitTransactionStatus,

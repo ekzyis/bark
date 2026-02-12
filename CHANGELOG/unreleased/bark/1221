@@ -1,0 +1,20 @@
+- Upgrade BDK from 2.1.0 to 2.3.0
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Remove fee info from ExitTxOrigin and instead create a FeeInfo struct.
+  Fee information is now contained in the child transaction info instead of
+  the origin enum.
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Add fee information for wallet-generated transactions to enable RBFing them
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Add the currently broadcast transaction ID to the NeedsReplacementPackage enum
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Rename `min_fee` field to `package_fee` in `NeedsReplacementPackage`
+  (backward compatible deserialization via serde alias)
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Remove `origin` field from `NeedsBroadcasting` variant
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Add `ExitTxOrigin::with_confirmed_in()` helper method for state transitions
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Rework MakeCpfp API
+  Return the fee parameters used for the p2a cpfp transaction.
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)

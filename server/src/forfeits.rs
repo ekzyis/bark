@@ -129,11 +129,11 @@ impl ClaimState {
 		connector_tx: Transaction,
 	) -> anyhow::Result<(Tx, Tx)> {
 		let fees = MakeCpfpFees::Effective(proc.fee_estimator.fast());
-		let cpfp = proc.wallet.make_signed_p2a_cpfp(&connector_tx, fees)
+		let result = proc.wallet.make_signed_p2a_cpfp(&connector_tx, fees)
 			.context("error making cpfp tx for connector")?;
-		proc.wallet.commit_tx(&cpfp);
+		proc.wallet.commit_tx(&result.tx);
 
-		let txs = proc.tx_nursery.broadcast_pkg([connector_tx, cpfp]).await
+		let txs = proc.tx_nursery.broadcast_pkg([connector_tx, result.tx]).await
 			.context("Failed to broadcast pkg with connector and cpfp")?;
 		let [conn, cpfp] = txs.try_into().unwrap();
 		debug!("Broadcasted cpfp tx {} for connector tx {}", cpfp.txid, conn.txid);
@@ -275,11 +275,11 @@ impl Process {
 
 			// Let's broadcast the forfeit then finally.
 			let fees = MakeCpfpFees::Effective(self.fee_estimator.fast());
-			let cpfp = self.wallet.make_signed_p2a_cpfp(&claim.forfeit_tx.tx, fees)
+			let result = self.wallet.make_signed_p2a_cpfp(&claim.forfeit_tx.tx, fees)
 				.context("error making cpfp tx for forfeit")?;
-			self.wallet.commit_tx(&cpfp);
+			self.wallet.commit_tx(&result.tx);
 
-			let txs = self.tx_nursery.broadcast_pkg([claim.forfeit_tx.tx.clone(), cpfp]).await
+			let txs = self.tx_nursery.broadcast_pkg([claim.forfeit_tx.tx.clone(), result.tx]).await
 				.context("Failed to broadcast package of connector and cpfp")?;
 			let [forfeit, cpfp] = txs.try_into().unwrap();
 			debug!("Broadcasted cpfp tx {} for forfeit tx {}", cpfp.txid, forfeit.txid);

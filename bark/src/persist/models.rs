@@ -356,43 +356,126 @@ impl<'a> From<SerdeRoundState<'a>> for RoundState {
 
 #[cfg(test)]
 mod test {
-	use crate::exit::{ExitState, ExitTxOrigin};
+	use crate::exit::{ExitState, ExitTxOrigin, ExitTxStatus};
 	use crate::vtxo::VtxoState;
 
 	#[test]
-	/// Each struct stored as JSON in the database should have test to check for backwards compatibility
-	/// Parsing can occur either in convert.rs or this file (query.rs)
-	fn test_serialised_structs() {
-		// Exit state
-		let serialised = r#"{"type":"start","tip_height":119}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
-		let serialised = r#"{"type":"processing","tip_height":119,"transactions":[{"txid":"9fd34b8c556dd9954bda80ba2cf3474a372702ebc31a366639483e78417c6812","status":{"type":"awaiting-input-confirmation","txids":["ddfe11920358d1a1fae970dc80459c60675bf1392896f69b103fc638313751de"]}}]}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
-		let serialised = r#"{"type":"awaiting-delta","tip_height":122,"confirmed_block":"122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f","claimable_height":134}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
-		let serialised = r#"{"type":"claimable","tip_height":134,"claimable_since": "134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9","last_scanned_block":null}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
-		let serialised = r#"{"type":"claim-in-progress","tip_height":134, "claimable_since": "134:6585896bdda6f08d924bf45cc2b16418af56703b3c50930e4dccbc1728d3800a","claim_txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c"}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
-		let serialised = r#"{"type":"claimed","tip_height":134,"txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c","block": "122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f"}"#;
-		serde_json::from_str::<ExitState>(serialised).unwrap();
+	fn test_exit_tx_status_serialization() {
+		// VerifyInputs
+		let serialised = r#"{"type":"verify-inputs"}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
 
-		// Exit child tx origins
+		// AwaitingInputConfirmation
+		let serialised = r#"{"type":"awaiting-input-confirmation","txids":["ddfe11920358d1a1fae970dc80459c60675bf1392896f69b103fc638313751de"]}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsSignedPackage
+		let serialised = r#"{"type":"needs-signed-package"}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsReplacementPackage (without broadcast_txid)
+		let serialised = r#"{"type":"needs-replacement-package","min_fee_rate_kwu":2500,"package_fee_sat":5000}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsReplacementPackage (with broadcast_txid)
+		let serialised = r#"{"type":"needs-replacement-package","broadcast_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2","min_fee_rate_kwu":2500,"package_fee_sat":5000}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsReplacementPackage (old format with min_fee_rate instead of min_fee_rate_kwu)
+		let serialised = r#"{"type":"needs-replacement-package","broadcast_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2","min_fee_rate":2500,"package_fee_sat":5000}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsReplacementPackage (old format with min_fee instead of package_fee_sat)
+		let serialised = r#"{"type":"needs-replacement-package","min_fee_rate_kwu":2500,"min_fee":5000}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsBroadcasting
+		let serialised = r#"{"type":"needs-broadcasting","child_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// NeedsBroadcasting (old format with origin field)
+		let serialised = r#"{"type":"needs-broadcasting","child_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2","origin":{"type":"wallet","confirmed_in":null}}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// BroadcastWithCpfp (one example with origin)
+		let serialised = r#"{"type":"broadcast-with-cpfp","child_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2","origin":{"type":"wallet","confirmed_in":null}}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+
+		// Confirmed (one example with origin)
+		let serialised = r#"{"type":"confirmed","child_txid":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2","block":"122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f","origin":{"type":"wallet","confirmed_in":"134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9"}}"#;
+		serde_json::from_str::<ExitTxStatus>(serialised).unwrap();
+	}
+
+	#[test]
+	fn test_exit_tx_origin_serialization() {
+		// Wallet (without confirmation)
 		let serialized = r#"{"type":"wallet","confirmed_in":null}"#;
 		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
+
+		// Wallet (with confirmation)
 		let serialized = r#"{"type":"wallet","confirmed_in": "134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9"}"#;
 		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
-		let serialized = r#"{"type":"mempool","fee_rate_kwu":25000,"total_fee":27625}"#;
-		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
-		let serialized = r#"{"type":"block","confirmed_in": "134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9"}"#;
+
+		// Mempool (current format)
+		let serialized = r#"{"type":"mempool"}"#;
 		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
 
-		// Vtxo state
+		// Mempool (old format with ignored fields for backward compatibility)
+		let serialized = r#"{"type":"mempool","fee_rate_kwu":25000,"total_fee":27625}"#;
+		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
+
+		// Block
+		let serialized = r#"{"type":"block","confirmed_in": "134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9"}"#;
+		serde_json::from_str::<ExitTxOrigin>(serialized).unwrap();
+	}
+
+	#[test]
+	fn test_exit_state_serialization() {
+		// Start
+		let serialised = r#"{"type":"start","tip_height":119}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// Processing (with sample transaction)
+		let serialised = r#"{"type":"processing","tip_height":119,"transactions":[{"txid":"9fd34b8c556dd9954bda80ba2cf3474a372702ebc31a366639483e78417c6812","status":{"type":"awaiting-input-confirmation","txids":["ddfe11920358d1a1fae970dc80459c60675bf1392896f69b103fc638313751de"]}}]}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// AwaitingDelta
+		let serialised = r#"{"type":"awaiting-delta","tip_height":122,"confirmed_block":"122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f","claimable_height":134}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// Claimable (without last_scanned_block)
+		let serialised = r#"{"type":"claimable","tip_height":134,"claimable_since": "134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9","last_scanned_block":null}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// Claimable (with last_scanned_block)
+		let serialised = r#"{"type":"claimable","tip_height":135,"claimable_since":"134:71fe28f4c803a4c46a3a93d0a9937507d7c20b4bd9586ba317d1109e1aebaac9","last_scanned_block":"135:a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// ClaimInProgress
+		let serialised = r#"{"type":"claim-in-progress","tip_height":134, "claimable_since": "134:6585896bdda6f08d924bf45cc2b16418af56703b3c50930e4dccbc1728d3800a","claim_txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c"}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+
+		// Claimed
+		let serialised = r#"{"type":"claimed","tip_height":134,"txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c","block": "122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f"}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
+	}
+
+	#[test]
+	fn test_vtxo_state_serialization() {
+		// Spendable
 		let serialised = r#"{"type": "spendable"}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
+
+		// Spent
 		let serialised = r#"{"type": "spent"}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
+
+		// Locked (without movement_id)
 		let serialised = r#"{"type": "locked", "movement_id": null}"#;
+		serde_json::from_str::<VtxoState>(serialised).unwrap();
+
+		// Locked (with movement_id)
+		let serialised = r#"{"type": "locked", "movement_id": 42}"#;
 		serde_json::from_str::<VtxoState>(serialised).unwrap();
 	}
 }

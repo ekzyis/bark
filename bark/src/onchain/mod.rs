@@ -42,7 +42,7 @@ use bitcoin::{
 
 use ark::Vtxo;
 use bitcoin_ext::{BlockHeight, BlockRef};
-
+use bitcoin_ext::cpfp::MakeCpfpResult;
 use crate::chain::ChainSource;
 
 /// Represents an onchain UTXO known to the wallet.
@@ -168,7 +168,7 @@ pub trait MakeCpfp {
 		&mut self,
 		tx: &Transaction,
 		fees: MakeCpfpFees,
-	) -> Result<Transaction, CpfpError>;
+	) -> Result<MakeCpfpResult, CpfpError>;
 
 	/// Persist the signed CPFP transaction so it can be rebroadcast or retrieved as needed.
 	async fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError>;

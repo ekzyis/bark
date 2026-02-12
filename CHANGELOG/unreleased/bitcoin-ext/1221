@@ -1,0 +1,7 @@
+- Rework MakeCpfp API
+  Return the fee parameters used for the p2a cpfp transaction.
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
+- Allow RBFing exit CPFPs without requiring an extra UTXO to do so.
+  Initially we wanted to use build_fee_bump but we had to settle on evicting
+  the prior child transaction before we try to create a new one.
+  [#1221](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1221)
