@@ -3,21 +3,22 @@ use std::pin::Pin;
 use futures::Stream;
 use tracing::{error, warn};
 use ark::{ProtocolEncoding, Vtxo};
-use ark::mailbox::{BlindedMailboxIdentifier, MailboxAuthorization, MailboxIdentifier};
+use ark::mailbox::{BlindedMailboxIdentifier, MailboxAuthorization, MailboxIdentifier, MailboxType};
 use server_rpc::{self as rpc, protos, TryFromBytes};
 
-use crate::database::Checkpoint;
+use crate::database::{Checkpoint, MailboxEntry};
 use crate::rpcserver::{StatusContext, ToStatus, ToStatusResult};
 use crate::rpcserver::macros::badarg;
 
-fn new_mailbox_msg(checkpoint: Checkpoint, vtxos: Vec<Vtxo>) -> protos::mailbox_server::MailboxMessage {
+fn new_mailbox_msg(entry: MailboxEntry) -> protos::mailbox_server::MailboxMessage {
 	protos::mailbox_server::MailboxMessage {
+		mailbox_type: entry.mailbox_type.into(),
 		message: Some(protos::mailbox_server::mailbox_message::Message::Arkoor(
 			protos::mailbox_server::ArkoorMessage {
-				vtxos: vtxos.into_iter().map(|v| v.serialize()).collect(),
+				vtxos: entry.vtxos.into_iter().map(|v| v.serialize()).collect(),
 			}
 		)),
-		checkpoint,
+		checkpoint: entry.checkpoint.into(),
 	}
 }
 
@@ -37,6 +38,8 @@ impl rpc::server::MailboxService for crate::Server {
 			self::badarg!("no vtxos provided");
 		}
 
+		let mailbox_type = MailboxType::try_from(req.mailbox_type)
+			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox type"))?;
 		let blinded_mailbox_id = BlindedMailboxIdentifier::from_bytes(&req.blinded_id.as_slice())?;
 		// should all have same pubkey
 		let vtxo_pubkey = vtxos[0].user_pubkey();
@@ -46,10 +49,10 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let mailbox_id = self.unblind_mailbox_id(blinded_mailbox_id, vtxo_pubkey);
 
-		let checkpoint = self.db.store_vtxos_in_mailbox(mailbox_id, vtxos.as_slice()).await.to_status()?
+		let checkpoint = self.db.store_vtxos_in_mailbox(mailbox_type, mailbox_id, vtxos.as_slice()).await.to_status()?
 			.badarg("nothing was stored")?;
 
-		self.mailbox_manager.notify(mailbox_id, checkpoint);
+		self.mailbox_manager.notify(mailbox_type, mailbox_id, checkpoint);
 
 		Ok(tonic::Response::new(protos::core::Empty{}))
 	}
@@ -77,8 +80,13 @@ impl rpc::server::MailboxService for crate::Server {
 		if !auth.verify() {
 			self::badarg!("invalid mailbox authorization signature");
 		}
+		let mailbox_types = req.mailbox_types.into_iter()
+			.map(|t| MailboxType::try_from(t))
+			.collect::<Result<Vec<_>, _>>()
+			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox type"))?;
 		let limit = self.config.max_read_mailbox_items;
 		let vtxos_by_checkpoint = self.db.get_vtxos_mailbox(
+			mailbox_types.as_slice(),
 			unblinded_id,
 			req.checkpoint,
 			limit,
@@ -86,8 +94,8 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let response = protos::mailbox_server::MailboxMessages {
 			have_more: vtxos_by_checkpoint.len() >= limit,
-			messages: vtxos_by_checkpoint.into_iter().map(|(checkpoint, vtxos)| {
-				new_mailbox_msg(checkpoint, vtxos)
+			messages: vtxos_by_checkpoint.into_iter().map(|entry| {
+				new_mailbox_msg(entry)
 			}).collect(),
 		};
 
@@ -124,6 +132,10 @@ impl rpc::server::MailboxService for crate::Server {
 
 		let db = self.db.clone();
 		let starting_checkpoint = Checkpoint::from(req.checkpoint.max(0));
+		let mailbox_types = req.mailbox_types.into_iter()
+			.map(|t| MailboxType::try_from(t))
+			.collect::<Result<Vec<_>, _>>()
+			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox type"))?;
 		let ret_limit = self.config.max_read_mailbox_items;
 
 		// Start listening for updates on the tip of the mailbox
@@ -142,20 +154,20 @@ impl rpc::server::MailboxService for crate::Server {
 					Err(anyhow!("internal mailbox stream closed").to_status())?;
 				}
 
-				let new_cp = *mailbox_tip_rx.borrow_and_update();
-				if new_cp <= processed_cp {
+				let (new_mt, new_cp) = *mailbox_tip_rx.borrow_and_update();
+				if new_cp <= processed_cp || !mailbox_types.contains(&new_mt) {
 					continue;
 				}
 
 				'fetching:
 				loop {
-					match db.get_vtxos_mailbox(mailbox_id, processed_cp, ret_limit).await {
+					match db.get_vtxos_mailbox(mailbox_types.as_slice(), mailbox_id, processed_cp, ret_limit).await {
 						Ok(entries) => {
 							let done = entries.len() < ret_limit;
-							for (cp, vtxos) in entries {
-								let msg = new_mailbox_msg(cp, vtxos);
+							for entry in entries {
+								let msg = new_mailbox_msg(entry.clone());
 								yield msg;
-								processed_cp = cp;
+								processed_cp = entry.checkpoint;
 							}
 							if done {
 								break 'fetching;

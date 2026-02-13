@@ -63,6 +63,7 @@ impl Wallet {
 		for _ in 0..MAX_MAILBOX_REQUEST_BURST {
 			let checkpoint = self.get_mailbox_checkpoint().await?;
 			let mailbox_req = protos::mailbox_server::MailboxRequest {
+				mailbox_types: vec![],
 				unblinded_id: mailbox_id.to_vec(),
 				authorization: Some(auth.serialize()),
 				checkpoint,

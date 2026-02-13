@@ -11,6 +11,74 @@ use bitcoin::secp256k1::constants::PUBLIC_KEY_SIZE;
 use crate::SECP;
 use crate::encode::{ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxType {
+	ArkoorReceive,
+}
+
+impl TryFrom<i32> for MailboxType {
+	type Error = &'static str;
+
+	fn try_from(i: i32) -> Result<Self, Self::Error> {
+		match i {
+			0 => Ok(MailboxType::ArkoorReceive),
+			_ => Err("invalid mailbox type"),
+		}
+	}
+}
+
+impl From<&MailboxType> for i32 {
+	fn from(t: &MailboxType) -> Self {
+		match t {
+			MailboxType::ArkoorReceive => 0,
+		}
+	}
+}
+
+impl From<MailboxType> for i32 {
+	fn from(t: MailboxType) -> Self {
+		match t {
+			MailboxType::ArkoorReceive => 0,
+		}
+	}
+}
+
+impl From<&MailboxType> for String {
+	fn from(t: &MailboxType) -> Self {
+		match t {
+			MailboxType::ArkoorReceive => "arkoor_receive".to_owned(),
+		}
+	}
+}
+
+impl From<MailboxType> for String {
+	fn from(t: MailboxType) -> Self {
+		match t {
+			MailboxType::ArkoorReceive => "arkoor_receive".to_owned(),
+		}
+	}
+}
+
+impl TryFrom<String> for MailboxType {
+	type Error = &'static str;
+
+	fn try_from(s: String) -> Result<Self, Self::Error> {
+		s.as_str().try_into()
+	}
+}
+
+impl TryFrom<&str> for MailboxType {
+	type Error = &'static str;
+
+	fn try_from(s: &str) -> Result<Self, Self::Error> {
+		match s {
+			"arkoor_receive" => Ok(MailboxType::ArkoorReceive),
+			_ => Err("invalid mailbox type"),
+		}
+	}
+}
+
+
 /// Identifier for a mailbox
 ///
 /// Represented as a curve point.

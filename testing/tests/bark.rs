@@ -31,6 +31,7 @@ use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use ark_testing::util::{
 	get_bark_chain_source_from_env, FutureExt, TestContextChainSource, ToAltString,
 };
+use server_rpc::protos::mailbox_server::MailboxType;
 
 #[tokio::test]
 async fn bark_version() {
@@ -930,6 +931,7 @@ async fn reject_arkoor_with_bad_signature() {
 
 			Ok(protos::mailbox_server::MailboxMessages {
 				messages: vec![protos::mailbox_server::MailboxMessage {
+					mailbox_type: MailboxType::ArkoorReceive as i32,
 					message: Some(mailbox_message::Message::Arkoor(message)),
 					checkpoint: 0,
 				}],

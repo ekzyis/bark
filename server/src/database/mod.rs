@@ -38,13 +38,12 @@ use tokio_postgres::{Client, NoTls, GenericClient, RowStream};
 use tokio_postgres::types::Type;
 use tracing::{info, warn};
 use ark::{ServerVtxo, Vtxo, VtxoId};
-use ark::mailbox::MailboxIdentifier;
+use ark::mailbox::{MailboxIdentifier, MailboxType};
 use ark::encode::ProtocolEncoding;
 
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
 use crate::telemetry;
-use crate::telemetry::MailboxType;
 
 /// Can be used as function argument when there are no query_raw arguments
 const NOARG: &[&bool] = &[];
@@ -55,6 +54,14 @@ const DEFAULT_DATABASE: &str = "postgres";
 pub struct StoredBitcoinTx {
 	pub txid: Txid,
 	pub tx: Transaction,
+}
+
+/// A stored mailbox entry
+#[derive(Clone, Debug)]
+pub struct MailboxEntry {
+	pub checkpoint: Checkpoint,
+	pub mailbox_type: MailboxType,
+	pub vtxos: Vec<Vtxo>,
 }
 
 #[derive(Clone)]
@@ -269,77 +276,10 @@ impl Db {
 		query::mark_server_may_own_descendants(&*conn, txids).await
 	}
 
-	/**
-	 * Arkoors
-	*/
-
-	#[deprecated]
-	pub async fn store_arkoor_by_vtxo_pubkey(
-		&self,
-		pubkey: PublicKey,
-		arkoor_package_id: &[u8; 32],
-		vtxo: Vtxo,
-	) -> anyhow::Result<()> {
-		let conn = self.get_conn().await?;
-		let statement = conn.prepare("
-			INSERT INTO arkoor_mailbox (pubkey, vtxo_id, vtxo, arkoor_package_id, created_at)
-			SELECT $1, id, $2, $3, NOW()
-			FROM vtxo
-			WHERE vtxo_id = $4;
-		").await?;
-		let rows_affected = conn.execute(&statement, &[
-			&pubkey.serialize().to_vec(),
-			&ProtocolEncoding::serialize(&vtxo),
-			&arkoor_package_id.to_vec(),
-			&vtxo.id().to_string(),
-		]).await?;
-		debug_assert_eq!(rows_affected, 1);
-
-		telemetry::add_to_mailbox(MailboxType::LegacyVtxo, 1);
-
-		Ok(())
-	}
-
-	#[deprecated]
-	pub async fn pull_oors(
-		&self,
-		pubkeys: &[PublicKey],
-	) -> anyhow::Result<HashMap<[u8; 32], Vec<Vtxo>>> {
-		let conn = self.get_conn().await?;
-		let statement = conn.prepare("
-			SELECT vtxo, arkoor_package_id
-			FROM arkoor_mailbox
-			WHERE pubkey = ANY($1) AND processed_at IS NULL;
-		").await?;
-
-		let serialized_pubkeys = pubkeys.iter()
-			.map(|pk| pk.serialize().to_vec())
-			.collect::<Vec<_>>();
-		let rows = conn.query(&statement, &[&serialized_pubkeys]).await?;
-
-		let mut vtxos_by_package_id = HashMap::<_, Vec<_>>::new();
-		for row in &rows {
-			let vtxo = Vtxo::deserialize(row.get("vtxo"))?;
-			let package_id = row.get::<_, Vec<u8>>("arkoor_package_id")
-				.try_into().expect("invalid arkoor package id");
-
-			vtxos_by_package_id.entry(package_id).or_default().push(vtxo);
-		}
-
-		let statement = conn.prepare("
-			UPDATE arkoor_mailbox SET processed_at = NOW()
-			WHERE pubkey = ANY($1) AND processed_at IS NULL;
-		").await?;
-		let result = conn.execute(&statement, &[&serialized_pubkeys]).await?;
-		assert_eq!(result, rows.len() as u64);
-
-		telemetry::get_from_mailbox(MailboxType::LegacyVtxo, rows.len());
-
-		Ok(vtxos_by_package_id)
-	}
 
 	pub async fn store_vtxos_in_mailbox(
 		&self,
+		mailbox_type: MailboxType,
 		mailbox_id: MailboxIdentifier,
 		vtxos: &[Vtxo],
 	) -> anyhow::Result<Option<Checkpoint>> {
@@ -351,10 +291,11 @@ impl Db {
 		let statement = conn.prepare("SELECT next_checkpoint();").await?;
 		let checkpoint = conn.query_one(&statement, &[]).await?;
 		let checkpoint = checkpoint.get::<_, i64>(0);
+		let mailbox_type: String = mailbox_type.into();
 
 		let statement = conn.prepare("
-			INSERT INTO vtxo_mailbox (unblinded_mailbox_id, vtxo_id, vtxo, checkpoint, created_at)
-			VALUES ($1, $2, $3, $4, NOW());
+			INSERT INTO vtxo_mailbox (unblinded_mailbox_id, vtxo_id, vtxo, checkpoint, mailbox_type, created_at)
+			VALUES ($1, $2, $3, $4, $5::TEXT::mailbox_type, NOW());
 		").await?;
 		for vtxo in vtxos {
 			let rows_updated = conn.execute(&statement, &[
@@ -362,60 +303,74 @@ impl Db {
 				&vtxo.id().to_string(),
 				&ProtocolEncoding::serialize(vtxo).to_vec(),
 				&checkpoint,
+				&mailbox_type,
 			]).await?;
 			debug_assert_eq!(rows_updated, 1);
 		}
 
-		telemetry::add_to_mailbox(MailboxType::BlindedVtxo, vtxos.len());
+		telemetry::set_mailbox_metric("add", vtxos.len());
 
 		Ok(Some(u64::try_from(checkpoint)?))
 	}
 
 	pub async fn get_vtxos_mailbox(
 		&self,
+		mailbox_types: &[MailboxType],
 		mailbox_id: MailboxIdentifier,
 		checkpoint: Checkpoint,
 		limit: usize,
-	) -> anyhow::Result<Vec<(Checkpoint, Vec<Vtxo>)>> {
+	) -> anyhow::Result<Vec<MailboxEntry>> {
 		let conn = self.get_conn().await?;
 		let statement = conn.prepare(&format!("
-			SELECT vtxo_id, vtxo, checkpoint
+			SELECT vtxo_id, vtxo, checkpoint, mailbox_type::TEXT AS mailbox_type
 			FROM vtxo_mailbox
-			WHERE unblinded_mailbox_id = $1 AND checkpoint > $2
+			WHERE unblinded_mailbox_id = $1 AND checkpoint > $2 AND
+				( mailbox_type = ANY(ARRAY(SELECT unnest($3::TEXT[])::mailbox_type))
+					OR $3::TEXT[] IS NULL
+					OR $3::TEXT[] = '{{}}' )
 			ORDER BY checkpoint ASC
 			LIMIT {limit};
 		")).await?;
 
 		let checkpoint = checkpoint as i64;
 		let mailbox_id = mailbox_id.to_string();
-		let rows = conn.query(&statement, &[&mailbox_id, &checkpoint]).await?;
+		let mailbox_types = mailbox_types.iter().map(|mt| mt.into()).collect::<Vec<String>>();
+
+		let rows = conn.query(&statement, &[&mailbox_id, &checkpoint, &mailbox_types]).await?;
 		if rows.is_empty() {
 			return Ok(vec![]);
 		}
 
 		let mut res = Vec::new();
-		let mut vtxos = Vec::new();
-		let mut last_checkpoint = 0;
+		let mut last_entry = MailboxEntry {
+			checkpoint: 0,
+			mailbox_type: MailboxType::ArkoorReceive,
+			vtxos: Vec::new(),
+		};
 		for row in &rows {
 			let checkpoint = row.get::<_, i64>("checkpoint") as u64;
-			if vtxos.len() == 0 {
-				last_checkpoint = checkpoint;
+			let mailbox_type = MailboxType::try_from(row.get::<_, &str>("mailbox_type"))
+				.expect("invalid mailbox_type in database");
+			if last_entry.vtxos.len() == 0 {
+				last_entry.checkpoint = checkpoint;
+				last_entry.mailbox_type = mailbox_type;
 			}
 
-			if last_checkpoint != checkpoint {
-				telemetry::get_from_mailbox(MailboxType::BlindedVtxo, vtxos.len());
-				res.push((last_checkpoint, vtxos.clone()));
-				vtxos.clear();
-				last_checkpoint = checkpoint;
+			if last_entry.checkpoint != checkpoint {
+				telemetry::set_mailbox_metric("get", last_entry.vtxos.len());
+				res.push(last_entry.clone());
+				last_entry.checkpoint = checkpoint;
+				last_entry.mailbox_type = mailbox_type;
+				last_entry.vtxos.clear();
 			}
 
 			let vtxo = Vtxo::deserialize(row.get("vtxo"))?;
 			debug_assert_eq!(vtxo.id().to_string(), row.get::<_, String>("vtxo_id"));
-			vtxos.push(vtxo);
+			last_entry.vtxos.push(vtxo);
 		}
 
-		telemetry::get_from_mailbox(MailboxType::BlindedVtxo, vtxos.len());
-		res.push((last_checkpoint, vtxos));
+		telemetry::set_mailbox_metric("get", last_entry.vtxos.len());
+		res.push(last_entry);
 
 		Ok(res)
 	}
