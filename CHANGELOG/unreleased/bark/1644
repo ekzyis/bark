@@ -1,0 +1,5 @@
+- Delete spent VTXOs from storage after they are no longer needed
+  Raw VTXOs can be large and are no longer needed after spending. This reduces
+  storage usage by deleting the full VTXO record once it is marked as spent.
+  A `keep_spent_vtxo_raw_data` config option (default: false) allows opting out.
+  [#1644](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1644)
