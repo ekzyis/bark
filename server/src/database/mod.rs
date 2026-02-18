@@ -5,9 +5,11 @@ mod embedded {
 }
 
 pub mod block;
+pub mod htlc_manager;
 pub mod intman;
 pub mod ln;
 pub mod oor;
+pub mod payment_hash;
 pub mod rounds;
 pub mod vtxopool;
 
@@ -201,6 +203,12 @@ impl Db {
 	pub async fn get_vtxos_by_id(&self, ids: &[VtxoId]) -> anyhow::Result<Vec<VtxoState>> {
 		let conn = self.get_conn().await?;
 		query::get_vtxos_by_id(&*conn, ids).await
+	}
+
+	/// Get all unspent VTXOs with a specific policy type.
+	pub async fn get_unspent_vtxos_by_policy_type(&self, policy_type: &str) -> anyhow::Result<Vec<VtxoState>> {
+		let conn = self.get_conn().await?;
+		query::get_unspent_vtxos_by_policy_type(&*conn, policy_type).await
 	}
 
 

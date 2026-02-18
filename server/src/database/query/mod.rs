@@ -1,12 +1,9 @@
-use std::borrow::Borrow;
-/// This module contains utilities to create
-/// database queries.
-///
-/// This module does not create connections or
-/// transactions. It is up to the user of this
-/// module to create a database connection or
-/// transaction if that is required.
+//! Raw database queries that work with transactions.
+//!
+//! These functions accept `&impl GenericClient` (either Connection or Transaction)
+//! and do not manage transactions themselves - that's the caller's responsibility.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::str::FromStr;
 
@@ -26,6 +23,9 @@ use crate::database::oor;
 use crate::database::rounds::{StoredRoundInput, StoredRoundParticipation};
 use crate::error::ContextExt;
 use crate::secret::Secret;
+
+pub mod htlc;
+pub mod payment_hash;
 
 pub async fn upsert_virtual_transaction<T: GenericClient>(
 	client: &T,
@@ -187,6 +187,31 @@ pub async fn get_vtxos_by_id<T>(
 	}
 
 	Ok(ids.iter().map(|id| vtxos.remove(id).unwrap()).collect())
+}
+
+pub async fn get_unspent_vtxos_by_policy_type<T>(
+	client: &T,
+	policy_type: &str,
+) -> anyhow::Result<Vec<VtxoState>>
+	where T: GenericClient + Sized
+{
+	let statement = client.prepare_typed("
+		SELECT id, vtxo_id, vtxo, expiry, oor_spent_txid, spent_in_round, offboarded_in,
+			created_at, updated_at
+		FROM vtxo
+		WHERE policy_type = $1
+			AND oor_spent_txid IS NULL
+			AND spent_in_round IS NULL
+			AND offboarded_in IS NULL;
+	", &[Type::TEXT]).await?;
+
+	let rows = client.query(&statement, &[&policy_type]).await
+		.context("Query get_unspent_vtxos_by_policy_type failed")?;
+
+	rows.into_iter()
+		.map(|row| VtxoState::try_from(row))
+		.collect::<anyhow::Result<Vec<_>>>()
+		.context("Failed to parse VtxoState from database")
 }
 
 pub async fn store_round_participation(
@@ -407,3 +432,4 @@ pub async fn update_virtual_transaction_tree<'a, V: Borrow<ServerVtxo>>(
 
 	Ok(())
 }
+
