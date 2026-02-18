@@ -1,5 +1,7 @@
 
 pub mod cln;
+pub mod htlc_event_manager;
+pub mod htlc_manager;
 
 
 use std::cmp;

@@ -26,7 +26,7 @@ pub(crate) mod system;
 
 mod bitcoind;
 mod intman;
-mod ln;
+pub mod ln;
 mod offboards;
 mod psbtext;
 mod round;

@@ -1,12 +1,12 @@
 use std::str::FromStr;
 
 use bitcoin::secp256k1::PublicKey;
-use bitcoin::Transaction;
+use bitcoin::{Amount, Transaction};
 use chrono::Local;
 
-use ark::ServerVtxo;
+use ark::{ServerVtxo, VtxoId};
 use ark::integration::{TokenStatus, TokenType};
-use ark::lightning::Invoice;
+use ark::lightning::{Invoice, PaymentHash, Preimage};
 use ark::test_util::VTXO_VECTORS;
 
 use bark::lightning_invoice::Bolt11Invoice;
@@ -14,9 +14,11 @@ use bitcoin_ext::BlockRef;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
 use server::database::Db;
+use server::database::htlc_manager::{ArkHtlc, ClnHtlc, HtlcDirection, HtlcEventKind, ServerHtlc};
+use server::database::ln::ClnNodeId;
 use server::filters;
 use server::filters::Filters;
-
+use server::ln::htlc_manager::HtlcManager;
 
 use ark_testing::TestContext;
 
@@ -833,4 +835,721 @@ async fn mark_server_may_own_descendants_fails_for_nonexistent() {
 	assert!(err_msg.contains("does not exist"), "Error should mention 'does not exist': {}", err_msg);
 	assert!(err_msg.contains(&txid_nonexistent.to_string()),
 		"Error should mention the non-existent txid: {}", err_msg);
+}
+
+// HTLC Manager Database Tests
+
+#[tokio::test]
+async fn htlc_store_and_retrieve_ark() {
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_ark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let htlc = ArkHtlc {
+		vtxo_id: VtxoId::from_slice(&[1u8; 36]).unwrap(),
+		direction: HtlcDirection::Incoming,
+		payment_hash: PaymentHash::from([2u8; 32]),
+		amount: Amount::from_sat(50000),
+		expiry: 800000,
+		user_pubkey: PublicKey::from_str(
+			"020000000000000000000000000000000000000000000000000000000000000001"
+		).unwrap(),
+	};
+
+	let (htlc_id, _checkpoint) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+
+	// Retrieve by ID
+	let retrieved = db.htlcs().get_htlc(htlc_id).await.unwrap().unwrap();
+	assert_eq!(retrieved.id, htlc_id);
+	assert_eq!(retrieved.htlc, ServerHtlc::Ark(htlc.clone()));
+
+	// Retrieve by payment hash
+	let by_hash = db.htlcs().get_htlcs_by_payment_hash(htlc.payment_hash).await.unwrap();
+	assert_eq!(by_hash.len(), 1);
+	assert_eq!(by_hash[0].id, htlc_id);
+	assert_eq!(by_hash[0].htlc, ServerHtlc::Ark(htlc));
+}
+
+#[tokio::test]
+async fn htlc_store_and_retrieve_cln() {
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_cln").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash = PaymentHash::from([3u8; 32]);
+
+	let htlc = ClnHtlc {
+		direction: HtlcDirection::Outgoing,
+		payment_hash,
+		amount: Amount::from_sat(100000),
+		expiry: 900000,
+		node_id: 1,
+	};
+
+	let (htlc_id, _checkpoint) = db.htlcs().store_cln_htlc(&htlc).await.unwrap();
+
+	// Retrieve by ID
+	let retrieved = db.htlcs().get_htlc(htlc_id).await.unwrap().unwrap();
+	assert_eq!(retrieved.id, htlc_id);
+	assert_eq!(retrieved.htlc, ServerHtlc::Cln(htlc.clone()));
+
+	// Retrieve by payment hash
+	let by_hash = db.htlcs().get_htlcs_by_payment_hash(payment_hash).await.unwrap();
+	assert_eq!(by_hash.len(), 1);
+	assert_eq!(by_hash[0].id, htlc_id);
+	assert_eq!(by_hash[0].htlc, ServerHtlc::Cln(htlc));
+}
+
+#[tokio::test]
+async fn htlc_get_by_payment_hash_multiple() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_multi").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash = PaymentHash::from([4u8; 32]);
+
+	let ark_htlc1 = ArkHtlc {
+		vtxo_id: VtxoId::from_slice(&[10u8; 36]).unwrap(),
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(1000),
+		expiry: 700000,
+		user_pubkey: PublicKey::from_str(
+			"020000000000000000000000000000000000000000000000000000000000000001"
+		).unwrap(),
+	};
+
+	let ark_htlc2 = ArkHtlc {
+		vtxo_id: VtxoId::from_slice(&[11u8; 36]).unwrap(),
+		direction: HtlcDirection::Outgoing,
+		payment_hash,
+		amount: Amount::from_sat(2000),
+		expiry: 710000,
+		user_pubkey: PublicKey::from_str(
+			"020000000000000000000000000000000000000000000000000000000000000002"
+		).unwrap(),
+	};
+
+	let cln_htlc = ClnHtlc {
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(3000),
+		expiry: 720000,
+		node_id: 1,
+	};
+
+	db.htlcs().store_ark_htlc(&ark_htlc1).await.unwrap();
+	db.htlcs().store_ark_htlc(&ark_htlc2).await.unwrap();
+	db.htlcs().store_cln_htlc(&cln_htlc).await.unwrap();
+
+	let htlcs = db.htlcs().get_htlcs_by_payment_hash(payment_hash).await.unwrap();
+	assert_eq!(htlcs.len(), 3);
+}
+
+#[tokio::test]
+async fn htlc_remove() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_remove").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash = PaymentHash::from([6u8; 32]);
+
+	let htlc = ArkHtlc {
+		vtxo_id: VtxoId::from_slice(&[20u8; 36]).unwrap(),
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(5000),
+		expiry: 750000,
+		user_pubkey: PublicKey::from_str(
+			"020000000000000000000000000000000000000000000000000000000000000001"
+		).unwrap(),
+	};
+
+	let (htlc_id, _) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+
+	// Remove the HTLC
+	let checkpoint = db.htlcs().remove_htlc(htlc_id).await.unwrap();
+	assert!(checkpoint > 0);
+
+	// Should not be able to retrieve it anymore
+	let retrieved = db.htlcs().get_htlc(htlc_id).await.unwrap();
+	assert!(retrieved.is_none());
+}
+
+#[tokio::test]
+async fn htlc_get_all() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_get_all").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash1 = PaymentHash::from([9u8; 32]);
+	let payment_hash2 = PaymentHash::from([10u8; 32]);
+
+	let ark_htlc = ArkHtlc {
+		vtxo_id: VtxoId::from_slice(&[30u8; 36]).unwrap(),
+		direction: HtlcDirection::Incoming,
+		payment_hash: payment_hash1,
+		amount: Amount::from_sat(10000),
+		expiry: 800000,
+		user_pubkey: PublicKey::from_str(
+			"020000000000000000000000000000000000000000000000000000000000000001"
+		).unwrap(),
+	};
+
+	let cln_htlc = ClnHtlc {
+		direction: HtlcDirection::Outgoing,
+		payment_hash: payment_hash2,
+		amount: Amount::from_sat(20000),
+		expiry: 810000,
+		node_id: 1,
+	};
+
+	db.htlcs().store_ark_htlc(&ark_htlc).await.unwrap();
+	db.htlcs().store_cln_htlc(&cln_htlc).await.unwrap();
+
+	let all_htlcs = db.htlcs().get_all_htlcs().await.unwrap();
+	assert_eq!(all_htlcs.len(), 2);
+}
+
+#[tokio::test]
+async fn payment_hash_htlc_store_then_reveal() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_htlc_reveal").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([8u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Store HTLC payment hash first
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+
+	// Preimage should be None
+	assert!(db.hashes().get_revealed_preimage(payment_hash).await.unwrap().is_none());
+
+	// Reveal the preimage
+	db.hashes().reveal_htlc_preimage(preimage).await.unwrap();
+
+	// Retrieve it
+	let retrieved = db.hashes().get_revealed_preimage(payment_hash).await.unwrap().unwrap();
+	assert_eq!(retrieved, preimage);
+
+	// Revealing again is idempotent
+	db.hashes().reveal_htlc_preimage(preimage).await.unwrap();
+	let retrieved2 = db.hashes().get_revealed_preimage(payment_hash).await.unwrap().unwrap();
+	assert_eq!(retrieved2, preimage);
+}
+
+#[tokio::test]
+async fn payment_hash_reveal_htlc_preimage_directly() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_reveal_direct").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([9u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Initially no preimage
+	assert!(db.hashes().get_revealed_preimage(payment_hash).await.unwrap().is_none());
+
+	// Reveal HTLC preimage directly (creates entry with kind='ln')
+	db.hashes().reveal_htlc_preimage(preimage).await.unwrap();
+
+	// Retrieve it
+	let retrieved = db.hashes().get_revealed_preimage(payment_hash).await.unwrap().unwrap();
+	assert_eq!(retrieved, preimage);
+}
+
+#[tokio::test]
+async fn payment_hash_hark_store_then_reveal() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_hark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([10u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Store hArk payment with preimage (not yet revealed)
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+
+	// Preimage should NOT be retrievable yet (not revealed)
+	assert!(db.hashes().get_revealed_preimage(payment_hash).await.unwrap().is_none());
+
+	// Reveal the hArk payment
+	let revealed = db.hashes().reveal_hark_forfeit(payment_hash).await.unwrap();
+	assert_eq!(revealed, preimage);
+
+	// Now preimage should be retrievable
+	let retrieved = db.hashes().get_revealed_preimage(payment_hash).await.unwrap().unwrap();
+	assert_eq!(retrieved, preimage);
+
+	// Revealing again is idempotent
+	let revealed_again = db.hashes().reveal_hark_forfeit(payment_hash).await.unwrap();
+	assert_eq!(revealed_again, preimage);
+}
+
+#[tokio::test]
+async fn payment_hash_store_htlc_refuses_hark() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_refuse_hark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([11u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Store as hArk
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+
+	// Attempting to store as HTLC should fail
+	let result = db.hashes().store_htlc_payment_hash(payment_hash).await;
+	assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn payment_hash_store_hark_refuses_htlc() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_refuse_htlc").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([12u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Store as HTLC
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+
+	// Attempting to store as hArk should fail
+	let result = db.hashes().store_hark_forfeit_hash(preimage).await;
+	assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn payment_hash_reveal_htlc_preimage_refuses_hark() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_reveal_refuse_hark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([99u8; 32]);
+
+	// Store as hArk
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+
+	// Attempting to reveal as HTLC should fail
+	let result = db.hashes().reveal_htlc_preimage(preimage).await;
+	assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn payment_hash_store_htlc_idempotent() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_htlc_idempotent").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash = PaymentHash::from([13u8; 32]);
+
+	// Store HTLC multiple times should be idempotent
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+}
+
+#[tokio::test]
+async fn payment_hash_store_hark_idempotent() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/payment_hark_idempotent").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([14u8; 32]);
+
+	// Store hArk multiple times should be idempotent
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+}
+
+// HTLC Manager Tests (with HtlcManager)
+
+#[tokio::test]
+async fn htlc_manager_cannot_grant_outgoing_with_existing_hark() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_no_outgoing_hark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let preimage = Preimage::from([15u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Store hArk forfeit first
+	db.hashes().store_hark_forfeit_hash(preimage).await.unwrap();
+
+	// Try to validate granting an outgoing HTLC with the same payment hash - should fail
+	let manager = HtlcManager::new(db.clone());
+
+	let lock = manager.lock_payment_hash(payment_hash).await;
+	let result = lock.can_grant_outgoing_htlc(
+		Amount::from_sat(50000),
+		850000,
+		50,
+	).await;
+
+	assert!(result.is_err());
+	let err_msg = result.unwrap_err().to_string();
+	assert!(err_msg.contains("hArk forfeit"));
+}
+
+#[tokio::test]
+async fn htlc_manager_can_grant_outgoing_with_existing_ln_htlc() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_grant_with_ln").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	let payment_hash = PaymentHash::from([16u8; 32]);
+
+	// Store payment hash as Lightning HTLC first
+	db.hashes().store_htlc_payment_hash(payment_hash).await.unwrap();
+
+	// Store an incoming CLN HTLC to have enough balance
+	let cln_htlc = ClnHtlc {
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(100000),
+		expiry: 900000,
+		node_id: 1,
+	};
+	db.htlcs().store_cln_htlc(&cln_htlc).await.unwrap();
+
+	// Try to validate granting an outgoing HTLC - should succeed
+	let manager = HtlcManager::new(db.clone());
+
+	let lock = manager.lock_payment_hash(payment_hash).await;
+	let result = lock.can_grant_outgoing_htlc(
+		Amount::from_sat(50000),
+		850000,
+		50,
+	).await;
+
+	assert!(result.is_ok(), "Should be able to grant outgoing HTLC when payment hash is Lightning HTLC");
+}
+
+#[tokio::test]
+async fn htlc_manager_event_subscription() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_events").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Create the manager
+	let manager = HtlcManager::new(db.clone());
+
+	// Subscribe to events starting from checkpoint 0
+	let event_manager = manager.event_manager();
+	let mut rx = event_manager.subscribe(db.clone(), 0);
+
+	// Test 1: HTLC registration
+	let vtxo_id = VtxoId::from_slice(&[20u8; 36]).unwrap();
+	let payment_hash = PaymentHash::from([21u8; 32]);
+	let user_pubkey = PublicKey::from_str(
+		"020000000000000000000000000000000000000000000000000000000000000003"
+	).unwrap();
+
+	let htlc = ArkHtlc {
+		vtxo_id,
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(100000),
+		expiry: 900000,
+		user_pubkey,
+	};
+
+	// Register through manager
+	let lock = manager.lock_payment_hash(payment_hash).await;
+	let htlc_id = lock.register_htlc(server::database::htlc_manager::ServerHtlc::Ark(htlc.clone())).await.unwrap();
+	drop(lock);
+
+	// Register the SAME HTLC again (should be idempotent, no duplicate event)
+	let (htlc_id2, checkpoint2) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+	assert_eq!(htlc_id, htlc_id2, "Should return same HTLC ID");
+	assert_eq!(checkpoint2, 0, "Duplicate registration should not create event");
+
+	// Receive the HTLC created event (should be only ONE event despite two registrations)
+	let event = rx.recv().await.unwrap().unwrap();
+	match event.kind {
+		HtlcEventKind::HtlcCreated { htlc_id: event_htlc_id, payment_hash: event_payment_hash, direction, amount, expiry } => {
+			assert_eq!(event_htlc_id, htlc_id);
+			assert_eq!(event_payment_hash, payment_hash);
+			assert_eq!(direction, HtlcDirection::Incoming);
+			assert_eq!(amount, Amount::from_sat(100000));
+			assert_eq!(expiry, 900000);
+		},
+		_ => panic!("Expected HtlcCreated event"),
+	}
+
+	// Test 2: Idempotent preimage reveal
+	let preimage = Preimage::from([22u8; 32]);
+	let revealed1 = manager.reveal_preimage(preimage).await.unwrap();
+	assert!(revealed1, "First revelation should return true");
+
+	// Reveal SAME preimage again (should be idempotent, no duplicate event)
+	let revealed2 = manager.reveal_preimage(preimage).await.unwrap();
+	assert!(!revealed2, "Second revelation should return false");
+
+	// Receive the preimage_revealed event (should be only ONE event despite two revelations)
+	let preimage_event = rx.recv().await.unwrap().unwrap();
+	match preimage_event.kind {
+		HtlcEventKind::PreimageRevealed { payment_hash: event_payment_hash } => {
+			assert_eq!(event_payment_hash, preimage.compute_payment_hash());
+		},
+		_ => panic!("Expected PreimageRevealed event"),
+	}
+
+	// Test 3: Idempotent HTLC removal
+	manager.remove_htlc(htlc_id).await.unwrap();
+
+	// Try to remove SAME HTLC again (should be idempotent, no duplicate event)
+	manager.remove_htlc(htlc_id).await.unwrap();
+
+	// Receive the delete event (should be only ONE event despite two removals)
+	let delete_event = rx.recv().await.unwrap().unwrap();
+	match delete_event.kind {
+		HtlcEventKind::HtlcDeleted { htlc_id: event_htlc_id, payment_hash: event_payment_hash, .. } => {
+			assert_eq!(event_htlc_id, htlc_id);
+			assert_eq!(event_payment_hash, payment_hash);
+		},
+		_ => panic!("Expected HtlcDeleted event"),
+	}
+
+	// Verify no more events (no duplicates)
+	let timeout_result = tokio::time::timeout(
+		std::time::Duration::from_millis(100),
+		rx.recv()
+	).await;
+	assert!(timeout_result.is_err(), "Should not receive any more events (no duplicates)");
+}
+
+#[tokio::test]
+async fn htlc_manager_idempotent_ark_registration_no_duplicate_events() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_idempotent_ark").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Create the manager
+	let manager = HtlcManager::new(db.clone());
+
+	// Subscribe to events starting from checkpoint 0
+	let event_manager = manager.event_manager();
+	let mut rx = event_manager.subscribe(db.clone(), 0);
+
+	let vtxo_id = VtxoId::from_slice(&[30u8; 36]).unwrap();
+	let payment_hash = PaymentHash::from([31u8; 32]);
+	let user_pubkey = PublicKey::from_str(
+		"020000000000000000000000000000000000000000000000000000000000000003"
+	).unwrap();
+
+	let htlc = ArkHtlc {
+		vtxo_id,
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(50000),
+		expiry: 800000,
+		user_pubkey,
+	};
+
+	// Register the same HTLC three times
+	let (htlc_id1, checkpoint1) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+	let (htlc_id2, checkpoint2) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+	let (htlc_id3, checkpoint3) = db.htlcs().store_ark_htlc(&htlc).await.unwrap();
+
+	// All should return the same HTLC ID
+	assert_eq!(htlc_id1, htlc_id2);
+	assert_eq!(htlc_id2, htlc_id3);
+
+	// First registration creates event (checkpoint > 0), subsequent ones don't (checkpoint = 0)
+	assert!(checkpoint1 > 0, "First registration should create event");
+	assert_eq!(checkpoint2, 0, "Second registration should not create event");
+	assert_eq!(checkpoint3, 0, "Third registration should not create event");
+
+	// We should only receive ONE event
+	let event = rx.recv().await.unwrap().unwrap();
+	match event.kind {
+		HtlcEventKind::HtlcCreated { htlc_id: event_htlc_id, .. } => {
+			assert_eq!(event_htlc_id, htlc_id1);
+		},
+		_ => panic!("Expected HtlcCreated event"),
+	}
+
+	// Try to receive another event with timeout - should timeout because no more events
+	let timeout_result = tokio::time::timeout(
+		std::time::Duration::from_millis(100),
+		rx.recv()
+	).await;
+	assert!(timeout_result.is_err(), "Should not receive duplicate events");
+}
+
+#[tokio::test]
+async fn htlc_manager_idempotent_preimage_reveal_no_duplicate_events() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_idempotent_preimage").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Create the manager
+	let manager = HtlcManager::new(db.clone());
+
+	// Subscribe to events starting from checkpoint 0
+	let event_manager = manager.event_manager();
+	let mut rx = event_manager.subscribe(db.clone(), 0);
+
+	let preimage = Preimage::from([32u8; 32]);
+	let payment_hash = preimage.compute_payment_hash();
+
+	// Reveal the same preimage three times
+	let revealed1 = manager.reveal_preimage(preimage).await.unwrap();
+	let revealed2 = manager.reveal_preimage(preimage).await.unwrap();
+	let revealed3 = manager.reveal_preimage(preimage).await.unwrap();
+
+	// First revelation returns true, subsequent ones return false
+	assert!(revealed1, "First revelation should return true");
+	assert!(!revealed2, "Second revelation should return false");
+	assert!(!revealed3, "Third revelation should return false");
+
+	// We should only receive ONE event
+	let event = rx.recv().await.unwrap().unwrap();
+	match event.kind {
+		HtlcEventKind::PreimageRevealed { payment_hash: event_payment_hash } => {
+			assert_eq!(event_payment_hash, payment_hash);
+		},
+		_ => panic!("Expected PreimageRevealed event"),
+	}
+
+	// Try to receive another event with timeout - should timeout because no more events
+	let timeout_result = tokio::time::timeout(
+		std::time::Duration::from_millis(100),
+		rx.recv()
+	).await;
+	assert!(timeout_result.is_err(), "Should not receive duplicate events");
+}
+
+#[tokio::test]
+async fn htlc_manager_idempotent_removal_no_duplicate_events() {
+
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_idempotent_removal").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Create the manager
+	let manager = HtlcManager::new(db.clone());
+
+	// Subscribe to events starting from checkpoint 0
+	let event_manager = manager.event_manager();
+	let mut rx = event_manager.subscribe(db.clone(), 0);
+
+	let payment_hash = PaymentHash::from([33u8; 32]);
+	let htlc = ClnHtlc {
+		direction: HtlcDirection::Incoming,
+		payment_hash,
+		amount: Amount::from_sat(50000),
+		expiry: 850000,
+		node_id: 1,
+	};
+
+	// Register HTLC
+	let lock = manager.lock_payment_hash(payment_hash).await;
+	let htlc_id = lock.register_htlc(ServerHtlc::Cln(htlc)).await.unwrap();
+	drop(lock);
+
+	// Receive the creation event
+	let create_event = rx.recv().await.unwrap().unwrap();
+	match create_event.kind {
+		HtlcEventKind::HtlcCreated { .. } => {},
+		_ => panic!("Expected HtlcCreated event"),
+	}
+
+	// Remove the same HTLC three times
+	manager.remove_htlc(htlc_id).await.unwrap();
+	manager.remove_htlc(htlc_id).await.unwrap();
+	manager.remove_htlc(htlc_id).await.unwrap();
+
+	// We should only receive ONE deletion event
+	let delete_event = rx.recv().await.unwrap().unwrap();
+	match delete_event.kind {
+		HtlcEventKind::HtlcDeleted { htlc_id: event_htlc_id, .. } => {
+			assert_eq!(event_htlc_id, htlc_id);
+		},
+		_ => panic!("Expected HtlcDeleted event"),
+	}
+
+	// Try to receive another event with timeout - should timeout because no more events
+	let timeout_result = tokio::time::timeout(
+		std::time::Duration::from_millis(100),
+		rx.recv()
+	).await;
+	assert!(timeout_result.is_err(), "Should not receive duplicate events");
 }

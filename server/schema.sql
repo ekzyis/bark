@@ -522,6 +522,97 @@ ALTER SEQUENCE public.ephemeral_tweak_id_seq OWNED BY public.ephemeral_tweak.id;
 
 
 --
+-- Name: hash; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.hash (
+    hash text NOT NULL,
+    preimage text,
+    revealed_at timestamp with time zone,
+    kind text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT hash_kind_check CHECK ((kind = ANY (ARRAY['ln'::text, 'hark'::text])))
+);
+
+
+--
+-- Name: htlc; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.htlc (
+    id bigint NOT NULL,
+    payment_hash text NOT NULL,
+    amount bigint NOT NULL,
+    expiry bigint NOT NULL,
+    direction text NOT NULL,
+    kind text NOT NULL,
+    kind_data text NOT NULL,
+    vtxo_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT htlc_check CHECK ((((kind = 'ark'::text) AND (vtxo_id IS NOT NULL)) OR ((kind = 'cln'::text) AND (vtxo_id IS NULL)))),
+    CONSTRAINT htlc_direction_check CHECK ((direction = ANY (ARRAY['incoming'::text, 'outgoing'::text]))),
+    CONSTRAINT htlc_kind_check CHECK ((kind = ANY (ARRAY['ark'::text, 'cln'::text])))
+);
+
+
+--
+-- Name: htlc_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.htlc_events (
+    checkpoint bigint NOT NULL,
+    event_type text NOT NULL,
+    htlc_id bigint,
+    payment_hash text NOT NULL,
+    direction text,
+    amount bigint,
+    expiry bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT htlc_events_check CHECK ((((event_type = 'preimage_revealed'::text) AND (htlc_id IS NULL) AND (direction IS NULL) AND (amount IS NULL) AND (expiry IS NULL)) OR ((event_type = ANY (ARRAY['htlc_created'::text, 'htlc_deleted'::text])) AND (htlc_id IS NOT NULL) AND (direction IS NOT NULL) AND (amount IS NOT NULL) AND (expiry IS NOT NULL)))),
+    CONSTRAINT htlc_events_direction_check CHECK ((direction = ANY (ARRAY['incoming'::text, 'outgoing'::text]))),
+    CONSTRAINT htlc_events_event_type_check CHECK ((event_type = ANY (ARRAY['htlc_created'::text, 'htlc_deleted'::text, 'preimage_revealed'::text])))
+);
+
+
+--
+-- Name: htlc_events_checkpoint_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.htlc_events_checkpoint_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: htlc_events_checkpoint_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.htlc_events_checkpoint_seq OWNED BY public.htlc_events.checkpoint;
+
+
+--
+-- Name: htlc_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.htlc_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: htlc_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.htlc_id_seq OWNED BY public.htlc.id;
+
+
+--
 -- Name: integration; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1282,6 +1373,20 @@ ALTER TABLE ONLY public.ephemeral_tweak ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: htlc id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.htlc ALTER COLUMN id SET DEFAULT nextval('public.htlc_id_seq'::regclass);
+
+
+--
+-- Name: htlc_events checkpoint; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.htlc_events ALTER COLUMN checkpoint SET DEFAULT nextval('public.htlc_events_checkpoint_seq'::regclass);
+
+
+--
 -- Name: integration id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1447,6 +1552,38 @@ ALTER TABLE ONLY public.ephemeral_tweak
 
 ALTER TABLE ONLY public.ephemeral_tweak
     ADD CONSTRAINT ephemeral_tweak_pubkey_key UNIQUE (pubkey);
+
+
+--
+-- Name: hash hash_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hash
+    ADD CONSTRAINT hash_pkey PRIMARY KEY (hash);
+
+
+--
+-- Name: htlc_events htlc_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.htlc_events
+    ADD CONSTRAINT htlc_events_pkey PRIMARY KEY (checkpoint);
+
+
+--
+-- Name: htlc htlc_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.htlc
+    ADD CONSTRAINT htlc_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: htlc htlc_vtxo_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.htlc
+    ADD CONSTRAINT htlc_vtxo_id_key UNIQUE (vtxo_id);
 
 
 --
@@ -1629,6 +1766,27 @@ CREATE INDEX arkoor_mailbox_pubkey_ix ON public.arkoor_mailbox USING btree (pubk
 --
 
 CREATE UNIQUE INDEX arkoor_mailbox_vtxo_id_uix ON public.arkoor_mailbox USING btree (vtxo_id);
+
+
+--
+-- Name: htlc_events_checkpoint_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX htlc_events_checkpoint_idx ON public.htlc_events USING btree (checkpoint);
+
+
+--
+-- Name: htlc_payment_hash_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX htlc_payment_hash_idx ON public.htlc USING btree (payment_hash);
+
+
+--
+-- Name: htlc_vtxo_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX htlc_vtxo_id_idx ON public.htlc USING btree (vtxo_id);
 
 
 --
