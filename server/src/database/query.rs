@@ -102,27 +102,33 @@ pub async fn upsert_vtxos<T, V: Borrow<ServerVtxo>>(
 	where T: GenericClient
 {
 	let statement = client.prepare_typed("
-		INSERT INTO vtxo (vtxo_id, vtxo_txid, vtxo, expiry, created_at, updated_at) VALUES (
-			UNNEST($1), UNNEST($2), UNNEST($3), UNNEST($4), NOW(), NOW())
+		INSERT INTO vtxo (vtxo_id, vtxo_txid, vtxo, expiry, amount, policy_type, exit_delta, created_at, updated_at) VALUES (
+			UNNEST($1), UNNEST($2), UNNEST($3), UNNEST($4), UNNEST($5), UNNEST($6), UNNEST($7), NOW(), NOW())
 		ON CONFLICT DO NOTHING
-	", &[Type::TEXT_ARRAY, Type::TEXT_ARRAY, Type::BYTEA_ARRAY, Type::INT4_ARRAY]).await?;
+	", &[Type::TEXT_ARRAY, Type::TEXT_ARRAY, Type::BYTEA_ARRAY, Type::INT4_ARRAY, Type::INT8_ARRAY, Type::TEXT_ARRAY, Type::INT4_ARRAY]).await?;
 
 	let vtxos = vtxos.into_iter();
 	let mut vtxo_ids = Vec::with_capacity(vtxos.size_hint().0);
 	let mut vtxo_txids = Vec::with_capacity(vtxos.size_hint().0);
 	let mut data = Vec::with_capacity(vtxos.size_hint().0);
 	let mut expiry = Vec::with_capacity(vtxos.size_hint().0);
+	let mut amounts = Vec::with_capacity(vtxos.size_hint().0);
+	let mut policy_types = Vec::with_capacity(vtxos.size_hint().0);
+	let mut exit_deltas = Vec::with_capacity(vtxos.size_hint().0);
 	for vtxo in vtxos {
 		let vtxo = vtxo.borrow();
 		vtxo_ids.push(vtxo.id().to_string());
 		vtxo_txids.push(vtxo.point().txid.to_string());
 		data.push(vtxo.serialize());
 		expiry.push(vtxo.expiry_height() as i32);
+		amounts.push(vtxo.amount().to_sat() as i64);
+		policy_types.push(vtxo.policy().policy_type().to_string());
+		exit_deltas.push(vtxo.exit_delta() as i32);
 	}
 
 	client.execute(
 		&statement,
-		&[&vtxo_ids, &vtxo_txids, &data, &expiry]
+		&[&vtxo_ids, &vtxo_txids, &data, &expiry, &amounts, &policy_types, &exit_deltas]
 	).await?;
 
 	Ok(())
