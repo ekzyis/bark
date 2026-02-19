@@ -26,7 +26,9 @@ use cln_rpc::listsendpays_request::ListsendpaysIndex;
 use cln_rpc::node_client::NodeClient;
 use cln_rpc::plugins::hold::hold_client::HoldClient;
 use crate::database;
+use crate::database::htlc_manager::{HtlcDirection, ServerHtlc};
 use crate::database::ln::{ClnNodeId, LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus};
+use crate::ln::htlc_manager::HtlcManager;
 use crate::sync::SyncManager;
 use crate::system::RuntimeManager;
 use crate::telemetry;
@@ -61,6 +63,7 @@ impl ClnNodeMonitor {
 		hold_rpc: Option<HoldClient<Channel>>,
 		config: ClnNodeMonitorConfig,
 		sync_manager: Arc<SyncManager>,
+		htlc_manager: HtlcManager,
 	) -> anyhow::Result<ClnNodeMonitor> {
 		let payment_idxs = db.get_lightning_payment_indexes(node_id).await
 			.with_context(|| format!("failed to fetch payment indices for {}", node_id))?
@@ -76,6 +79,7 @@ impl ClnNodeMonitor {
 			rpc: node_rpc,
 			hold_rpc,
 			sync_manager,
+			htlc_manager,
 			created_index: match payment_idxs.created_index {
 				0 => None,
 				i => Some(i),
@@ -151,6 +155,7 @@ struct ClnNodeMonitorProcess {
 	rpc: NodeClient<Channel>,
 	hold_rpc: Option<HoldClient<Channel>>,
 	sync_manager: Arc<SyncManager>,
+	htlc_manager: HtlcManager,
 
 	/// last seen sendpay created index, or 0 for none seen
 	created_index: Option<u64>,
@@ -219,6 +224,19 @@ impl ClnNodeMonitorProcess {
 						})
 					});
 
+					// Find and remove the outgoing CLN HTLC for this payment
+					let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(payment_hash).await?;
+					for htlc_row in htlcs {
+						if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+							if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
+								if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
+									error!("Failed to remove CLN HTLC {} after failure: {e:#}", htlc_row.id.inner());
+								}
+								break;
+							}
+						}
+					}
+
 					let status = LightningPaymentStatus::Failed;
 					let ok = self.db.verify_and_update_invoice(
 						payment_hash, &attempt, status, error_string,  None, None,
@@ -235,6 +253,23 @@ impl ClnNodeMonitorProcess {
 					let preimage = update.preimage
 						.context("should have preimage send on complete pay")?
 						.try_into().ok().context("invalid preimage not 32 bytes")?;
+
+					// Reveal the preimage and remove the outgoing CLN HTLC for this payment
+					if let Err(e) = self.htlc_manager.reveal_preimage(preimage).await {
+						error!("Failed to reveal preimage for payment hash {}: {e:#}", payment_hash);
+					}
+
+					let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(payment_hash).await?;
+					for htlc_row in htlcs {
+						if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+							if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
+								if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
+									error!("Failed to remove CLN HTLC {} after success: {e:#}", htlc_row.id.inner());
+								}
+								break;
+							}
+						}
+					}
 
 					let status = LightningPaymentStatus::Succeeded;
 					let ok = self.db.verify_and_update_invoice(
@@ -345,6 +380,19 @@ impl ClnNodeMonitorProcess {
 					LightningPaymentStatus::Requested
 						| LightningPaymentStatus::Submitted =>
 					{
+						// Payment not found - mark as failed and remove HTLC
+						let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(invoice.payment_hash).await?;
+						for htlc_row in htlcs {
+							if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+								if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
+									if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
+										error!("Failed to remove CLN HTLC {} after not found: {e:#}", htlc_row.id.inner());
+									}
+									break;
+								}
+							}
+						}
+
 						self.db.update_lightning_payment_attempt_status(
 							&attempt,
 							LightningPaymentStatus::Failed,
@@ -397,6 +445,30 @@ impl ClnNodeMonitorProcess {
 						);
 					} else {
 						let preimage = latest.preimage.map(|b| b.try_into().expect("invalid preimage not 32 bytes"));
+
+						// If status changed to Complete or Failed, handle the HTLC
+						if desired_status == LightningPaymentStatus::Succeeded {
+							if let Some(preimage) = preimage {
+								if let Err(e) = self.htlc_manager.reveal_preimage(preimage).await {
+									error!("Failed to reveal preimage for payment hash {}: {e:#}", invoice.payment_hash);
+								}
+							}
+						}
+
+						if desired_status == LightningPaymentStatus::Succeeded || desired_status == LightningPaymentStatus::Failed {
+							// Remove the outgoing CLN HTLC
+							let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(invoice.payment_hash).await?;
+							for htlc_row in htlcs {
+								if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+									if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
+										if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
+											error!("Failed to remove CLN HTLC {} after status change: {e:#}", htlc_row.id.inner());
+										}
+										break;
+									}
+								}
+							}
+						}
 
 						updated = self.db.verify_and_update_invoice(
 							invoice.payment_hash,

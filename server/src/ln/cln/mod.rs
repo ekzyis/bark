@@ -441,6 +441,7 @@ impl ClnNodeInfo {
 		rtmgr: &RuntimeManager,
 		waker: &Arc<Notify>,
 		sync_manager: &Arc<SyncManager>,
+		htlc_manager: &HtlcManager,
 	) -> anyhow::Result<ClnNodeId> {
 		let mut rpc = self.config.build_grpc_client().await.context("failed to connect rpc")?;
 		let hold_rpc = self.config.build_hold_client().await.context("failed to connect hold rpc")?;
@@ -473,6 +474,7 @@ impl ClnNodeInfo {
 			hold_rpc.clone(),
 			monitor_config.clone(),
 			sync_manager.clone(),
+			htlc_manager.clone(),
 		).await.context("failed to start ClnNodeMonitor")?;
 
 		let online = ClnNodeOnlineState { id, pubkey, rpc, hold_rpc, monitor: Some(monitor) };
@@ -609,6 +611,7 @@ impl ClnManagerProcess {
 						&self.rtmgr,
 						&self.waker,
 						&self.sync_manager,
+						&self.htlc_manager,
 					).await {
 						Ok(id) => {
 							info!("Successfully connected to CLN node at {}", uri);
