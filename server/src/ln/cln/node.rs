@@ -15,7 +15,7 @@ use cln_rpc::plugins::hold::{self, InvoiceState};
 use cln_rpc::ClnGrpcClient;
 use futures::Stream;
 use lightning_invoice::Bolt11Invoice;
-use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
@@ -57,7 +57,6 @@ impl ClnNodeMonitor {
 		rtmgr: RuntimeManager,
 		mgr_waker: Arc<Notify>,
 		db: database::Db,
-		payment_update_tx: broadcast::Sender<PaymentHash>,
 		node_id: ClnNodeId,
 		node_rpc: ClnGrpcClient,
 		hold_rpc: Option<HoldClient<Channel>>,
@@ -75,7 +74,7 @@ impl ClnNodeMonitor {
 
 		let (ctrl_tx, ctrl_rx) = mpsc::channel(4);
 		let proc = ClnNodeMonitorProcess {
-			config, db, payment_update_tx, ctrl_rx, node_id,
+			config, db, ctrl_rx, node_id,
 			rpc: node_rpc,
 			hold_rpc,
 			sync_manager,
@@ -147,7 +146,6 @@ enum TrackAllStreamState {
 struct ClnNodeMonitorProcess {
 	config: ClnNodeMonitorConfig,
 	db: database::Db,
-	payment_update_tx: broadcast::Sender<PaymentHash>,
 	ctrl_rx: mpsc::Receiver<Ctrl>,
 
 	node_id: ClnNodeId,
@@ -193,90 +191,47 @@ impl ClnNodeMonitorProcess {
 			let payment_hash = PaymentHash::try_from(update.payment_hash.clone())
 				.expect("payment hash must be 32 bytes");
 
-			let attempt = match self.db.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await? {
-				Some(r) => r,
-				None => continue, // NB this is unrelated traffic on cln node
+			// Find our outgoing CLN HTLC for this payment (skip if not ours)
+			let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(payment_hash).await?;
+			let our_htlc = htlcs.iter().find(|htlc_row| {
+				if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+					cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id
+				} else {
+					false
+				}
+			});
+
+			let Some(our_htlc) = our_htlc else {
+				continue; // NB this is unrelated traffic on cln node
 			};
 
 			match update.status() {
 				ListpaysPaysStatus::Pending => {
-					if attempt.status == LightningPaymentStatus::Requested {
-						debug!("Lightning payment's first update received from CLN since \
-							requesting for payment hash {}.", payment_hash,
-						);
-
-						let status = LightningPaymentStatus::Submitted;
-						let ok = self.db.verify_and_update_invoice(
-							payment_hash, &attempt, status, None, None, None,
-						).await?;
-						if ok {
-							self.payment_update_tx.send(payment_hash)?;
-						}
-					}
+					debug!("Lightning payment pending for payment hash {}.", payment_hash);
+					// HTLC already registered, no action needed
 				}
 				ListpaysPaysStatus::Failed => {
 					debug!("Lightning payment failed for payment hash {}.", payment_hash);
 
-					let error_string = update.erroronion.as_ref().map(|b| {
-						str::from_utf8(b).unwrap_or_else(|e| {
-							warn!("Failed to decode erroronion from cln: '{}', {}", b.as_hex(), e);
-							"failed to decode erroronion field"
-						})
-					});
-
-					// Find and remove the outgoing CLN HTLC for this payment
-					let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(payment_hash).await?;
-					for htlc_row in htlcs {
-						if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
-							if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
-								if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
-									error!("Failed to remove CLN HTLC {} after failure: {e:#}", htlc_row.id.inner());
-								}
-								break;
-							}
-						}
-					}
-
-					let status = LightningPaymentStatus::Failed;
-					let ok = self.db.verify_and_update_invoice(
-						payment_hash, &attempt, status, error_string,  None, None,
-					).await?;
-					if ok {
-						self.payment_update_tx.send(payment_hash)?;
+					// Remove the outgoing CLN HTLC - subscribers will be notified via HtlcManager
+					if let Err(e) = self.htlc_manager.remove_htlc(our_htlc.id).await {
+						error!("Failed to remove CLN HTLC {} after failure: {e:#}", our_htlc.id.inner());
 					}
 				}
 				ListpaysPaysStatus::Complete => {
 					debug!("Lightning payment succeeded for payment hash {}.", payment_hash);
 
-					let final_msat = update.amount_sent_msat
-						.context("should have amount send on complete pay")?.msat;
 					let preimage = update.preimage
 						.context("should have preimage send on complete pay")?
 						.try_into().ok().context("invalid preimage not 32 bytes")?;
 
-					// Reveal the preimage and remove the outgoing CLN HTLC for this payment
+					// Reveal preimage and remove HTLC - subscribers will be notified via HtlcManager
 					if let Err(e) = self.htlc_manager.reveal_preimage(preimage).await {
 						error!("Failed to reveal preimage for payment hash {}: {e:#}", payment_hash);
 					}
 
-					let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(payment_hash).await?;
-					for htlc_row in htlcs {
-						if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
-							if cln_htlc.direction == HtlcDirection::Outgoing && cln_htlc.node_id == self.node_id {
-								if let Err(e) = self.htlc_manager.remove_htlc(htlc_row.id).await {
-									error!("Failed to remove CLN HTLC {} after success: {e:#}", htlc_row.id.inner());
-								}
-								break;
-							}
-						}
-					}
-
-					let status = LightningPaymentStatus::Succeeded;
-					let ok = self.db.verify_and_update_invoice(
-						payment_hash, &attempt, status, None, Some(final_msat), Some(preimage),
-					).await?;
-					if ok {
-						self.payment_update_tx.send(payment_hash)?;
+					if let Err(e) = self.htlc_manager.remove_htlc(our_htlc.id).await {
+						error!("Failed to remove CLN HTLC {} after success: {e:#}", our_htlc.id.inner());
 					}
 				}
 			}
@@ -486,8 +441,7 @@ impl ClnNodeMonitorProcess {
 				trace!("Lightning invoice ({}): status updated for payment hash {}.",
 					invoice.id, invoice.payment_hash,
 				);
-
-				self.payment_update_tx.send(invoice.payment_hash)?;
+				// Subscribers will be notified via HtlcManager events
 			}
 
 			self.update_next_invoice_check(invoice.id);
@@ -809,12 +763,7 @@ impl ClnNodeMonitorProcess {
 				Some(reason),
 			).await?;
 
-			// NB: For intra-ark lightning payments, we need to notify the subscriber
-			// that the payment has failed, otherwise it will wait until next timeout
-			// to get the confirmation, since no notification will ever come from CLN hook.
-			if let Err(e) = self.payment_update_tx.send(payment_hash) {
-				debug!("Failed to send payment update notification: {}", e);
-			}
+			// Subscribers will be notified via HtlcManager events when HTLC is removed
 		}
 
 		Ok(())
@@ -951,7 +900,6 @@ impl ClnNodeMonitorProcess {
 						continue 'requests;
 					},
 					_ = invoice_interval.tick() => {
-						self.process_payment_attempts().await?;
 						if interval_handle_subscriptions {
 							self.process_htlc_subscriptions().await?;
 						} else {

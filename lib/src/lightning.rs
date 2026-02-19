@@ -89,7 +89,7 @@ impl PaymentHash {
 pub enum PaymentStatus {
 	Pending,
 	Success(Preimage),
-	Failed,
+	Free,
 }
 
 impl fmt::Display for PaymentStatus {

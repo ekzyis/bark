@@ -30,7 +30,7 @@ use crate::arkoor::ArkoorCosignRequestValidationParams;
 use crate::database::htlc_manager::{ArkHtlc, HtlcDirection, ServerHtlc};
 use crate::database::VirtualTransaction;
 use crate::database::ln::{
-	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
+	LightningHtlcSubscription, LightningHtlcSubscriptionStatus,
 };
 use crate::error::ContextExt;
 use crate::{Server, CAPTAIND_API_KEY};
@@ -238,13 +238,19 @@ impl Server {
 		payment_hash: PaymentHash,
 		wait: bool,
 	) -> anyhow::Result<lightning_payment_status::PaymentStatus> {
-		Ok(match self.cln.get_payment_status(payment_hash, wait).await? {
+		let status = if wait {
+			self.cln.get_payment_status_wait(payment_hash).await?
+		} else {
+			self.cln.get_payment_status(payment_hash).await?
+		};
+
+		Ok(match status {
 			PaymentStatus::Success(preimage) => {
 				lightning_payment_status::PaymentStatus::Success(protos::PaymentSuccessStatus {
 					preimage: preimage.to_vec(),
 				})
 			},
-			PaymentStatus::Failed => {
+			PaymentStatus::Free => {
 				lightning_payment_status::PaymentStatus::Failed(protos::Empty {})
 			},
 			PaymentStatus::Pending => {
@@ -263,7 +269,7 @@ impl Server {
 		cosign_request: ArkoorPackageCosignRequest<VtxoId>,
 	) -> anyhow::Result<ArkoorPackageCosignResponse> {
 		let tip = self.chain_tip().height as BlockHeight;
-		let db = self.db.clone();
+
 
 		let requested_policy = cosign_request.all_outputs()
 			.all_same(|v| v.policy.clone())
@@ -297,30 +303,28 @@ impl Server {
 		let builder = self.validate_cosign_request(validation, cosign_request)
 			.badarg("invalid cosign request")?;
 
-		let invoice = db.get_lightning_invoice_by_payment_hash(invoice_payment_hash).await?;
-
-		// If payment not found but input vtxos are found, we can allow revoke
-		if let Some(invoice) = invoice {
-			match invoice.last_attempt_status {
-				Some(status) if status == LightningPaymentStatus::Failed => {},
-				Some(status) if status == LightningPaymentStatus::Succeeded => {
-					if let Some(preimage) = invoice.preimage {
-						return badarg!("This lightning payment has completed. preimage: {}",
-							preimage.as_hex());
-					} else {
-						error!("This lightning payment has completed, but no preimage found. Accepting revocation");
-					}
-				},
-				_ if tip > input_policy.htlc_expiry => {
-					// Check one last time to see if it completed
-					let res = self.cln.get_payment_status(invoice_payment_hash, false).await;
-					if let Ok(PaymentStatus::Success(preimage)) = res {
-						return badarg!("This lightning payment has completed. preimage: {}",
-							preimage.as_hex());
-					}
-				},
-				_ => return badarg!("This lightning payment is not eligible for revocation yet")
-			}
+		// Check payment status via HTLC tracking
+		let payment_status = self.cln.get_payment_status(invoice_payment_hash).await?;
+		match payment_status {
+			PaymentStatus::Success(preimage) => {
+				return badarg!("This lightning payment has completed. preimage: {}",
+					preimage.as_hex());
+			},
+			PaymentStatus::Free => {
+				// Payment free (no HTLCs, no preimage) - allow revocation
+			},
+			PaymentStatus::Pending if tip > input_policy.htlc_expiry => {
+				// HTLCs expired - check one last time
+				let res = self.cln.get_payment_status(invoice_payment_hash).await;
+				if let Ok(PaymentStatus::Success(preimage)) = res {
+					return badarg!("This lightning payment has completed. preimage: {}",
+						preimage.as_hex());
+				}
+				// Otherwise allow revocation
+			},
+			PaymentStatus::Pending => {
+				return badarg!("This lightning payment is not eligible for revocation yet")
+			},
 		}
 
 		// We are going to compute all vtxos and spend-info
