@@ -92,7 +92,7 @@ steps:
       - >
         nix develop .#default --command bash -c "
           cd lib/ &&
-          cargo build --lib --release --target "wasm32-unknown-unknown" --features wasm-js
+          cargo build --lib --release --locked --target "wasm32-unknown-unknown" --features wasm-js
         "
 
   - name: lib-msrv
@@ -111,8 +111,8 @@ steps:
     commands:
       - >
         nix develop .#default --command bash -c "
-          cargo check --release -p bark-cli &&
-          cargo check --release -p bark-server
+          cargo check --release --locked -p bark-cli &&
+          cargo check --release --locked -p bark-server
         "
 
   - name: test-integration-esplora
