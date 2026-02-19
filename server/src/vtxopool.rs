@@ -18,6 +18,7 @@ use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use ark::tree::signed::builder::SignedTreeBuilder;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
+use crate::database::htlc_manager::{ArkHtlc, HtlcDirection, ServerHtlc};
 use crate::database::vtxopool::PoolVtxo;
 use crate::database::VirtualTransaction;
 use crate::wallet::BdkWalletExt;
@@ -274,6 +275,26 @@ impl VtxoPool {
 			vec![dest.clone(), change_dest],
 		).context("arkoor builder error")?;
 		let builder = builder.generate_user_nonces(&keys).context("invalid arkoor cosign keys")?;
+
+		// Register outgoing Ark HTLCs BEFORE creation
+		// Conservative: assume maximum danger by registering before VTXOs exist
+		// Compute VTXO IDs and register if this is an HTLC destination
+		if let Some(htlc_policy) = dest.policy.as_server_htlc_recv() {
+			let lock = srv.htlc_manager.lock_payment_hash(htlc_policy.payment_hash).await;
+			for vtxo in builder.build_unsigned_vtxos().filter(|v| *v.policy() == dest.policy) {
+				let htlc = ArkHtlc {
+					vtxo_id: vtxo.id(),
+					direction: HtlcDirection::Outgoing,
+					payment_hash: htlc_policy.payment_hash,
+					amount: vtxo.amount(),
+					expiry: htlc_policy.htlc_expiry,
+					user_pubkey: htlc_policy.user_pubkey,
+				};
+				lock.register_htlc(ServerHtlc::Ark(htlc))
+					.await
+					.context("failed to register outgoing HTLC")?;
+			}
+		}
 
 		let server_builder = ArkoorPackageBuilder::from_cosign_request(
 			builder.cosign_request(),
