@@ -59,10 +59,12 @@ use crate::sync::SyncManager;
 use crate::system::RuntimeManager;
 use crate::config::{self, Config};
 use crate::database;
+use crate::database::htlc_manager::{ClnHtlc, HtlcDirection, HtlcId, ServerHtlc};
 use crate::database::ln::{
 	ClnNodeId, LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentAttempt,
 	LightningPaymentStatus,
 };
+use crate::ln::htlc_manager::HtlcManager;
 use self::node::{ClnNodeMonitor, ClnNodeMonitorConfig};
 use crate::telemetry;
 
@@ -92,6 +94,7 @@ impl ClnManager {
 		config: &Config,
 		db: database::Db,
 		sync_manager: Arc<SyncManager>,
+		htlc_manager: HtlcManager,
 	) -> anyhow::Result<ClnManager> {
 		let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
 		let (payment_update_tx, payment_update_rx) = broadcast::channel(256);
@@ -114,6 +117,7 @@ impl ClnManager {
 			ctrl_rx,
 			node_monitor_config,
 			sync_manager,
+			htlc_manager,
 
 			payment_update_tx: payment_update_tx.clone(),
 
@@ -524,6 +528,7 @@ struct ClnManagerProcess {
 	node_by_id: HashMap<ClnNodeId, Uri>,
 	node_monitor_config: ClnNodeMonitorConfig,
 	sync_manager: Arc<SyncManager>,
+	htlc_manager: HtlcManager,
 
 	htlc_expiry_delta: BlockDelta,
 }
@@ -783,6 +788,24 @@ impl ClnManagerProcess {
 			.checked_sub(tip + self.htlc_expiry_delta as BlockHeight)
 			.context("HTLC expiry height is too soon to perform a lightning payment")?;
 
+		// Register outgoing CLN HTLC before making the payment (conservative: assume we owe it)
+		let htlc_expiry = tip + max_cltv_expiry_delta as BlockHeight;
+		let amount = Amount::from_msat_ceil(amount_msat);
+		let lock = self.htlc_manager.lock_payment_hash(payment_hash).await;
+		lock.can_grant_outgoing_cln_htlc(
+			amount,
+			htlc_expiry,
+			self.htlc_expiry_delta as BlockHeight,
+			node.id,
+		).await?;
+		let htlc_id = lock.register_htlc(ServerHtlc::Cln(ClnHtlc {
+			direction: HtlcDirection::Outgoing,
+			payment_hash,
+			amount,
+			expiry: htlc_expiry,
+			node_id: node.id,
+		})).await?;
+
 		// Call pay over GRPC
 		// If it returns a pre-image we know the call succeeded,
 		//  however we ignore the response because it should get processed by the maintenance task.
@@ -793,10 +816,12 @@ impl ClnManagerProcess {
 		tokio::spawn(handle_pay_invoice(
 			self.db.clone(),
 			self.payment_update_tx.clone(),
+			self.htlc_manager.clone(),
 			node.rpc.clone(),
 			invoice,
 			user_amount,
 			max_cltv_expiry_delta as BlockDelta,
+			htlc_id,
 		));
 
 		Ok(())
@@ -999,10 +1024,12 @@ impl ClnManagerProcess {
 async fn handle_pay_invoice(
 	db: database::Db,
 	payment_update_tx: broadcast::Sender<PaymentHash>,
+	htlc_manager: HtlcManager,
 	mut rpc: ClnGrpcClient,
 	invoice: Box<Invoice>,
 	amount: Option<Amount>,
 	max_cltv_expiry_delta: BlockDelta,
+	htlc_id: HtlcId,
 ) {
 	let payment_hash = invoice.payment_hash();
 	match call_xpay(&mut rpc, &invoice, amount, max_cltv_expiry_delta).await {
@@ -1035,6 +1062,11 @@ async fn handle_pay_invoice(
 			}
 			let _ = payment_update_tx.send(payment_hash);
 		},
+	}
+
+	// Remove the CLN HTLC now that payment is complete (either success or failure)
+	if let Err(e) = htlc_manager.remove_htlc(htlc_id).await {
+		error!("Failed to remove CLN HTLC {}: {e:#}", htlc_id.inner());
 	}
 }
 
