@@ -350,6 +350,36 @@ impl Server {
 		let builder = builder.server_cosign(self.server_key.leak_ref())
 			.context("Failed to sign")?;
 
+		// Remove incoming Ark HTLCs AFTER successful revocation
+		// Conservative: only remove after proven revocation
+		// These are incoming HTLCs (user granted bitcoin to server)
+		let lock = self.htlc_manager.lock_payment_hash(invoice_payment_hash).await;
+		let all_htlcs = self.db.htlcs().get_htlcs_by_payment_hash(invoice_payment_hash).await?;
+
+		for htlc_vtxo_id in &htlc_vtxo_ids {
+			// Find the HTLC ID for this vtxo_id
+			let htlc_row = all_htlcs.iter().find(|row| {
+				if let ServerHtlc::Ark(ark_htlc) = &row.htlc {
+					ark_htlc.vtxo_id == *htlc_vtxo_id
+				} else {
+					false
+				}
+			});
+
+			if let Some(htlc_row) = htlc_row {
+				// Check if we can safely remove this incoming HTLC
+				// This ensures it's not backing any outgoing HTLCs
+				if lock.can_revoke_incoming(htlc_row.id).await? {
+					self.htlc_manager.remove_htlc(htlc_row.id).await?;
+				} else {
+					// This should not happen - means we're revoking an HTLC that's still backing outgoing HTLCs
+					error!("Cannot remove incoming HTLC {} for vtxo {} - still backing outgoing HTLCs",
+						htlc_row.id.0, htlc_vtxo_id);
+				}
+			}
+		}
+		drop(lock);
+
 		slog!(LightningPayHtlcsRevoked, invoice_payment_hash, htlc_vtxo_ids, new_vtxo_ids);
 
 		Ok(builder.cosign_response())
