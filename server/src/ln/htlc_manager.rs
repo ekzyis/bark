@@ -59,6 +59,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use bitcoin::Amount;
+use bitcoin::hex::DisplayHex;
 use bitcoin_ext::BlockHeight;
 
 use ark::lightning::PaymentHash;
@@ -89,6 +90,7 @@ impl PaymentHashLock {
 	/// 1. Payment hash is not a hArk forfeit in payment_hash table
 	/// 2. Sum of incoming amounts >= sum of existing outgoing amounts + requested amount
 	/// 3. Lowest incoming expiry >= requested expiry + htlc_delta
+	/// 4. For CLN HTLCs: at most one HTLC with this payment hash on the given node
 	///
 	/// Note: It's OK if payment hash exists as kind='ln' (Lightning HTLC).
 	///
@@ -98,6 +100,30 @@ impl PaymentHashLock {
 		amount: Amount,
 		expiry: BlockHeight,
 		htlc_delta: BlockHeight,
+	) -> anyhow::Result<()> {
+		self.can_grant_outgoing_htlc_inner(amount, expiry, htlc_delta, None).await
+	}
+
+	/// Check whether we can safely grant an outgoing CLN HTLC
+	///
+	/// Same as `can_grant_outgoing_htlc` but also enforces that we can have at most
+	/// one HTLC with the same payment hash on the same CLN node.
+	pub async fn can_grant_outgoing_cln_htlc(
+		&self,
+		amount: Amount,
+		expiry: BlockHeight,
+		htlc_delta: BlockHeight,
+		node_id: crate::database::ln::ClnNodeId,
+	) -> anyhow::Result<()> {
+		self.can_grant_outgoing_htlc_inner(amount, expiry, htlc_delta, Some(node_id)).await
+	}
+
+	async fn can_grant_outgoing_htlc_inner(
+		&self,
+		amount: Amount,
+		expiry: BlockHeight,
+		htlc_delta: BlockHeight,
+		node_id: Option<crate::database::ln::ClnNodeId>,
 	) -> anyhow::Result<()> {
 		// Check if payment hash is a hArk forfeit - cannot grant outgoing HTLC if so
 		if let Some(hash_row) = self.db.hashes().get_hash(self.payment_hash).await? {
@@ -110,6 +136,22 @@ impl PaymentHashLock {
 
 		// Validate that incoming HTLCs can cover this outgoing HTLC
 		let htlcs = self.db.htlcs().get_htlcs_by_payment_hash(self.payment_hash).await?;
+
+		// For CLN HTLCs, check that we don't already have an HTLC on this node
+		if let Some(node_id) = node_id {
+			for htlc_row in &htlcs {
+				if let ServerHtlc::Cln(cln_htlc) = &htlc_row.htlc {
+					if cln_htlc.node_id == node_id && cln_htlc.direction == HtlcDirection::Outgoing {
+						anyhow::bail!(
+							"cannot grant outgoing CLN HTLC: already have an outgoing HTLC for payment hash {} on node {}",
+							self.payment_hash.as_hex(),
+							node_id
+						);
+					}
+				}
+			}
+		}
+
 		can_grant_outgoing_htlc(&htlcs, amount, expiry, htlc_delta)?;
 
 		Ok(())
