@@ -27,6 +27,7 @@ use server_rpc::TryFromBytes;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 
 use crate::arkoor::ArkoorCosignRequestValidationParams;
+use crate::database::htlc_manager::{ArkHtlc, HtlcDirection, ServerHtlc};
 use crate::database::VirtualTransaction;
 use crate::database::ln::{
 	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
@@ -121,7 +122,34 @@ impl Server {
 
 		slog!(LightningPayHtlcsRequested, invoice_payment_hash, amount, expiry);
 
+		// Compute VTXO IDs and details before consuming the builder
+		// These are incoming Ark HTLCs (user grants bitcoin to server)
+		let htlc_vtxos_info = builder.build_unsigned_vtxos()
+			.filter(|v| matches!(v.policy(), VtxoPolicy::ServerHtlcSend(..)))
+			.map(|v| {
+				let policy = v.policy().as_server_htlc_send().expect("filtered above").clone();
+				(v.id(), v.amount(), policy)
+			})
+			.collect::<Vec<_>>();
+
+		// Create the HTLCs by cosigning
 		let builder = self.cosign_oor_with_builder(builder).await?;
+
+		// Register incoming Ark HTLCs AFTER they are created
+		// Conservative: only register after proven creation
+		let lock = self.htlc_manager.lock_payment_hash(invoice_payment_hash).await;
+		for (vtxo_id, vtxo_amount, policy) in htlc_vtxos_info {
+			let htlc = ArkHtlc {
+				vtxo_id,
+				direction: HtlcDirection::Incoming,
+				payment_hash: policy.payment_hash,
+				amount: vtxo_amount,
+				expiry: policy.htlc_expiry,
+				user_pubkey: policy.user_pubkey,
+			};
+			lock.register_htlc(ServerHtlc::Ark(htlc)).await?;
+		}
+
 		Ok(builder.cosign_response())
 	}
 
