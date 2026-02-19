@@ -213,9 +213,10 @@ impl PaymentHashLock {
 }
 
 /// Manager for HTLCs with locking and matching validation
+#[derive(Clone)]
 pub struct HtlcManager {
 	db: Db,
-	locks: parking_lot::Mutex<HashMap<PaymentHash, Arc<tokio::sync::Mutex<()>>>>,
+	locks: Arc<parking_lot::Mutex<HashMap<PaymentHash, Arc<tokio::sync::Mutex<()>>>>>,
 	event_manager: Arc<HtlcEventManager>,
 }
 
@@ -224,7 +225,7 @@ impl HtlcManager {
 	pub fn new(db: Db) -> Self {
 		Self {
 			db,
-			locks: parking_lot::Mutex::new(HashMap::new()),
+			locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
 			event_manager: Arc::new(HtlcEventManager::new()),
 		}
 	}
