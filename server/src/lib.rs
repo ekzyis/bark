@@ -74,6 +74,7 @@ use crate::error::ContextExt;
 use crate::flux::VtxosInFlux;
 use crate::forfeits::ForfeitWatcher;
 use crate::ln::cln::ClnManager;
+use crate::ln::htlc_manager::HtlcManager;
 use crate::mailbox_manager::MailboxManager;
 use crate::fee_estimator::FeeEstimator;
 use crate::round::RoundInput;
@@ -204,6 +205,7 @@ pub struct Server {
 	/// (Plus a small buffer to optimize allocations.)
 	vtxos_in_flux: VtxosInFlux,
 	cln: ClnManager,
+	htlc_manager: HtlcManager,
 	vtxopool: VtxoPool,
 	pending_offboards: parking_lot::Mutex<TimedEntryMap<Txid, Option<offboards::PendingOffboard>>>,
 	fee_estimator: Arc<FeeEstimator>,
@@ -455,6 +457,8 @@ impl Server {
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
 		let mailbox_manager = Arc::new(MailboxManager::new());
 
+		let htlc_manager = HtlcManager::new(db.clone());
+
 		let srv = Server {
 			rounds_wallet: Arc::new(tokio::sync::Mutex::new(rounds_wallet)),
 			rounds: RoundHandle {
@@ -484,6 +488,7 @@ impl Server {
 			vtxo_sweeper: vtxo_sweeper,
 			forfeits: forfeits,
 			cln,
+			htlc_manager,
 			vtxopool,
 			pending_offboards: parking_lot::Mutex::new(TimedEntryMap::new()),
 			fee_estimator,
