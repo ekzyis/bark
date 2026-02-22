@@ -98,7 +98,7 @@ pub struct ConnectedResponse {
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub struct ArkAddressResponse {
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
-	pub address: String,
+	pub address: ark::Address,
 }
 
 #[derive(Serialize, Deserialize)]

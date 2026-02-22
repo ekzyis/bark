@@ -204,7 +204,7 @@ pub async fn address(
 		.context("Failed to generate new address")?;
 
 	Ok(axum::Json(bark_json::web::ArkAddressResponse {
-		address: ark_address.to_string(),
+		address: ark_address,
 	}))
 }
 
@@ -232,7 +232,7 @@ pub async fn peak_address(
 		.with_context(|| format!("Failed to get address at index {}", index))?;
 
 	Ok(axum::Json(bark_json::web::ArkAddressResponse {
-		address: ark_address.to_string(),
+		address: ark_address,
 	}))
 }
 
