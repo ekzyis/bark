@@ -1,3 +1,4 @@
+pub mod barkd;
 pub mod captaind;
 pub mod bitcoind;
 pub mod electrs;

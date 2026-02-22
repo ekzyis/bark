@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bark::BarkNetwork;
+use bark_rest_client::apis::onchain_api;
 use bitcoin::{Amount, FeeRate, Network, Txid};
 use bitcoincore_rpc::RpcApi;
 use futures::future::join_all;
@@ -23,7 +24,7 @@ use crate::util::{
 	get_bark_chain_source_from_env, test_data_directory, FutureExt, TestContextChainSource,
 };
 use crate::{
-	btc, constants, sat, Bark, Bitcoind, BitcoindConfig, Captaind, Electrs, ElectrsConfig,
+	btc, constants, sat, Bark, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs, ElectrsConfig,
 	Lightningd, LightningdConfig,
 };
 
@@ -431,6 +432,50 @@ impl TestContext {
 		let bark = self.try_new_bark(name, srv).await.unwrap();
 		let _txid = self.fund_bark(&bark, amount).await;
 		bark
+	}
+
+	/// Creates new barkd without any funds.
+	pub async fn new_barkd(&self, name: impl AsRef<str>, srv: &dyn ToArkUrl) -> Barkd {
+		let bitcoind = if self.electrs.is_none() {
+			Some(self.new_bitcoind(format!("{}_bitcoind", name.as_ref())).await)
+		} else {
+			None
+		};
+
+		let cfg = self.bark_default_cfg(srv, bitcoind.as_ref());
+
+		let datadir = self.datadir.join(name.as_ref());
+		let mut barkd = Barkd::new(name, datadir, cfg, bitcoind);
+		barkd.start().await.unwrap();
+
+		barkd
+	}
+
+	/// Creates new barkd and immediately funds it. Waits until the barkd's
+	/// bitcoind receives the funding transaction.
+	pub async fn new_barkd_with_funds(
+		&self,
+		name: impl AsRef<str>,
+		srv: &dyn ToArkUrl,
+		amount: Amount,
+	) -> Barkd {
+		let barkd = self.new_barkd(name, srv).await;
+
+		// Fund via the onchain API
+		let cfg = barkd.rest_config();
+		let addr_resp = onchain_api::onchain_address(&cfg).await
+			.expect("failed to get onchain address from barkd");
+		let addr = addr_resp.address.assume_checked();
+		let txid = self.bitcoind().fund_addr(addr, amount).await;
+		self.bitcoind().generate(1).await;
+		self.await_block_count_sync().await;
+
+		// Wait for the barkd's dedicated bitcoind to see the funding tx
+		if let Some(bitcoind) = barkd.bitcoind() {
+			bitcoind.await_transaction(txid).await;
+		}
+
+		barkd
 	}
 
 	pub async fn new_lightningd(&self, name: impl AsRef<str>) -> Lightningd {
