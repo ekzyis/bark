@@ -1,7 +1,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use anyhow::Context;
 use futures::StreamExt;
@@ -11,11 +10,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::Wallet;
+use crate::config::DaemonConfig;
 use crate::onchain::DaemonizableOnchainWallet;
-
-const FAST_INTERVAL: Duration = Duration::from_secs(1);
-const MEDIUM_INTERVAL: Duration = Duration::from_secs(30);
-const SLOW_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A handle to a running background daemon
 pub struct DaemonHandle {
@@ -42,7 +38,8 @@ pub(crate) fn start_daemon(
 	onchain: Arc<RwLock<dyn DaemonizableOnchainWallet>>,
 ) -> DaemonHandle {
 	let shutdown = CancellationToken::new();
-	let proc = DaemonProcess::new(shutdown.clone(), wallet, onchain);
+	let daemon_config = wallet.config().daemon.clone();
+	let proc = DaemonProcess::new(shutdown.clone(), wallet, onchain, daemon_config);
 
 	let jh = tokio::spawn(proc.run());
 
@@ -53,6 +50,7 @@ pub(crate) fn start_daemon(
 /// necessary actions to keep the wallet in a healthy state
 struct DaemonProcess {
 	shutdown: CancellationToken,
+	daemon_config: DaemonConfig,
 
 	connected: AtomicBool,
 	wallet: Arc<Wallet>,
@@ -64,12 +62,14 @@ impl DaemonProcess {
 		shutdown: CancellationToken,
 		wallet: Arc<Wallet>,
 		onchain: Arc<RwLock<dyn DaemonizableOnchainWallet>>,
+		daemon_config: DaemonConfig,
 	) -> DaemonProcess {
 		DaemonProcess {
 			connected: AtomicBool::new(false),
 			shutdown,
 			wallet,
 			onchain,
+			daemon_config,
 		}
 	}
 
@@ -108,15 +108,20 @@ impl DaemonProcess {
 		}
 	}
 
-	/// Perform library built-in maintenance refresh
+	/// Schedule a maintenance refresh for the next round
+	///
+	/// This stores the round state in the DB and locks the VTXOs, but does
+	/// not drive the round to completion. The round is driven by
+	/// [Self::run_round_events_process] which processes round events and
+	/// progresses all pending round states.
 	async fn run_maintenance_refresh_process(&self) {
 		loop {
-			if let Err(e) = self.wallet.maintenance_refresh().await {
-				warn!("An error occured while performing maintenance refresh: {e:#}");
+			if let Err(e) = self.wallet.maybe_schedule_maintenance_refresh().await {
+				warn!("An error occured while scheduling maintenance refresh: {e:#}");
 			}
 
 			tokio::select! {
-				_ = tokio::time::sleep(SLOW_INTERVAL) => {},
+				_ = tokio::time::sleep(self.daemon_config.slow_interval) => {},
 
 				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting maintenance refresh process...");
@@ -172,7 +177,7 @@ impl DaemonProcess {
 			}
 
 			tokio::select! {
-				_ = tokio::time::sleep(SLOW_INTERVAL) => {},
+				_ = tokio::time::sleep(self.daemon_config.slow_interval) => {},
 				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting round events process...");
 					break;
@@ -185,7 +190,7 @@ impl DaemonProcess {
 	async fn run_server_connection_check_process(&self) {
 		loop {
 			tokio::select! {
-				_ = tokio::time::sleep(FAST_INTERVAL) => {},
+				_ = tokio::time::sleep(self.daemon_config.fast_interval) => {},
 				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting server connection check process...");
 					break;
@@ -198,11 +203,11 @@ impl DaemonProcess {
 	}
 
 	async fn run_sync_processes(&self) {
-		let mut fast_interval = tokio::time::interval(FAST_INTERVAL);
+		let mut fast_interval = tokio::time::interval(self.daemon_config.fast_interval);
 		fast_interval.reset();
-		let mut medium_interval = tokio::time::interval(MEDIUM_INTERVAL);
+		let mut medium_interval = tokio::time::interval(self.daemon_config.medium_interval);
 		medium_interval.reset();
-		let mut slow_interval = tokio::time::interval(SLOW_INTERVAL);
+		let mut slow_interval = tokio::time::interval(self.daemon_config.slow_interval);
 		slow_interval.reset();
 
 		loop {

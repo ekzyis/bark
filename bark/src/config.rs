@@ -1,11 +1,86 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::{FeeRate, Network};
 
 use bitcoin_ext::{BlockDelta, BlockHeight};
+
+mod serde_humantime {
+	use std::fmt;
+	use std::time::Duration;
+
+	use serde::{de, Deserializer, Serializer};
+
+	pub fn serialize<S: Serializer>(duration: &Duration, s: S) -> Result<S::Ok, S::Error> {
+		s.collect_str(&humantime::format_duration(*duration))
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+		struct Visitor;
+
+		impl<'de> de::Visitor<'de> for Visitor {
+			type Value = Duration;
+
+			fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+				f.write_str("a duration string like '1s' or '30s'")
+			}
+
+			fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+				humantime::parse_duration(s).map_err(de::Error::custom)
+			}
+		}
+		d.deserialize_str(Visitor)
+	}
+}
+
+/// Configuration for the background daemon process intervals.
+///
+/// Controls how often various sync tasks run when the wallet daemon is active.
+///
+/// # Example TOML
+/// ```toml
+/// [daemon]
+/// fast_interval = "1s"
+/// medium_interval = "30s"
+/// slow_interval = "1m"
+/// ```
+///
+/// Environment variables: `BARK_DAEMON_FAST_INTERVAL`, `BARK_DAEMON_MEDIUM_INTERVAL`,
+/// `BARK_DAEMON_SLOW_INTERVAL`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonConfig {
+	/// How often to check server connectivity and sync lightning state.
+	///
+	/// Default: 1s
+	#[serde(with = "serde_humantime")]
+	pub fast_interval: Duration,
+
+	/// How often to sync the mailbox and pending boards.
+	///
+	/// Default: 30s
+	#[serde(with = "serde_humantime")]
+	pub medium_interval: Duration,
+
+	/// How often to sync onchain state, process exits, schedule
+	/// maintenance refreshes, and resubscribe to round events.
+	///
+	/// Default: 1m
+	#[serde(with = "serde_humantime")]
+	pub slow_interval: Duration,
+}
+
+impl Default for DaemonConfig {
+	fn default() -> Self {
+		DaemonConfig {
+			fast_interval: Duration::from_secs(1),
+			medium_interval: Duration::from_secs(30),
+			slow_interval: Duration::from_secs(60),
+		}
+	}
+}
 
 
 /// Networks bark can be used on
@@ -129,6 +204,9 @@ pub struct Config {
 	///
 	/// Default value: 6 for mainnet, 2 for testnets
 	pub round_tx_required_confirmations: BlockHeight,
+
+	/// Configuration for the background daemon process intervals.
+	pub daemon: DaemonConfig,
 }
 
 impl Config {
@@ -148,6 +226,7 @@ impl Config {
 			htlc_recv_claim_delta: 18,
 			fallback_fee_rate: None,
 			round_tx_required_confirmations: 2,
+			daemon: DaemonConfig::default(),
 		};
 
 		if network != Network::Bitcoin {

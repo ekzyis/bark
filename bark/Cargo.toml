@@ -48,6 +48,7 @@ chrono.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
 config.workspace = true
+humantime.workspace = true
 
 bip39.workspace = true
 bdk_core = { workspace = true }

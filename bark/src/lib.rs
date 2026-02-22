@@ -308,7 +308,7 @@ mod server;
 mod mailbox;
 
 pub use self::arkoor::ArkoorCreateResult;
-pub use self::config::{BarkNetwork, Config};
+pub use self::config::{BarkNetwork, Config, DaemonConfig};
 pub use self::daemon::DaemonHandle;
 pub use self::persist::sqlite::SqliteClient;
 pub use self::vtxo::WalletVtxo;
