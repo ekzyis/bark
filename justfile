@@ -3,6 +3,7 @@ CARGO_TARGET := `cargo metadata --format-version 1 --no-deps | jq -r '.target_di
 JUSTFILE_DIR := justfile_directory()
 export CAPTAIND_EXEC := CARGO_TARGET / "debug" / "captaind"
 export BARK_EXEC := CARGO_TARGET / "debug" / "bark"
+export BARKD_EXEC := CARGO_TARGET / "debug" / "barkd"
 
 SERVER_SQL_SCHEMA_PATH := "server/schema.sql"
 BARK_SQL_SCHEMA_PATH := "bark/schema.sql"
