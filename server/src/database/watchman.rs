@@ -1,13 +1,14 @@
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bitcoin::Txid;
 use tokio_postgres::types::Type;
 
 use ark::{ProtocolEncoding, ServerVtxo, VtxoId};
 use bitcoin_ext::BlockHeight;
+use tokio_stream::StreamExt;
 
-use crate::database::Db;
+use crate::database::{Db, NOARG};
 
 impl Db {
 	/// Add a new vtxo to the frontier table.
@@ -62,7 +63,9 @@ impl Db {
 	}
 
 	/// Get the current frontier: all vtxos that are not yet spent, grouped by confirmation height.
-	pub async fn get_frontier(&self) -> anyhow::Result<HashMap<Option<BlockHeight>, Vec<ServerVtxo>>> {
+	pub async fn get_frontier(
+		&self,
+	) -> anyhow::Result<BTreeMap<VtxoId, (Option<BlockHeight>, ServerVtxo)>> {
 		let conn = self.get_conn().await?;
 
 		let stmt = conn.prepare("
@@ -71,14 +74,16 @@ impl Db {
 			WHERE f.spent_height IS NULL
 		").await?;
 
-		let rows = conn.query(&stmt, &[]).await?;
+		let mut frontier = BTreeMap::new();
 
-		let mut frontier = HashMap::<_, Vec<_>>::new();
-		for row in rows {
+		let rows = conn.query_raw(&stmt, NOARG).await?;
+		tokio::pin! { rows };
+		while let Some(row) = rows.next().await {
+			let row = row?;
 			let confirmed_height: Option<i32> = row.get("confirmed_height");
 			let confirmed_height = confirmed_height.map(|h| h as BlockHeight);
 			let vtxo = ServerVtxo::deserialize(row.get("vtxo"))?;
-			frontier.entry(confirmed_height).or_default().push(vtxo);
+			frontier.insert(vtxo.id(), (confirmed_height, vtxo));
 		}
 
 		Ok(frontier)

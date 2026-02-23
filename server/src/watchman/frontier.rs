@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bitcoin::Txid;
+use bitcoin::{OutPoint, Txid};
 use tokio::sync::RwLock;
+use tracing::error;
 
 use ark::{ServerVtxo, VtxoId};
 use bitcoin_ext::BlockHeight;
@@ -14,11 +15,10 @@ use crate::sync::{BlockData, ChainEventListener, RawMempool};
 /// A structure to keep track of partially exited VTXOs across the Ark
 ///
 /// All VTXOs consist of off-chain transactions. This structure tracks when
-/// any of these transactions come online, and whether we have to react
-/// to any of them.
+/// any of these transactions got confirmed onchain.
 pub struct VtxoExitFrontier {
 	db: Db,
-	frontier: HashMap<Option<BlockHeight>, Vec<ServerVtxo>>,
+	frontier: BTreeMap<VtxoId, (Option<BlockHeight>, ServerVtxo)>,
 }
 
 impl VtxoExitFrontier {
@@ -33,7 +33,7 @@ impl VtxoExitFrontier {
 		confirmed_height: Option<BlockHeight>,
 	) -> anyhow::Result<()> {
 		let vtxo_id = vtxo.id();
-		self.frontier.entry(confirmed_height).or_default().push(vtxo);
+		self.frontier.insert(vtxo.id(), (confirmed_height, vtxo));
 		self.db.add_vtxo_to_frontier(vtxo_id).await?;
 
 		if let Some(height) = confirmed_height {
@@ -48,12 +48,29 @@ impl VtxoExitFrontier {
 		vtxo_id: VtxoId,
 		spent_height: BlockHeight,
 		spent_txid: Txid,
-	) -> anyhow::Result<()> {
-		for vtxos in self.frontier.values_mut() {
-			vtxos.retain(|vtxo| vtxo.id() != vtxo_id);
+	) -> anyhow::Result<bool> {
+		if self.frontier.remove(&vtxo_id).is_some() {
+			self.db.register_vtxo_spend(vtxo_id, spent_height, spent_txid).await?;
+			Ok(true)
+		} else {
+			Ok(false)
 		}
-		self.db.register_vtxo_spend(vtxo_id, spent_height, spent_txid).await?;
+	}
 
+	/// Mark all VTXOs with the given txid in their point as confirmed on this height
+	pub async fn confirm_txid(&mut self, txid: Txid, height: BlockHeight) -> anyhow::Result<()> {
+		// Since we use a BTreeMap, entries are ordered by VtxoId.
+		// Since a VtxoId is an outpoint, we can get all points with the
+		// same txid by iterating over a range.
+		let first = VtxoId::from(OutPoint::new(txid, 0));
+		let last = VtxoId::from(OutPoint::new(txid, u32::MAX));
+		for (id, h) in self.frontier.range_mut(first..last).map(|(id, (h, _v))| (id, h)) {
+			if h.is_some() {
+				error!("Reorg happened but chain watcher didn't announce to us!");
+			}
+			*h = Some(height);
+			self.db.register_vtxo_confirmation(*id, height).await?;
+		}
 		Ok(())
 	}
 
@@ -67,25 +84,15 @@ impl VtxoExitFrontier {
 	/// Each item is a reference to a VTXO paired with its confirmation height
 	/// (None if unconfirmed).
 	pub fn get(&self) -> impl Iterator<Item = (&ServerVtxo, Option<BlockHeight>)> {
-		self.frontier
-			.iter()
-			.flat_map(|(height, vtxos)| {
-				vtxos.iter().map(move |vtxo| (vtxo, *height))
-			})
+		self.frontier.values().map(|(h, v)| (v, *h))
 	}
 
 	#[cfg(test)]
 	pub async fn check_frontier_matches_db(&self) -> anyhow::Result<()> {
 		let db_frontier = self.db.get_frontier().await?;
 
-		let mut local: Vec<VtxoId> = self.frontier.values()
-			.flatten()
-			.map(|v| v.id())
-			.collect();
-		let mut db: Vec<VtxoId> = db_frontier.values()
-			.flatten()
-			.map(|v| v.id())
-			.collect();
+		let mut local = self.frontier.keys().collect::<Vec<_>>();
+		let mut db = db_frontier.keys().collect::<Vec<_>>();
 		local.sort();
 		db.sort();
 
@@ -106,44 +113,22 @@ impl ChainEventListener for Arc<RwLock<VtxoExitFrontier>> {
 			let txid = tx.compute_txid();
 
 			// Check if any unconfirmed VTXOs in frontier have this txid as their funding tx
-			// Move them from unconfirmed (None) to confirmed (Some(height))
-			if let Some(unconfirmed) = frontier.frontier.get_mut(&None) {
-				let to_confirm = unconfirmed.iter()
-					.filter(|v| v.point().txid == txid)
-					.cloned()
-					.collect::<Vec<_>>();
+			frontier.confirm_txid(txid, height).await?;
 
-				if !to_confirm.is_empty() {
-					unconfirmed.retain(|v| v.point().txid != txid);
-					for vtxo in to_confirm {
-						let vtxo_id = vtxo.id();
-						frontier.frontier.entry(Some(height)).or_default().push(vtxo);
-						frontier.db.register_vtxo_confirmation(vtxo_id, height).await?;
-					}
+			// Find vtxos in the frontier that are spent by this tx
+			let mut removed_any = false;
+			for input in &tx.input {
+				if frontier.remove(input.previous_output.into(), height, txid).await? {
+					removed_any = true;
 				}
 			}
 
-			// Find vtxos in the frontier that are spent by this tx
-			let spent_vtxo_ids: Vec<VtxoId> = tx.input.iter()
-				.filter_map(|input| {
-					frontier.frontier.values()
-						.flatten()
-						.find(|vtxo| vtxo.point() == input.previous_output)
-						.map(|vtxo| vtxo.id())
-				})
-				.collect();
-
-			// Process spends and new VTXOs only for txs that spend frontier vtxos
-			if !spent_vtxo_ids.is_empty() {
-				for vtxo_id in &spent_vtxo_ids {
-					frontier.remove(*vtxo_id, height, txid).await?;
-				}
-
-				// Find new vtxos originating from this tx and add to frontier
+			// Find new vtxos originating from this tx and add to frontier
+			if removed_any {
 				let new_vtxos = frontier.db.get_vtxos_by_txid(txid).await?;
 				for vtxo in new_vtxos {
 					// Only add if not already in frontier
-					if !frontier.frontier.values().flatten().any(|v| v.id() == vtxo.id()) {
+					if !frontier.frontier.contains_key(&vtxo.id()) {
 						frontier.register(vtxo, Some(height)).await?;
 					}
 				}
