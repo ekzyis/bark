@@ -19,6 +19,7 @@ use ark::vtxo::policy::PubkeyVtxoPolicy;
 use bark::BarkNetwork;
 use bark::persist::StoredRoundState;
 use bark::round::RoundParticipation;
+use bark::vtxo::VtxoState;
 use bark::subsystem::RoundMovement;
 use bark_json::cli::{MovementDestination, PaymentMethod};
 use bark_json::primitives::VtxoStateInfo;
@@ -1545,4 +1546,64 @@ async fn stepwise_round() {
 	}
 
 	//TODO(stevenroose) test new vtxo state and movement
+}
+
+#[tokio::test]
+#[ignore] // repro for race condition in concurrent participate_ongoing_rounds
+async fn multiple_round_participations_dont_race() {
+	let ctx = TestContext::new("bark/multiple_round_participations_dont_race").await;
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	let bark = ctx.new_bark_with_funds("bark", &srv, sat(1_000_000)).await;
+
+	// Board some sats and wait for confirmation
+	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+
+	let wallet = bark.client().await;
+
+	// Record the initial vtxo before refresh
+	let [old_vtxo] = wallet.spendable_vtxos().await.unwrap()
+		.try_into().expect("should have exactly one spendable vtxo");
+	let old_vtxo_id = old_vtxo.vtxo.id();
+
+	// Build participation and join the round once, locking the vtxo.
+	let participation = wallet.build_refresh_participation(vec![old_vtxo_id]).await
+		.unwrap().expect("should build participation");
+	wallet.join_next_round(participation, Some(RoundMovement::Refresh)).await.unwrap();
+
+	// Now fire 100 concurrent participate_ongoing_rounds together with a
+	// round trigger. All 100 load the same stored round state and race on
+	// processing the same round events, bypassing the vtxo lock.
+	let ongoing_futs = (0..100).map(|_| wallet.participate_ongoing_rounds());
+
+	let (_, results) = tokio::join!(
+		srv.trigger_round(),
+		join_all(ongoing_futs),
+	);
+
+	// Verify all participations completed without error
+	for (i, r) in results.iter().enumerate() {
+		r.as_ref().unwrap_or_else(|e| panic!("participation {} failed: {:#}", i, e));
+	}
+
+	// Confirm the round and sync the wallet
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.sync().await;
+
+	// Verify old vtxo is spent
+	let old_vtxo = wallet.get_vtxo_by_id(old_vtxo_id).await.unwrap();
+	assert_eq!(old_vtxo.state, VtxoState::Spent, "old vtxo should be spent");
+
+	// Verify a new vtxo was created and it is different from the old one
+	let [new_vtxo] = wallet.spendable_vtxos().await.unwrap()
+		.try_into().expect("should have exactly one spendable vtxo after refresh");
+	assert_ne!(old_vtxo_id, new_vtxo.vtxo.id(), "old and new vtxo should not be the same");
+
+	// Offboard the new vtxo to prove it is spendable
+	let address = ctx.bitcoind().get_new_address();
+	wallet.offboard_all(address.clone()).await.unwrap();
+	ctx.generate_blocks(1).await;
+
+	let received = ctx.bitcoind().get_received_by_address(&address);
+	assert!(received > Amount::ZERO, "should have received sats from offboard");
+	info!("Offboarded successfully, received {} on-chain", received);
 }
