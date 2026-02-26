@@ -3,6 +3,7 @@ CARGO_TARGET := `cargo metadata --format-version 1 --no-deps | jq -r '.target_di
 JUSTFILE_DIR := justfile_directory()
 export CAPTAIND_EXEC := CARGO_TARGET / "debug" / "captaind"
 export BARK_EXEC := CARGO_TARGET / "debug" / "bark"
+export BITCOIND_SNAPSHOT_DIR := JUSTFILE_DIR / "test" / "_bitcoind_snapshot"
 
 SERVER_SQL_SCHEMA_PATH := "server/schema.sql"
 BARK_SQL_SCHEMA_PATH := "bark/schema.sql"
@@ -29,7 +30,7 @@ check-commits:
 
 build:
 	cargo version
-	cargo build --workspace
+	cargo build --workspace --examples
 
 build-codecov:
 	#!/usr/bin/env bash
@@ -37,6 +38,9 @@ build-codecov:
 	source <(cargo llvm-cov show-env --export-prefix)
 	cargo llvm-cov clean --workspace
 	cargo build --workspace
+
+generate-bitcoind-snapshot: build
+	"{{CARGO_TARGET}}/debug/generate-bitcoind-snapshot"
 
 docker-pull:
 	if [ -n "${LIGHTNINGD_DOCKER_IMAGE-""}" ]; then docker image inspect "$LIGHTNINGD_DOCKER_IMAGE" > /dev/null 2>&1 && echo "Image already exists locally." || (echo "Image not found locally. Pulling..." && docker pull "$LIGHTNINGD_DOCKER_IMAGE"); fi
@@ -48,37 +52,37 @@ alias unit := test-unit
 test-unit-codecov TEST="":
 	cargo llvm-cov nextest --workspace --exclude ark-testing --no-report {{TEST}}
 
-test-integration TEST="": build docker-pull
+test-integration TEST="": generate-bitcoind-snapshot docker-pull
 	cargo nextest run --no-fail-fast --package ark-testing {{TEST}}
 alias int := test-integration
 
 # run integration tests for bark, movement, exit and lightning test files only
-test-integration-client: build docker-pull
+test-integration-client: generate-bitcoind-snapshot docker-pull
 	cargo nextest run --no-fail-fast --package ark-testing --test bark --test movement --test exit --test lightningd
 alias int-client := test-integration-client
 
-test-integration-codecov TEST="": docker-pull
+test-integration-codecov TEST="": generate-bitcoind-snapshot docker-pull
 	#!/usr/bin/env bash
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
 	cargo nextest run --package ark-testing {{TEST}}
 alias int-cov := test-integration-codecov
 
-test-integration-esplora TEST="": build docker-pull
+test-integration-esplora TEST="": docker-pull
 	CHAIN_SOURCE=esplora just int "{{TEST}}"
 alias int-esplora := test-integration-esplora
 
-test-integration-esplora-codecov TEST="": docker-pull
+test-integration-esplora-codecov TEST="": generate-bitcoind-snapshot docker-pull
 	#!/usr/bin/env bash
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
 	CHAIN_SOURCE=esplora cargo nextest run --package ark-testing {{TEST}}
 
-test-integration-mempool TEST="": build docker-pull
+test-integration-mempool TEST="": docker-pull
 	CHAIN_SOURCE=mempool just int "{{TEST}}"
 alias int-mempool := test-integration-mempool
 
-test-integration-mempool-codecov TEST="": docker-pull
+test-integration-mempool-codecov TEST="": generate-bitcoind-snapshot docker-pull
 	#!/usr/bin/env bash
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
@@ -150,6 +154,7 @@ clean:
 		-p bark-json \
 		-p bark-rest \
 		-p bark-cli
+	rm -rf {{BITCOIND_SNAPSHOT_DIR}}
 
 # run a single clippy lint
 clippy LINT:

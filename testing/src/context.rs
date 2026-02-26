@@ -113,6 +113,8 @@ impl TestContext {
 
 	pub fn bitcoind_default_cfg(&self, name: impl AsRef<str>) -> BitcoindConfig {
 		let datadir = self.datadir.join(name.as_ref());
+		let snapshot_dir = std::env::var(constants::env::BITCOIND_SNAPSHOT_DIR)
+			.map(PathBuf::from).ok();
 		BitcoindConfig {
 			datadir,
 			wallet: false,
@@ -120,10 +122,16 @@ impl TestContext {
 			network: Network::Regtest,
 			fallback_fee: FeeRate::from_sat_per_vb(1).unwrap(),
 			relay_fee: None,
+			snapshot_dir,
 		}
 	}
 
 	pub async fn init_central_bitcoind(&mut self) {
+		let snapshot_dir = PathBuf::from(
+			std::env::var(constants::env::BITCOIND_SNAPSHOT_DIR)
+				.expect("BITCOIND_SNAPSHOT_DIR must be set. Run tests via `just int`.")
+		);
+
 		let mut bitcoind = Bitcoind::new(
 			"bitcoind".to_string(),
 			BitcoindConfig {
@@ -133,12 +141,12 @@ impl TestContext {
 				network: Network::Regtest,
 				fallback_fee: FeeRate::from_sat_per_vb(1).unwrap(),
 				relay_fee: None,
+				snapshot_dir: Some(snapshot_dir),
 			},
 			None,
 		);
 		bitcoind.start().await.unwrap();
-		bitcoind.create_wallet("central").await;
-		bitcoind.prepare_funds().await;
+		bitcoind.load_wallet("central").await;
 
 		self.bitcoind = Some(bitcoind);
 	}

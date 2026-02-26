@@ -35,6 +35,9 @@ pub mod env {
 	pub const KEEP_ALL_TEST_DATA: &str = "KEEP_ALL_TEST_DATA";
 	/// Use an external database to run the tests
 	pub const TEST_POSTGRES_HOST: &str = "TEST_POSTGRES_HOST";
+	/// Path to a pre-generated bitcoind snapshot directory.
+	/// Must be set for integration tests; `just int` handles this automatically.
+	pub const BITCOIND_SNAPSHOT_DIR: &str = "BITCOIND_SNAPSHOT_DIR";
 }
 
 pub mod bitcoind {
