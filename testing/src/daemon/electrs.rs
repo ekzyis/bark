@@ -118,20 +118,31 @@ impl Electrs {
 	/// Wait until the block at `height` is fully indexed and queryable.
 	///
 	/// The tip height can update before the block is fully indexed. We poll
-	/// by fetching both the block hash and the full block to confirm indexing
-	/// is complete.
+	/// until the block and all its transactions are queryable via the API.
 	pub async fn await_block_fully_indexed(&self, height: u32) {
 		let client = self.async_client();
 		let start = Instant::now();
 		while start.elapsed().as_millis() < 10_000 {
 			if let Ok(hash) = client.get_block_hash(height).await {
-				if let Ok(Some(_)) = client.get_block_by_hash(&hash).await {
-					return;
+				if let Ok(Some(block)) = client.get_block_by_hash(&hash).await {
+					// Verify all transactions in the block are queryable.
+					// The tx index can lag behind the block index.
+					let mut all_indexed = true;
+					for tx in &block.txdata {
+						if let Ok(Some(_)) = client.get_tx(&tx.compute_txid()).await {
+							continue;
+						}
+						all_indexed = false;
+						break;
+					}
+					if all_indexed {
+						return;
+					}
 				}
 			}
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
-		panic!("Block at height {} not indexed after 10s", height);
+		panic!("Block at height {} not fully indexed after 10s", height);
 	}
 }
 
