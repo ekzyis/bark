@@ -63,6 +63,8 @@ steps:
     image: registry.2nd.dev/build:28
     volumes:
       - /data:/host/data
+    environment:
+      SCCACHE_DIR: /host/data/sccache
     commands:
       - sudo chown -R nixuser:nixbld /woodpecker
       - nix develop .#default --command bash -c "just rustdocs"

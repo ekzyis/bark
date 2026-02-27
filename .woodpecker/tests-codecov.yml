@@ -20,6 +20,8 @@ steps:
     when:
       - evaluate: CI_CODECOV_PIPELINE == "true"
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
     commands:
       - sudo chown -R nixuser:nixbld /woodpecker
       - git log --oneline | head -n 1
@@ -31,7 +33,10 @@ steps:
       - evaluate: CI_CODECOV_PIPELINE == "true"
     depends_on: check-commits
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
     environment:
+      SCCACHE_DIR: /host/data/sccache
       NEXTEST_TEST_THREADS: 1
     commands:
       - git log --oneline | head -n 1
@@ -45,7 +50,10 @@ steps:
       - evaluate: CI_CODECOV_PIPELINE == "true"
     depends_on: check-commits
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
     environment:
+      SCCACHE_DIR: /host/data/sccache
       NEXTEST_TEST_THREADS: 1
     commands:
       - git log --oneline | head -n 1
