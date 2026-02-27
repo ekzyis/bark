@@ -47,6 +47,9 @@ in {
 
 			# to access just targets
 			pkgs.just
+
+			# compiler cache
+			pkgs.sccache
 		] ++ lib.optionals (!isDarwin) [ # honggfuzz deps (Linux only)
 			pkgs.binutils-unwrapped
 			pkgs.libunwind
