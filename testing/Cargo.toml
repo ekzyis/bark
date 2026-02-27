@@ -46,3 +46,6 @@ async-trait.workspace = true
 tokio-postgres.workspace = true
 semver.workspace = true
 parking_lot.workspace = true
+
+# hakari workspace-hack, should be removed before publishing (or cargo hakari publish)
+bark-workspace-hack = { version = "0.0.0", path = "../workspace-hack" }

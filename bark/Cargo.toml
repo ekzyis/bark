@@ -64,5 +64,8 @@ parking_lot.workspace = true
 # Prebuilt BDK Wallet only
 bdk_wallet = { workspace = true, features = [ "rusqlite" ], optional = true }
 
+# hakari workspace-hack, should be removed before publishing (or cargo hakari publish)
+bark-workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [dev-dependencies]
 ark-lib = { path = "../lib", features = [ "test-util" ] }

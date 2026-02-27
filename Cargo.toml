@@ -1,18 +1,21 @@
 
 [workspace]
 members = [
-  "bitcoin-ext",
-  "lib",
-  "bark",
-  "bark-cli",
-  "bark-json",
-  "bark-rest",
-  "server",
-  "server-log",
-  "server-rpc",
-  "testing",
-  "cln-rpc",
-  "bark-rest-client"
+	"bitcoin-ext",
+	"lib",
+	"bark",
+	"bark-cli",
+	"bark-json",
+	"bark-rest",
+	"server",
+	"server-log",
+	"server-rpc",
+	"testing",
+	"cln-rpc",
+	"bark-rest-client",
+
+	# a hakari workspace hack
+	"workspace-hack",
 ]
 
 resolver = "2"
@@ -89,3 +92,7 @@ tracing-core = { version = "0.1.35" }
 tracing-opentelemetry = "0.31.0"
 tracing-subscriber = { version = "0.3.22", features = [ "std", "registry", "ansi", "fmt", "json", "env-filter" ] }
 tracing-attributes = "0.1.31"
+
+# this enables the workspace-hack benefits when using our crate as a path or git dependency
+[patch.crates-io.bark-workspace-hack]
+path = "workspace-hack"

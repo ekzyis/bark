@@ -30,6 +30,9 @@ tonic-prost.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 
+# hakari workspace-hack, should be removed before publishing (or cargo hakari publish)
+bark-workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [build-dependencies]
 tonic-prost-build.workspace = true
 prost.workspace = true
