@@ -1,0 +1,22 @@
+when:
+  - event: pull_request
+  - event: manual
+
+clone:
+  - name: clone
+    image: woodpeckerci/plugin-git@sha256:2aaacedd7da067f2f6b54a3ef3d39cc69cc0c1152e377fd8df266bd34acd317e
+    settings:
+      partial: false
+      depth: 100
+      lfs: false
+
+steps:
+  - name: check-commits
+    image: registry.2nd.dev/build:28
+    commands:
+      - sudo chown -R nixuser:nixbld /woodpecker
+      - git log --oneline | head -n 1
+      - nix develop .#default --command bash -c "just check-commits"
+
+depends_on:
+  - main

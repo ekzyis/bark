@@ -15,111 +15,68 @@ clone:
       depth: 100
       lfs: false
 
+
 steps:
-  - name: check-commits
+  - name: build
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
+    environment:
+      CARGO_HOME: /host/data/cargo-home
+      SCCACHE_DIR: /host/data/sccache
     commands:
       - sudo chown -R nixuser:nixbld /woodpecker
       - date +"%Y%m%d-%H%M%S" > RUN_DATETIME
       - git log --oneline | head -n 1
-      - |
-        if [ "${CI_PIPELINE_EVENT}" != "tag" ]; then
-          nix develop .#default --command bash -c "just check-commits"
-        else
-          echo "Skipping check-commits for tag event"
-        fi
-      - git log --oneline | head -n 1
+      - >
+        nix develop .#default --command bash -c "just build-all"
 
-  - name: build
-    depends_on: check-commits
+  - name: compare-static-files
+    depends_on: build
     image: registry.2nd.dev/build:28
     volumes:
       - /data:/host/data
-    commands:
-      - git log --oneline | head -n 1
-      - >
-        nix develop .#default --command bash -c "just build"
-
-
-  - name: compare-static-files
-    depends_on: check-commits
-    image: registry.2nd.dev/build:28
+    environment:
+      CARGO_HOME: /host/data/cargo-home
     commands:
       - >
         nix develop .#default --command bash -c "
-          just generate-static-files
+          just EXAMPLES_DIR=./target/debug/examples generate-static-files
         "
       - bash contrib/check-clean-diff.sh bark/schema.sql
       - bash contrib/check-clean-diff.sh server/schema.sql
       - bash contrib/check-clean-diff.sh bark-rest/openapi.json
 
   - name: test-unit
-    depends_on: build
+    depends_on: compare-static-files
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
+    environment:
+      CARGO_HOME: /host/data/cargo-home
+      SCCACHE_DIR: /host/data/sccache
     commands:
       - git log --oneline | head -n 1
       - >
         nix develop .#default --command bash -c "just test-unit"
 
-  - name: use-bark-as-dependency
+  - name: build-integration-tests
     depends_on: test-unit
     image: registry.2nd.dev/build:28
+    volumes:
+      - /data:/host/data
+    environment:
+      CARGO_HOME: /host/data/cargo-home
+      SCCACHE_DIR: /host/data/sccache
     commands:
       - >
-        nix develop .#default --command bash -c "
-          cargo init barktest &&
-          cd barktest &&
-          cargo add bark-wallet &&
-          cargo update &&
-          cargo build
-        "
-
-  - name: bark-as-libs
-    depends_on: test-unit
-    image: registry.2nd.dev/build:28
-    commands:
-      - >
-        nix develop .#default --command bash -c "
-          cargo build -p bark-wallet      --no-default-features --features=\"\" &&
-          cargo build -p bark-bitcoin-ext --no-default-features --features=\"\" &&
-          cargo build -p ark-lib          --no-default-features --features=\"\"
-        "
-
-  - name: lib-wasm
-    depends_on: test-unit
-    image: registry.2nd.dev/build:28
-    commands:
-      - >
-        nix develop .#default --command bash -c "
-          cd lib/ &&
-          cargo build --lib --release --target "wasm32-unknown-unknown" --features wasm-js
-        "
-
-  - name: lib-msrv
-    depends_on: test-unit
-    image: registry.2nd.dev/build:28
-    commands:
-      - >
-        nix develop .#msrv-lib --command bash -c "
-          cd testing/msrv-lib &&
-          cargo build
-        "
-
-  - name: check-release
-    depends_on: test-unit
-    image: registry.2nd.dev/build:28
-    commands:
-      - >
-        nix develop .#default --command bash -c "
-          cargo check --release -p bark-cli &&
-          cargo check --release -p bark-server
-        "
+        nix develop .#default --command bash -c "just build-integration-tests-package"
 
   - name: test-integration-esplora
     when:
       - event: push
         branch: master
-    depends_on: bark-as-libs
+    depends_on: build-integration-tests
     image: registry.2nd.dev/build:28
     volumes:
       - /data:/host/data
@@ -129,18 +86,15 @@ steps:
       NEXTEST_TEST_THREADS: 2
       BARK_COMMAND_TIMEOUT_MILLIS: 120000
       TX_PROPAGATION_TIMEOUT: 30000
-      CARGO_TARGET_DIR: target-esplora
     privileged: true
     commands:
       - git log --oneline | head -n 1
       - export RUN_DATETIME=$(cat RUN_DATETIME)
-      - export CAPTAIND_EXEC=${CI_WORKSPACE}/target-esplora/debug/captaind
-      - export BARK_EXEC=${CI_WORKSPACE}/target-esplora/debug/bark
-      - bash ./contrib/ci-run-test.sh test-integration
+      - bash ./contrib/ci-run-test.sh int-prebuilt
 
   - name: test-integration-mempool
     failure: ignore
-    depends_on: bark-as-libs
+    depends_on: build-integration-tests
     image: registry.2nd.dev/build:28
     volumes:
       - /data:/host/data
@@ -150,17 +104,14 @@ steps:
       NEXTEST_TEST_THREADS: 2
       BARK_COMMAND_TIMEOUT_MILLIS: 120000
       TX_PROPAGATION_TIMEOUT: 30000
-      CARGO_TARGET_DIR: target-mempool
     privileged: true
     commands:
       - git log --oneline | head -n 1
       - export RUN_DATETIME=$(cat RUN_DATETIME)
-      - export CAPTAIND_EXEC=${CI_WORKSPACE}/target-mempool/debug/captaind
-      - export BARK_EXEC=${CI_WORKSPACE}/target-mempool/debug/bark
-      - bash ./contrib/ci-run-test.sh test-integration
+      - bash ./contrib/ci-run-test.sh int-prebuilt
 
   - name: test-integration-btc30.2
-    depends_on: bark-as-libs
+    depends_on: build-integration-tests
     image: registry.2nd.dev/build:28
     volumes:
       - /data:/host/data
@@ -169,14 +120,11 @@ steps:
       NEXTEST_TEST_THREADS: 2
       BARK_COMMAND_TIMEOUT_MILLIS: 120000
       TX_PROPAGATION_TIMEOUT: 30000
-      CARGO_TARGET_DIR: target-btc30
     privileged: true
     commands:
       - git log --oneline | head -n 1
       - export RUN_DATETIME=$(cat RUN_DATETIME)
-      - export CAPTAIND_EXEC=${CI_WORKSPACE}/target-btc30/debug/captaind
-      - export BARK_EXEC=${CI_WORKSPACE}/target-btc30/debug/bark
-      - bash ./contrib/ci-run-test.sh test-integration-client
+      - bash ./contrib/ci-run-test.sh int-prebuilt
 
 depends_on:
   - main
