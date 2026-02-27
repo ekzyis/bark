@@ -22,6 +22,7 @@ steps:
     volumes:
       - /data:/host/data
     environment:
+      CARGO_HOME: /host/data/cargo-home
       SCCACHE_DIR: /host/data/sccache
     commands:
       - sudo chown -R nixuser:nixbld /woodpecker
@@ -40,6 +41,7 @@ steps:
     volumes:
       - /data:/host/data
     environment:
+      CARGO_HOME: /host/data/cargo-home
       SCCACHE_DIR: /host/data/sccache
     commands:
       - >
@@ -55,6 +57,7 @@ steps:
     volumes:
       - /data:/host/data
     environment:
+      CARGO_HOME: /host/data/cargo-home
       SCCACHE_DIR: /host/data/sccache
     commands:
       - >
@@ -69,6 +72,7 @@ steps:
     volumes:
       - /data:/host/data
     environment:
+      CARGO_HOME: /host/data/cargo-home
       SCCACHE_DIR: /host/data/sccache
     commands:
       - >
@@ -83,6 +87,7 @@ steps:
     volumes:
       - /data:/host/data
     environment:
+      CARGO_HOME: /host/data/cargo-home
       SCCACHE_DIR: /host/data/sccache
     commands:
       - >
