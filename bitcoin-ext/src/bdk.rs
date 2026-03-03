@@ -99,8 +99,6 @@ pub trait WalletExt: BorrowMut<Wallet> {
 					if h <= min {
 						continue;
 					}
-				} else {
-					continue;
 				}
 			}
 
