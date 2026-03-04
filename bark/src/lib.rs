@@ -702,6 +702,7 @@ impl Wallet {
 			Ok(ChainSourceSpec::Bitcoind {
 				url: url.clone(),
 				auth,
+				proxy: proxy_for_url(&config.socks5_proxy, url),
 			})
 		} else {
 			bail!("Need to either provide esplora or bitcoind info");
@@ -936,7 +937,11 @@ impl Wallet {
 					config.bitcoind_pass.clone().context("need bitcoind auth config")?,
 				)
 			};
-			ChainSourceSpec::Bitcoind { url: url.clone(), auth }
+			ChainSourceSpec::Bitcoind {
+				url: url.clone(),
+				auth,
+				proxy: proxy_for_url(&config.socks5_proxy, url),
+			}
 		} else {
 			bail!("Need to either provide esplora or bitcoind info");
 		};

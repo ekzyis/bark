@@ -43,6 +43,8 @@ pub enum ChainSourceSpec {
 		url: String,
 		/// Authentication method for JSON-RPC (cookie file or user/pass).
 		auth: rpc::Auth,
+		/// Optional SOCKS5 proxy URL (e.g. `socks5h://127.0.0.1:9050`).
+		proxy: Option<String>,
 	},
 	Esplora {
 		/// Base URL of the esplora-electrs instance (e.g. <https://esplora.signet.2nd.dev>).
@@ -105,6 +107,7 @@ impl ChainSourceClient {
 /// let spec = ChainSourceSpec::Bitcoind {
 ///     url: "http://localhost:8332".into(),
 ///     auth: Auth::UserPass("user".into(), "password".into()),
+///     proxy: None,
 /// };
 /// let network = Network::Bitcoin;
 /// let fallback_fee = FeeRate::from_sat_per_vb(5);
@@ -181,8 +184,8 @@ impl ChainSource {
 	///   verifying the network.
 	pub async fn new(spec: ChainSourceSpec, network: Network, fallback_fee: Option<FeeRate>) -> anyhow::Result<Self> {
 		let inner = match spec {
-			ChainSourceSpec::Bitcoind { url, auth } => ChainSourceClient::Bitcoind(
-				rpc::Client::new(&url, auth)
+			ChainSourceSpec::Bitcoind { url, auth, proxy } => ChainSourceClient::Bitcoind(
+				rpc::create_client(&url, auth, proxy.as_deref())
 					.context("failed to create bitcoind rpc client")?
 			),
 			ChainSourceSpec::Esplora { url, proxy } => ChainSourceClient::Esplora({

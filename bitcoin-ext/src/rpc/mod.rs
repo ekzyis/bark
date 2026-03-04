@@ -1,3 +1,4 @@
+mod socks5_transport;
 
 pub use bdk_bitcoind_rpc::bitcoincore_rpc::{self, json, jsonrpc, Auth, Client, Error, RpcApi};
 
@@ -12,6 +13,7 @@ use serde::{self, Deserialize, Serialize};
 use serde::de::Error as SerdeError;
 
 use crate::{BlockHeight, BlockRef, TxStatus, DEEPLY_CONFIRMED};
+use crate::rpc::socks5_transport::Socks5Transport;
 
 /// Error code for RPC_VERIFY_ALREADY_IN_UTXO_SET.
 const RPC_VERIFY_ALREADY_IN_UTXO_SET: i32 = -27;
@@ -431,3 +433,25 @@ pub trait BitcoinRpcExt: RpcApi {
 }
 
 impl <T: RpcApi> BitcoinRpcExt for T {}
+
+/// Creates a bitcoind RPC client, optionally routing through a SOCKS5 proxy.
+///
+/// When no proxy is set, the standard transport is used.
+/// When a proxy is set, a ureq-based transport routes traffic through the SOCKS5 proxy.
+pub fn create_client(
+	url: &str,
+	auth: Auth,
+	proxy: Option<&str>,
+) -> Result<Client, Error> {
+	match proxy {
+		None => Client::new(url, auth),
+		Some(proxy_url) => {
+			let (user, pass) = auth.get_user_pass()?;
+			let rpc_auth = user.map(|u| (u, pass));
+			let transport = Socks5Transport::new(url, proxy_url, rpc_auth)
+				.map_err(|e| Error::JsonRpc(jsonrpc::Error::Transport(e.into())))?;
+
+			Ok(Client::from_jsonrpc(jsonrpc::Client::with_transport(transport)))
+		}
+	}
+}

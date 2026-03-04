@@ -13,7 +13,7 @@ name = "bitcoin_ext"
 [features]
 default = ["bdk", "rpc", "esplora", "all-related-utxos"]
 bdk = ["bdk_wallet", "log"]
-rpc = ["bdk_bitcoind_rpc"]
+rpc = ["bdk_bitcoind_rpc", "jsonrpc", "ureq", "base64"]
 esplora = ["rpc", "bdk_esplora", "async-trait", "reqwest"]
 # temporary feature to gate the TransactionExt::all_related_utxos function that
 # requires a Rust version newer than the rust-bitcoin MSRV.
@@ -32,6 +32,9 @@ thiserror = { workspace = true }
 
 # rpc
 bdk_bitcoind_rpc = { workspace = true, optional = true }
+jsonrpc = { version = "0.18", features = ["simple_http"], optional = true }
+ureq = { version = "3", features = ["socks-proxy"], optional = true }
+base64 = { version = "0.22", optional = true }
 bdk_esplora = { version = "0.22.1", features = [ "std", "async-https-rustls", "tokio" ], default-features = false, optional = true }
 reqwest = { version = "0.12.18", features = [ "rustls-tls" ], default-features = false, optional = true }
 async-trait = { version = "0.1.88", optional = true }

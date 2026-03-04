@@ -123,7 +123,7 @@ impl Bitcoind {
 	}
 
 	pub fn chain_source(&self) -> ChainSourceSpec {
-		ChainSourceSpec::Bitcoind { url: self.rpc_url(), auth: self.auth() }
+		ChainSourceSpec::Bitcoind { url: self.rpc_url(), auth: self.auth(), proxy: None }
 	}
 
 	pub fn rpc_port(&self) -> u16 {
