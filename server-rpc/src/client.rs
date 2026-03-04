@@ -34,15 +34,17 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bitcoin::Network;
-use log::{info, warn};
+use http::Uri;
+use hyper_socks2::SocksConnector;
+use hyper_util::client::legacy::connect::HttpConnector;
+use log::{debug, info, warn};
 use tokio::sync::RwLock;
 use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
+use tonic::transport::{Channel, ClientTlsConfig};
 
 use ark::ArkInfo;
 
-use crate::{protos, ArkServiceClient, ConvertError, RequestExt};
-use crate::mailbox;
+use crate::{mailbox, protos, ArkServiceClient, ConvertError, RequestExt};
 
 /// The minimum protocol version supported by the client.
 ///
@@ -70,6 +72,8 @@ pub enum CreateEndpointError {
 	MissingAuthority,
 	#[error("TLS config error: {0}")]
 	TlsConfig(#[from] tonic::transport::Error),
+	#[error("invalid SOCKS5 proxy URI: {0:#}")]
+	InvalidProxyUri(http::uri::InvalidUri),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -227,6 +231,9 @@ impl ServerConnection {
 	/// 4. Create a client with a protocol-version interceptor to tag future calls.
 	/// 5. Fetch [ArkInfo] and verify it matches the provided Bitcoin [Network].
 	///
+	/// When `socks5_proxy` is set, all traffic is routed through the given
+	/// SOCKS5 proxy (e.g. `socks5h://127.0.0.1:9050` for Tor).
+	///
 	/// Returns a [ServerConnection] with:
 	/// - the negotiated protocol version,
 	/// - the server's configuration snapshot,
@@ -237,9 +244,15 @@ impl ServerConnection {
 	pub async fn connect(
 		address: &str,
 		network: Network,
+		socks5_proxy: Option<&str>,
 	) -> Result<ServerConnection, ConnectError> {
-		let endpoint = ServerConnection::create_endpoint(address)?;
-		let channel = endpoint.connect().await?;
+		let channel = match socks5_proxy {
+			Some(proxy) => Self::connect_via_proxy(address, proxy).await?,
+			None => {
+				let endpoint = Self::create_endpoint(address)?;
+				endpoint.connect().await?
+			}
+		};
 
 		let mut handshake_client = ArkServiceClient::new(channel.clone());
 		let handshake = handshake_client.handshake(Self::handshake_req()).await
@@ -262,6 +275,43 @@ impl ServerConnection {
 			client,
 			mailbox_client,
 		})
+	}
+
+	/// Connect to an Ark server through a SOCKS5 proxy.
+	///
+	/// For HTTPS targets, tonic's built-in `tls_config()` layers TLS on top of the SOCKS5 tunnel
+	/// (including HTTP/2 ALPN negotiation for gRPC).
+	async fn connect_via_proxy(
+		address: &str,
+		proxy: &str,
+	) -> Result<Channel, ConnectError> {
+		let uri = Uri::from_str(address).map_err(CreateEndpointError::InvalidUri)?;
+		match uri.scheme_str() {
+			Some("https") | Some("http") => {},
+			other => {
+				let s = other.unwrap_or("").to_string();
+				return Err(CreateEndpointError::InvalidScheme(s).into());
+			}
+		};
+		let mut endpoint = Channel::builder(uri.clone())
+			.keep_alive_timeout(Duration::from_secs(600))
+			.timeout(Duration::from_secs(600));
+
+		if uri.scheme_str() == Some("https") {
+			let uri_auth = uri.into_parts().authority
+				.ok_or(CreateEndpointError::MissingAuthority)?;
+			let domain = uri_auth.host();
+			let tls_config = ClientTlsConfig::new()
+				.with_enabled_roots()
+				.domain_name(domain);
+			endpoint = endpoint.tls_config(tls_config)?;
+		}
+
+		let proxy_uri = proxy.parse::<Uri>()
+			.map_err(CreateEndpointError::InvalidProxyUri)?;
+		debug!("Connecting to Ark server via SOCKS5 proxy {}...", proxy);
+		let connector = socks5_connector(proxy_uri);
+		Ok(endpoint.connect_with_connector(connector).await?)
 	}
 
 	/// Checks the connection to the Ark server by performing an handshake request.
@@ -307,6 +357,20 @@ impl ArkServiceClientExt for ArkServiceClient<InterceptedService<Channel, Protoc
 		}
 
 		Ok(info)
+	}
+}
+
+/// Build a plain SOCKS5 connector for use with tonic's `connect_with_connector`.
+///
+/// TLS is handled by tonic's `tls_config()` on the endpoint, so this connector only needs to
+/// establish the SOCKS5 tunnel.
+fn socks5_connector(proxy_uri: Uri) -> SocksConnector<HttpConnector> {
+	let mut http = HttpConnector::new();
+	http.enforce_http(false);
+	SocksConnector {
+		proxy_addr: proxy_uri,
+		auth: None,
+		connector: http,
 	}
 }
 

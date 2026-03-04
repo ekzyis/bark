@@ -852,7 +852,11 @@ impl Wallet {
 
 		// Try to connect to the server and get its pubkey
 		let server_pubkey = if !force {
-			match ServerConnection::connect(&config.server_address, network).await {
+			match ServerConnection::connect(
+				&config.server_address,
+				network,
+				proxy_for_url(&config.socks5_proxy, &config.server_address).as_deref(),
+			).await {
 				Ok(conn) => {
 					let ark_info = conn.ark_info().await?;
 					Some(ark_info.server_pubkey)
@@ -952,7 +956,9 @@ impl Wallet {
 		let chain = Arc::new(chain_source_client);
 
 		let server = match ServerConnection::connect(
-			&config.server_address, properties.network,
+			&config.server_address,
+			properties.network,
+			proxy_for_url(&config.socks5_proxy, &config.server_address).as_deref(),
 		).await {
 			Ok(s) => Some(s),
 			Err(e) => {
@@ -1050,10 +1056,12 @@ impl Wallet {
 
 			srv
 		} else {
-			let srv_address = &self.config.server_address;
+			let server = &self.config.server_address;
 			let network = properties.network;
 
-			let conn = ServerConnection::connect(srv_address, network).await?;
+			let conn = ServerConnection::connect(
+				server, network, proxy_for_url(&self.config.socks5_proxy, server).as_deref(),
+			).await?;
 			let ark_info = conn.ark_info().await?;
 			ark_info.fees.validate().context("invalid fee schedule")?;
 
