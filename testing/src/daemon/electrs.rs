@@ -93,7 +93,7 @@ impl Electrs {
 	}
 
 	pub fn chain_source(&self) -> ChainSourceSpec {
-		ChainSourceSpec::Esplora { url: self.rest_url() }
+		ChainSourceSpec::Esplora { url: self.rest_url(), proxy: None }
 	}
 
 	pub async fn await_transaction(&self, txid: Txid) -> Transaction {

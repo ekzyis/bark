@@ -352,6 +352,7 @@ use crate::movement::update::MovementUpdate;
 use crate::onchain::{DaemonizableOnchainWallet, ExitUnilaterally, PreparePsbt, SignPsbt, Utxo};
 use crate::persist::BarkPersister;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
+use crate::proxy::proxy_for_url;
 use crate::round::{RoundParticipation, RoundStateLockIndex, RoundStatus};
 use crate::subsystem::{ArkoorMovement, RoundMovement};
 use crate::vtxo::{FilterVtxos, RefreshStrategy, VtxoFilter, VtxoStateKind};
@@ -687,6 +688,7 @@ impl Wallet {
 		if let Some(ref url) = config.esplora_address {
 			Ok(ChainSourceSpec::Esplora {
 				url: url.clone(),
+				proxy: proxy_for_url(&config.socks5_proxy, url),
 			})
 		} else if let Some(ref url) = config.bitcoind_address {
 			let auth = if let Some(ref c) = config.bitcoind_cookiefile {
@@ -923,6 +925,7 @@ impl Wallet {
 		let chain_source = if let Some(ref url) = config.esplora_address {
 			ChainSourceSpec::Esplora {
 				url: url.clone(),
+				proxy: proxy_for_url(&config.socks5_proxy, url),
 			}
 		} else if let Some(ref url) = config.bitcoind_address {
 			let auth = if let Some(ref c) = config.bitcoind_cookiefile {

@@ -47,6 +47,8 @@ pub enum ChainSourceSpec {
 	Esplora {
 		/// Base URL of the esplora-electrs instance (e.g. <https://esplora.signet.2nd.dev>).
 		url: String,
+		/// Optional SOCKS5 proxy URL (e.g. `socks5h://127.0.0.1:9050`).
+		proxy: Option<String>,
 	},
 }
 
@@ -183,10 +185,14 @@ impl ChainSource {
 				rpc::Client::new(&url, auth)
 					.context("failed to create bitcoind rpc client")?
 			),
-			ChainSourceSpec::Esplora { url } => ChainSourceClient::Esplora({
+			ChainSourceSpec::Esplora { url, proxy } => ChainSourceClient::Esplora({
 				// the esplora client doesn't deal well with trailing slash in url
 				let url = url.strip_suffix("/").unwrap_or(&url);
-				esplora_client::Builder::new(url).build_async()
+				let mut builder = esplora_client::Builder::new(url);
+				if let Some(ref proxy) = proxy {
+					builder = builder.proxy(proxy);
+				}
+				builder.build_async()
 					.with_context(|| format!("failed to create esplora client for url {}", url))?
 			}),
 		};
