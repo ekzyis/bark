@@ -311,9 +311,10 @@ mod config;
 mod daemon;
 mod fees;
 mod lightning;
-mod offboard;
-mod psbtext;
 mod mailbox;
+mod offboard;
+mod proxy;
+mod psbtext;
 
 pub use self::arkoor::ArkoorCreateResult;
 pub use self::config::{BarkNetwork, Config};

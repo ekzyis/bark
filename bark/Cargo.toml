@@ -62,6 +62,7 @@ lightning.workspace = true
 tonic.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+http.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
 

@@ -563,6 +563,7 @@ dependencies = [
  "chrono",
  "config",
  "futures",
+ "http",
  "lazy_static",
  "lightning",
  "lightning-invoice",
