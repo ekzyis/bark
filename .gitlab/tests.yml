@@ -131,7 +131,8 @@ check-release:
   needs:
     - job: test-unit
 
-test-integration-esplora:
+# Base templates for integration tests
+.test-integration-esplora-base:
   stage: test
   interruptible: true
   variables:
@@ -147,8 +148,6 @@ test-integration-esplora:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target-esplora/debug/captaind
     - export BARK_EXEC=${CI_PROJECT_DIR}/target-esplora/debug/bark
     - bash ./contrib/ci-run-test.sh test-integration
-  rules:
-    - if: $CI_COMMIT_BRANCH == "master"
   needs:
     - job: bark-as-libs
     - job: check-commits
@@ -156,7 +155,7 @@ test-integration-esplora:
   tags:
     - integration
 
-test-integration-mempool:
+.test-integration-mempool-base:
   stage: test
   interruptible: true
   allow_failure: true
@@ -173,7 +172,6 @@ test-integration-mempool:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target-mempool/debug/captaind
     - export BARK_EXEC=${CI_PROJECT_DIR}/target-mempool/debug/bark
     - bash ./contrib/ci-run-test.sh test-integration
-  extends: .test-rules
   needs:
     - job: bark-as-libs
     - job: check-commits
@@ -181,7 +179,7 @@ test-integration-mempool:
   tags:
     - integration
 
-test-integration-btc30:
+.test-integration-btc30-base:
   stage: test
   interruptible: true
   variables:
@@ -196,7 +194,6 @@ test-integration-btc30:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target-btc30/debug/captaind
     - export BARK_EXEC=${CI_PROJECT_DIR}/target-btc30/debug/bark
     - bash ./contrib/ci-run-test.sh test-integration-client
-  extends: .test-rules
   needs:
     - job: bark-as-libs
     - job: check-commits
@@ -204,7 +201,7 @@ test-integration-btc30:
   tags:
     - integration
 
-test-integration-filestore:
+.test-integration-filestore-base:
   stage: test
   interruptible: true
   allow_failure: true
@@ -221,16 +218,88 @@ test-integration-filestore:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/debug/captaind
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/debug/bark
     - bash ./contrib/ci-run-test.sh test-integration-client
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - bark/src/persist/**/*
-    - if: $CI_COMMIT_BRANCH == "master"
-      changes:
-        - bark/src/persist/**/*
   needs:
     - job: bark-as-libs
     - job: check-commits
       artifacts: true
   tags:
     - integration
+
+# Regular jobs (non-merge-train)
+test-integration-esplora:
+  extends: .test-integration-esplora-base
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_COMMIT_BRANCH == "master"
+
+test-integration-mempool:
+  extends: .test-integration-mempool-base
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_TAG =~ /^bark-/
+    - if: $CI_COMMIT_TAG =~ /^server-/
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_PROJECT_URL == "https://gitlab.com/ark-bitcoin/bark"
+    - if: $CI_CODECOV_PIPELINE == "true"
+
+test-integration-btc30:
+  extends: .test-integration-btc30-base
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_TAG =~ /^bark-/
+    - if: $CI_COMMIT_TAG =~ /^server-/
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_PROJECT_URL == "https://gitlab.com/ark-bitcoin/bark"
+    - if: $CI_CODECOV_PIPELINE == "true"
+
+test-integration-filestore:
+  extends: .test-integration-filestore-base
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - bark/src/persist/**/*
+    - if: $CI_COMMIT_BRANCH == "master"
+      changes:
+        - bark/src/persist/**/*
+
+# Merge train jobs (with retry)
+test-integration-esplora-train:
+  extends: .test-integration-esplora-base
+  retry:
+    max: 2
+    when: always
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+
+test-integration-mempool-train:
+  extends: .test-integration-mempool-base
+  retry:
+    max: 2
+    when: always
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+
+test-integration-btc30-train:
+  extends: .test-integration-btc30-base
+  retry:
+    max: 2
+    when: always
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+
+test-integration-filestore-train:
+  extends: .test-integration-filestore-base
+  retry:
+    max: 2
+    when: always
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      changes:
+        - bark/src/persist/**/*
