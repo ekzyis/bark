@@ -73,7 +73,7 @@ test-unit:
   interruptible: true
   script:
     - git log --oneline -1
-    - nix develop .#default --command bash -c "just test-unit"
+    - nix develop .#default --command bash -c "cargo nextest run --archive-file target/ci/unit-tests.tar.zst"
   needs:
     - job: build
 
