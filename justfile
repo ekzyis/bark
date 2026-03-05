@@ -30,9 +30,22 @@ checks: prechecks check
 check-commits:
 	bash contrib/check-commits.sh
 
-build:
+build-all:
 	cargo version
 	cargo build --workspace --all-targets
+
+ensure-build-all:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ -z "${ASSUME_BUILT:-}" ]; then
+		just build-all
+	else
+		echo "ASSUME_BUILT is set, skipping build"
+	fi
+
+build:
+	cargo version
+	cargo build --package bark-cli --package bark-server
 
 ensure-build:
 	#!/usr/bin/env bash
@@ -48,7 +61,7 @@ build-codecov:
 	set -euo pipefail
 	source <(cargo llvm-cov show-env --export-prefix)
 	cargo llvm-cov clean --workspace
-	cargo build --workspace
+	cargo build --package bark-cli --pacakge bark-server
 
 docker-pull:
 	if [ -n "${LIGHTNINGD_DOCKER_IMAGE-""}" ]; then docker image inspect "$LIGHTNINGD_DOCKER_IMAGE" > /dev/null 2>&1 && echo "Image already exists locally." || (echo "Image not found locally. Pulling..." && docker pull "$LIGHTNINGD_DOCKER_IMAGE"); fi
@@ -111,17 +124,17 @@ codecov-report:
 
 release-server:
 	RUSTFLAGS="-C debuginfo=2" cargo build --release --locked \
-		--manifest-path server/Cargo.toml --target x86_64-unknown-linux-gnu
+		--package bark-server --target x86_64-unknown-linux-gnu
 
 release-bark-linux:
-	cargo build --release --target x86_64-unknown-linux-gnu         --locked --manifest-path bark-cli/Cargo.toml
-	cargo zigbuild --release --target aarch64-unknown-linux-gnu     --locked --manifest-path bark-cli/Cargo.toml
-	cargo zigbuild --release --target armv7-unknown-linux-gnueabihf --locked --manifest-path bark-cli/Cargo.toml
+	cargo build    --release --target x86_64-unknown-linux-gnu      --locked --package bark-cli
+	cargo zigbuild --release --target aarch64-unknown-linux-gnu     --locked --package bark-cli
+	cargo zigbuild --release --target armv7-unknown-linux-gnueabihf --locked --package bark-cli
 
 release-bark: release-bark-linux
-	cargo build --release --target x86_64-pc-windows-gnu            --locked --manifest-path bark-cli/Cargo.toml
-	cargo zigbuild --release --target x86_64-apple-darwin           --locked --manifest-path bark-cli/Cargo.toml
-	cargo zigbuild --release --target aarch64-apple-darwin          --locked --manifest-path bark-cli/Cargo.toml
+	cargo build    --release --target x86_64-pc-windows-gnu --locked --package bark-cli
+	cargo zigbuild --release --target x86_64-apple-darwin   --locked --package bark-cli
+	cargo zigbuild --release --target aarch64-apple-darwin  --locked --package bark-cli
 
 
 RUSTDOCSDIR := justfile_directory() / "rustdocs"
@@ -168,7 +181,7 @@ clippy LINT:
 	cargo clippy -- -A clippy::all -W clippy::{{LINT}}
 
 
-dump-server-sql-schema: ensure-build
+dump-server-sql-schema: ensure-build-all
 	{{EXAMPLES_DIR}}/dump-server-postgres-schema > {{SERVER_SQL_SCHEMA_PATH}}
 	# Use sed to remove lines that are hard to reproduce across different systems
 	sed '/^-- Dumped by .*$/d' {{SERVER_SQL_SCHEMA_PATH}} \
@@ -178,12 +191,12 @@ dump-server-sql-schema: ensure-build
 	echo "bark-server SQL schema written to {{SERVER_SQL_SCHEMA_PATH}}"
 	chmod 644 bark/schema.sql
 
-dump-bark-sql-schema: ensure-build
+dump-bark-sql-schema: ensure-build-all
 	{{EXAMPLES_DIR}}/dump-sqlite-schema > {{BARK_SQL_SCHEMA_PATH}}
 	echo "bark SQL schema written to {{BARK_SQL_SCHEMA_PATH}}"
 	chmod 644 bark/schema.sql
 
-dump-bark-rest-openapi-schema: ensure-build
+dump-bark-rest-openapi-schema: ensure-build-all
 	{{EXAMPLES_DIR}}/dump_api_docs > {{BARK_OPENAPI_SCHEMA_PATH}}
 	chmod 644 bark-rest/openapi.json
 
