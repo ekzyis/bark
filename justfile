@@ -32,6 +32,15 @@ build:
 	cargo version
 	cargo build --workspace --all-targets
 
+ensure-build:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ -z "${ASSUME_BUILT:-}" ]; then
+		just build
+	else
+		echo "ASSUME_BUILT is set, skipping build"
+	fi
+
 build-codecov:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -49,12 +58,12 @@ alias unit := test-unit
 test-unit-codecov TEST="":
 	cargo llvm-cov nextest --workspace --exclude ark-testing --no-report {{TEST}}
 
-test-integration TEST="": build docker-pull
+test-integration TEST="": ensure-build docker-pull
 	cargo nextest run --no-fail-fast --package ark-testing {{TEST}}
 alias int := test-integration
 
 # run integration tests for bark, movement, exit and lightning test files only
-test-integration-client: build docker-pull
+test-integration-client: ensure-build docker-pull
 	cargo nextest run --no-fail-fast --package ark-testing --test bark --test movement --test exit --test lightningd
 alias int-client := test-integration-client
 
@@ -65,7 +74,7 @@ test-integration-codecov TEST="": docker-pull
 	cargo nextest run --package ark-testing {{TEST}}
 alias int-cov := test-integration-codecov
 
-test-integration-esplora TEST="": build docker-pull
+test-integration-esplora TEST="": ensure-build docker-pull
 	CHAIN_SOURCE=esplora just int "{{TEST}}"
 alias int-esplora := test-integration-esplora
 
@@ -75,7 +84,7 @@ test-integration-esplora-codecov TEST="": docker-pull
 	source <(cargo llvm-cov show-env --export-prefix)
 	CHAIN_SOURCE=esplora cargo nextest run --package ark-testing {{TEST}}
 
-test-integration-mempool TEST="": build docker-pull
+test-integration-mempool TEST="": ensure-build docker-pull
 	CHAIN_SOURCE=mempool just int "{{TEST}}"
 alias int-mempool := test-integration-mempool
 
@@ -157,7 +166,7 @@ clippy LINT:
 	cargo clippy -- -A clippy::all -W clippy::{{LINT}}
 
 
-dump-server-sql-schema:
+dump-server-sql-schema: ensure-build
 	cargo run --example dump-server-postgres-schema > {{SERVER_SQL_SCHEMA_PATH}}
 	# Use sed to remove lines that are hard to reproduce across different systems
 	sed '/^-- Dumped by .*$/d' {{SERVER_SQL_SCHEMA_PATH}} \
@@ -167,12 +176,12 @@ dump-server-sql-schema:
 	echo "bark-server SQL schema written to {{SERVER_SQL_SCHEMA_PATH}}"
 	chmod 644 bark/schema.sql
 
-dump-bark-sql-schema:
+dump-bark-sql-schema: ensure-build
 	cargo run --example dump-sqlite-schema > {{BARK_SQL_SCHEMA_PATH}}
 	echo "bark SQL schema written to {{BARK_SQL_SCHEMA_PATH}}"
 	chmod 644 bark/schema.sql
 
-dump-bark-rest-openapi-schema:
+dump-bark-rest-openapi-schema: ensure-build
 	cargo run --package bark-rest --example dump_api_docs > {{BARK_OPENAPI_SCHEMA_PATH}}
 	chmod 644 bark-rest/openapi.json
 
