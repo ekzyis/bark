@@ -10,7 +10,7 @@
     - if: $CI_CODECOV_PIPELINE == "true"
 
 check-commits:
-  stage: build
+  stage: check-commits
   extends: .test-rules
   interruptible: true
   script:
@@ -35,12 +35,14 @@ build:
   extends: .test-rules
   interruptible: true
   script:
+    - date +"%Y%m%d-%H%M%S" > RUN_DATETIME
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-ci"
     - nix develop .#default --command bash -c "just build-unit-tests-ci"
     - nix develop .#default --command bash -c "just build-integration-tests-ci"
   artifacts:
     paths:
+      - RUN_DATETIME
       - target/ci/examples/
       - target/ci/captaind
       - target/ci/bark
@@ -49,10 +51,10 @@ build:
       - target/ci/integration-tests.tar.zst
     expire_in: 1 day
   needs:
-    - job: check-commits
+    - job: prechecks
 
 compare-static-files:
-  stage: build
+  stage: test
   extends: .test-rules
   interruptible: true
   variables:
@@ -78,7 +80,7 @@ test-unit:
     - job: build
 
 use-bark-as-dependency:
-  stage: test
+  stage: bark-test-builds
   extends: .test-rules
   interruptible: true
   script:
@@ -91,10 +93,10 @@ use-bark-as-dependency:
         cargo build
       "
   needs:
-    - job: test-unit
+    - job: prechecks
 
 bark-as-libs:
-  stage: test
+  stage: bark-test-builds
   extends: .test-rules
   interruptible: true
   script:
@@ -105,10 +107,10 @@ bark-as-libs:
         cargo build -p ark-lib          --no-default-features --features=\"\"
       "
   needs:
-    - job: test-unit
+    - job: prechecks
 
 lib-wasm:
-  stage: test
+  stage: bark-test-builds
   extends: .test-rules
   interruptible: true
   script:
@@ -118,10 +120,10 @@ lib-wasm:
         cargo build --lib --release --target \"wasm32-unknown-unknown\" --features wasm-js
       "
   needs:
-    - job: test-unit
+    - job: prechecks
 
 lib-msrv:
-  stage: test
+  stage: bark-test-builds
   extends: .test-rules
   interruptible: true
   script:
@@ -131,10 +133,10 @@ lib-msrv:
         cargo build
       "
   needs:
-    - job: test-unit
+    - job: prechecks
 
 check-release:
-  stage: test
+  stage: bark-test-builds
   extends: .test-rules
   interruptible: true
   script:
@@ -143,7 +145,7 @@ check-release:
         cargo check --release -p bark-cli -p bark-server
       "
   needs:
-    - job: test-unit
+    - job: prechecks
 
 test-integration-esplora:
   stage: test
@@ -165,8 +167,6 @@ test-integration-esplora:
     - if: $CI_COMMIT_BRANCH == "master"
   needs:
     - job: build
-    - job: check-commits
-      artifacts: true
   tags:
     - integration
 
@@ -212,8 +212,6 @@ test-integration-btc30:
   extends: .test-rules
   needs:
     - job: build
-    - job: check-commits
-      artifacts: true
   tags:
     - integration
 
@@ -244,7 +242,5 @@ test-integration-filestore:
         - bark/src/persist/**/*
   needs:
     - job: build
-    - job: check-commits
-      artifacts: true
   tags:
     - integration
