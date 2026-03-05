@@ -36,10 +36,17 @@ build:
   interruptible: true
   script:
     - git log --oneline -1
-    - nix develop .#default --command bash -c "just build"
+    - nix develop .#default --command bash -c "just build-ci"
+    - nix develop .#default --command bash -c "just build-unit-tests-ci"
+    - nix develop .#default --command bash -c "just build-integration-tests-ci"
   artifacts:
     paths:
-      - target/debug/examples/
+      - target/ci/examples/
+      - target/ci/captaind
+      - target/ci/bark
+      - target/ci/barkd
+      - target/ci/unit-tests.tar.zst
+      - target/ci/integration-tests.tar.zst
     expire_in: 1 day
   needs:
     - job: check-commits
@@ -50,6 +57,7 @@ compare-static-files:
   interruptible: true
   variables:
     ASSUME_BUILT: "1"
+    EXAMPLES_DIR: target/ci/examples
   script:
     - nix develop .#default --command bash -c "just generate-static-files"
     - bash contrib/check-clean-diff.sh bark/schema.sql
