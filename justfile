@@ -30,7 +30,7 @@ check-commits:
 
 build:
 	cargo version
-	cargo build --workspace
+	cargo build --workspace --all-targets
 
 build-codecov:
 	#!/usr/bin/env bash
