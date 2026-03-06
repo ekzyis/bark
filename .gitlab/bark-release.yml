@@ -40,7 +40,18 @@ build-bark:
       - bark-*
       - barkd-*
       - VERSION
-      - target/
+      - target/x86_64-unknown-linux-gnu/release/bark
+      - target/x86_64-unknown-linux-gnu/release/barkd
+      - target/aarch64-unknown-linux-gnu/release/bark
+      - target/aarch64-unknown-linux-gnu/release/barkd
+      - target/armv7-unknown-linux-gnueabihf/release/bark
+      - target/armv7-unknown-linux-gnueabihf/release/barkd
+      - target/x86_64-pc-windows-gnu/release/bark.exe
+      - target/x86_64-pc-windows-gnu/release/barkd.exe
+      - target/x86_64-apple-darwin/release/bark
+      - target/x86_64-apple-darwin/release/barkd
+      - target/aarch64-apple-darwin/release/bark
+      - target/aarch64-apple-darwin/release/barkd
     expire_in: 1 day
   needs:
     - job: parse-versions-bark
