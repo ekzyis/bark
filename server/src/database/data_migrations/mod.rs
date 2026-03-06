@@ -15,20 +15,21 @@
 mod backfill_virtual_transaction;
 
 use anyhow::Context;
+use bitcoin_ext::rpc::BitcoinRpcClient;
 
 use crate::database::Db;
 
 struct DataMigration {
 	name: &'static str,
 	description: &'static str,
-	run: fn(&Db) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + '_>>,
+	run: for<'a> fn(&'a Db, &'a BitcoinRpcClient) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>>,
 }
 
 const MIGRATIONS: &[DataMigration] = &[
 	DataMigration {
 		name: "backfill-virtual-transaction",
 		description: "Populate virtual_transaction table from existing VTXOs",
-		run: |db| Box::pin(backfill_virtual_transaction::run(db)),
+		run: |db, bitcoind| Box::pin(backfill_virtual_transaction::run(db, bitcoind)),
 	},
 ];
 
@@ -39,10 +40,10 @@ pub fn list() {
 	}
 }
 
-pub async fn run(db: &Db, name: &str) -> anyhow::Result<()> {
+pub async fn run(db: &Db, bitcoind: &BitcoinRpcClient, name: &str) -> anyhow::Result<()> {
 	let migration = MIGRATIONS.iter()
 		.find(|m| m.name == name)
 		.with_context(|| format!("unknown data migration: {name}"))?;
 
-	(migration.run)(db).await
+	(migration.run)(db, bitcoind).await
 }

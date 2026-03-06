@@ -313,7 +313,8 @@ async fn inner_main() -> anyhow::Result<()> {
 				MigrateCommand::List => server::database::data_migrations::list(),
 				MigrateCommand::Run { name } => {
 					let db = server::database::Db::connect(&cfg.postgres).await?;
-					server::database::data_migrations::run(&db, &name).await?
+					let bitcoind = BitcoinRpcClient::new(&cfg.bitcoind.url, cfg.bitcoind.auth())?;
+					server::database::data_migrations::run(&db, &bitcoind, &name).await?
 				}
 			}
 		}
