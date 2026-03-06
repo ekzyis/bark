@@ -43,6 +43,7 @@ build:
       - target/ci/captaind
       - target/ci/bark
       - target/ci/barkd
+      - target/ci/pid-lock-holder
     expire_in: 1 day
   needs:
     - job: prechecks
