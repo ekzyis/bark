@@ -79,7 +79,22 @@ enum Command {
 	Integration {
 		#[command(subcommand)]
 		cmd: IntegrationCommand,
-	}
+	},
+
+	/// Run a data migration
+	#[command()]
+	Migrate {
+		#[command(subcommand)]
+		cmd: MigrateCommand,
+	},
+}
+
+#[derive(clap::Subcommand)]
+enum MigrateCommand {
+	/// List available data migrations
+	List,
+	/// Run a data migration by name
+	Run { name: String },
 }
 
 #[derive(clap::Subcommand)]
@@ -288,6 +303,15 @@ async fn inner_main() -> anyhow::Result<()> {
 		Command::GetMnemonic => {
 			info!("Running with config: {:#?}", cfg);
 			println!("{}", server::wallet::read_mnemonic_from_datadir(&cfg.data_dir)?);
+		}
+		Command::Migrate { cmd } => {
+			let db = server::database::Db::connect(&cfg.postgres).await?;
+			match cmd {
+				MigrateCommand::List => server::database::data_migrations::list(),
+				MigrateCommand::Run { name } => {
+					server::database::data_migrations::run(&db, &name).await?
+				}
+			}
 		}
 		Command::Integration { cmd } => {
 			info!("Running with config: {:#?}", cfg);

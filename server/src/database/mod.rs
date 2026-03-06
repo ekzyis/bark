@@ -12,6 +12,7 @@ pub mod oor;
 pub mod rounds;
 pub mod vtxopool;
 
+pub mod data_migrations;
 mod model;
 mod query;
 
