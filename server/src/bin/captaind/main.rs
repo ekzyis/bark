@@ -13,6 +13,7 @@ use clap::{Args, Parser};
 use serde::{Deserialize, Serialize};
 use tonic::transport::Uri;
 use tracing::{debug, error, info};
+use tracing_subscriber::EnvFilter;
 use ark::integration::{TokenStatus, TokenType};
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt};
 use uuid::Uuid;
@@ -305,10 +306,13 @@ async fn inner_main() -> anyhow::Result<()> {
 			println!("{}", server::wallet::read_mnemonic_from_datadir(&cfg.data_dir)?);
 		}
 		Command::Migrate { cmd } => {
-			let db = server::database::Db::connect(&cfg.postgres).await?;
+			tracing_subscriber::fmt()
+				.with_env_filter(EnvFilter::from_default_env())
+				.init();
 			match cmd {
 				MigrateCommand::List => server::database::data_migrations::list(),
 				MigrateCommand::Run { name } => {
+					let db = server::database::Db::connect(&cfg.postgres).await?;
 					server::database::data_migrations::run(&db, &name).await?
 				}
 			}
