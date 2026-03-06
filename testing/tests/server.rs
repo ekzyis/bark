@@ -2261,3 +2261,63 @@ async fn grpc_health_check() {
 		tonic_health::pb::health_check_response::ServingStatus::Serving as i32,
 	);
 }
+
+#[tokio::test]
+async fn data_migration_backfill_virtual_transaction() {
+	let ctx = TestContext::new("server/data_migration_backfill_virtual_transaction").await;
+
+	// Start a captaind, fund it, and wait for the vtxo pool to issue VTXOs
+	let srv = ctx.new_captaind_with_funds("server", None, btc(10)).await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	// Connect to the database and verify vtxos exist
+	let db = server::database::Db::connect(&srv.config().postgres).await
+		.expect("failed to connect to db");
+
+	let conn = db.get_conn().await.expect("failed to get connection");
+	let vtxo_count: i64 = conn.query_one("SELECT COUNT(*) FROM vtxo", &[]).await
+		.expect("failed to count vtxos").get(0);
+	assert!(vtxo_count > 0, "expected vtxos to exist after vtxo pool issuance");
+	info!("Found {} vtxos in database", vtxo_count);
+
+	// Record the current virtual_transaction count (populated during normal operation)
+	let vt_count_before: i64 = conn.query_one("SELECT COUNT(*) FROM virtual_transaction", &[]).await
+		.expect("failed to count virtual_transactions").get(0);
+	info!("virtual_transaction count before clearing: {}", vt_count_before);
+	assert!(vt_count_before > 0, "expected virtual_transactions from normal operation");
+
+	// Clear the virtual_transaction table to simulate a pre-migration state
+	conn.execute("DELETE FROM virtual_transaction", &[]).await
+		.expect("failed to clear virtual_transaction table");
+
+	let vt_count_cleared: i64 = conn.query_one("SELECT COUNT(*) FROM virtual_transaction", &[]).await
+		.expect("failed to count virtual_transactions").get(0);
+	assert_eq!(vt_count_cleared, 0, "virtual_transaction table should be empty after clearing");
+
+	// Drop the connection before running the migration CLI
+	drop(conn);
+
+	// Run the data migration via the captaind CLI
+	let mut cmd = srv.get_custom_command(&["migrate", "run", "backfill-virtual-transaction"]).await
+		.expect("failed to build migrate command");
+	let output = cmd.output().await.expect("failed to run migrate command");
+
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	let stderr = String::from_utf8_lossy(&output.stderr);
+	info!("migrate stdout: {}", stdout);
+	info!("migrate stderr: {}", stderr);
+	assert!(output.status.success(), "migration command failed: {}", stderr);
+
+	// Verify that virtual_transaction table is now populated
+	let conn = db.get_conn().await.expect("failed to get connection");
+	let vt_count_after: i64 = conn.query_one("SELECT COUNT(*) FROM virtual_transaction", &[]).await
+		.expect("failed to count virtual_transactions").get(0);
+	info!("virtual_transaction count after migration: {}", vt_count_after);
+	assert!(vt_count_after > 0, "expected virtual_transactions to be backfilled by migration");
+
+	// The migration should have restored roughly the same number of rows
+	info!(
+		"Migration restored {} virtual_transactions (was {} before clearing)",
+		vt_count_after, vt_count_before,
+	);
+}
