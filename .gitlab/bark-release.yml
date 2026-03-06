@@ -40,7 +40,6 @@ build-bark:
       - bark-*
       - barkd-*
       - VERSION
-      - target/
     expire_in: 1 day
   needs:
     - job: parse-versions-bark

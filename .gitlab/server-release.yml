@@ -30,7 +30,6 @@ build-server:
       - captaind-linux-x86_64
       - watchmand-linux-x86_64
       - VERSION
-      - target/
     expire_in: 1 day
   needs:
     - job: parse-versions-server
