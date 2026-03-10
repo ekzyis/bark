@@ -17,7 +17,7 @@ use ark::{Vtxo, VtxoId};
 use crate::exit::models::{ExitError, ExitState};
 use crate::exit::progress::{ExitStateProgress, ProgressContext, ProgressStep};
 use crate::exit::transaction_manager::ExitTransactionManager;
-use crate::onchain::ExitUnilaterally;
+use crate::onchain::{ExitUnilaterally, OnchainTxLookup};
 use crate::persist::BarkPersister;
 use crate::persist::models::StoredExit;
 use crate::{Wallet, WalletVtxo};
@@ -117,7 +117,7 @@ impl ExitVtxo {
 		&mut self,
 		tx_manager: &mut ExitTransactionManager,
 		persister: &dyn BarkPersister,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<(), ExitError> {
 		trace!("Initializing VTXO for exit {}", self.vtxo_id);
 		let vtxo = self.get_vtxo(persister).await?;

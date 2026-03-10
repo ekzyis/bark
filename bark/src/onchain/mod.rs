@@ -8,13 +8,13 @@
 //!
 //! Key concepts exposed here:
 //! - [Utxo], [LocalUtxo] & [SpendableExit]: lightweight types representing wallet UTXOs and
-//!   spendable exit outputs.
+//!	  spendable exit outputs.
 //! - [PreparePsbt] & [SignPsbt]: funding and signing interfaces for building transactions.
 //! - [GetBalance], [GetWalletTx], [GetSpendingTx]: read-access to wallet state for balance
-//!   and [Transaction] lookups required by various parts of the library.
+//!	  and [Transaction] lookups required by various parts of the library.
 //! - [MakeCpfp]: CPFP construction interfaces used for create child transactions.
 //! - [ExitUnilaterally]: a convenience trait that aggregates the required capabilities a
-//!   wallet must provide to support unilateral exits.
+//!	  wallet must provide to support unilateral exits.
 //!
 //! A reference implementation based on BDK is available behind the `onchain_bdk`
 //! cargo feature. Enable it to use the provided [OnchainWallet] implementation.
@@ -36,9 +36,7 @@ pub use crate::onchain::bdk::{OnchainWallet, TxBuilderExt};
 
 use std::sync::Arc;
 
-use bitcoin::{
-	Address, Amount, FeeRate, OutPoint, Psbt, Transaction, Txid
-};
+use bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, Transaction, Txid};
 
 use ark::Vtxo;
 use bitcoin_ext::{BlockHeight, BlockRef};
@@ -122,11 +120,8 @@ pub trait PreparePsbt {
 	) -> anyhow::Result<Psbt>;
 
 	/// Prepare a [Transaction] for sending all wallet funds to the given destination.
-	fn prepare_drain_tx(
-		&mut self,
-		destination: Address,
-		fee_rate: FeeRate,
-	) -> anyhow::Result<Psbt>;
+	fn prepare_drain_tx(&mut self, destination: Address, fee_rate: FeeRate)
+	-> anyhow::Result<Psbt>;
 }
 
 /// Ability to find wallet-local spends of a specific [OutPoint].
@@ -150,20 +145,20 @@ pub trait MakeCpfp {
 	/// # Arguments
 	///
 	/// * `tx` - A parent `Transaction` that is guaranteed to have one P2A output which
-	///          implementations must spend so that both the parent and child transactions can be
-	///          broadcast to the network as a v3 transaction package.
+	///			 implementations must spend so that both the parent and child transactions can be
+	///			 broadcast to the network as a v3 transaction package.
 	/// * `fees` - Informs the implementation how fees should be paid by the child transaction. Note
-	///            that an effective fee rate should be calculated using the weight of both the
-	///            parent and child transactions.
+	///			   that an effective fee rate should be calculated using the weight of both the
+	///			   parent and child transactions.
 	///
 	/// # Returns
 	///
 	/// Returns a `Result` containing:
 	/// * `Transaction` - The signed CPFP transaction ready to be broadcasted to the network with
-	///                   the given parent transaction if construction and signing were successful.
+	///					  the given parent transaction if construction and signing were successful.
 	/// * `CpfpError` - An error indicating the reason for failure in constructing the CPFP
-	///                 transaction (e.g., insufficient funds, invalid parent transaction, or
-	///                 signing failure).
+	///					transaction (e.g., insufficient funds, invalid parent transaction, or
+	///					signing failure).
 	fn make_signed_p2a_cpfp(
 		&mut self,
 		tx: &Transaction,
@@ -186,7 +181,18 @@ pub trait MakeCpfp {
 /// - [PreparePsbt]: to prepare transactions for boarding
 pub trait Board: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync {}
 
-impl <W: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync> Board for W {}
+impl<W: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync> Board for W {}
+
+/// Minimal read-only interface needed to initialize and sync an onchain system.
+///
+/// Both full signing wallets and watch-only wallets can implement this.
+///
+/// Required capabilities:
+/// - [GetSpendingTx]: to detect local spends relevant to exit coordination
+/// - [GetWalletTx]: to query related transactions and their confirmations
+pub trait OnchainTxLookup: GetSpendingTx + GetWalletTx + Send + Sync {}
+
+impl<W: GetSpendingTx + GetWalletTx + Send + Sync> OnchainTxLookup for W {}
 
 /// Trait alias for wallets that support unilateral exit end-to-end.
 ///
@@ -194,26 +200,16 @@ impl <W: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync> Board for W {}
 /// `ExitUnilaterally`. The trait requires Send + Sync because exit flows may be
 /// executed from async tasks and across threads.
 ///
+/// `ExitUnilaterally` is a subtrait of [OnchainTxLookup]
+///
 /// Required capabilities:
+/// - [OnchainTxLookup]: read-only access for exit initialization
 /// - [GetBalance]: to evaluate available funds
-/// - [GetWalletTx]: to query related transactions and their confirmations
 /// - [MakeCpfp]: to accelerate slow/pinned exits
 /// - [SignPsbt]: to finalize transactions
-/// - [GetSpendingTx]: to detect local spends relevant to exit coordination
-pub trait ExitUnilaterally:
-	GetBalance +
-	GetWalletTx +
-	MakeCpfp +
-	SignPsbt +
-	GetSpendingTx +
-	Send + Sync + {}
+pub trait ExitUnilaterally: OnchainTxLookup + GetBalance + MakeCpfp + SignPsbt {}
 
-impl <W: GetBalance +
-	GetWalletTx +
-	MakeCpfp +
-	SignPsbt +
-	GetSpendingTx +
-	Send + Sync> ExitUnilaterally for W {}
+impl<W: OnchainTxLookup + GetBalance + MakeCpfp + SignPsbt> ExitUnilaterally for W {}
 
 /// Ability to sync the wallet with the onchain network.
 #[async_trait]
@@ -225,4 +221,4 @@ pub trait ChainSync {
 /// Trait that covers the requirements to use an onchain wallet with
 /// [Wallet::run_daemon](crate::Wallet::run_daemon).
 pub trait DaemonizableOnchainWallet: ExitUnilaterally + ChainSync {}
-impl <W: ExitUnilaterally + ChainSync> DaemonizableOnchainWallet for W {}
+impl<W: ExitUnilaterally + ChainSync> DaemonizableOnchainWallet for W {}
