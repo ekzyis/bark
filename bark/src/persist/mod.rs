@@ -628,4 +628,16 @@ pub trait BarkPersister: Send + Sync + 'static {
 		new_state: VtxoState,
 		allowed_old_states: &[VtxoStateKind],
 	) -> anyhow::Result<WalletVtxo>;
+
+	/// Deletes the VTXO records for the given [VtxoId]s.
+	///
+	/// Raw VTXOs can be large and are no longer needed after spending.
+	/// This frees storage by removing the full record and its state history.
+	///
+	/// # Parameters
+	/// - `ids`: The [VtxoId]s to delete.
+	///
+	/// # Errors
+	/// - Returns an error if the database operation fails.
+	async fn delete_spent_vtxos(&self, ids: &[VtxoId]) -> anyhow::Result<()>;
 }

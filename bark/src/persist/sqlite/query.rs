@@ -664,12 +664,32 @@ pub fn update_vtxo_state_checked(
 				None => bail!("no vtxo found with id {}", vtxo_id),
 			}
 		},
-		1 => {
-			get_wallet_vtxo_by_id(conn, vtxo_id)?
-				.context("vtxo not found after state insert")
-		},
-		n => bail!("Corrupted database: inserted {n} state rows for a single vtxo"),
+		1 => Ok(get_wallet_vtxo_by_id(conn, vtxo_id)?.unwrap()),
+		_ => panic!("Corrupted database. A vtxo can have only one state"),
 	}
+}
+
+/// Deletes VTXO records and their state history for the given IDs.
+///
+/// This frees storage space by fully removing the VTXO rows and all
+/// associated state entries.
+pub fn delete_vtxos(tx: &rusqlite::Transaction, ids: &[VtxoId]) -> anyhow::Result<()> {
+	if ids.is_empty() {
+		return Ok(());
+	}
+
+	let ids_json = serde_json::to_string(
+		&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+	)?;
+	tx.execute(
+		"DELETE FROM bark_vtxo_state WHERE vtxo_id IN (SELECT atom FROM json_each(?))",
+		[&ids_json],
+	)?;
+	tx.execute(
+		"DELETE FROM bark_vtxo WHERE id IN (SELECT atom FROM json_each(?))",
+		[&ids_json],
+	)?;
+	Ok(())
 }
 
 pub fn store_vtxo_key(

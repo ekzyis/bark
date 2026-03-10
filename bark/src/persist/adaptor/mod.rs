@@ -663,6 +663,14 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		update_vtxo_state_checked(&mut *lock, vtxo_id, new_state, allowed_old_states).await
 	}
 
+	async fn delete_spent_vtxos(&self, ids: &[VtxoId]) -> anyhow::Result<()> {
+		let mut lock = self.inner.write().await;
+		for id in ids {
+			lock.delete(partition::VTXO, &id.to_bytes()).await?;
+		}
+		Ok(())
+	}
+
 	async fn store_vtxo_key(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()> {
 		let vtxo_key = SerdeVtxoKey { index, public_key };
 		let record = Record::from_data(
