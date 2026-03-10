@@ -1,0 +1,559 @@
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "windows-x86_64"
+sha256 = "0984f7637227bbdd0de30a8aadcc5fdf9d55e35a4c899ec3131385375bd1671f"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "apple-x86_64"
+sha256 = "ab14f9fa82118131e5857a3c3f1496efbe76d360770cbf669d0b8bfcd0189041"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "linux-armv7"
+sha256 = "741b974c066fcc9808f568b05baf87080d0ae8d9155a584bbccfc62101e7bd5a"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "linux-x86_64"
+sha256 = "41d925ea02ca4810d30e154fc77b28509827589c15d27571689948e4697f52f3"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "apple-aarch64"
+sha256 = "a31cf9d7f027202ca7ef176526407da7f5cc2bb9730cf264bfab0a7f4bd54a42"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.2"
+arch = "linux-arm64"
+sha256 = "7ced2d55e847e23d9131b8f375eeaf5e36992de61e5bd0ab3ebbc9905564b455"
+url = "https://erikdesmedt.be/binaries/bark-0.1.0-beta.2/bark-0.1.0-beta.2-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "apple-x86_64"
+sha256 = "a19d8b586969db8bfcb643aee37d39577e7c008d708a8bcc6bd8c76f7e14ca54"
+url = "https://gitlab.com/-/project/75519706/uploads/f915aae89905dc567c603b55fc2debe8/bark-0.1.0-beta.3-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "apple-aarch64"
+sha256 = "fcc2c0a669e1a06aa9472d6bcc5a53eaaf358dfad5b89e89bd1896f774defcff"
+url = "https://gitlab.com/-/project/75519706/uploads/1b8b1a12c10fc40922b5211ebdd89583/bark-0.1.0-beta.3-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "windows-x86_64"
+sha256 = "502ad50d9d59088252135cfa6bd27067daf897ad17dccd452616bffbc0b9b103"
+url = "https://gitlab.com/-/project/75519706/uploads/908befd349c65525258fc65aa76e076a/bark-0.1.0-beta.3-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "linux-x86_64"
+sha256 = "df6706c98b0755909bc724fde93116c3bf1b856285013c7bf2e19e338f2ef3c4"
+url = "https://gitlab.com/-/project/75519706/uploads/b8cec87b3c8c9f39c5cc3c01ee8f0aef/bark-0.1.0-beta.3-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "linux-armv7"
+sha256 = "9838b832e05186b8ab51522f81ef637736c47262674b4113f9941b3c2ab8121c"
+url = "https://gitlab.com/-/project/75519706/uploads/03bfa3c043b214312ec3bc90401f2d82/bark-0.1.0-beta.3-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.3"
+arch = "linux-arm64"
+sha256 = "b05a2a1314810f43591c3fcf2c1d66289c75fdcba87d7a0205b28ac3e6aa16cc"
+url = "https://gitlab.com/-/project/75519706/uploads/df22a39f8276246d50300c335cb2bf04/bark-0.1.0-beta.3-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "apple-x86_64"
+sha256 = "3740e3977474f4f9b8b1f40530daef85329b18eb7a7695ca6cce28dcf75448a1"
+url = "https://gitlab.com/-/project/75519706/uploads/dcc73a132956d033d7f70e9b660bf614/bark-0.1.0-beta.4-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "apple-aarch64"
+sha256 = "5a013fa0084516548a321e4d4d1a350d185da85790902c3c9f72e4ffaaf400e2"
+url = "https://gitlab.com/-/project/75519706/uploads/6acd27aa892bc83c32c1f1f84e072ced/bark-0.1.0-beta.4-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "windows-x86_64"
+sha256 = "6d4a0dc9a064637ac3bd90c80861cd2300f4824d730f042f85b800d88c738d3b"
+url = "https://gitlab.com/-/project/75519706/uploads/8efddaa82334ffe896d6cde5638ff855/bark-0.1.0-beta.4-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "linux-x86_64"
+sha256 = "6171d30091cb4969dbaa752c2b027262836aa2ae406f29ed51af21ca98214f70"
+url = "https://gitlab.com/-/project/75519706/uploads/1de6e611f0deb4344b0da228ed902a28/bark-0.1.0-beta.4-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "linux-armv7"
+sha256 = "583c61bd5d8d1c805e164012a6525e5eb92522cacf55c5e5cad53565b6036219"
+url = "https://gitlab.com/-/project/75519706/uploads/00de4803df5e5c3fc2a06e5fbbc0a05c/bark-0.1.0-beta.4-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.4"
+arch = "linux-arm64"
+sha256 = "26b2b74961b517b8584205ded25aedd4c21abc548fdf182b38dfc265c906b235"
+url = "https://gitlab.com/-/project/75519706/uploads/0e4afdf3f72c31a35c062cfde64c9c47/bark-0.1.0-beta.4-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "linux-armv7"
+sha256 = "62d95894010419fa4a61a71a2c79b05d955622e9998f52eb96786fa423f444f8"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-linux-armv7"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "apple-x86_64"
+sha256 = "e78e62467238f4465698df3d6a2d64327129f6f64c855b1ae17bb561fe1fdbca"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-apple-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "windows-x86_64"
+sha256 = "74f4a93abb23129f94962217a30f0f7fbd5265179ce7774efc9f617b545513e3"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "linux-arm64"
+sha256 = "d1c9b48e65cf92f5e2a84e80924188f4a1269e663c9e1e4bf7ecaf18fa3150c9"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "apple-aarch64"
+sha256 = "8373fb1762a158484856463b66648a73ea51341f7cd39e480f082715a4990881"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-apple-aarch64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "linux-arm64"
+sha256 = "5510d06fd9a0b150f9e0fa272f8ce41c1e2e8fe750f579215c443b5ab6b86e9b"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "windows-x86_64"
+sha256 = "2be14ee8653e1e1cf635a3888c61c993dc08c52815d625894a5a60d88b54fd20"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-windows-x86_64.exe"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "linux-armv7"
+sha256 = "4ffd78589833408d5b749ead737f889ecf86fa96fcd75c727a4f0dd0b4fc764c"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "linux-x86_64"
+sha256 = "ac20f30898a1dbdb3056721f652d91ea6db778ea19886c3db59da914317a415e"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-linux-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "apple-aarch64"
+sha256 = "e172f2d1680bc5ff7c86881ca4bf1c5d5c3c8f4906aa6bf7c91c8397f63ccdb5"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-apple-aarch64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.5"
+arch = "linux-x86_64"
+sha256 = "931c9ac6132b115e1a7099acd40ca7973a85b2530e006b426fc12899795ea6b4"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/barkd-0.1.0-beta.5-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.5"
+arch = "apple-x86_64"
+sha256 = "206363dbdcaef52023d826802c8a4c11e9b5df3862b73c1226386bad6f260095"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.5/downloads/bark-0.1.0-beta.5-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "apple-x86_64"
+sha256 = "ae9362ffe91f5c98675f0b73394898910005408463e8afcdad346d0fe761b913"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "linux-armv7"
+sha256 = "125e522cb9e408ed1375520c2dd884ca0c7355a9b70bfccc3d6f0af9f79e91be"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "windows-x86_64"
+sha256 = "a74d1f71740db6642768973f0468f5180390b92a4c5c905b9ab8fdebb8a97e45"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-windows-x86_64.exe"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "windows-x86_64"
+sha256 = "5655f4021440ae502930dc188803e3f8ec802044662a1f615a3e2580ec510220"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "linux-arm64"
+sha256 = "a6ab3731c31137f16596b1d808cf5d195e2167d71c5f0950be38434e8e7b7d7e"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "apple-aarch64"
+sha256 = "b65f06ff944b0ce28d9389a55efa9f311d801f6def468b11f29056bc1a42850b"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-apple-aarch64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "apple-x86_64"
+sha256 = "0dd72233cc5c59e74ccb2d735c9902c11e6645e4f028ad711d40ecf93e51c4a3"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-apple-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "linux-x86_64"
+sha256 = "3b2258c48f5ffd34eede05fd1587be8bb42c52eef43509f324bff2628b75206e"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-linux-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "linux-armv7"
+sha256 = "ffbdbbf22d6461addbd42900a232af7ad8ddea302447394af6d132b0dbb4326d"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.6"
+arch = "linux-x86_64"
+sha256 = "9fb839fb19c733043fd224e897cbfa67aa9745c78f829dce8e75deeadbc3d9f0"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/bark-0.1.0-beta.6-linux-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "apple-aarch64"
+sha256 = "75de7d3a7895c69abc8ae8fb8b3822b6f75792cb40758958c678f33bb3c1b1b2"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-apple-aarch64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.6"
+arch = "linux-arm64"
+sha256 = "1ab1713dd85c842d357ecf9b8a588349c6f5d1ff9f334986685a43b86e5cddf5"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.6/downloads/barkd-0.1.0-beta.6-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "linux-x86_64"
+sha256 = "a77dfb4a4ec17db49c58f45e74645d847bf3f7889957fea9360a153d3596e38c"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-linux-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "apple-aarch64"
+sha256 = "92f8e65c0e14c4daefdb679f3d77672507d326c6af3c4edf5961a872f3399c3d"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "linux-arm64"
+sha256 = "0093341b6a568960e118c96c151d3b45ca691192c5a6e5db2d01c596533efe63"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-linux-arm64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "apple-x86_64"
+sha256 = "1477f0c6b9245703d48ec1a9318688f6c25fd1e5dd425a069d6cdce5f47f1955"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-apple-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "windows-x86_64"
+sha256 = "a62fadc2aef40225ed928a868ecf62376f24757ed390f9b84fd4c2d006292754"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-windows-x86_64.exe"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "linux-arm64"
+sha256 = "5bae71272f7e3e5b1c42f29c12c1d91d7c071b3c297aebbd666b931f9c5d6d9a"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "apple-x86_64"
+sha256 = "a6741d36be1a7c9aec5e2d329c2bc00245e859b9b558924c9ab7e928a265e986"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-apple-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "linux-armv7"
+sha256 = "ce0f23739ab7191b48baf851fc438ad61737a03702e46b537310d00f31f6230b"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "apple-aarch64"
+sha256 = "0a39d5df914f241bedecb468b8eac2343d05e20e4de8756e470045a34b2e7397"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "linux-armv7"
+sha256 = "bf937f15f7fee4c2a971e0c73edd51cdcfa53c3d78b4c51e390299524283c5a2"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-linux-armv7"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.7"
+arch = "linux-x86_64"
+sha256 = "51f106a1aeec67f842d3992de6f94221e81d8164980a36227404f2eb8160cd31"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/barkd-0.1.0-beta.7-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.7"
+arch = "windows-x86_64"
+sha256 = "e65221f5508599964c748fc9ef9d98e9e52894b7e8c6a515cad86bafdaf8b202"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.7/downloads/bark-0.1.0-beta.7-windows-x86_64.exe"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "apple-x86_64"
+sha256 = "f7f88a7ca9e97b95f62adf114fca3f1cecfe01d31cb04fcd6f97b990a1c84bf9"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-apple-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "apple-aarch64"
+sha256 = "ee213079a4bb32168945080999e75893990b2acfe901beaa9ccad7678038629d"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-apple-aarch64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "apple-x86_64"
+sha256 = "915013153c01642db39686b1efe5b13da66de10f050ed026fd690086a07ec6b8"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-apple-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "apple-aarch64"
+sha256 = "99ad0773d0eff94095b255d0191b735685181cb64c2699186f71c9d0d5f3e64c"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-apple-aarch64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "windows-x86_64"
+sha256 = "87295c2e911c8f48b6821b49bf96759e5c066580829247b4879ce098ca182958"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-windows-x86_64.exe"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "windows-x86_64"
+sha256 = "c9d8cbeaeda0915deedc6873eb5b7f893dfce1e3cea97282719cd119a89d4d7d"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-windows-x86_64.exe"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "linux-x86_64"
+sha256 = "0092ef6e8133096a922a1694e14495b1a0cd9636ff055149fa22852851b8bf9a"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-linux-x86_64"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "linux-armv7"
+sha256 = "78b0aa662b073a09a49ebb5a14892a5276bee0410d54b670991537897d5d7a9f"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-linux-armv7"
+
+[[binary]]
+binary = "barkd"
+name = "0.1.0-beta.8"
+arch = "linux-arm64"
+sha256 = "8bc01b310c1f711f44eaedbce4bb3212d377a5da34acbd5b1ffbf679b1b1119f"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/barkd-0.1.0-beta.8-linux-arm64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "linux-x86_64"
+sha256 = "2d3884d47b29ae67d8559ff064399b8f3eb568af14d072cd25db3190d216adb9"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-linux-x86_64"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "linux-armv7"
+sha256 = "04391117ef3c587a3e81c4788b742cb463b487e5ca35849c0fe0b8f087dd5fed"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-linux-armv7"
+
+[[binary]]
+binary = "bark"
+name = "0.1.0-beta.8"
+arch = "linux-arm64"
+sha256 = "9e7caddca02bfc4e718e8c90ec68d5337bb1d324ab0d0afe8f2eee2f3405bb89"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.1.0-beta.8/downloads/bark-0.1.0-beta.8-linux-arm64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.2"
+arch = "linux-x86_64"
+sha256 = "75913746d4e8c9ec09803abd9d9ca8a418e85256c907c5b9e631ac9307c257c6"
+url = "https://gitlab.com/-/project/75519706/uploads/b6daf815cd865bcb887d5fd10b90bff5/watchmand-0.1.0-beta.2-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.2"
+arch = "linux-x86_64"
+sha256 = "d5912b365bae57919e91af2284ead6060404b7f42ebb0e9a8ef7865240d6e2d4"
+url = "https://gitlab.com/-/project/75519706/uploads/8591d79b213e15bec7a7b61843a299e2/captaind-0.1.0-beta.2-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.3"
+arch = "linux-x86_64"
+sha256 = "767329f45a3ebf8948fe38b320497bbf10203aa27c80aa5cc0d3d9529b37d7da"
+url = "https://gitlab.com/-/project/75519706/uploads/cab20bdd8a161dd85f3994e44d84eaee/watchmand-0.1.0-beta.3-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.3"
+arch = "linux-x86_64"
+sha256 = "e095f838798450ac74d1d3c852f9b3553624cd1e58f8a163cd580197a1aad22b"
+url = "https://gitlab.com/-/project/75519706/uploads/2de8edfb01d427c743ec51b791b9427e/captaind-0.1.0-beta.3-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.4"
+arch = "linux-x86_64"
+sha256 = "2fdee60bad77583f5fe381ee4afd0f674e8e1fde10cbfa8c4d5aed65d1241edf"
+url = "https://gitlab.com/-/project/75519706/uploads/e7b5bd1f3877a79a27a8322ada6cad17/watchmand-0.1.0-beta.4-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.4"
+arch = "linux-x86_64"
+sha256 = "3390eefc67507b1e697f696735f3869024a4a718097c179cd1b51d3cf1d0b457"
+url = "https://gitlab.com/-/project/75519706/uploads/b21a39d964047277d9f271c145bac04c/captaind-0.1.0-beta.4-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.5"
+arch = "linux-x86_64"
+sha256 = "bb64496dd4d12d49f867068f0ee2db0fc1b691544bd52e7a76082c9138f518e8"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.5/downloads/watchmand-0.1.0-beta.5-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.5"
+arch = "linux-x86_64"
+sha256 = "deb2ed68dc18b577e08ba72cc77a061deaebcbc64b2c6df1151e74b15b97d3f1"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.5/downloads/captaind-0.1.0-beta.5-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.6"
+arch = "linux-x86_64"
+sha256 = "f14069c299ca2794223e093fb54ccdf97dc73158ea2ca071ade383b36487e778"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.6/downloads/watchmand-0.1.0-beta.6-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.6"
+arch = "linux-x86_64"
+sha256 = "3f63dead02539794e572f2d892607669cfc88d2769dfa65eb49bdcb5323b952e"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.6/downloads/captaind-0.1.0-beta.6-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.7"
+arch = "linux-x86_64"
+sha256 = "ca6f42e6f96f47e534b787faa53c0bbe2097f2bf1115d535e0ff1e4dede5305b"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.7/downloads/watchmand-0.1.0-beta.7-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.7"
+arch = "linux-x86_64"
+sha256 = "f2e81e68378a6dbd0bd205e8ad777a5977ba15ec7139ba52e06ddc5b35687a92"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.7/downloads/captaind-0.1.0-beta.7-linux-x86_64"
+
+[[binary]]
+binary = "watchmand"
+name = "0.1.0-beta.8"
+arch = "linux-x86_64"
+sha256 = "72cfbd68505c340af8fe2377d05a610d5eeb9627b7886faa688ca83a87ed6eb4"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.8/downloads/watchmand-0.1.0-beta.8-linux-x86_64"
+
+[[binary]]
+binary = "captaind"
+name = "0.1.0-beta.8"
+arch = "linux-x86_64"
+sha256 = "36891c4cbc545d1d31c41f28871973b44a9c3a982742267dfbd60c9f051a549c"
+url = "https://gitlab.com/ark-bitcoin/bark/-/releases/server-0.1.0-beta.8/downloads/captaind-0.1.0-beta.8-linux-x86_64"
