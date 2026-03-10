@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "captaind"
 path = "src/bin/captaind/main.rs"
 
+[[bin]]
+name = "watchmand"
+path = "src/bin/watchmand/main.rs"
+
 [dependencies]
 
 # OWN
