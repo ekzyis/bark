@@ -244,3 +244,12 @@ generate-bark-rest-client: dump-bark-rest-openapi-schema
 	cp bark-rest/helpers/models.rs {{BARK_REST_CLIENT_DIR}}/src/models/mod.rs
 
 generate-static-files: dump-server-sql-schema dump-bark-sql-schema generate-bark-rest-client
+
+# Register locally built binaries with bark-archivist.
+# Usage: just archivist my_branch_name
+archivist name:
+	cargo build --release -p bark-cli -p bark-server -p bark-archivist
+	{{CARGO_TARGET}}/release/bark-archivist manifest add local --name {{name}} {{CARGO_TARGET}}/release/bark
+	{{CARGO_TARGET}}/release/bark-archivist manifest add local --name {{name}} {{CARGO_TARGET}}/release/barkd
+	{{CARGO_TARGET}}/release/bark-archivist manifest add local --name {{name}} {{CARGO_TARGET}}/release/captaind
+	{{CARGO_TARGET}}/release/bark-archivist manifest add local --name {{name}} {{CARGO_TARGET}}/release/watchmand
