@@ -1,0 +1,17 @@
+[package]
+name = "bark-archivist"
+version = "0.0.0"
+license = "MIT"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+futures.workspace = true
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+toml.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json.workspace = true
+rand.workspace = true
+sha2 = "0.10"

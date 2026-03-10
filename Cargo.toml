@@ -12,7 +12,8 @@ members = [
   "server-rpc",
   "testing",
   "cln-rpc",
-  "bark-rest-client"
+  "bark-rest-client",
+  "bark-archivist"
 ]
 
 resolver = "2"
