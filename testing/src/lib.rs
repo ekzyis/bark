@@ -61,6 +61,51 @@ macro_rules! assert_eq {
 	};
 }
 
+/// Skip the current test if any of the specified binaries are older than the
+/// required minimum version. Untagged (`DIRTY`) builds always pass.
+///
+/// Only the `>=` operator is supported. This is intentional: using `>` or
+/// bare versions would silently skip tests on future releases and break
+/// backward-compatibility coverage.
+///
+/// ```ignore
+/// require_version!(bark = ">=0.1.0-beta.7", barkd = ">=0.1.0-beta.7");
+/// ```
+#[macro_export]
+macro_rules! require_version {
+	($($bin:ident = $ver:expr),+ $(,)?) => {{
+		use $crate::constants::env;
+		use $crate::util::BinaryVersion;
+
+		$(
+			let ver_str: &str = $ver;
+			let min_ver = ver_str.strip_prefix(">=")
+				.expect(concat!(
+					"require_version! only supports >=, got: ", stringify!($bin), " = ",
+					stringify!($ver),
+				));
+			let required = semver::Version::parse(min_ver)
+				.expect(concat!("invalid semver in require_version!: ", stringify!($bin)));
+			let env_var = $crate::require_version!(@env_var $bin);
+			match $crate::util::get_binary_version(env_var) {
+				BinaryVersion::Dirty => {},
+				BinaryVersion::Release(ref actual) if *actual < required => {
+					eprintln!(
+						"Skipping test: {} version {} is older than required {}",
+						stringify!($bin), actual, required,
+					);
+					return;
+				},
+				BinaryVersion::Release(_) => {},
+			}
+		)+
+	}};
+
+	// Map binary names to their env var constants.
+	(@env_var bark) => { env::BARK_EXEC };
+	(@env_var barkd) => { env::BARKD_EXEC };
+}
+
 /// Shorthand for Amount from sats
 pub fn sat<V>(sats: V) -> Amount
 where

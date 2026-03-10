@@ -245,3 +245,39 @@ pub trait ToAltString: fmt::Display {
 	}
 }
 impl<T: fmt::Display> ToAltString for T {}
+
+/// The version of a binary: either a parsed semver version or an untagged
+/// dev build (`DIRTY`).
+pub enum BinaryVersion {
+	Release(semver::Version),
+	Dirty,
+}
+
+/// Get the version of a binary identified by an environment variable.
+///
+/// Runs `<binary> --version` and parses the output, which is expected to be
+/// in the format `name VERSION (hash)` (e.g. `bark 0.1.0-beta.7 (abc123)`).
+pub fn get_binary_version(env_var: &str) -> BinaryVersion {
+	let exec_path = env::var(env_var)
+		.unwrap_or_else(|_| panic!("{} env not set", env_var));
+	let exec_path = resolve_path(&exec_path)
+		.unwrap_or_else(|e| panic!("failed to resolve {}: {}", env_var, e));
+
+	let output = std::process::Command::new(&exec_path)
+		.arg("--version")
+		.output()
+		.unwrap_or_else(|e| panic!("failed to run {:?} --version: {}", exec_path, e));
+
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	// Format: "name VERSION (hash)" — take the second word.
+	let version_str = stdout.split_whitespace().nth(1)
+		.unwrap_or_else(|| panic!("unexpected --version output: {}", stdout));
+
+	if version_str == "DIRTY" {
+		return BinaryVersion::Dirty;
+	}
+
+	let version = semver::Version::parse(version_str)
+		.unwrap_or_else(|e| panic!("failed to parse version '{}': {}", version_str, e));
+	BinaryVersion::Release(version)
+}

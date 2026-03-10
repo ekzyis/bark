@@ -8,6 +8,7 @@
 //! integration tests works correctly: daemon lifecycle management,
 //! process locking, and chain setup utilities.
 
+mod bark_versions;
 mod bitcoind;
 mod lightning;
 mod pid_lock;
