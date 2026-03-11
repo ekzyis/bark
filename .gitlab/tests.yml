@@ -16,6 +16,46 @@
     - if: $CI_PIPELINE_SOURCE == "web"
     - if: $CI_COMMIT_BRANCH == "master" && $CI_PROJECT_URL == "https://gitlab.com/ark-bitcoin/bark"
 
+.chef-cache:
+  cache:
+    - key:
+        files:
+          - recipe.json
+      paths:
+        - target/
+      policy: pull
+
+cargo-chef-prepare:
+  interruptible: true
+  stage: prechecks
+  extends: .build-rules
+  needs:
+    - prechecks
+  artifacts:
+    paths:
+      - recipe.json
+    expire_in: 1 day
+  script:
+    - nix develop .#default --command bash -c "cargo chef prepare --recipe-path recipe.json"
+
+cargo-chef-cook:
+  interruptible: true
+  stage: build
+  extends:
+    - .build-rules
+    - .chef-cache
+  needs:
+    - cargo-chef-prepare
+  cache:
+    - key:
+        files:
+          - recipe.json
+      paths:
+        - target/
+      policy: pull-push
+  script:
+    - nix develop .#default --command bash -c "cargo chef cook --recipe-path recipe.json --profile ci --workspace"
+
 check-commits:
   interruptible: true
   stage: prechecks
@@ -40,9 +80,13 @@ check-commits:
 build:
   interruptible: true
   stage: build
-  extends: .build-rules
+  extends:
+    - .build-rules
+    - .chef-cache
   needs:
     - prechecks
+    - cargo-chef-prepare
+    - cargo-chef-cook
   script:
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-ci"
@@ -58,9 +102,13 @@ build:
 build-test-archives:
   interruptible: true
   stage: build
-  extends: .test-rules-no-tags
+  extends:
+    - .test-rules-no-tags
+    - .chef-cache
   needs:
     - prechecks
+    - cargo-chef-prepare
+    - cargo-chef-cook
   script:
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-unit-tests-ci"

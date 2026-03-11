@@ -44,6 +44,9 @@ in {
 			# For generating clients
 			pkgs.openapi-generator-cli
 
+			# For CI layer caching
+			pkgs.cargo-chef
+
 			# for bark
 			pkgs.sqlite
 
