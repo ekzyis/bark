@@ -84,6 +84,7 @@ build:
     - .build-rules
     - .chef-cache
   needs:
+    - cargo-chef-prepare
     - cargo-chef-cook
   script:
     - echo "RECIPE_HASH=$RECIPE_HASH"
@@ -105,6 +106,7 @@ build-test-archives:
     - .test-rules-no-tags
     - .chef-cache
   needs:
+    - cargo-chef-prepare
     - cargo-chef-cook
   script:
     - echo "RECIPE_HASH=$RECIPE_HASH"
