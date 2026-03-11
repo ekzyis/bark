@@ -18,9 +18,7 @@
 
 .chef-cache:
   cache:
-    - key:
-        files:
-          - recipe.json
+    - key: "chef-$RECIPE_HASH"
       paths:
         - target/
       policy: pull
@@ -34,9 +32,12 @@ cargo-chef-prepare:
   artifacts:
     paths:
       - recipe.json
+    reports:
+      dotenv: recipe.env
     expire_in: 1 day
   script:
     - nix develop .#default --command bash -c "cargo chef prepare --recipe-path recipe.json"
+    - echo "RECIPE_HASH=$(sha256sum recipe.json | cut -d' ' -f1)" > recipe.env
 
 cargo-chef-cook:
   interruptible: true
@@ -47,18 +48,12 @@ cargo-chef-cook:
   needs:
     - cargo-chef-prepare
   cache:
-    - key:
-        files:
-          - recipe.json
+    - key: "chef-$RECIPE_HASH"
       paths:
         - target/
       policy: pull-push
-  artifacts:
-    paths:
-      - recipe.json
-    expire_in: 1 day
   script:
-    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
+    - echo "RECIPE_HASH=$RECIPE_HASH"
     - nix develop .#default --command bash -c "cargo chef cook --recipe-path recipe.json --profile ci --workspace"
 
 check-commits:
@@ -91,7 +86,7 @@ build:
   needs:
     - cargo-chef-cook
   script:
-    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
+    - echo "RECIPE_HASH=$RECIPE_HASH"
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-ci"
   artifacts:
@@ -112,7 +107,7 @@ build-test-archives:
   needs:
     - cargo-chef-cook
   script:
-    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
+    - echo "RECIPE_HASH=$RECIPE_HASH"
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-unit-tests-ci"
     - nix develop .#default --command bash -c "just build-integration-tests-ci"
