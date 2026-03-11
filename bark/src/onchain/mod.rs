@@ -36,7 +36,9 @@ pub use crate::onchain::bdk::{OnchainWallet, TxBuilderExt, WatchOnlyWallet};
 
 use std::sync::Arc;
 
-use bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, Transaction, Txid};
+use bitcoin::{
+	Address, Amount, FeeRate, OutPoint, Psbt, Transaction, Txid
+};
 
 use ark::Vtxo;
 use bitcoin_ext::{BlockHeight, BlockRef};
@@ -120,8 +122,11 @@ pub trait PreparePsbt {
 	) -> anyhow::Result<Psbt>;
 
 	/// Prepare a [Transaction] for sending all wallet funds to the given destination.
-	fn prepare_drain_tx(&mut self, destination: Address, fee_rate: FeeRate)
-	-> anyhow::Result<Psbt>;
+	fn prepare_drain_tx(
+		&mut self,
+		destination: Address,
+		fee_rate: FeeRate,
+	) -> anyhow::Result<Psbt>;
 }
 
 /// Ability to find wallet-local spends of a specific [OutPoint].
@@ -150,11 +155,20 @@ pub trait MakeCpfp {
 	/// * `fees` - Informs the implementation how fees should be paid by the child transaction. Note
 	///			   that an effective fee rate should be calculated using the weight of both the
 	///			   parent and child transactions.
+	///			 implementations must spend so that both the parent and child transactions can be
+	///			 broadcast to the network as a v3 transaction package.
+	/// * `fees` - Informs the implementation how fees should be paid by the child transaction. Note
+	///			   that an effective fee rate should be calculated using the weight of both the
+	///			   parent and child transactions.
 	///
 	/// # Returns
 	///
 	/// Returns a `Result` containing:
 	/// * `Transaction` - The signed CPFP transaction ready to be broadcasted to the network with
+	///					  the given parent transaction if construction and signing were successful.
+	/// * `CpfpError` - An error indicating the reason for failure in constructing the CPFP
+	///					transaction (e.g., insufficient funds, invalid parent transaction, or
+	///					signing failure).
 	///					  the given parent transaction if construction and signing were successful.
 	/// * `CpfpError` - An error indicating the reason for failure in constructing the CPFP
 	///					transaction (e.g., insufficient funds, invalid parent transaction, or
@@ -181,7 +195,7 @@ pub trait MakeCpfp {
 /// - [PreparePsbt]: to prepare transactions for boarding
 pub trait Board: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync {}
 
-impl<W: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync> Board for W {}
+impl <W: PreparePsbt + SignPsbt + GetWalletTx + Send + Sync> Board for W {}
 
 /// Minimal read-only interface needed to initialize and sync an onchain system.
 ///
@@ -236,4 +250,4 @@ pub trait ChainSync {
 /// Trait that covers the requirements to use an onchain wallet with
 /// [Wallet::run_daemon](crate::Wallet::run_daemon).
 pub trait DaemonizableOnchainWallet: ExitUnilaterally + ChainSync {}
-impl<W: ExitUnilaterally + ChainSync> DaemonizableOnchainWallet for W {}
+impl <W: ExitUnilaterally + ChainSync> DaemonizableOnchainWallet for W {}
