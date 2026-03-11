@@ -23,11 +23,11 @@ use ark::{
 use ark::arkoor::ArkoorDestination;
 use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::challenges::RoundAttemptChallenge;
+use ark::lightning::Bolt11Invoice;
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::tree::signed::builder::SignedTreeBuilder;
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use bark::Wallet;
-use bark::lightning_invoice::Bolt11Invoice;
 use bark_json::primitives::WalletVtxoInfo;
 use server::secret::Secret;
 use server::vtxopool::VtxoTarget;

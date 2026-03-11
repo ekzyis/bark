@@ -147,7 +147,7 @@ lib-wasm:
     - |
       nix develop .#default --command bash -c "
         cd lib/ &&
-        cargo build --lib --release --target \"wasm32-unknown-unknown\" --features wasm-js
+        cargo build --lib --release --target \"wasm32-unknown-unknown\" --features wasm-web
       "
 
 lib-msrv:

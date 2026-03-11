@@ -3,15 +3,14 @@ use std::fmt;
 use anyhow::Context;
 use bitcoin::{Amount, SignedAmount};
 use bitcoin::hex::DisplayHex;
-use lightning::util::ser::Writeable;
-use lnurllib::lightning_address::LightningAddress;
 use log::{debug, error, info, trace, warn};
 use server_rpc::protos::{self, lightning_payment_status::PaymentStatus};
 
 use ark::{musig, VtxoPolicy};
 use ark::arkoor::ArkoorDestination;
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
-use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, Preimage};
+use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, LightningAddress, Invoice, Offer, PaymentHash, Preimage};
+use ark::lightning::r_lightning::util::ser::Writeable;
 use ark::util::IteratorExt;
 use bitcoin_ext::BlockHeight;
 

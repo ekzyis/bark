@@ -5,13 +5,12 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::Amount;
 use chrono::{DateTime, Local};
-use lightning_invoice::Bolt11Invoice;
 use postgres_types::{FromSql, ToSql};
 use server_rpc::protos;
 use tokio_postgres::Row;
 
 use ark::VtxoId;
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use bitcoin_ext::{AmountExt, BlockHeight};
 
 use super::ClnNodeId;

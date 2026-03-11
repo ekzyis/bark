@@ -19,11 +19,10 @@ use anyhow::Context;
 use bitcoin::{Amount, Txid};
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
-use lightning_invoice::Bolt11Invoice;
 use log::debug;
 use rusqlite::Connection;
 
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use bitcoin_ext::BlockDelta;
 
 use crate::{Vtxo, VtxoId, WalletProperties};

@@ -3,12 +3,9 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::Amount;
 use clap;
-use lightning::offers::offer::Offer;
-use lightning_invoice::Bolt11Invoice;
-use lnurl::lightning_address::LightningAddress;
 use log::info;
 
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, LightningAddress, Offer, PaymentHash, Preimage};
 use bark::Wallet;
 use bark_json::cli::{InvoiceInfo, LightningReceiveInfo};
 

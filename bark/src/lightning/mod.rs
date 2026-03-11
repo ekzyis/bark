@@ -4,9 +4,7 @@ mod receive;
 
 use anyhow::Context;
 use bitcoin::Amount;
-use lightning_invoice::Bolt11Invoice;
-use lnurllib::LnUrlResponse;
-use lnurllib::lightning_address::LightningAddress;
+use ark::lightning::{Bolt11Invoice, LightningAddress, LnUrlBuilder, LnUrlResponse};
 
 use bitcoin_ext::AmountExt;
 
@@ -23,7 +21,7 @@ async fn lnurlp_invoice(
 	amount: Amount,
 	comment: Option<impl AsRef<str>>,
 ) -> anyhow::Result<Bolt11Invoice> {
-	let client = lnurllib::Builder::default().build_async().context("lnurl client error")?;
+	let client = LnUrlBuilder::default().build_async().context("lnurl client error")?;
 	let resp = match client.make_request(lnurlp).await.context("failed to make lnurl request")? {
 		LnUrlResponse::LnUrlPayResponse(v) => v,
 		LnUrlResponse::LnUrlWithdrawResponse(_) => bail!("received lnurl withdraw"),
@@ -61,8 +59,7 @@ mod test {
 	use std::sync::Arc;
 
 	use bitcoin::Network;
-	use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice};
-	use lightning_invoice::Bolt11Invoice;
+	use ark::lightning::{Bolt11Invoice, Bolt12Invoice, Bolt12InvoiceExt, Invoice};
 
 	use crate::{Config, Wallet};
 	use crate::persist::sqlite::SqliteClient;

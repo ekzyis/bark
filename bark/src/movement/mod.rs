@@ -13,12 +13,10 @@ use std::str::FromStr;
 
 use bitcoin::{Amount, SignedAmount};
 use chrono::DateTime;
-use lightning::offers::offer::Offer;
-use lnurllib::lightning_address::LightningAddress;
 use serde::{Deserialize, Serialize};
 
 use ark::VtxoId;
-use ark::lightning::Invoice;
+use ark::lightning::{Offer, LightningAddress, Invoice};
 
 const MOVEMENT_PENDING: &'static str = "pending";
 const MOVEMENT_SUCCESSFUL: &'static str = "successful";

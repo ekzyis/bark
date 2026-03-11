@@ -1,7 +1,12 @@
+pub extern crate lightning as r_lightning;
+
 use bitcoin::constants::ChainHash;
+
 pub use lightning::offers::invoice::Bolt12Invoice;
 pub use lightning_invoice::Bolt11Invoice;
 pub use lightning::offers::offer::{Amount as OfferAmount, Offer};
+pub use lnurl::{LnUrlResponse, Builder as LnUrlBuilder};
+pub use lnurl::lightning_address::LightningAddress;
 
 use std::fmt;
 use std::borrow::Borrow;

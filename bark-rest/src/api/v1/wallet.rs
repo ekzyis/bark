@@ -9,9 +9,8 @@ use bitcoin::Amount;
 use tracing::info;
 use utoipa::OpenApi;
 
-use ark::lightning::{Bolt11Invoice, Offer};
+use ark::lightning::{Bolt11Invoice, LightningAddress, Offer};
 use ark::ProtocolEncoding;
-use bark::lnurllib::lightning_address::LightningAddress;
 use bark::subsystem::RoundMovement;
 use bark::vtxo::VtxoFilter;
 use bark_json::web::PendingRoundInfo;

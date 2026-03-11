@@ -5,13 +5,12 @@ use ark::arkoor::package::ArkoorPackageBuilder;
 use bitcoin::{Amount, SignedAmount};
 use bitcoin::hex::DisplayHex;
 use futures::StreamExt;
-use lightning_invoice::Bolt11Invoice;
 use log::{trace, debug, info, warn};
 
 use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::challenges::{LightningReceiveChallenge};
 use ark::fees::validate_and_subtract_fee;
-use ark::lightning::{Bolt11InvoiceExt, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Bolt11InvoiceExt, PaymentHash, Preimage};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;

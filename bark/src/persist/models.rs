@@ -13,12 +13,11 @@ use std::fmt;
 
 use bitcoin::{Amount, Transaction};
 use bitcoin::secp256k1::{Keypair, PublicKey};
-use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::musig::DangerousSecretNonce;
 use ark::tree::signed::{UnlockHash, VtxoTreeSpec};
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use ark::rounds::RoundSeq;
 use bitcoin_ext::BlockDelta;
 

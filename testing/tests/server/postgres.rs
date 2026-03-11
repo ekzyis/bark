@@ -6,10 +6,9 @@ use chrono::Local;
 
 use ark::ServerVtxo;
 use ark::integration::{TokenStatus, TokenType};
-use ark::lightning::Invoice;
+use ark::lightning::{Bolt11Invoice, Invoice};
 use ark::test_util::VTXO_VECTORS;
 
-use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin_ext::BlockRef;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 

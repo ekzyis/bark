@@ -53,10 +53,9 @@ use bdk_core::Merge;
 #[cfg(feature = "onchain_bdk")]
 use bdk_wallet::ChangeSet;
 use chrono::{DateTime, Local};
-use lightning_invoice::Bolt11Invoice;
 use serde::{de::DeserializeOwned, Serialize};
 
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use ark::{Vtxo, VtxoId};
 use bitcoin_ext::BlockDelta;
 

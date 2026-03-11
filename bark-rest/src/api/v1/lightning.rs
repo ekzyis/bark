@@ -7,9 +7,7 @@ use bitcoin::Amount;
 use anyhow::Context;
 use utoipa::OpenApi;
 
-use ark::lightning::Offer;
-use bark::lightning_invoice::Bolt11Invoice;
-use bark::lnurllib::lightning_address::LightningAddress;
+use ark::lightning::{Bolt11Invoice, LightningAddress, Offer};
 
 use crate::error::{self, badarg, not_found, ContextExt, HandlerResult};
 use crate::ServerState;

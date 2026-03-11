@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ark::VtxoId;
-use ark::lightning::{Invoice, PaymentHash};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash};
 use ark::vtxo::VtxoPolicyKind;
-use bark::lightning_invoice::Bolt11Invoice;
 use bark_json::cli::{MovementDestination, MovementStatus, PaymentMethod};
 use bark_json::primitives::VtxoStateInfo;
 use bitcoin::{Amount, OutPoint};

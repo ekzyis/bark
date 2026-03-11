@@ -26,7 +26,6 @@ bark-bitcoin-ext = { path = "../bitcoin-ext" }
 
 # EXPORTED
 bitcoin.workspace = true
-lightning-invoice.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 
@@ -60,8 +59,6 @@ humantime.workspace = true
 bip39.workspace = true
 bdk_wallet.workspace = true
 bdk_bitcoind_rpc.workspace = true
-
-lightning.workspace = true
 
 tonic = { workspace = true, features = ["tls-ring"] }
 tonic-health.workspace = true

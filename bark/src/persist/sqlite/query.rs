@@ -7,11 +7,10 @@ use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
-use lightning_invoice::Bolt11Invoice;
 use rusqlite::{self, named_params, params, Connection, Row, ToSql, Transaction};
 
 use ark::ProtocolEncoding;
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use ark::vtxo::VtxoRef;
 use bitcoin_ext::BlockDelta;
 

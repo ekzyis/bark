@@ -15,8 +15,7 @@ use chrono::DateTime;
 use utoipa::ToSchema;
 
 use ark::VtxoId;
-use ark::lightning::{Invoice, Offer, PaymentHash, Preimage};
-use bark::lnurllib::lightning_address::LightningAddress;
+use ark::lightning::{LightningAddress, Invoice, Offer, PaymentHash, Preimage};
 use bark::movement::MovementId;
 use bitcoin_ext::{AmountExt, BlockDelta};
 

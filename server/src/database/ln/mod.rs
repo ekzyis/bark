@@ -6,10 +6,9 @@ pub use model::*;
 use anyhow::Context;
 use bitcoin::secp256k1::PublicKey;
 use chrono::{DateTime, Local};
-use lightning_invoice::Bolt11Invoice;
 use tracing::{trace, warn};
 use ark::VtxoId;
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{Bolt11Invoice, Invoice, PaymentHash, Preimage};
 use bitcoin_ext::BlockHeight;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 

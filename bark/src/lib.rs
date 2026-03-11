@@ -286,8 +286,6 @@
 pub extern crate ark;
 
 pub extern crate bip39;
-pub extern crate lightning_invoice;
-pub extern crate lnurl as lnurllib;
 
 #[macro_use] extern crate anyhow;
 #[macro_use] extern crate async_trait;

@@ -1,10 +1,4 @@
 
-pub extern crate ark;
-
-pub extern crate bip39;
-pub extern crate lightning_invoice;
-pub extern crate lnurl as lnurllib;
-
 use std::collections::HashMap;
 
 use anyhow::Context;
