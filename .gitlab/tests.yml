@@ -53,6 +53,10 @@ cargo-chef-cook:
       paths:
         - target/
       policy: pull-push
+  artifacts:
+    paths:
+      - recipe.json
+    expire_in: 1 day
   script:
     - nix develop .#default --command bash -c "cargo chef cook --recipe-path recipe.json --profile ci --workspace"
 
@@ -84,8 +88,6 @@ build:
     - .build-rules
     - .chef-cache
   needs:
-    - prechecks
-    - cargo-chef-prepare
     - cargo-chef-cook
   script:
     - git log --oneline -1
@@ -106,8 +108,6 @@ build-test-archives:
     - .test-rules-no-tags
     - .chef-cache
   needs:
-    - prechecks
-    - cargo-chef-prepare
     - cargo-chef-cook
   script:
     - git log --oneline -1
