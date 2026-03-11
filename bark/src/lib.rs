@@ -489,7 +489,7 @@ pub struct WalletSeed {
 }
 
 impl WalletSeed {
-	fn new(network: Network, seed: &[u8; 64]) -> Self {
+	pub fn new(network: Network, seed: &[u8; 64]) -> Self {
 		let bark_path = [ChildNumber::from_hardened_idx(BARK_PURPOSE_INDEX).unwrap()];
 		let master = bip32::Xpriv::new_master(network, seed)
 			.expect("invalid seed")
@@ -503,7 +503,7 @@ impl WalletSeed {
 		Self { master, vtxo }
 	}
 
-	fn fingerprint(&self) -> Fingerprint {
+	pub fn fingerprint(&self) -> Fingerprint {
 		self.master.fingerprint(&SECP)
 	}
 
