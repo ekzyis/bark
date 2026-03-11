@@ -348,7 +348,7 @@ use crate::exit::Exit;
 use crate::movement::Movement;
 use crate::movement::manager::MovementManager;
 use crate::movement::update::MovementUpdate;
-use crate::onchain::{DaemonizableOnchainWallet, ExitUnilaterally, PreparePsbt, SignPsbt, Utxo};
+use crate::onchain::{DaemonizableOnchainWallet, ExitUnilaterally, PreparePsbt, SignPsbt, Utxo, WatchOnlyOnchain};
 use crate::persist::BarkPersister;
 use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
 use crate::round::{RoundParticipation, RoundStateLockIndex, RoundStatus};
@@ -975,6 +975,36 @@ impl Wallet {
 		mnemonic: &Mnemonic,
 		db: Arc<dyn BarkPersister>,
 		onchain: &dyn ExitUnilaterally,
+		cfg: Config,
+	) -> anyhow::Result<Wallet> {
+		let mut wallet = Wallet::open(mnemonic, db, cfg).await?;
+		wallet.exit.get_mut().load(onchain).await?;
+		Ok(wallet)
+	}
+
+	/// Similar to [Wallet::create_with_onchain] but accepts a watch-only wallet (public descriptor)
+	/// instead of a signing wallet. Unilateral exit progress is not available; only exit
+	/// initialization and read operations are supported.
+	pub async fn create_with_watch_only(
+		mnemonic: &Mnemonic,
+		network: Network,
+		config: Config,
+		db: Arc<dyn BarkPersister>,
+		onchain: &dyn WatchOnlyOnchain,
+		force: bool,
+	) -> anyhow::Result<Wallet> {
+		let mut wallet = Wallet::create(mnemonic, network, config, db, force).await?;
+		wallet.exit.get_mut().load(onchain).await?;
+		Ok(wallet)
+	}
+
+	/// Similar to [Wallet::open_with_onchain] but accepts a watch-only wallet (public descriptor)
+	/// instead of a signing wallet. Unilateral exit progress is not available; only exit
+	/// initialization and read operations are supported.
+	pub async fn open_with_watch_only(
+		mnemonic: &Mnemonic,
+		db: Arc<dyn BarkPersister>,
+		onchain: &dyn WatchOnlyOnchain,
 		cfg: Config,
 	) -> anyhow::Result<Wallet> {
 		let mut wallet = Wallet::open(mnemonic, db, cfg).await?;

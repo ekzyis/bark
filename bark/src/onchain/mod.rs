@@ -32,7 +32,7 @@ pub use bitcoin_ext::cpfp::{CpfpError, MakeCpfpFees};
 ///
 /// Available only when the `onchain_bdk` feature is enabled.
 #[cfg(feature = "onchain_bdk")]
-pub use crate::onchain::bdk::{OnchainWallet, TxBuilderExt};
+pub use crate::onchain::bdk::{OnchainWallet, TxBuilderExt, WatchOnlyWallet};
 
 use std::sync::Arc;
 
@@ -210,6 +210,21 @@ impl<W: GetSpendingTx + GetWalletTx + Send + Sync> OnchainTxLookup for W {}
 pub trait ExitUnilaterally: OnchainTxLookup + GetBalance + MakeCpfp + SignPsbt {}
 
 impl<W: OnchainTxLookup + GetBalance + MakeCpfp + SignPsbt> ExitUnilaterally for W {}
+
+/// Trait alias for watch-only onchain wallets.
+///
+/// Provides read access and transaction preparation (building unsigned PSBTs)
+/// but no signing capability. Suitable for wallets backed by a public descriptor
+/// (xpub) where private keys are held externally.
+///
+/// Required capabilities:
+/// - [OnchainTxLookup]: to look up wallet transactions and spends
+/// - [GetBalance]: to evaluate available funds
+/// - [PreparePsbt]: to build unsigned transactions for boarding
+/// - [ChainSync]: to sync with the onchain network
+pub trait WatchOnlyOnchain: OnchainTxLookup + GetBalance + PreparePsbt + ChainSync {}
+
+impl<W: OnchainTxLookup + GetBalance + PreparePsbt + ChainSync> WatchOnlyOnchain for W {}
 
 /// Ability to sync the wallet with the onchain network.
 #[async_trait]
