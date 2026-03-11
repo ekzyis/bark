@@ -58,6 +58,7 @@ cargo-chef-cook:
       - recipe.json
     expire_in: 1 day
   script:
+    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
     - nix develop .#default --command bash -c "cargo chef cook --recipe-path recipe.json --profile ci --workspace"
 
 check-commits:
@@ -90,6 +91,7 @@ build:
   needs:
     - cargo-chef-cook
   script:
+    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-ci"
   artifacts:
@@ -110,6 +112,7 @@ build-test-archives:
   needs:
     - cargo-chef-cook
   script:
+    - if [ -f recipe.json ]; then echo "recipe.json exists, sha256=$(sha256sum recipe.json)"; else echo "recipe.json NOT FOUND"; fi
     - git log --oneline -1
     - nix develop .#default --command bash -c "just build-unit-tests-ci"
     - nix develop .#default --command bash -c "just build-integration-tests-ci"
