@@ -1,0 +1,5 @@
+- Consolidate lightning-related types as re-exports from `ark-lib`
+  All lightning types (`Bolt11Invoice`, `Bolt12Invoice`, `Offer`, `LightningAddress`,
+  `LnUrl` types) are now re-exported from `ark-lib::lightning`, giving downstream
+  crates a single import path instead of depending on multiple lightning crates directly.
+  [#1750](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1750)

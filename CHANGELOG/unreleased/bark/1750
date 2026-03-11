@@ -1,0 +1,5 @@
+- Remove public re-exports of `lightning_invoice` and `lnurl` crates
+  These are now available through `ark-lib::lightning` instead.
+  [#1750](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1750)
+  - **BREAKING:** `bark::lightning_invoice` is removed, use `ark::lightning::Bolt11Invoice`
+  - **BREAKING:** `bark::lnurllib` is removed, use `ark::lightning::{LnUrlResponse, LnUrlBuilder, LightningAddress}`
