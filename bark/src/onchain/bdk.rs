@@ -482,3 +482,198 @@ impl OnchainWallet {
 		Ok(())
 	}
 }
+
+/// A watch-only BDK wallet backed by a public descriptor (e.g. xpub).
+///
+/// Can track balances and UTXOs and build unsigned PSBTs, but cannot sign.
+/// Use [Wallet::prepare_board_amount] and [Wallet::finish_board] for boarding.
+pub struct WatchOnlyWallet {
+	pub inner: BdkWallet,
+	db: Arc<dyn BarkPersister>,
+}
+
+impl Deref for WatchOnlyWallet {
+	type Target = BdkWallet;
+
+	fn deref(&self) -> &Self::Target {
+		&self.inner
+	}
+}
+
+impl DerefMut for WatchOnlyWallet {
+	fn deref_mut(&mut self) -> &mut Self::Target {
+		&mut self.inner
+	}
+}
+
+impl WatchOnlyWallet {
+	/// Load or create a watch-only BDK wallet from a public descriptor string.
+	///
+	/// The descriptor must not contain private key material (e.g. `tr(xpub.../0/*)`).
+	pub async fn load_or_create(
+		network: Network,
+		descriptor: String,
+		db: Arc<dyn BarkPersister>,
+	) -> anyhow::Result<Self> {
+		let changeset = db.initialize_bdk_wallet().await.context("error reading bdk wallet state")?;
+		let wallet_opt = bdk_wallet::Wallet::load()
+			.descriptor(bdk_wallet::KeychainKind::External, Some(descriptor.clone()))
+			.check_network(network)
+			.load_wallet_no_persist(changeset)?;
+
+		let wallet = match wallet_opt {
+			Some(wallet) => wallet,
+			None => bdk_wallet::Wallet::create_single(descriptor)
+				.network(network)
+				.create_wallet_no_persist()?,
+		};
+
+		Ok(Self { inner: wallet, db })
+	}
+}
+
+#[async_trait]
+impl ChainSync for WatchOnlyWallet {
+	async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+		debug!("Starting wallet sync...");
+		debug!("Starting balance: {}", self.inner.balance());
+
+		match chain.inner() {
+			ChainSourceClient::Bitcoind(bitcoind) => {
+				let prev_tip = self.inner.latest_checkpoint();
+				self.inner_sync_bitcoind(bitcoind, prev_tip).await?;
+			},
+			ChainSourceClient::Esplora(client) => {
+				debug!("Syncing with esplora...");
+				let request = self.inner.start_sync_with_revealed_spks()
+					.outpoints(self.list_unspent().iter().map(|o| o.outpoint).collect::<Vec<_>>())
+					.txids(self.inner.transactions().map(|tx| tx.tx_node.txid).collect::<Vec<_>>());
+
+				let update = client.sync(request, PARALLEL_REQS).await?;
+				self.inner.apply_update(update)?;
+				self.persist().await?;
+				debug!("Finished syncing with esplora");
+			},
+		}
+
+		debug!("Current balance: {}", self.inner.balance());
+
+		Ok(())
+	}
+}
+
+impl WatchOnlyWallet {
+	pub fn balance(&self) -> Balance {
+		self.inner.balance()
+	}
+
+	pub fn list_unspent(&self) -> Vec<LocalOutput> {
+		self.inner.list_unspent().collect()
+	}
+
+	pub fn list_transactions(&self) -> Vec<Arc<Transaction>> {
+		self.inner.transactions().map(|tx| tx.tx_node.tx).collect()
+	}
+
+	pub async fn address(&mut self) -> anyhow::Result<Address> {
+		let ret = self.inner.reveal_next_address(bdk_wallet::KeychainKind::External).address;
+		self.persist().await?;
+		Ok(ret)
+	}
+
+	pub fn utxos(&self) -> Vec<Utxo> {
+		self.list_unspent().into_iter().map(|o| Utxo::Local(o.into())).collect()
+	}
+
+	pub async fn initial_wallet_scan(
+		&mut self,
+		chain: &ChainSource,
+		start_height: Option<BlockHeight>,
+	) -> anyhow::Result<Amount> {
+		info!("Starting initial wallet sync...");
+		debug!("Starting balance: {}", self.inner.balance());
+		let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("now").as_secs();
+
+		match chain.inner() {
+			ChainSourceClient::Bitcoind(bitcoind) => {
+				let height = start_height.unwrap_or(GENESIS_HEIGHT).saturating_sub(1);
+				let block_hash = bitcoind.get_block_hash(height as u64)?;
+				self.inner.set_checkpoint(height, block_hash);
+				self.inner_sync_bitcoind(bitcoind, self.inner.latest_checkpoint()).await?;
+			},
+			ChainSourceClient::Esplora(client) => {
+				debug!("Starting full scan with esplora...");
+				let request = self.inner.start_full_scan();
+				let update = client.full_scan(request, STOP_GAP, PARALLEL_REQS).await?;
+				self.inner.apply_update(update)?;
+				self.persist().await?;
+				debug!("Finished scanning with esplora");
+			},
+		}
+
+		debug!("Current balance: {}", self.inner.balance());
+		self.rebroadcast_txs(chain, now).await
+	}
+
+	async fn rebroadcast_txs(&mut self, chain: &ChainSource, sync_start: u64) -> anyhow::Result<Amount> {
+		let balance = self.inner.balance();
+
+		let transactions = self.inner.transactions().filter(|tx| {
+			if let ChainPosition::Unconfirmed { last_seen, .. } = tx.chain_position {
+				match last_seen {
+					Some(last_seen) => last_seen < sync_start,
+					None => true,
+				}
+			} else {
+				false
+			}
+		}).collect::<Vec<_>>();
+
+		for tx in transactions {
+			if let Err(e) = chain.broadcast_tx(&tx.tx_node.tx).await {
+				warn!("Error broadcasting tx {}: {}", tx.tx_node.txid, e);
+			}
+		}
+
+		Ok(balance.total())
+	}
+
+	async fn inner_sync_bitcoind(
+		&mut self,
+		bitcoind: &bitcoin_ext::rpc::Client,
+		prev_tip: CheckPoint,
+	) -> anyhow::Result<()> {
+		debug!("Syncing with bitcoind, starting at block height {}...", prev_tip.height());
+		let mut emitter = bdk_bitcoind_rpc::Emitter::new(
+			bitcoind, prev_tip.clone(), prev_tip.height(), self.unconfirmed_txs()
+		);
+		let mut count = 0;
+		while let Some(em) = emitter.next_block()? {
+			self.inner.apply_block_connected_to(
+				&em.block, em.block_height(), em.connected_to(),
+			)?;
+			count += 1;
+
+			if count % 10_000 == 0 {
+				self.persist().await?;
+				info!("Synced until block height {}", em.block_height());
+			}
+		}
+
+		let mempool = emitter.mempool()?;
+		self.inner.apply_evicted_txs(mempool.evicted);
+		self.inner.apply_unconfirmed_txs(mempool.update);
+		self.persist().await?;
+		debug!("Finished syncing with bitcoind");
+
+		Ok(())
+	}
+
+	async fn persist(&mut self) -> anyhow::Result<()> {
+		if let Some(stage) = self.inner.staged() {
+			self.db.store_bdk_wallet_changeset(&*stage).await?;
+			let _ = self.inner.take_staged();
+		}
+		Ok(())
+	}
+}

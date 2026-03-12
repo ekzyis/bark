@@ -10,7 +10,7 @@ use bitcoin_ext::{BlockHeight, TransactionExt, TxStatus, DEEPLY_CONFIRMED};
 
 use crate::chain::ChainSource;
 use crate::exit::models::{ChildTransactionInfo, ExitChildStatus, ExitError, ExitTransactionPackage, ExitTxOrigin, TransactionInfo};
-use crate::onchain::ExitUnilaterally;
+use crate::onchain::OnchainTxLookup;
 use crate::persist::BarkPersister;
 
 pub struct ExitTransactionManager {
@@ -42,7 +42,7 @@ impl ExitTransactionManager {
 	pub async fn track_vtxo_exits(
 		&mut self,
 		vtxo: &Vtxo,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<Vec<Txid>, ExitError> {
 		let exit_txs = vtxo.transactions();
 		let mut txids = Vec::with_capacity(exit_txs.len());
@@ -55,7 +55,7 @@ impl ExitTransactionManager {
 	pub async fn track_exit_tx(
 		&mut self,
 		tx: Transaction,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<Txid, ExitError> {
 		let txid = tx.compute_txid();
 		if self.index.contains_key(&txid) {
@@ -268,7 +268,7 @@ impl ExitTransactionManager {
 	async fn find_child_locally(
 		&self,
 		exit_info: &TransactionInfo,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<Option<ChildTransactionInfo>, ExitError> {
 		let wallet = self.find_child_in_wallet(exit_info, onchain).await?;
 		if wallet.is_some() {
@@ -281,7 +281,7 @@ impl ExitTransactionManager {
 	async fn find_child_in_wallet(
 		&self,
 		exit_info: &TransactionInfo,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<Option<ChildTransactionInfo>, ExitError> {
 		// Check if we have a CPFP tx in our wallet
 		let (outpoint, _) = exit_info.tx.fee_anchor()

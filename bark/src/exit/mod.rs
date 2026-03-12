@@ -147,7 +147,7 @@ use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::movement::{MovementDestination, MovementStatus, PaymentMethod};
 use crate::movement::manager::MovementManager;
 use crate::movement::update::MovementUpdate;
-use crate::onchain::ExitUnilaterally;
+use crate::onchain::{ExitUnilaterally, OnchainTxLookup};
 use crate::persist::BarkPersister;
 use crate::persist::models::StoredExit;
 use crate::psbtext::PsbtInputExt;
@@ -183,7 +183,7 @@ impl Exit {
 
 	pub (crate) async fn load(
 		&mut self,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<()> {
 		let exit_vtxo_entries = self.persister.get_exit_vtxo_entries().await?;
 		self.exit_vtxos.reserve(exit_vtxo_entries.len());
@@ -499,7 +499,7 @@ impl Exit {
 	/// permits the use of a read-only reference to the onchain wallet.
 	pub async fn sync_no_progress(
 		&mut self,
-		onchain: &dyn ExitUnilaterally,
+		onchain: &dyn OnchainTxLookup,
 	) -> anyhow::Result<()> {
 		for exit in &mut self.exit_vtxos {
 			if !exit.is_initialized() {

@@ -1,18 +1,18 @@
 use anyhow::Context;
 use bdk_esplora::esplora_client::Amount;
 use bitcoin::key::Keypair;
-use bitcoin::OutPoint;
+use bitcoin::{OutPoint, Psbt};
 use log::{info, trace, warn};
 
 use ark::ProtocolEncoding;
 use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
 use ark::fees::validate_and_subtract_fee;
-use ark::vtxo::VtxoRef;
+use ark::vtxo::{VtxoId, VtxoRef};
 use bitcoin_ext::{BlockHeight, TxStatus};
 use server_rpc::protos;
 
 use crate::{onchain, Wallet, WalletVtxo};
-use crate::movement::MovementStatus;
+use crate::movement::{MovementId, MovementStatus};
 use crate::movement::update::MovementUpdate;
 use crate::persist::models::PendingBoard;
 use crate::subsystem::{BoardMovement, Subsystem};
@@ -133,6 +133,132 @@ impl Wallet {
 			info!("Registered {registered_boards} sufficiently confirmed boards");
 		}
 		Ok(())
+	}
+
+	/// Prepare a board transaction for the given amount without signing it.
+	///
+	/// Returns the unsigned PSBT, the VTXO id and movement id needed to call [Wallet::finish_board].
+	pub async fn prepare_board_amount(
+		&self,
+		onchain: &mut dyn onchain::PreparePsbt,
+		amount: Amount,
+	) -> anyhow::Result<(Psbt, VtxoId, MovementId)> {
+		let (user_keypair, _) = self.derive_store_next_keypair().await?;
+		self.prepare_board(onchain, Some(amount), user_keypair).await
+	}
+
+	/// Prepare a board transaction draining all onchain funds without signing it.
+	///
+	/// Returns the unsigned PSBT, the VTXO id and movement id needed to call [Wallet::finish_board].
+	pub async fn prepare_board_all(
+		&self,
+		onchain: &mut dyn onchain::PreparePsbt,
+	) -> anyhow::Result<(Psbt, VtxoId, MovementId)> {
+		let (user_keypair, _) = self.derive_store_next_keypair().await?;
+		self.prepare_board(onchain, None, user_keypair).await
+	}
+
+	/// Complete a board using a signed PSBT previously prepared with [Wallet::prepare_board_amount]
+	/// or [Wallet::prepare_board_all].
+	pub async fn finish_board(
+		&self,
+		psbt: Psbt,
+		vtxo_id: VtxoId,
+		movement_id: MovementId,
+	) -> anyhow::Result<PendingBoard> {
+		let tx = psbt.extract_tx().context("failed to extract tx from signed PSBT")?;
+
+		// The vtxo was stored in prepare_board before returning, so it is guaranteed to exist.
+		let vtxo = self.db.get_wallet_vtxo(vtxo_id).await?
+			.with_context(|| format!("vtxo not found: {}", vtxo_id))?;
+
+		self.db.store_pending_board(&vtxo, &tx, movement_id).await?;
+
+		trace!("Broadcasting board tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
+		self.chain.broadcast_tx(&tx).await?;
+
+		info!("Board broadcasted");
+		Ok(self.db.get_pending_board_by_vtxo_id(vtxo_id).await?.expect("board should be stored"))
+	}
+
+	async fn prepare_board(
+		&self,
+		wallet: &mut dyn onchain::PreparePsbt,
+		amount: Option<Amount>,
+		user_keypair: Keypair,
+	) -> anyhow::Result<(Psbt, VtxoId, MovementId)> {
+		let (mut srv, ark_info) = self.require_server().await?;
+
+		let properties = self.db.read_properties().await?.context("Missing config")?;
+		let current_height = self.chain.tip().await?;
+
+		let expiry_height = current_height + ark_info.vtxo_expiry_delta as BlockHeight;
+		let builder = BoardBuilder::new(
+			user_keypair.public_key(),
+			expiry_height,
+			ark_info.server_pubkey,
+			ark_info.vtxo_exit_delta,
+		);
+
+		let addr = bitcoin::Address::from_script(
+			&builder.funding_script_pubkey(),
+			properties.network,
+		)?;
+
+		let fee_rate = self.chain.fee_rates().await.regular;
+		let (board_psbt, amount) = if let Some(amount) = amount {
+			let psbt = wallet.prepare_tx(&[(addr, amount)], fee_rate)?;
+			(psbt, amount)
+		} else {
+			let psbt = wallet.prepare_drain_tx(addr, fee_rate)?;
+			assert_eq!(psbt.unsigned_tx.output.len(), 1);
+			let amount = psbt.unsigned_tx.output[0].value;
+			(psbt, amount)
+		};
+		ensure!(amount >= ark_info.min_board_amount,
+			"board amount of {amount} is less than minimum board amount required by server ({})",
+			ark_info.min_board_amount,
+		);
+		let fee = ark_info.fees.board.calculate(amount).context("fee overflowed")?;
+		validate_and_subtract_fee(amount, fee)?;
+
+		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), BOARD_FUNDING_TX_VTXO_VOUT);
+		let builder = builder
+			.set_funding_details(amount, fee, utxo)
+			.context("error setting funding details for board")?
+			.generate_user_nonces();
+
+		let cosign_resp = srv.client.request_board_cosign(protos::BoardCosignRequest {
+			amount: amount.to_sat(),
+			utxo: bitcoin::consensus::serialize(&utxo),
+			expiry_height,
+			user_pubkey: user_keypair.public_key().serialize().to_vec(),
+			pub_nonce: builder.user_pub_nonce().serialize().to_vec(),
+		}).await.context("error requesting board cosign")?
+			.into_inner().try_into().context("invalid cosign response from server")?;
+
+		ensure!(builder.verify_cosign_response(&cosign_resp),
+			"invalid board cosignature received from server",
+		);
+
+		let vtxo = builder.build_vtxo(&cosign_resp, &user_keypair)?;
+
+		let onchain_fee = board_psbt.fee()?;
+		let movement_id = self.movements.new_movement_with_update(
+			Subsystem::BOARD,
+			BoardMovement::Board.to_string(),
+			MovementUpdate::new()
+				.intended_balance(amount.to_signed()?)
+				.effective_balance(vtxo.amount().to_signed()?)
+				.fee(fee)
+				.produced_vtxo(&vtxo)
+				.metadata(BoardMovement::metadata(utxo, onchain_fee)),
+		).await?;
+		// Store the vtxo before returning so finish_board can retrieve it by id.
+		self.store_locked_vtxos([&vtxo], Some(movement_id)).await?;
+
+		let vtxo_id = vtxo.id();
+		Ok((board_psbt, vtxo_id, movement_id))
 	}
 
 	async fn board(
