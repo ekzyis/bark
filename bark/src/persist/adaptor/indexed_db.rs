@@ -43,6 +43,7 @@ lazy_static::lazy_static! {
 
 impl IndexedDbClient {
 	pub async fn open(db_name: &str, additional_partitions: Vec<u8>) -> anyhow::Result<IndexedDbClient> {
+		log::info!("v3 opening IndexedDB with additional partitions: {:?}", additional_partitions);
 		for partition in &additional_partitions {
 			if RESERVED_PARTITIONS.contains(partition) {
 				bail!("partition {} is reserved", partition);
@@ -107,8 +108,6 @@ impl StorageAdaptor for IndexedDbClient {
 	async fn put(&mut self, record: Record) -> anyhow::Result<()> {
 		let partition = record.partition.to_string();
 		let pk = record.pk.to_lower_hex_string();
-
-		log::debug!("putting record in partition {}", record.partition);
 
 		let value = serde_wasm_bindgen::to_value(&record)
 			.map_err(|e| anyhow::anyhow!("failed to serialize: {}", e))?;
