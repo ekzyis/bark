@@ -52,6 +52,7 @@ build:
       - target/ci/captaind
       - target/ci/bark
       - target/ci/barkd
+      - target/ci/bark-archivist
       - target/ci/pid-lock-holder
     expire_in: 1 day
 
@@ -302,6 +303,35 @@ core-server:
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-core-prebuilt
 
+int-bark-0.1.0-beta.8:
+  interruptible: true
+  stage: test
+  tags:
+    - integration
+  extends: .test-rules-no-tags
+  needs:
+    - check-commits
+    - build
+    - build-test-archives
+  variables:
+    TEST_DIRECTORY: ./test/bark-0.1.0-beta.8
+    NEXTEST_TEST_THREADS: "2"
+    BARK_COMMAND_TIMEOUT_MILLIS: "120000"
+    TX_PROPAGATION_TIMEOUT: "30000"
+    BARK_ARCHIVIST_DIR: ${CI_PROJECT_DIR}/.bark-archivist-cache
+  cache:
+    key: bark-archivist
+    paths:
+      - .bark-archivist-cache/
+  script:
+    - git log --oneline -1
+    - export RUN_DATETIME=$(cat RUN_DATETIME)
+    - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
+    - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
+    - export BARK_ARCHIVIST_EXEC=${CI_PROJECT_DIR}/target/ci/bark-archivist
+    - export BARK_EXEC=$(nix develop .#default --command $BARK_ARCHIVIST_EXEC fetch bark-0.1.0-beta.8)
+    - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
+
 tar-and-print-test-data:
   interruptible: true
   stage: post-test
@@ -318,6 +348,8 @@ tar-and-print-test-data:
     - job: bark-filestore
       optional: true
     - job: core-server
+      optional: true
+    - job: int-bark-0.1.0-beta.8
       optional: true
   script:
     - |
