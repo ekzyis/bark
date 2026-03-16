@@ -1,8 +1,10 @@
 mod boards;
 mod core;
+mod exits;
 mod offboard;
 mod onchain;
 mod refresh;
 mod send;
 mod vtxo;
 mod wallet;
+mod helpers;

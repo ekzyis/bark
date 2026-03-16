@@ -10,17 +10,21 @@ use bitcoin::secp256k1::rand::{self, RngCore};
 use log::info;
 use tokio::process::Command;
 
-use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, OffboardResult, PendingBoardInfo};
+use bark_json::cli::{
+	ArkInfo, Balance, ExitProgressResponse, ExitTransactionStatus, Movement,
+	NextRoundStart, OffboardResult, PendingBoardInfo,
+};
 use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bark_json::web::{
 	ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse,
-	CreateWalletRequest, EncodedVtxoResponse, PendingRoundInfo, SendResponse, TipResponse,
+	CreateWalletRequest, EncodedVtxoResponse, ExitClaimResponse, ExitStartResponse,
+	PendingRoundInfo, SendResponse, TipResponse,
 };
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
-use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, fees_api, onchain_api, wallet_api};
+use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, exits_api, fees_api, onchain_api, wallet_api};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};
 use crate::constants::env::{BARKD_EXEC, BARK_TOKIO_WORKER_THREADS};
@@ -410,6 +414,67 @@ impl Barkd {
 			destination: destination.to_string(),
 			amount_sat: amount.to_sat(),
 		}).await.expect("barkd send_onchain failed")
+	}
+
+	/// Start emergency exit for all VTXOs.
+	pub async fn exit_start_all(&self) -> ExitStartResponse {
+		let config = self.client_config();
+		exits_api::exit_start_all(&config).await
+			.expect("barkd exit_start_all failed")
+	}
+
+	/// Start emergency exit for specific VTXOs.
+	pub async fn exit_start_vtxos(&self, vtxo_ids: Vec<String>) -> ExitStartResponse {
+		use bark_rest_client::models::ExitStartRequest;
+		let config = self.client_config();
+		exits_api::exit_start_vtxos(&config, ExitStartRequest {
+			vtxos: vtxo_ids,
+		}).await.expect("barkd exit_start_vtxos failed")
+	}
+
+	/// Progress all in-flight exits by one step.
+	pub async fn exit_progress(&self) -> ExitProgressResponse {
+		use bark_rest_client::models::ExitProgressRequest;
+		let config = self.client_config();
+		exits_api::exit_progress(&config, ExitProgressRequest {
+			wait: None,
+			fee_rate: None,
+		}).await.expect("barkd exit_progress failed")
+	}
+
+	/// Return the status of all emergency exits.
+	pub async fn get_all_exit_status(&self, history: Option<bool>, transactions: Option<bool>) -> Vec<ExitTransactionStatus> {
+		let config = self.client_config();
+		exits_api::get_all_exit_status(&config, history, transactions).await
+			.expect("failed to get barkd exit status")
+	}
+
+	/// Return the status of a specific exit by VTXO ID.
+	pub async fn get_exit_status(&self, vtxo_id: &str, history: Option<bool>, transactions: Option<bool>) -> ExitTransactionStatus {
+		let config = self.client_config();
+		exits_api::get_exit_status_by_vtxo_id(&config, vtxo_id, history, transactions).await
+			.expect("failed to get barkd exit status by vtxo id")
+	}
+
+	/// Claim all claimable exit outputs to an on-chain address.
+	pub async fn exit_claim_all(&self, destination: &str) -> ExitClaimResponse {
+		use bark_rest_client::models::ExitClaimAllRequest;
+		let config = self.client_config();
+		exits_api::exit_claim_all(&config, ExitClaimAllRequest {
+			destination: destination.to_string(),
+			fee_rate: None,
+		}).await.expect("barkd exit_claim_all failed")
+	}
+
+	/// Claim specific exit outputs to an on-chain address.
+	pub async fn exit_claim_vtxos(&self, destination: &str, vtxo_ids: Vec<String>) -> ExitClaimResponse {
+		use bark_rest_client::models::ExitClaimVtxosRequest;
+		let config = self.client_config();
+		exits_api::exit_claim_vtxos(&config, ExitClaimVtxosRequest {
+			destination: destination.to_string(),
+			vtxos: vtxo_ids,
+			fee_rate: None,
+		}).await.expect("barkd exit_claim_vtxos failed")
 	}
 }
 
