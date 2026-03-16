@@ -61,6 +61,10 @@ impl StorageAdaptor for FileStorageAdaptor {
 		Ok(deleted_record)
 	}
 
+	async fn get_all(&self, partition: u8) -> anyhow::Result<Vec<Record>> {
+		self.data.get_all(partition).await
+	}
+
 	async fn query(&self, query: Query) -> anyhow::Result<Vec<Record>> {
 		self.data.query(query).await
 	}
