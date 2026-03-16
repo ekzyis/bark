@@ -1,5 +1,6 @@
 mod boards;
 mod core;
+mod edge_cases;
 mod exits;
 mod lightning;
 mod offboard;

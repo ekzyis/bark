@@ -93,7 +93,7 @@ impl Barkd {
 		format!("http://127.0.0.1:{}", self.inner.port)
 	}
 
-	fn client_config(&self) -> Configuration {
+	pub fn client_config(&self) -> Configuration {
 		let mut headers = reqwest::header::HeaderMap::new();
 		headers.insert(
 			reqwest::header::AUTHORIZATION,
