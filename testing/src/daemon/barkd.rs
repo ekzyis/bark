@@ -10,7 +10,7 @@ use bitcoin::secp256k1::rand::{self, RngCore};
 use log::info;
 use tokio::process::Command;
 
-use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, PendingBoardInfo};
+use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, OffboardResult, PendingBoardInfo};
 use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
@@ -381,6 +381,35 @@ impl Barkd {
 		let config = self.client_config();
 		wallet_api::pending_rounds(&config).await
 			.expect("failed to get barkd pending rounds")
+	}
+
+	/// Offboard all VTXOs to an on-chain address.
+	pub async fn offboard_all(&self, address: Option<&str>) -> OffboardResult {
+		use bark_rest_client::models::OffboardAllRequest;
+		let config = self.client_config();
+		wallet_api::offboard_all(&config, OffboardAllRequest {
+			address: address.map(|a| a.to_string()),
+		}).await.expect("barkd offboard_all failed")
+	}
+
+	/// Offboard specific VTXOs to an on-chain address.
+	pub async fn offboard_vtxos(&self, address: Option<&str>, vtxo_ids: Vec<String>) -> OffboardResult {
+		use bark_rest_client::models::OffboardVtxosRequest;
+		let config = self.client_config();
+		wallet_api::offboard_vtxos(&config, OffboardVtxosRequest {
+			address: address.map(|a| a.to_string()),
+			vtxos: vtxo_ids,
+		}).await.expect("barkd offboard_vtxos failed")
+	}
+
+	/// Send from Ark balance to an on-chain address.
+	pub async fn send_onchain(&self, destination: &str, amount: Amount) -> OffboardResult {
+		use bark_rest_client::models::SendOnchainRequest;
+		let config = self.client_config();
+		wallet_api::send_onchain(&config, SendOnchainRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd send_onchain failed")
 	}
 }
 
