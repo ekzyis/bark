@@ -27,6 +27,10 @@ use crate::persist::models::LightningReceive;
 const LIGHTNING_PREPARE_CLAIM_DELTA: BlockDelta = 2;
 
 impl Wallet {
+	pub async fn get_lightning_receive(&self, payment_hash: PaymentHash) -> anyhow::Result<Option<LightningReceive>> {
+		Ok(self.db.fetch_lightning_receive_by_payment_hash(payment_hash).await?)
+	}
+
 	/// Fetches all pending lightning receives ordered from newest to oldest.
 	pub async fn pending_lightning_receives(&self) -> anyhow::Result<Vec<LightningReceive>> {
 		Ok(self.db.get_all_pending_lightning_receives().await?)
