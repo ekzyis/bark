@@ -14,8 +14,10 @@ use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, PendingBoardInf
 use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
-use bark_json::web::EncodedVtxoResponse;
-use bark_json::web::{ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse, CreateWalletRequest, TipResponse};
+use bark_json::web::{
+	ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse,
+	CreateWalletRequest, EncodedVtxoResponse, SendResponse, TipResponse,
+};
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
 use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, fees_api, onchain_api, wallet_api};
@@ -329,6 +331,17 @@ impl Barkd {
 			destinations,
 			immediate: None,
 		}).await.expect("barkd onchain_send_many failed")
+	}
+
+	/// Send an Ark off-chain (arkoor) payment to a destination.
+	pub async fn send(&self, destination: &str, amount: Amount) -> SendResponse {
+		use bark_rest_client::models::SendRequest;
+		let config = self.client_config();
+		wallet_api::send(&config, SendRequest {
+			destination: destination.to_string(),
+			amount_sat: Some(amount.to_sat()),
+			comment: None,
+		}).await.expect("barkd send failed")
 	}
 
 	/// Drain all on-chain funds to the given address.
