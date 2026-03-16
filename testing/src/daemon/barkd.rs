@@ -10,12 +10,12 @@ use bitcoin::secp256k1::rand::{self, RngCore};
 use log::info;
 use tokio::process::Command;
 
-use bark_json::cli::{ArkInfo, Balance, NextRoundStart, PendingBoardInfo};
+use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, PendingBoardInfo};
 use bark_json::cli::onchain::{Address, OnchainBalance};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bark_json::web::EncodedVtxoResponse;
-use bark_json::web::{BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse, CreateWalletRequest, TipResponse};
+use bark_json::web::{ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse, CreateWalletRequest, TipResponse};
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
 use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, fees_api, onchain_api, wallet_api};
@@ -220,13 +220,6 @@ impl Barkd {
 			.expect("failed to get barkd bark balance")
 	}
 
-	/// List VTXOs in the wallet.
-	pub async fn vtxos(&self, all: Option<bool>) -> Vec<WalletVtxoInfo> {
-		let config = self.client_config();
-		wallet_api::vtxos(&config, all).await
-			.expect("failed to list barkd vtxos")
-	}
-
 	/// Get a single VTXO by id.
 	pub async fn get_vtxo(&self, id: &str) -> WalletVtxoInfo {
 		let config = self.client_config();
@@ -288,6 +281,34 @@ impl Barkd {
 		let config = self.client_config();
 		fees_api::onchain_fee_rates(&config).await
 			.expect("failed to get barkd onchain fee rates")
+	}
+
+	/// Generate a new Ark receiving address.
+	pub async fn address(&self) -> ArkAddressResponse {
+		let config = self.client_config();
+		wallet_api::address(&config).await
+			.expect("failed to get barkd ark address")
+	}
+
+	/// Peek at the Ark address at the given derivation index without advancing.
+	pub async fn peek_address(&self, index: i32) -> ArkAddressResponse {
+		let config = self.client_config();
+		wallet_api::peek_address(&config, index).await
+			.expect("failed to peek barkd ark address")
+	}
+
+	/// List wallet VTXOs. Pass `Some(true)` to include spent VTXOs.
+	pub async fn vtxos(&self, all: Option<bool>) -> Vec<WalletVtxoInfo> {
+		let config = self.client_config();
+		wallet_api::vtxos(&config, all).await
+			.expect("failed to list barkd vtxos")
+	}
+
+	/// Return the wallet movement history.
+	pub async fn history(&self) -> Vec<Movement> {
+		let config = self.client_config();
+		wallet_api::history(&config).await
+			.expect("failed to get barkd history")
 	}
 }
 
