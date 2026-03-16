@@ -1,6 +1,7 @@
 mod boards;
 mod core;
 mod exits;
+mod lightning;
 mod offboard;
 mod onchain;
 mod refresh;

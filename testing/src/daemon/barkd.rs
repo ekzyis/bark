@@ -11,8 +11,8 @@ use log::info;
 use tokio::process::Command;
 
 use bark_json::cli::{
-	ArkInfo, Balance, ExitProgressResponse, ExitTransactionStatus, Movement,
-	NextRoundStart, OffboardResult, PendingBoardInfo,
+	ArkInfo, Balance, ExitProgressResponse, ExitTransactionStatus, InvoiceInfo,
+	LightningReceiveInfo, Movement, NextRoundStart, OffboardResult, PendingBoardInfo,
 };
 use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
@@ -20,11 +20,12 @@ use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bark_json::web::{
 	ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse,
 	CreateWalletRequest, EncodedVtxoResponse, ExitClaimResponse, ExitStartResponse,
+	LightningPayResponse,
 	PendingRoundInfo, SendResponse, TipResponse,
 };
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
-use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, exits_api, fees_api, onchain_api, wallet_api};
+use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, exits_api, fees_api, lightning_api, onchain_api, wallet_api};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};
 use crate::constants::env::{BARKD_EXEC, BARK_TOKIO_WORKER_THREADS};
@@ -475,6 +476,40 @@ impl Barkd {
 			vtxos: vtxo_ids,
 			fee_rate: None,
 		}).await.expect("barkd exit_claim_vtxos failed")
+	}
+
+	/// Generate a Lightning bolt11 invoice for the given amount.
+	pub async fn generate_invoice(&self, amount: Amount) -> InvoiceInfo {
+		use bark_rest_client::models::LightningInvoiceRequest;
+		let config = self.client_config();
+		lightning_api::generate_invoice(&config, LightningInvoiceRequest {
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd generate_invoice failed")
+	}
+
+	/// List all Lightning receive statuses.
+	pub async fn list_receive_statuses(&self) -> Vec<LightningReceiveInfo> {
+		let config = self.client_config();
+		lightning_api::list_receive_statuses(&config).await
+			.expect("failed to list barkd lightning receive statuses")
+	}
+
+	/// Get the status of a specific Lightning receive by identifier (invoice, payment hash, or preimage).
+	pub async fn get_receive_status(&self, identifier: &str) -> LightningReceiveInfo {
+		let config = self.client_config();
+		lightning_api::get_receive_status(&config, identifier).await
+			.expect("failed to get barkd lightning receive status")
+	}
+
+	/// Pay a Lightning invoice, offer, or lightning address.
+	pub async fn lightning_pay(&self, destination: &str, amount: Option<Amount>) -> LightningPayResponse {
+		use bark_rest_client::models::LightningPayRequest;
+		let config = self.client_config();
+		lightning_api::pay(&config, LightningPayRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.map(|a| a.to_sat()),
+			comment: None,
+		}).await.expect("barkd lightning_pay failed")
 	}
 }
 
