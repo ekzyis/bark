@@ -16,7 +16,7 @@ use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bark_json::web::{
 	ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse,
-	CreateWalletRequest, EncodedVtxoResponse, SendResponse, TipResponse,
+	CreateWalletRequest, EncodedVtxoResponse, PendingRoundInfo, SendResponse, TipResponse,
 };
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
@@ -351,6 +351,36 @@ impl Barkd {
 		onchain_api::onchain_drain(&config, OnchainDrainRequest {
 			destination: destination.to_string(),
 		}).await.expect("barkd onchain_drain failed")
+	}
+
+	/// Refresh all VTXOs in the next round.
+	pub async fn refresh_all(&self) -> PendingRoundInfo {
+		let config = self.client_config();
+		wallet_api::refresh_all(&config).await
+			.expect("barkd refresh_all failed")
+	}
+
+	/// Refresh specific VTXOs by ID.
+	pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> PendingRoundInfo {
+		use bark_rest_client::models::RefreshRequest;
+		let config = self.client_config();
+		wallet_api::refresh_vtxos(&config, RefreshRequest {
+			vtxos: vtxo_ids,
+		}).await.expect("barkd refresh_vtxos failed")
+	}
+
+	/// Refresh counterparty VTXOs (received via arkoor).
+	pub async fn refresh_counterparty(&self) -> PendingRoundInfo {
+		let config = self.client_config();
+		wallet_api::refresh_counterparty(&config).await
+			.expect("barkd refresh_counterparty failed")
+	}
+
+	/// List pending rounds.
+	pub async fn pending_rounds(&self) -> Vec<PendingRoundInfo> {
+		let config = self.client_config();
+		wallet_api::pending_rounds(&config).await
+			.expect("failed to get barkd pending rounds")
 	}
 }
 
