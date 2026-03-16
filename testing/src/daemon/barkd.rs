@@ -11,7 +11,7 @@ use log::info;
 use tokio::process::Command;
 
 use bark_json::cli::{ArkInfo, Balance, Movement, NextRoundStart, PendingBoardInfo};
-use bark_json::cli::onchain::{Address, OnchainBalance};
+use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
 use bark_json::web::EncodedVtxoResponse;
@@ -309,6 +309,35 @@ impl Barkd {
 		let config = self.client_config();
 		wallet_api::history(&config).await
 			.expect("failed to get barkd history")
+	}
+
+	/// Send on-chain funds to a single address.
+	pub async fn onchain_send(&self, destination: &str, amount: Amount) -> Send {
+		use bark_rest_client::models::OnchainSendRequest;
+		let config = self.client_config();
+		onchain_api::onchain_send(&config, OnchainSendRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd onchain_send failed")
+	}
+
+	/// Send on-chain funds to multiple addresses in one transaction.
+	pub async fn onchain_send_many(&self, destinations: Vec<String>) -> Send {
+		use bark_rest_client::models::OnchainSendManyRequest;
+		let config = self.client_config();
+		onchain_api::onchain_send_many(&config, OnchainSendManyRequest {
+			destinations,
+			immediate: None,
+		}).await.expect("barkd onchain_send_many failed")
+	}
+
+	/// Drain all on-chain funds to the given address.
+	pub async fn onchain_drain(&self, destination: &str) -> Send {
+		use bark_rest_client::models::OnchainDrainRequest;
+		let config = self.client_config();
+		onchain_api::onchain_drain(&config, OnchainDrainRequest {
+			destination: destination.to_string(),
+		}).await.expect("barkd onchain_drain failed")
 	}
 }
 
