@@ -26,6 +26,12 @@ use bark_json::web::{
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
 use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, exits_api, fees_api, lightning_api, onchain_api, wallet_api};
+use bark_rest_client::models::{
+	BoardRequest, ExitClaimAllRequest, ExitClaimVtxosRequest, ExitProgressRequest,
+	ExitStartRequest, ImportVtxoRequest, LightningInvoiceRequest, LightningPayRequest,
+	OffboardAllRequest, OffboardVtxosRequest, OnchainDrainRequest, OnchainSendManyRequest,
+	OnchainSendRequest, RefreshRequest, SendOnchainRequest, SendRequest,
+};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};
 use crate::constants::env::{BARKD_EXEC, BARK_TOKIO_WORKER_THREADS};
@@ -260,7 +266,6 @@ impl Barkd {
 
 	/// Sync the on-chain wallet then board the specified amount into Ark.
 	pub async fn board_amount(&self, amount: Amount) -> PendingBoardInfo {
-		use bark_rest_client::models::BoardRequest;
 		info!("{}: Boarding {} via REST", self.name, amount);
 		self.onchain_sync().await;
 		let config = self.client_config();
@@ -320,7 +325,6 @@ impl Barkd {
 
 	/// Send on-chain funds to a single address.
 	pub async fn onchain_send(&self, destination: &str, amount: Amount) -> Send {
-		use bark_rest_client::models::OnchainSendRequest;
 		let config = self.client_config();
 		onchain_api::onchain_send(&config, OnchainSendRequest {
 			destination: destination.to_string(),
@@ -330,7 +334,6 @@ impl Barkd {
 
 	/// Send on-chain funds to multiple addresses in one transaction.
 	pub async fn onchain_send_many(&self, destinations: Vec<String>) -> Send {
-		use bark_rest_client::models::OnchainSendManyRequest;
 		let config = self.client_config();
 		onchain_api::onchain_send_many(&config, OnchainSendManyRequest {
 			destinations,
@@ -340,7 +343,6 @@ impl Barkd {
 
 	/// Send an Ark off-chain (arkoor) payment to a destination.
 	pub async fn send(&self, destination: &str, amount: Amount) -> SendResponse {
-		use bark_rest_client::models::SendRequest;
 		let config = self.client_config();
 		wallet_api::send(&config, SendRequest {
 			destination: destination.to_string(),
@@ -351,7 +353,6 @@ impl Barkd {
 
 	/// Drain all on-chain funds to the given address.
 	pub async fn onchain_drain(&self, destination: &str) -> Send {
-		use bark_rest_client::models::OnchainDrainRequest;
 		let config = self.client_config();
 		onchain_api::onchain_drain(&config, OnchainDrainRequest {
 			destination: destination.to_string(),
@@ -367,7 +368,6 @@ impl Barkd {
 
 	/// Refresh specific VTXOs by ID.
 	pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> PendingRoundInfo {
-		use bark_rest_client::models::RefreshRequest;
 		let config = self.client_config();
 		wallet_api::refresh_vtxos(&config, RefreshRequest {
 			vtxos: vtxo_ids,
@@ -390,7 +390,6 @@ impl Barkd {
 
 	/// Offboard all VTXOs to an on-chain address.
 	pub async fn offboard_all(&self, address: Option<&str>) -> OffboardResult {
-		use bark_rest_client::models::OffboardAllRequest;
 		let config = self.client_config();
 		wallet_api::offboard_all(&config, OffboardAllRequest {
 			address: address.map(|a| a.to_string()),
@@ -399,7 +398,6 @@ impl Barkd {
 
 	/// Offboard specific VTXOs to an on-chain address.
 	pub async fn offboard_vtxos(&self, address: Option<&str>, vtxo_ids: Vec<String>) -> OffboardResult {
-		use bark_rest_client::models::OffboardVtxosRequest;
 		let config = self.client_config();
 		wallet_api::offboard_vtxos(&config, OffboardVtxosRequest {
 			address: address.map(|a| a.to_string()),
@@ -409,7 +407,6 @@ impl Barkd {
 
 	/// Send from Ark balance to an on-chain address.
 	pub async fn send_onchain(&self, destination: &str, amount: Amount) -> OffboardResult {
-		use bark_rest_client::models::SendOnchainRequest;
 		let config = self.client_config();
 		wallet_api::send_onchain(&config, SendOnchainRequest {
 			destination: destination.to_string(),
@@ -426,7 +423,6 @@ impl Barkd {
 
 	/// Start emergency exit for specific VTXOs.
 	pub async fn exit_start_vtxos(&self, vtxo_ids: Vec<String>) -> ExitStartResponse {
-		use bark_rest_client::models::ExitStartRequest;
 		let config = self.client_config();
 		exits_api::exit_start_vtxos(&config, ExitStartRequest {
 			vtxos: vtxo_ids,
@@ -435,7 +431,6 @@ impl Barkd {
 
 	/// Progress all in-flight exits by one step.
 	pub async fn exit_progress(&self) -> ExitProgressResponse {
-		use bark_rest_client::models::ExitProgressRequest;
 		let config = self.client_config();
 		exits_api::exit_progress(&config, ExitProgressRequest {
 			wait: None,
@@ -459,7 +454,6 @@ impl Barkd {
 
 	/// Claim all claimable exit outputs to an on-chain address.
 	pub async fn exit_claim_all(&self, destination: &str) -> ExitClaimResponse {
-		use bark_rest_client::models::ExitClaimAllRequest;
 		let config = self.client_config();
 		exits_api::exit_claim_all(&config, ExitClaimAllRequest {
 			destination: destination.to_string(),
@@ -469,7 +463,6 @@ impl Barkd {
 
 	/// Claim specific exit outputs to an on-chain address.
 	pub async fn exit_claim_vtxos(&self, destination: &str, vtxo_ids: Vec<String>) -> ExitClaimResponse {
-		use bark_rest_client::models::ExitClaimVtxosRequest;
 		let config = self.client_config();
 		exits_api::exit_claim_vtxos(&config, ExitClaimVtxosRequest {
 			destination: destination.to_string(),
@@ -480,7 +473,6 @@ impl Barkd {
 
 	/// Generate a Lightning bolt11 invoice for the given amount.
 	pub async fn generate_invoice(&self, amount: Amount) -> InvoiceInfo {
-		use bark_rest_client::models::LightningInvoiceRequest;
 		let config = self.client_config();
 		lightning_api::generate_invoice(&config, LightningInvoiceRequest {
 			amount_sat: amount.to_sat(),
@@ -503,7 +495,6 @@ impl Barkd {
 
 	/// Pay a Lightning invoice, offer, or lightning address.
 	pub async fn lightning_pay(&self, destination: &str, amount: Option<Amount>) -> LightningPayResponse {
-		use bark_rest_client::models::LightningPayRequest;
 		let config = self.client_config();
 		lightning_api::pay(&config, LightningPayRequest {
 			destination: destination.to_string(),
