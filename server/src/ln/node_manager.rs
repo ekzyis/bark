@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::Amount;
+use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use cln_rpc::plugins::hold as hold_plugin;
@@ -348,7 +349,7 @@ impl LightningManager {
 					Some(htlc_send_expiry_height),
 				).await).await?;
 
-				let payment_hash = PaymentHash::from(&subscription.invoice);
+				let payment_hash = subscription.invoice.payment_hash();
 				// Wake check_lightning_receive so the client sees Accepted.
 				let _ = self.payment_update_tx.send(payment_hash);
 
@@ -459,17 +460,22 @@ impl LightningManager {
 			t.get_htlc_subscriptions_by_payment_hash(payment_hash).await
 		).await?;
 		if let Some(existing) = existing_subs.first() {
+			let invoice = match &existing.invoice {
+				Invoice::Bolt11(invoice) => invoice,
+				Invoice::Bolt12(_) => bail!("cannot generate bolt11 invoice from stored bolt12 subscription"),
+			};
+
 			trace!("Found existing subscription, creating new one with same invoice");
 
 			hold_client.inject(hold_plugin::InjectRequest {
-				invoice: existing.invoice.to_string(),
+				invoice: invoice.to_string(),
 				min_cltv_expiry: None,
 			}).await?;
 
 			self.db.write(async |t|
-				t.store_lightning_htlc_subscription(node.id, payment_hash, &existing.invoice).await
+				t.store_lightning_htlc_subscription(node.id, payment_hash, invoice).await
 			).await?;
-			return Ok(existing.invoice.clone())
+			return Ok(invoice.clone())
 		}
 
 		let res = hold_client.invoice(hold_plugin::InvoiceRequest {
@@ -548,7 +554,7 @@ impl LightningManager {
 		subscription: LightningHtlcSubscription,
 	) -> anyhow::Result<()> {
 		let id = subscription.id;
-		let payment_hash = PaymentHash::from(*subscription.invoice.payment_hash());
+		let payment_hash = subscription.invoice.payment_hash();
 
 		// Cancel on the node that created the subscription.
 		let mut hold_client = self.node_by_id(subscription.lightning_node_id)

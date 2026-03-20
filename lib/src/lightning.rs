@@ -286,6 +286,13 @@ impl Invoice {
 			Invoice::Bolt12(invoice) => invoice.check_signature(),
 		}
 	}
+
+	pub fn is_expired(&self) -> bool {
+		match self {
+			Invoice::Bolt11(invoice) => invoice.is_expired(),
+			Invoice::Bolt12(invoice) => invoice.is_expired(),
+		}
+	}
 }
 
 impl fmt::Display for Invoice {
@@ -379,6 +386,21 @@ pub trait Bolt12InvoiceExt: Borrow<Bolt12Invoice> {
 		encode_to_fmt::<NoChecksum, _>(&mut buf, hrp, &self.bytes())
 			.expect("encoding to string");
 		buf
+	}
+
+	/// Returns the minimum CLTV expiry delta of all payment paths.
+	/// This is different from `Bolt11::min_final_cltv_expiry_delta` which is the minimum CLTV expiry delta of only final hop. In bolt12
+	fn min_path_cltv_expiry_delta(&self) -> Option<u16> {
+		self.borrow().payment_paths().iter()
+			.map(|p| p.payinfo.cltv_expiry_delta)
+			.min()
+	}
+
+	/// Returns the maximum CLTV expiry delta of all payment paths.
+	fn max_path_cltv_expiry_delta(&self) -> Option<u16> {
+		self.borrow().payment_paths().iter()
+			.map(|p| p.payinfo.cltv_expiry_delta)
+			.max()
 	}
 
 	/// Checks the signature of the invoice against the signing pubkey

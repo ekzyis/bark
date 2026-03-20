@@ -490,10 +490,15 @@ impl<'t> Tx<'t> {
 		self.execute(
 			&self.prepare("
 				INSERT INTO invoice_request_mailbox
-					(unblinded_mailbox_id, invoice_request, checkpoint)
-				VALUES ($1, $2, $3)
+					(unblinded_mailbox_id, invoice_request, checkpoint, mailbox_type, created_at)
+				VALUES ($1, $2, $3, $4::TEXT::mailbox_type, NOW());
 			").await?,
-			&[&mailbox_id.to_string(), &invoice_request, &checkpoint],
+			&[
+				&mailbox_id.to_string(),
+				&invoice_request,
+				&checkpoint,
+				&MailboxType::InvoiceRequest.as_str(),
+			],
 		).await?;
 
 		Ok(u64::try_from(checkpoint)?)

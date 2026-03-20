@@ -31,13 +31,12 @@ use bitcoin_ext::BlockHeight;
 use chrono::Local;
 use cln_rpc::plugins::hold::{self, InvoiceState};
 use futures::Stream;
-use lightning_invoice::Bolt11Invoice;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 use tracing::{debug, error, info, warn};
-use ark::lightning::PaymentHash;
+use ark::lightning::{Bolt12InvoiceExt, Invoice, PaymentHash};
 use cln_rpc::plugins::hold::hold_client::HoldClient;
 use crate::database;
 use crate::database::ln::{LightningNodeId, LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus};
@@ -279,7 +278,7 @@ impl ClnHoldProcess {
 			},
 		};
 
-		let invoice = match Bolt11Invoice::from_str(&accepted_invoice.invoice) {
+		let invoice = match Invoice::from_str(&accepted_invoice.invoice) {
 			Ok(invoice) => {
 				debug_assert_eq!(htlc_subscription.invoice, invoice,
 					"HTLC subscription invoice != hold plugin response's invoice");
@@ -295,10 +294,32 @@ impl ClnHoldProcess {
 		let tip = self.sync_manager.chain_tip().height;
 
 		// NB: We subtract 1 to give some buffer for the lightning payment to be sent.
-		let required_min_htlc_expiry = tip + invoice.min_final_cltv_expiry_delta() as BlockHeight - 1;
+		let required_min_htlc_expiry = match invoice {
+			Invoice::Bolt11(invoice) => tip + invoice.min_final_cltv_expiry_delta() as BlockHeight - 1,
+			Invoice::Bolt12(invoice) => {
+				// This works as long as the invoice has at most one path, since path cltv delta is also final one
+				let min_cltv_expiry_delta = invoice.min_path_cltv_expiry_delta()
+					.context("invoice has no path")?;
+				tip + min_cltv_expiry_delta as BlockHeight - 1
+			},
+		};
 
 		let (status, expiry) = if lowest_incoming_htlc_expiry >= required_min_htlc_expiry {
 			debug!("Lightning htlc subscription ({}) was accepted.", htlc_subscription.id);
+
+			self.db.write(async |t| t.store_lightning_htlc_subscription_status(
+				htlc_subscription.id,
+					LightningHtlcSubscriptionStatus::Accepted,
+					Some(lowest_incoming_htlc_expiry),
+				).await
+			).await?;
+
+			// Post mailbox notification so the client knows to come online and claim
+			let payment_hash = htlc_subscription.invoice.payment_hash();
+			post_lightning_receive_notification(
+				&self.db, &self.mailbox_manager, payment_hash,
+			).await;
+
 			(LightningHtlcSubscriptionStatus::Accepted, Some(lowest_incoming_htlc_expiry))
 		} else {
 			debug!("Incoming HTLC expiry height ({}) for subscription doesn't fit. required {}, actual {}",
@@ -311,13 +332,13 @@ impl ClnHoldProcess {
 			htlc_subscription.id, status, expiry,
 		).await).await?;
 
-		let payment_hash = PaymentHash::from(*htlc_subscription.invoice.payment_hash());
+		let payment_hash = htlc_subscription.invoice.payment_hash();
 		// Wake check_lightning_receive so the client sees the new status.
 		let _ = self.payment_update_tx.send(payment_hash);
 
 		if status == LightningHtlcSubscriptionStatus::Accepted {
 			// Post mailbox notification so the client knows to come online and claim
-			let payment_hash = PaymentHash::from(*htlc_subscription.invoice.payment_hash());
+			let payment_hash = htlc_subscription.invoice.payment_hash();
 			post_lightning_receive_notification(
 				&self.db, &self.mailbox_manager, payment_hash,
 			).await;
@@ -411,7 +432,7 @@ impl ClnHoldProcess {
 	async fn cancel_invoice_and_htlc_subscription(
 		&self,
 		hold_client: &mut HoldClient<Channel>,
-		payment_hash: &sha256::Hash,
+		payment_hash: PaymentHash,
 		htlc_subscription: &LightningHtlcSubscription,
 		reason: &str,
 	) -> anyhow::Result<()> {
@@ -443,7 +464,7 @@ impl ClnHoldProcess {
 			None,
 		).await).await?;
 
-		let payment_hash = PaymentHash::from(&htlc_subscription.invoice);
+		let payment_hash = htlc_subscription.invoice.payment_hash();
 		let payment_attempt = self.db.read(async |t|
 			t.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await
 		).await?;
