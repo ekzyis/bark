@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
+use ark::lightning::InvoiceRequest;
 use ark::vtxo::Full;
 use server_rpc::protos;
 use server_rpc::protos::mailbox_server::MailboxMessage;
@@ -290,8 +291,20 @@ impl Wallet {
 				}
 				true
 			},
-			Some(Message::InvoiceRequest(_)) => {
-				unimplemented!("Invoice request processing not implemented");
+			Some(Message::InvoiceRequest(ir_msg)) => {
+				match InvoiceRequest::try_from(ir_msg.invoice_request) {
+					Ok(invoice_request) => {
+						info!("Received bolt12 invoice request via mailbox");
+						let result = self.handle_bolt12_invoice_request(invoice_request).await;
+						if let Err(e) = result {
+							error!("Error handling bolt12 invoice request: {:#}", e);
+						}
+					}
+					Err(e) => {
+						error!("Invalid invoice request in mailbox message: {:?}", e);
+					}
+				}
+				true
 			},
 			None => {
 				warn!("Received unknown mailbox message kind at checkpoint {}; bark may need to be upgraded",
