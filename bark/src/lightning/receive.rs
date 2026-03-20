@@ -1,3 +1,4 @@
+
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -8,15 +9,17 @@ use bitcoin::{Amount, SignedAmount};
 use bitcoin::hex::DisplayHex;
 use futures::StreamExt;
 use lightning::blinded_path::message::BlindedMessagePath;
+use lightning::blinded_path::payment::{BlindedPaymentPath, Bolt12OfferContext, PaymentConstraints, PaymentContext, UnauthenticatedReceiveTlvs};
 use lightning::ln::inbound_payment::ExpandedKey;
+use lightning::offers::invoice_request::InvoiceRequest;
 use lightning::offers::offer::OfferBuilder;
-use lightning_invoice::Bolt11Invoice;
+use lightning_invoice::{Bolt11Invoice, PaymentSecret};
 use log::{trace, debug, info, warn};
 
-use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
+use ark::{ArkInfo, ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::attestations::{LightningReceiveAttestation};
 use ark::fees::validate_and_subtract_fee;
-use ark::lightning::{LightningEntropySource, Nonce, Offer, PaymentHash, Preimage};
+use ark::lightning::{LightningEntropySource, Bolt12Invoice, Bolt12InvoiceExt, Nonce, Offer, PaymentHash, Preimage};
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
@@ -117,17 +120,17 @@ impl Wallet {
 		let resp = srv.client.start_lightning_receive(req).await?.into_inner();
 		info!("Ark Server is ready to receive LN payment to invoice: {}.", resp.bolt11);
 
-		let invoice = Bolt11Invoice::from_str(&resp.bolt11)
+		let bolt11 = Bolt11Invoice::from_str(&resp.bolt11)
 			.context("invalid bolt11 invoice returned by Ark server")?;
 
 		self.inner.db.store_lightning_receive(
 			payment_hash,
 			preimage,
-			&invoice.clone().into(),
+			&bolt11.clone().into(),
 			requested_min_cltv_delta,
 		).await?;
 
-		Ok(invoice)
+		Ok(bolt11)
 	}
 
 	/// Fetches the status of a lightning receive for the given [PaymentHash].
@@ -760,7 +763,6 @@ impl Wallet {
 		Ok(claimed)
 	}
 
-
 	/// Register a new BOLT12 offer
 	///
 	/// This function registers a new BOLT12 offer on the server.
@@ -838,5 +840,119 @@ impl Wallet {
 
 		info!("Registered new BOLT12 offer with signing pubkey {}", signing_pubkey);
 		Ok(offer)
+	}
+
+	/// Handle an incoming BOLT12 invoice request: build a bolt12 invoice,
+	/// store a pending lightning receive, and submit the invoice to the
+	/// server (which injects it into the hold plugin and sends the onion
+	/// reply back to the payer).
+	pub(crate) async fn handle_bolt12_invoice_request(
+		&self,
+		invoice_request: InvoiceRequest,
+	) -> anyhow::Result<Bolt12Invoice> {
+		let (mut srv, ark_info) = self.require_server().await?;
+		let config = self.config();
+
+		// Same CLTV delta as bolt11 — bark needs this time to exit VTXOs
+		// and claim HTLCs regardless of the payment method.
+		let requested_min_cltv_delta = ark_info.vtxo_exit_delta +
+			ark_info.htlc_expiry_delta +
+			config.vtxo_exit_margin +
+			config.htlc_recv_claim_delta +
+			LIGHTNING_PREPARE_CLAIM_DELTA;
+		let issuer_pubkey = invoice_request.issuer_signing_pubkey()
+			.context("invoice request has no issuer signing pubkey")?;
+		let payer_pubkey = invoice_request.payer_signing_pubkey();
+
+		let stored = self.inner.db.get_bolt12_offer_by_signing_pubkey(issuer_pubkey).await?
+			.context("no stored offer found for issuer signing pubkey")?;
+
+		let (bolt12_invoice, preimage) = self.build_invoice_for_request(
+			ark_info,
+			stored.nonce,
+			stored.offer.clone(),
+			invoice_request,
+			requested_min_cltv_delta,
+		).await?;
+
+		let payment_hash = preimage.compute_payment_hash();
+		let amount = Amount::from_msat_ceil(bolt12_invoice.amount_msats());
+		info!("Built bolt12 invoice: payment_hash={}, amount={}",
+			payment_hash.as_hex(), amount);
+
+		// Start lightning receive on the server — this injects the invoice
+		// into the hold plugin, sends the onion reply to the payer, and
+		// registers the payment for HTLC tracking.
+		srv.client.start_bolt12_lightning_receive(protos::StartBolt12LightningReceiveRequest {
+			bolt12: bolt12_invoice.bytes(),
+			payer_pubkey: payer_pubkey.serialize().to_vec(),
+		}).await.context("failed to start bolt12 lightning receive")?;
+
+		// Store a pending lightning receive locally so the claim flow
+		// can find the preimage when the payment arrives.
+		self.inner.db.store_lightning_receive(
+			payment_hash, preimage, &bolt12_invoice.clone().into(),
+			requested_min_cltv_delta,
+		).await?;
+		info!("Stored pending bolt12 lightning receive for {}", payment_hash);
+
+		Ok(bolt12_invoice)
+	}
+
+	async fn build_invoice_for_request(
+		&self,
+		ark_info: ArkInfo,
+		nonce: Nonce,
+		offer: Offer,
+		invoice_request: InvoiceRequest,
+		min_final_cltv_expiry_delta: BlockDelta,
+	) -> anyhow::Result<(Bolt12Invoice, Preimage)> {
+		let cln_node_id = ark_info.cln_node_id
+			.context("server has no connected lightning node")?;
+		let entropy_source = LightningEntropySource;
+
+		let keypair = self.inner.seed.master.private_key;
+
+		let xkey = ExpandedKey::new(keypair.secret_bytes());
+		let verified = invoice_request.verify_using_recipient_data(nonce, &xkey, &SECP)
+			.map_err(|e| anyhow::anyhow!("Failed to verify invoice request: {:?}", e))?;
+
+		let preimage = Preimage::random();
+		let payment_hash = preimage.compute_payment_hash();
+
+		let tlvs = UnauthenticatedReceiveTlvs {
+			payment_secret: PaymentSecret(rand::random()),
+			payment_constraints: PaymentConstraints {
+				max_cltv_expiry: 0xffffffff,
+				htlc_minimum_msat: 1,
+			},
+			payment_context: PaymentContext::Bolt12Offer(Bolt12OfferContext {
+				offer_id: offer.id(),
+				invoice_request: verified.fields(),
+			}),
+		};
+
+		let payment_path = BlindedPaymentPath::new(
+			&[],
+			cln_node_id,
+			tlvs.authenticate(nonce, &xkey),
+			ark_info.max_vtxo_amount.unwrap_or(Amount::MAX).to_msat(),
+			min_final_cltv_expiry_delta as u16,
+			&entropy_source,
+			&SECP,
+		).map_err(|e| anyhow::anyhow!("Failed to build blinded payment path: {:?}", e))?;
+
+		// Use respond_using_derived_keys which automatically signs with
+		// the keypair recovered during verification.
+		let bolt12_invoice = verified
+			.respond_using_derived_keys(
+				vec![payment_path],
+				lightning::types::payment::PaymentHash(payment_hash.to_byte_array()),
+			)
+			.map_err(|e| anyhow::anyhow!("Failed to respond with invoice request: {:?}", e))?
+			.build_and_sign(&SECP)
+			.map_err(|e| anyhow::anyhow!("Failed to build and sign invoice: {:?}", e))?;
+
+		Ok((bolt12_invoice, preimage))
 	}
 }
