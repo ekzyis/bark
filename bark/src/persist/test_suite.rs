@@ -961,8 +961,8 @@ mod lightning {
 		let hash = test_receive_payment_hash();
 		let preimage = test_preimage();
 
-		let ra = a.store_lightning_receive(hash, preimage, &test_bolt11(), 40).await;
-		let rb = b.store_lightning_receive(hash, preimage, &test_bolt11(), 40).await;
+		let ra = a.store_lightning_receive(hash, preimage, &test_invoice(), 40).await;
+		let rb = b.store_lightning_receive(hash, preimage, &test_invoice(), 40).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_lightning_receive: ok/err mismatch");
 
 		let ra = a.fetch_lightning_receive_by_payment_hash(hash).await

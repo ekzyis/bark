@@ -28,21 +28,24 @@ pub(crate) mod test_suite;
 use bitcoin::{Transaction, Txid};
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
-use lightning_invoice::Bolt11Invoice;
 #[cfg(feature = "onchain-bdk")]
 use bdk_wallet::ChangeSet;
 
 use ark::{Vtxo, VtxoId};
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, PaymentHash, Preimage};
 use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
 
 use crate::WalletProperties;
 use crate::actions::{WalletActionCheckpoint, WalletActionId};
 use crate::exit::ExitTxOrigin;
+use ark::lightning::Nonce;
+
+use ark::lightning::Offer;
+
 use crate::persist::models::{
-	LightningReceive, PaidInvoice, PendingBoard, RoundStateId, StoredExit, StoredRoundState,
-	Unlocked, PendingOffboard,
+	LightningReceive, PaidInvoice, PendingBoard, RoundStateId,
+	StoredExit, StoredOffer, StoredRoundState, Unlocked, PendingOffboard,
 };
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::round::RoundState;
@@ -538,7 +541,7 @@ pub trait BarkPersister: Send + Sync + 'static {
 		&self,
 		payment_hash: PaymentHash,
 		preimage: Preimage,
-		invoice: &Bolt11Invoice,
+		invoice: &Invoice,
 		htlc_recv_cltv_delta: BlockDelta,
 	) -> anyhow::Result<()>;
 
@@ -726,4 +729,21 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// Errors:
 	/// - Returns an error if the record cannot be removed.
 	async fn remove_pending_offboard(&self, movement_id: MovementId) -> anyhow::Result<()>;
+
+	/// Store a BOLT12 offer with its nonce and signing pubkey.
+	async fn store_bolt12_offer(
+		&self,
+		offer: &Offer,
+		nonce: Nonce,
+		signing_pubkey: PublicKey,
+	) -> anyhow::Result<()>;
+
+	/// Get all stored BOLT12 offers.
+	async fn get_bolt12_offers(&self) -> anyhow::Result<Vec<StoredOffer>>;
+
+	/// Get a stored BOLT12 offer by its signing pubkey.
+	async fn get_bolt12_offer_by_signing_pubkey(
+		&self,
+		pubkey: PublicKey,
+	) -> anyhow::Result<Option<StoredOffer>>;
 }

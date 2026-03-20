@@ -57,10 +57,9 @@ use bdk_core::Merge;
 #[cfg(feature = "onchain-bdk")]
 use bdk_wallet::ChangeSet;
 use chrono::{DateTime, Local};
-use lightning_invoice::Bolt11Invoice;
 use serde::{de::DeserializeOwned, Serialize};
 
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, Nonce, Offer, PaymentHash, Preimage};
 use ark::{Vtxo, VtxoId};
 use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
@@ -74,7 +73,7 @@ use crate::persist::BarkPersister;
 use crate::persist::models::{
 	LightningReceive, PaidInvoice, PendingBoard, PendingOffboard,
 	RoundStateId, SerdeExitChildTx, SerdeRoundState, SerdeVtxo, SerdeVtxoKey, StoredExit,
-	StoredRoundState, Unlocked, wallet_vtxo_from_full,
+	StoredRoundState, StoredOffer, Unlocked, wallet_vtxo_from_full,
 };
 use crate::round::RoundState;
 use crate::vtxo::{VtxoState, VtxoStateKind};
@@ -105,6 +104,8 @@ pub mod partition {
 	/// Permanent record of every settled outgoing lightning payment,
 	/// keyed by payment hash.
 	pub const PAID_INVOICE: u8 = 15;
+
+	pub const BOLT12_OFFER: u8 = 16;
 
 	pub const LAST_IDS: u8 = u8::MAX;
 }
@@ -920,7 +921,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		&self,
 		payment_hash: PaymentHash,
 		preimage: Preimage,
-		invoice: &Bolt11Invoice,
+		invoice: &Invoice,
 		htlc_recv_cltv_delta: BlockDelta,
 	) -> anyhow::Result<()> {
 		let lightning_receive = LightningReceive {
@@ -1116,6 +1117,65 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			}
 			None => Ok(None),
 		}
+	}
+
+	async fn store_bolt12_offer(
+		&self,
+		offer: &Offer,
+		nonce: Nonce,
+		signing_pubkey: PublicKey,
+	) -> anyhow::Result<()> {
+		let pk = signing_pubkey.serialize().to_vec();
+		let data = SerdeBolt12Offer {
+			offer: offer.to_string(),
+			nonce: nonce.as_slice().to_vec(),
+			signing_pubkey,
+		};
+		let record = Record::from_data(partition::BOLT12_OFFER, &pk, None, &data)?;
+		self.inner.write().await.put(record).await
+	}
+
+	async fn get_bolt12_offers(&self) -> anyhow::Result<Vec<StoredOffer>> {
+		let records = self.inner.read().await
+			.query_sorted(Query::new(partition::BOLT12_OFFER, ..)).await?;
+		records.into_iter().map(|r| {
+			let data = r.to_data::<SerdeBolt12Offer>()?;
+			data.into_stored_offer()
+		}).collect()
+	}
+
+	async fn get_bolt12_offer_by_signing_pubkey(
+		&self,
+		pubkey: PublicKey,
+	) -> anyhow::Result<Option<StoredOffer>> {
+		let pk = pubkey.serialize().to_vec();
+		match self.inner.read().await
+			.get(partition::BOLT12_OFFER, &pk).await?
+		{
+			Some(r) => {
+				let data = r.to_data::<SerdeBolt12Offer>()?;
+				Ok(Some(data.into_stored_offer()?))
+			}
+			None => Ok(None),
+		}
+	}
+}
+
+#[derive(Serialize, Deserialize)]
+struct SerdeBolt12Offer {
+	offer: String,
+	nonce: Vec<u8>,
+	signing_pubkey: PublicKey,
+}
+
+impl SerdeBolt12Offer {
+	fn into_stored_offer(self) -> anyhow::Result<StoredOffer> {
+		use std::str::FromStr;
+		let offer = Offer::from_str(&self.offer)
+			.map_err(|e| anyhow::anyhow!("invalid offer: {:?}", e))?;
+		let nonce = Nonce::try_from(self.nonce.as_slice())
+			.map_err(|_| anyhow::anyhow!("invalid nonce length"))?;
+		Ok(StoredOffer { offer, nonce, signing_pubkey: self.signing_pubkey })
 	}
 }
 

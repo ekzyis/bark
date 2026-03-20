@@ -390,7 +390,7 @@ impl From<bark::persist::models::LightningReceive> for LightningReceiveInfo {
 			invoice: v.invoice.to_string(),
 			htlc_vtxos: v.htlc_vtxos.into_iter()
 				.map(crate::primitives::WalletVtxoInfo::from).collect(),
-			amount: v.invoice.amount_milli_satoshis().map(Amount::from_msat_floor)
+			amount: v.invoice.amount_msat().map(Amount::from_msat_floor)
 				.unwrap_or(Amount::ZERO),
 			finished_at: v.finished_at,
 		}

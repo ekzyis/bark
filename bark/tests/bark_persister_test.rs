@@ -15,11 +15,10 @@ use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::PublicKey;
 use chrono::{DateTime, Local};
-use lightning_invoice::Bolt11Invoice;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, PaymentHash, Preimage};
 use bitcoin_ext::{BlockDelta, BlockRef};
 
 use bark::{WalletProperties, WalletVtxo};
@@ -207,7 +206,7 @@ impl BarkPersister for Dummy {
 		&self,
 		_payment_hash: PaymentHash,
 		_preimage: Preimage,
-		_invoice: &Bolt11Invoice,
+		_invoice: &ark::lightning::Invoice,
 		_htlc_recv_cltv_delta: BlockDelta,
 	) -> anyhow::Result<()> {
 		Ok(())
@@ -384,13 +383,33 @@ impl BarkPersister for Dummy {
 	) -> anyhow::Result<()> {
 		Ok(())
 	}
+
+	async fn store_bolt12_offer(
+		&self,
+		_offer: &ark::lightning::Offer,
+		_nonce: lightning::offers::nonce::Nonce,
+		_signing_pubkey: PublicKey,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_bolt12_offers(&self) -> anyhow::Result<Vec<bark::persist::models::StoredOffer>> {
+		Ok(vec![])
+	}
+
+	async fn get_bolt12_offer_by_signing_pubkey(
+		&self,
+		_pubkey: PublicKey,
+	) -> anyhow::Result<Option<bark::persist::models::StoredOffer>> {
+		Ok(None)
+	}
 }
 
 fn dummy_lightning_receive() -> LightningReceive {
 	LightningReceive {
 		payment_hash: PaymentHash::from_slice(&[]).unwrap(),
 		payment_preimage: Preimage::from_slice(&[]).unwrap(),
-		invoice: Bolt11Invoice::from_str("bob").unwrap(),
+		invoice: Invoice::from_str("bob").unwrap(),
 		preimage_revealed_at: None,
 		htlc_vtxos: vec![],
 		htlc_recv_cltv_delta: 0,

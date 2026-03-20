@@ -12,7 +12,7 @@ use log::{trace, debug, info, warn};
 use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::attestations::{LightningReceiveAttestation};
 use ark::fees::validate_and_subtract_fee;
-use ark::lightning::{Bolt11InvoiceExt, PaymentHash, Preimage};
+use ark::lightning::{PaymentHash, Preimage};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
@@ -119,7 +119,7 @@ impl Wallet {
 		self.inner.db.store_lightning_receive(
 			payment_hash,
 			preimage,
-			&invoice,
+			&invoice.clone().into(),
 			requested_min_cltv_delta,
 		).await?;
 
@@ -723,7 +723,7 @@ impl Wallet {
 
 		let results: Vec<_> = tokio_stream::iter(pending)
 			.map(|rcv| async move {
-				self.try_claim_lightning_receive(rcv.invoice.into(), wait, None).await
+				self.try_claim_lightning_receive(rcv.invoice.payment_hash(), wait, None).await
 			})
 			.buffer_unordered(3)
 			.collect()
