@@ -1,5 +1,6 @@
 use bitcoin::constants::ChainHash;
 pub use lightning::offers::invoice::Bolt12Invoice;
+pub use lightning::offers::nonce::Nonce;
 pub use lightning_invoice::Bolt11Invoice;
 pub use lightning::offers::offer::{Amount as OfferAmount, Offer};
 
