@@ -39,6 +39,7 @@ use crate::database::BlockTable;
 use crate::database::tree::VtxoTreeUpdate;
 pub use crate::intman::{CAPTAIND_API_KEY, CAPTAIND_CLI_API_KEY};
 pub use crate::config::Config;
+use crate::invoice_request_manager::InvoiceRequestManager;
 
 use std::collections::HashSet;
 use std::fs;
@@ -457,6 +458,7 @@ impl Server {
 			None
 		};
 
+		let invoice_request_manager = Arc::new(InvoiceRequestManager::new());
 		let mailbox_manager = Arc::new(MailboxManager::new());
 
 		let cln = LightningManager::start(
@@ -464,6 +466,7 @@ impl Server {
 			&cfg,
 			db.clone(),
 			sync_manager.clone(),
+			invoice_request_manager.clone(),
 			mailbox_manager.clone(),
 			htlc_settler.clone(),
 		).await.context("failed to start LightningManager")?;

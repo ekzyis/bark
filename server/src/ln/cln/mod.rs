@@ -16,6 +16,7 @@
 pub(crate) mod hold;
 mod notifier;
 pub(crate) mod xpay;
+pub(crate) mod onion;
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use tracing::{debug, error, info, warn};
 use ark::lightning::PaymentHash;
 use cln_rpc::node_client::NodeClient;
 
+use crate::invoice_request_manager::InvoiceRequestManager;
 use crate::ln::node_manager::NodeState;
 use crate::ln::settler::HtlcSettler;
 use crate::sync::SyncManager;
@@ -40,6 +42,7 @@ use crate::telemetry;
 
 use self::hold::{ClnHold, ClnHoldConfig};
 pub(crate) use self::notifier::PaymentAttemptNotifier;
+use self::onion::OnionMessageMonitor;
 use self::xpay::{ClnXpay, ClnXpayClient, ClnXpayConfig};
 
 type ClnGrpcClient = NodeClient<Channel>;
@@ -69,6 +72,7 @@ pub struct ClnNodeOnlineState {
 	// option so we can take() when marking as down
 	pub(crate) monitor: Option<ClnHold>,
 	pub(crate) xpay: Option<ClnXpay>,
+	pub(crate) _onion_monitor: Option<OnionMessageMonitor>,
 }
 
 impl ClnNodeOnlineState {
@@ -118,6 +122,7 @@ impl ClnNodeInfo {
 		xpay_config: &ClnXpayConfig,
 		payment_update_tx: &broadcast::Sender<PaymentHash>,
 		rtmgr: &RuntimeManager,
+		invoice_request_manager: &Arc<InvoiceRequestManager>,
 		waker: &Arc<Notify>,
 		sync_manager: &Arc<SyncManager>,
 		mailbox_manager: &Arc<crate::mailbox_manager::MailboxManager>,
@@ -168,10 +173,18 @@ impl ClnNodeInfo {
 			mailbox_manager.clone(),
 		).await.context("failed to start ClnXpay")?;
 
+		let onion_monitor = hold_rpc.as_ref().map(|rpc| {
+			OnionMessageMonitor::start(
+				rtmgr.clone(), id, rpc.clone(), invoice_request_manager.clone(),
+				db.clone(), mailbox_manager.clone(),
+			)
+		});
+
 		let online = ClnNodeOnlineState {
 			id, pubkey, rpc, hold_rpc,
 			monitor: Some(monitor),
 			xpay: Some(xpay),
+			_onion_monitor: onion_monitor,
 		};
 		let new_state = NodeState::Online(online);
 		telemetry::set_lightning_node_state(

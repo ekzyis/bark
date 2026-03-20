@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::Amount;
+use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use cln_rpc::plugins::hold as hold_plugin;
 use lightning_invoice::Bolt11Invoice;
@@ -52,6 +53,7 @@ use ark::mailbox::MailboxIdentifier;
 
 use crate::Server;
 use crate::error::ContextExt;
+use crate::invoice_request_manager::InvoiceRequestManager;
 use crate::ln::cln::{ClnNodeInfo, ClnNodeOnlineState, NodeHandle, PaymentAttemptNotifier};
 use crate::ln::cln::hold::ClnHoldConfig;
 use crate::ln::cln::xpay::ClnXpayConfig;
@@ -103,6 +105,7 @@ impl LightningManager {
 		config: &Config,
 		db: database::Db,
 		sync_manager: Arc<SyncManager>,
+		invoice_request_manager: Arc<InvoiceRequestManager>,
 		mailbox_manager: Arc<crate::mailbox_manager::MailboxManager>,
 		settler: Arc<HtlcSettler>,
 	) -> anyhow::Result<LightningManager> {
@@ -134,6 +137,7 @@ impl LightningManager {
 			sync_manager,
 			mailbox_manager: mailbox_manager.clone(),
 			settler: settler.clone(),
+			invoice_request_manager,
 
 			payment_update_tx: payment_update_tx.clone(),
 
@@ -589,6 +593,104 @@ impl LightningManager {
 			.map_err(|e| anyhow!("Invalid bolt12 invoice: {:?}", e))
 	}
 
+	/// Registers a bolt12 invoice with the hold plugin so it tracks the HTLCs
+	/// for this invoice.
+	pub async fn inject_bolt12_invoice(&self, invoice: Bolt12Invoice) -> anyhow::Result<()> {
+		let node = self.hold_active_node().context("no active hold-compatible cln node")?;
+		let mut hold_client = node.hold_rpc.clone().context("node doesn't support hold")?;
+
+		hold_client.inject(hold_plugin::InjectRequest {
+			invoice: invoice.to_string(),
+			min_cltv_expiry: None,
+		}).await?;
+
+		Ok(())
+	}
+
+	/// Sends a bolt12 invoice as an onion-encrypted reply along the supplied
+	/// blinded path (typically extracted from the originating invoice request).
+	pub async fn send_bolt12_invoice_reply(
+		&self,
+		invoice: Bolt12Invoice,
+		reply_path: hold_plugin::onion_message::ReplyBlindedPath,
+	) -> anyhow::Result<()> {
+		use lightning::blinded_path::message::BlindedMessagePath;
+		use lightning::blinded_path::BlindedHop;
+		use lightning::onion_message::messenger::{
+			create_onion_message, Destination, OnionMessagePath,
+		};
+		use lightning::onion_message::offers::OffersMessage;
+		use lightning::blinded_path::EmptyNodeIdLookUp;
+		use lightning::sign::KeysManager;
+		use lightning::util::ser::Writeable;
+
+		let node = self.active_node().context("no active cln node")?;
+		let our_pubkey = node.pubkey;
+
+		// Build the blinded message path from the hold plugin's reply path data
+		let first_node_id = PublicKey::from_slice(
+			reply_path.first_node_id.as_ref().context("no first_node_id in reply path")?,
+		).context("invalid first_node_id")?;
+
+		let first_path_key = PublicKey::from_slice(
+			reply_path.first_path_key.as_ref().context("no first_path_key in reply path")?,
+		).context("invalid first_path_key")?;
+
+		let blinded_hops = reply_path.hops.into_iter()
+			.map(|hop| -> anyhow::Result<BlindedHop> {
+				Ok(BlindedHop {
+					blinded_node_id: PublicKey::from_slice(
+						hop.blinded_node_id.as_ref().context("no blinded_node_id")?,
+					).context("invalid blinded_node_id")?,
+					encrypted_payload: hop.encrypted_recipient_data
+						.context("no encrypted_recipient_data")?,
+				})
+			})
+			.collect::<anyhow::Result<Vec<_>>>()?;
+
+		let blinded_path = BlindedMessagePath::from_blinded_path(
+			first_node_id, first_path_key, blinded_hops,
+		);
+
+		// Create a throwaway KeysManager for the onion encryption.
+		// We only need it for EntropySource + NodeSigner; the actual
+		// node secret doesn't matter because we inject via CLN.
+		let entropy: [u8; 32] = bitcoin::secp256k1::rand::random();
+		let keys_manager = KeysManager::new(&entropy, 0, 0, false);
+		let secp_ctx = bitcoin::secp256k1::Secp256k1::new();
+
+		let path = OnionMessagePath {
+			intermediate_nodes: vec![our_pubkey],
+			destination: Destination::BlindedPath(blinded_path),
+			first_node_addresses: vec![],
+		};
+
+		let contents = OffersMessage::Invoice(invoice);
+
+		let (_first_node, onion_msg, _addrs) = create_onion_message(
+			&&keys_manager,
+			&&keys_manager,
+			&EmptyNodeIdLookUp {},
+			&secp_ctx,
+			path,
+			contents,
+			None,
+		).map_err(|e| anyhow::anyhow!("creating onion message failed: {:?}", e))?;
+
+		let mut packet_bytes = Vec::new();
+		onion_msg.onion_routing_packet.write(&mut packet_bytes)
+			.expect("writing to vec");
+
+		let mut rpc = node.rpc.clone();
+		rpc.inject_onion_message(cln_rpc::InjectonionmessageRequest {
+			message: packet_bytes,
+			path_key: onion_msg.blinding_point.serialize().to_vec(),
+		}).await.context("InjectOnionMessage failed")?;
+
+		info!("Sent bolt12 invoice reply via onion blinded path");
+		Ok(())
+	}
+
 	pub fn activate(&self, uri: Uri) {
 		self.send_ctrl(Ctrl::ActivateNode(uri));
 	}
@@ -823,6 +925,7 @@ struct LightningManagerProcess {
 	sync_manager: Arc<SyncManager>,
 	mailbox_manager: Arc<crate::mailbox_manager::MailboxManager>,
 	settler: Arc<HtlcSettler>,
+	invoice_request_manager: Arc<InvoiceRequestManager>,
 }
 
 impl LightningManagerProcess {
@@ -910,6 +1013,7 @@ impl LightningManagerProcess {
 						&self.xpay_config,
 						&self.payment_update_tx,
 						&self.rtmgr,
+						&self.invoice_request_manager,
 						&self.waker,
 						&self.sync_manager,
 						&self.mailbox_manager,
