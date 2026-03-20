@@ -41,6 +41,8 @@ lto = true
 # TODO(stevenroose) at some point probably move these inline
 [workspace.dependencies]
 
+chacha20poly1305 = "0.10"
+
 #
 # * EXPORTED (ECOSYSTEM)
 
