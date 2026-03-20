@@ -6,6 +6,7 @@ mod embedded {
 
 mod ban;
 pub mod block;
+pub mod bolt12;
 pub mod data_migrations;
 pub mod watchman;
 pub mod intman;
