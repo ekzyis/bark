@@ -23,7 +23,7 @@ use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignRespon
 use ark::attestations::LightningReceiveAttestation;
 use ark::fees::{validate_and_subtract_fee, VtxoFeeInfo};
 use ark::integration::TokenStatus;
-use ark::lightning::{Bolt12Invoice, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
+use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::util::IteratorExt;
 use server_rpc::protos::{self, InputVtxo, lightning_payment_status};
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
@@ -246,6 +246,71 @@ impl Server {
 		Ok(invoice)
 	}
 
+	#[tracing::instrument(skip(self, invoice))]
+	pub async fn start_bolt12_lightning_receive(
+		&self,
+		invoice: Bolt12Invoice,
+		payer_pubkey: PublicKey,
+	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
+		// This works as long as the invoice has at most one path, since path cltv delta is also final one
+		let max_path_cltv_expiry_delta = invoice.max_path_cltv_expiry_delta()
+			.context("invoice has no path")?;
+		if max_path_cltv_expiry_delta > self.config.max_user_invoice_cltv_delta {
+			return badarg!(
+				"HTLC CLTV delta ({}) is greater than Server's max: {}",
+				max_path_cltv_expiry_delta, self.config.max_user_invoice_cltv_delta,
+			);
+		}
+
+		// NB: Bolt12Invoice::amount returns offer's amount, not invoice's. We need to use amount_msats() instead.
+		let amount = Amount::from_msat_ceil(invoice.amount_msats());
+
+		let payment_hash = PaymentHash::from(invoice.payment_hash());
+		info!("Starting bolt12 receive with payment_hash: {}", payment_hash.as_hex());
+
+		// Look up the reply mechanism stored when we received the invoice_request.
+		use crate::invoice_request_manager::InvoiceReplyPath;
+		let issuer_pubkey = invoice.issuer_signing_pubkey()
+			.context("invoice has no issuer signing pubkey")?;
+		let reply = self.invoice_request_manager.take_reply_path(issuer_pubkey, payer_pubkey)
+			.context("no reply path stored for this invoice's issuer pubkey")?;
+
+		// Create the server-side DB records (lightning_invoice +
+		// lightning_htlc_subscription) so the claim flow can find
+		// the payment. This is the bolt12 equivalent of what
+		// generate_invoice does for bolt11.
+		//
+		// NB: For the Local path, the subscription MUST exist before
+		// the invoice is sent to the sender, otherwise start_payment
+		// won't find it and will fall through to CLN payment.
+		let node_id = self.cln.active_node()
+			.context("no active CLN node for subscription")?
+			.id;
+		let invoice_str = invoice.to_string();
+		self.db.write(async |t| t.store_bolt12_lightning_invoice(
+			node_id, &invoice_str, payment_hash, amount.to_msat(),
+		).await).await?;
+		info!("Registered bolt12 payment for HTLC tracking: {}", payment_hash);
+
+		match reply {
+			InvoiceReplyPath::Onion(reply_path) => {
+				// External payer: inject into hold plugin and send onion reply.
+				self.cln.inject_bolt12_invoice(invoice.clone()).await?;
+				self.cln.send_bolt12_invoice_reply(invoice.clone(), reply_path).await?;
+			}
+			InvoiceReplyPath::Local(tx) => {
+				// Intra-server payer: send invoice directly via channel.
+				// No CLN involvement — InitiateLightningPayment will detect
+				// the existing subscription and handle it as intra-ark.
+				let _ = tx.send(invoice.clone());
+			}
+		}
+
+		Ok(protos::StartLightningReceiveResponse {
+			bolt11: invoice_str,
+		})
+	}
+
 	pub async fn revoke_lightning_pay_htlcs(
 		&self,
 		cosign_request: ArkoorPackageCosignRequest<VtxoId>,
@@ -338,7 +403,7 @@ impl Server {
 	}
 
 	#[tracing::instrument(skip(self))]
-	pub async fn start_lightning_receive(
+	pub async fn start_bolt11_lightning_receive(
 		&self,
 		payment_hash: PaymentHash,
 		amount: Amount,

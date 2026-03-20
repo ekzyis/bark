@@ -22,9 +22,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::vtxo::Full;
 use server_rpc::protos;
-use server_rpc::protos::mailbox_server::{
-	ArkoorMessage, InvoiceRequestMessage, MailboxMessage, mailbox_message
-};
+use server_rpc::protos::mailbox_server::MailboxMessage;
 
 use crate::Wallet;
 use crate::actions::DriveMode;

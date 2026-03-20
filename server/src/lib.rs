@@ -39,7 +39,6 @@ use crate::database::BlockTable;
 use crate::database::tree::VtxoTreeUpdate;
 pub use crate::intman::{CAPTAIND_API_KEY, CAPTAIND_CLI_API_KEY};
 pub use crate::config::Config;
-use crate::invoice_request_manager::InvoiceRequestManager;
 
 use std::collections::HashSet;
 use std::fs;
@@ -79,6 +78,7 @@ use crate::watchman::VtxoExitFrontier;
 use crate::flux::VtxosInFlux;
 use crate::ln::node_manager::LightningManager;
 use crate::ln::settler::HtlcSettler;
+use crate::invoice_request_manager::InvoiceRequestManager;
 use crate::mailbox_manager::MailboxManager;
 use crate::fee_estimator::FeeEstimator;
 use crate::round::RoundInput;
@@ -181,6 +181,7 @@ pub struct Server {
 	/// The key used for unblinding unified mailbox ids
 	mailbox_key: Secret<Keypair>,
 	mailbox_pubkey: PublicKey, // public key part of former
+	invoice_request_manager: Arc<InvoiceRequestManager>,
 	mailbox_manager: Arc<MailboxManager>,
 	/// The keypair used to generate ephemeral keys using tweaks
 	ephemeral_master_key: Secret<Keypair>,
@@ -502,6 +503,7 @@ impl Server {
 			server_key: Secret::new(server_key),
 			mailbox_pubkey: mailbox_key.public_key(),
 			mailbox_key: Secret::new(mailbox_key),
+			invoice_request_manager,
 			mailbox_manager,
 			ephemeral_master_key: Secret::new(ephemeral_master_key),
 			bitcoind,

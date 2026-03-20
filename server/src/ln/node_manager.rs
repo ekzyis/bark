@@ -473,7 +473,7 @@ impl LightningManager {
 			}).await?;
 
 			self.db.write(async |t|
-				t.store_lightning_htlc_subscription(node.id, payment_hash, invoice).await
+				t.store_lightning_htlc_subscription(node.id, payment_hash, &existing.invoice).await
 			).await?;
 			return Ok(invoice.clone())
 		}

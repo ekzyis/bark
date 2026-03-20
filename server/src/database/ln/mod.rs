@@ -442,7 +442,7 @@ impl<'t> Tx<'t> {
 		&self,
 		node_id: LightningNodeId,
 		payment_hash: PaymentHash,
-		invoice: &Bolt11Invoice,
+		invoice: &Invoice,
 	) -> anyhow::Result<()> {
 		self.inner_store_lightning_htlc_subscription(
 			node_id, &payment_hash.to_string(), &invoice.to_string(), None, None,

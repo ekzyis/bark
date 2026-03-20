@@ -13,6 +13,7 @@ use bitcoin::Txid;
 use bitcoin::{Amount, OutPoint};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{rand, PublicKey};
+
 use tokio::sync::oneshot;
 use tokio_stream::{Stream, StreamExt};
 use tower_http::cors::CorsLayer;
@@ -23,7 +24,7 @@ use ark::{musig, ProtocolEncoding, Vtxo, VtxoId};
 use ark::arkoor::package::ArkoorPackageCosignRequest;
 use ark::mailbox::MailboxIdentifier;
 use ark::forfeit::HashLockedForfeitBundle;
-use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmountExt, PaymentHash, Preimage};
+use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, OfferAmountExt, PaymentHash, Preimage};
 use ark::tree::signed::{LeafVtxoCosignRequest, UnlockHash, UnlockPreimage};
 use ark::rounds::RoundId;
 use ark::vtxo::Full;
@@ -360,7 +361,7 @@ impl rpc::server::ArkService for Server {
 			.transpose()
 			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox_id"))?;
 
-		let resp = self.start_lightning_receive(
+		let resp = self.start_bolt11_lightning_receive(
 			payment_hash,
 			amount,
 			req.min_cltv_delta as BlockDelta,
@@ -372,13 +373,27 @@ impl rpc::server::ArkService for Server {
 	}
 
 	#[tracing::instrument(skip(self, req), fields(
-		bolt12 = ?req.get_ref().bolt12
+		bolt12 = ?req.get_ref().bolt12,
+		payer_pubkey = ?req.get_ref().payer_pubkey
 	))]
 	async fn start_bolt12_lightning_receive(
 		&self,
 		req: tonic::Request<protos::StartBolt12LightningReceiveRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		unimplemented!("bolt12 is not implemented");
+		let req = req.into_inner();
+
+		let bolt12 = match Bolt12Invoice::from_bytes(&req.bolt12[..]) {
+			Ok(bolt12) => bolt12,
+			Err(e) => { macros::badarg!("invalid bolt12 invoice: {:?}", e); }
+		};
+
+		let payer_pubkey = PublicKey::from_bytes(&req.payer_pubkey)
+			.badarg("invalid payer pubkey")?;
+
+		self.start_bolt12_lightning_receive(bolt12, payer_pubkey)
+			.await.to_status()?;
+
+		Ok(tonic::Response::new(protos::Empty {}))
 	}
 
 	#[tracing::instrument(skip(self, req))]
@@ -762,7 +777,18 @@ impl rpc::server::ArkService for Server {
 		&self,
 		req: tonic::Request<protos::RegisterBolt12OfferRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		unimplemented!("register_bolt12_offer is not implemented");
+		let req = req.into_inner();
+
+		let pubkey = PublicKey::from_bytes(&req.issuer_signing_pubkey)?;
+
+		self.db.store_bolt12_offer(
+			&req.offer_id,
+			&pubkey.to_string(),
+			&bitcoin::hex::DisplayHex::to_lower_hex_string(&req.mailbox_id[..]),
+		).await.context("failed to store bolt12 offer")?;
+
+		info!("Registered bolt12 offer: {}", req.offer_id);
+		Ok(tonic::Response::new(protos::Empty {}))
 	}
 }
 
