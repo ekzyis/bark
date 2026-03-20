@@ -75,6 +75,7 @@ tonic-health.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 tokio-postgres.workspace = true
+tokio-util.workspace = true
 semver.workspace = true
 parking_lot.workspace = true
 

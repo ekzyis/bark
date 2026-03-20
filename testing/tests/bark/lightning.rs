@@ -1466,7 +1466,200 @@ async fn bark_cannot_cancel_lightning_receive_after_preimage_revealed() {
 		"expected preimage-revealed error, got: {err}");
 }
 
-/// Test bolt11 receive over a 5-hop lightning route.
+/// Test bolt11 and bolt12 receive over a 5-hop lightning route.
+
+#[tokio::test]
+async fn bark_can_receive_bolt12_offer() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_offer").await;
+
+	// Disable the offers plugin on the receiver so the hold plugin's
+	// onion_message_recv hook gets invoice_requests. CLN's offers plugin
+	// would otherwise consume the hook with "Unknown offer" error.
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+
+	// Server linked to receiver CLN (where bark's blinded paths point)
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register a bolt12 offer (any-amount)
+	let offer_info = bark.bolt12_offer(Some("test offer"), None).await;
+	assert!(!offer_info.offer.is_empty(), "offer should not be empty");
+	info!("Registered offer: {}", offer_info.offer);
+
+
+	// Start mailbox subscription in background so bark receives invoice
+	// requests. This holds the wallet PID lock while running.
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	// Give the subscription time to establish
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// First payment: 500k sats
+	let offer_str = offer_info.offer.clone();
+
+	let external_arc = Arc::new(lightning.external);
+	let external_clone = external_arc.clone();
+	let pay_handle = tokio::spawn(async move {
+		external_clone.try_pay_bolt12_offer(&offer_str, Some(sat(500_000))).await
+	});
+
+	// Wait for the async bolt12 flow to store the pending receive in bark's DB
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	pay_handle.ready().await.unwrap().expect("bolt12 payment 1 failed");
+	assert_eq!(bark.spendable_balance().await, board_amount + sat(500_000));
+
+	// Second payment: 750k sats
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	let offer_str = offer_info.offer.clone();
+	let external_clone = external_arc.clone();
+	let pay_handle = tokio::spawn(async move {
+		external_clone.try_pay_bolt12_offer(&offer_str, Some(sat(750_000))).await
+	});
+
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	pay_handle.await.unwrap().expect("bolt12 payment 2 failed");
+	assert_eq!(bark.spendable_balance().await, board_amount + sat(1_250_000));
+
+	// Third payment: 250k sats
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	let offer_str = offer_info.offer.clone();
+	let external_clone = external_arc.clone();
+	let pay_handle = tokio::spawn(async move {
+		external_clone.try_pay_bolt12_offer(&offer_str, Some(sat(250_000))).await
+	});
+
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	pay_handle.await.unwrap().expect("bolt12 payment 3 failed");
+	assert_eq!(bark.spendable_balance().await, board_amount + sat(1_500_000));
+}
+
+#[tokio::test]
+async fn bark_can_receive_bolt12_fixed_amount_offer() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_fixed_amount_offer").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register a bolt12 offer with a fixed amount
+	let pay_amount = btc(1);
+	let offer_info = bark.bolt12_offer(Some("fixed 1 BTC"), Some(pay_amount)).await;
+	info!("Registered fixed-amount offer: {}", offer_info.offer);
+
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	// Sender pays without specifying amount — the offer's amount is used
+	let offer_str = offer_info.offer.clone();
+	let pay_handle = tokio::spawn(async move {
+		lightning.external.try_pay_bolt12_offer(&offer_str, None).await
+	});
+
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+
+	let pay_result = pay_handle.await.unwrap();
+	pay_result.expect("fixed-amount bolt12 payment failed");
+
+	assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
+}
+
+#[tokio::test]
+async fn bark_can_receive_multiple_bolt12_offers() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_multiple_bolt12_offers").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd_receiver").await;
+
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register two different offers
+	let offer_1 = bark.bolt12_offer(Some("offer one"), None).await;
+	let offer_2 = bark.bolt12_offer(Some("offer two"), None).await;
+	assert_ne!(offer_1.offer, offer_2.offer, "offers should be different");
+	info!("Registered offer 1: {}", offer_1.offer);
+	info!("Registered offer 2: {}", offer_2.offer);
+
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	let external_arc = Arc::new(lightning.external);
+
+	// Pay offer 1
+	{
+		let offer_str = offer_1.offer.clone();
+		let external_clone = external_arc.clone();
+		let pay_handle = tokio::spawn(async move {
+			external_clone.try_pay_bolt12_offer(&offer_str, Some(btc(1))).await
+		});
+
+		tokio::time::sleep(Duration::from_secs(1)).await;
+		bark.lightning_receive_all().wait_millis(10_000).await;
+
+		let pay_result = pay_handle.await.unwrap();
+		pay_result.expect("payment to offer 1 failed");
+
+		assert_eq!(bark.spendable_balance().await, board_amount + btc(1));
+	}
+
+	// Restart mailbox for second payment
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	// Pay offer 2
+	{
+		let offer_str = offer_2.offer.clone();
+		let external_clone = external_arc.clone();
+		let pay_handle = tokio::spawn(async move {
+			external_clone.try_pay_bolt12_offer(&offer_str, Some(btc(1))).await
+		});
+
+		tokio::time::sleep(Duration::from_secs(1)).await;
+		bark.lightning_receive_all().wait_millis(10_000).await;
+
+		let pay_result = pay_handle.await.unwrap();
+		pay_result.expect("payment to offer 2 failed");
+
+		assert_eq!(bark.spendable_balance().await, board_amount + btc(2));
+	}
+}
+
 ///
 /// Topology: sender → hop1 → hop2 → ... → hop4 → receiver
 /// (5 nodes total, 4 channels)
@@ -1534,6 +1727,36 @@ async fn bark_can_receive_lightning_long_route() {
 
 	assert_eq!(bark.spendable_balance().await, btc(8) + bolt11_amount);
 	info!("Bolt11 receive over long route succeeded");
+
+	// ---- Bolt12 receive over the long route ----
+	info!("=== Bolt12 receive over {}-hop route ===", NUM_HOPS);
+	let bolt12_amount = sat(750_000);
+
+	let offer_info = bark.bolt12_offer(Some("long route offer"), None).await;
+	info!("Registered offer: {}", offer_info.offer);
+
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+
+	let offer_str = offer_info.offer.clone();
+	let sender_clone = sender.clone();
+	let bolt12_pay = tokio::spawn(async move {
+		sender_clone.try_pay_bolt12_offer(&offer_str, Some(bolt12_amount)).await
+	});
+
+	// Wait for the invoice request to be processed and the pending
+	// receive to be stored before claiming. The bolt12 flow is async:
+	// fetchinvoice → onion → server → mailbox → bark stores receive.
+	tokio::time::sleep(Duration::from_secs(5)).await;
+
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	bolt12_pay.await.unwrap().expect("bolt12 payment over long route failed");
+
+	assert_eq!(bark.spendable_balance().await, btc(8) + bolt11_amount + bolt12_amount);
+	info!("Bolt12 receive over long route succeeded");
 }
 
 /// Exhaust the Lightning receive claim retry budget and confirm we fall back

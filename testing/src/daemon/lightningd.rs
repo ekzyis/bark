@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use bitcoin::consensus::Decodable;
 use bitcoin::hex::DisplayHex;
 use bitcoin::{Amount, Network, Transaction};
@@ -109,7 +110,11 @@ pub struct LightningDHelper {
 	name: String,
 	config: LightningdConfig,
 	bitcoind: Arc<Bitcoind>,
-	state: Arc<Mutex<LightningDHelperState>>
+	state: Arc<Mutex<LightningDHelperState>>,
+	/// Disable the built-in offers plugin so the hold plugin's
+	/// onion_message_recv hook receives invoice_requests for externally
+	/// created offers.
+	disable_offers_plugin: bool,
 }
 
 pub struct GrpcDetails {
@@ -181,6 +186,13 @@ impl LightningDHelper {
 			}
 		}
 		writeln!(file, "alias={}", self.name).unwrap();
+		if self.disable_offers_plugin {
+			// Disable the built-in offers plugin so the hold plugin's
+			// onion_message_recv hook gets invoice_requests for externally
+			// created offers. CLN's offers plugin otherwise consumes the
+			// hook with "Unknown offer" for offers it didn't create.
+			writeln!(file, "disable-plugin=offers").unwrap();
+		}
 		writeln!(file, "").unwrap();
 		writeln!(file, "# Make tests run faster and get better error messages").unwrap();
 		writeln!(file, "developer").unwrap();
@@ -335,6 +347,19 @@ impl DaemonHelper for LightningDHelper {
 		if !self.config.lightning_dir.exists() {
 			fs::create_dir_all(&self.config.lightning_dir).await?;
 		}
+
+		// Remove stale PID files left behind by a previous run (e.g. Docker
+		// containers that were killed without cleanup). Without this,
+		// lightningd refuses to start with "Error locking PID file".
+		let network = &self.config.network;
+		let pid_file = self.config.lightning_dir
+			.join(network)
+			.join(format!("lightningd-{}.pid", network));
+		if pid_file.exists() {
+			warn!("Removing stale PID file: {}", pid_file.display());
+			let _ = fs::remove_file(&pid_file).await;
+		}
+
 		self.write_config_file().await;
 		Ok(())
 	}
@@ -350,9 +375,14 @@ impl Lightningd {
 			name: name.as_ref().to_owned(),
 			config,
 			bitcoind,
-			state: Arc::new(Mutex::new(LightningDHelperState::default()))
+			state: Arc::new(Mutex::new(LightningDHelperState::default())),
+			disable_offers_plugin: false,
 		};
 		Daemon::wrap(inner)
+	}
+
+	pub fn set_disable_offers_plugin(&mut self, disable: bool) {
+		self.inner.disable_offers_plugin = disable;
 	}
 
 	pub async fn try_grpc_client(&self) -> anyhow::Result<NodeClient<Channel>> {
@@ -559,6 +589,54 @@ impl Lightningd {
 
 	pub async fn pay_bolt11(&self, bolt11: impl AsRef<str>) {
 		self.try_pay_bolt11(bolt11).await.unwrap()
+	}
+
+	/// Fetch a bolt12 invoice for the given offer and pay it.
+	pub async fn try_pay_bolt12_offer(
+		&self,
+		offer: impl AsRef<str>,
+		amount: Option<Amount>,
+	) -> anyhow::Result<()> {
+		let mut client = self.grpc_client().await;
+
+		let resp = client.fetch_invoice(cln_rpc::FetchinvoiceRequest {
+			offer: offer.as_ref().to_string(),
+			amount_msat: amount.map(|a| cln_rpc::Amount { msat: a.to_msat() }),
+			quantity: None,
+			recurrence_counter: None,
+			recurrence_start: None,
+			recurrence_label: None,
+			timeout: None,
+			payer_note: None,
+			payer_metadata: None,
+			bip353: None,
+		}).await.context("fetchinvoice failed")?.into_inner();
+
+		client.pay(cln_rpc::PayRequest {
+			bolt11: resp.invoice,
+			amount_msat: None,
+			label: None,
+			maxfeepercent: None,
+			maxfee: None,
+			retry_for: None,
+			maxdelay: None,
+			exemptfee: None,
+			riskfactor: None,
+			exclude: vec![],
+			description: None,
+			localinvreqid: None,
+			partial_msat: None,
+		}).await.context("pay failed")?;
+
+		Ok(())
+	}
+
+	pub async fn pay_bolt12_offer(
+		&self,
+		offer: impl AsRef<str>,
+		amount: Option<Amount>,
+	) {
+		self.try_pay_bolt12_offer(offer, amount).await.unwrap()
 	}
 
 	pub async fn wait_for_gossip(&self, min_channels: usize) {
