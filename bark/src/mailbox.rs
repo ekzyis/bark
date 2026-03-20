@@ -22,7 +22,9 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::vtxo::Full;
 use server_rpc::protos;
-use server_rpc::protos::mailbox_server::MailboxMessage;
+use server_rpc::protos::mailbox_server::{
+	ArkoorMessage, InvoiceRequestMessage, MailboxMessage, mailbox_message
+};
 
 use crate::Wallet;
 use crate::actions::DriveMode;
@@ -289,7 +291,10 @@ impl Wallet {
 					error!("Error handling lightning send finished notification: {:#}", e);
 				}
 				true
-			}
+			},
+			Some(Message::InvoiceRequest(_)) => {
+				unimplemented!("Invoice request processing not implemented");
+			},
 			None => {
 				warn!("Received unknown mailbox message kind at checkpoint {}; bark may need to be upgraded",
 					mailbox_msg.checkpoint);

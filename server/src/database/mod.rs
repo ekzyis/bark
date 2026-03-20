@@ -93,6 +93,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => MailboxType::LnRecvPendingPayment,
 			MailboxPayload::RecoveryVtxoIds { .. } => MailboxType::RecoveryVtxoId,
 			MailboxPayload::LightningSendFinished { .. } => MailboxType::LnSendFinished,
+			MailboxPayload::InvoiceRequest { .. } => MailboxType::InvoiceRequest,
 		}
 	}
 
@@ -104,6 +105,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => 1,
 			MailboxPayload::RecoveryVtxoIds { vtxo_ids } => vtxo_ids.len(),
 			MailboxPayload::LightningSendFinished { .. } => 1,
+			MailboxPayload::InvoiceRequest { .. } => 1,
 		}
 	}
 }
@@ -127,6 +129,9 @@ pub enum MailboxPayload {
 		payment_hash: PaymentHash,
 		/// The preimage, present only on success.
 		preimage: Option<Preimage>,
+	},
+	InvoiceRequest {
+		invoice_request: Vec<u8>,
 	},
 }
 
@@ -472,6 +477,28 @@ impl<'t> Tx<'t> {
 			.collect())
 	}
 
+	pub async fn store_invoice_request_in_mailbox(
+		&self,
+		mailbox_id: MailboxIdentifier,
+		invoice_request: &[u8],
+	) -> anyhow::Result<Checkpoint> {
+		let checkpoint = self
+			.query_one(&self.prepare("SELECT next_checkpoint()").await?, &[])
+			.await?
+			.get::<_, i64>(0);
+
+		self.execute(
+			&self.prepare("
+				INSERT INTO invoice_request_mailbox
+					(unblinded_mailbox_id, invoice_request, checkpoint)
+				VALUES ($1, $2, $3)
+			").await?,
+			&[&mailbox_id.to_string(), &invoice_request, &checkpoint],
+		).await?;
+
+		Ok(u64::try_from(checkpoint)?)
+	}
+
 	/// Retrieve mailbox messages (both arkoor VTXOs and lightning receive
 	/// notifications) for a given mailbox, ordered by checkpoint.
 	pub async fn get_mailbox_messages(
@@ -483,7 +510,7 @@ impl<'t> Tx<'t> {
 		let statement = self.prepare(&format!("
 			SELECT
 				m.vtxo_id, m.vtxo, m.payment_hash, m.unlock_hash, m.preimage,
-				m.checkpoint, m.mailbox_type::TEXT AS entry_type,
+				m.checkpoint, m.invoice_request, m.mailbox_type::TEXT AS entry_type,
 				lhs.final_amount_msat AS ln_recv_amount_msat
 			FROM mailbox m
 			-- Resolve the amount for ln-recv-pending rows from the originating
@@ -580,6 +607,18 @@ impl<'t> Tx<'t> {
 					telemetry::set_mailbox_get_metric(mailbox_type, 1);
 					continue;
 				},
+				MailboxType::InvoiceRequest => {
+					ensure!(res.last().map(|e| e.checkpoint) != Some(cp),
+						"corrupt db: incorrect checkpoint {}", cp,
+					);
+					let invoice_request = row.get::<_, Vec<u8>>("invoice_request");
+					res.push(MailboxEntry {
+						checkpoint: cp,
+						payload: MailboxPayload::InvoiceRequest { invoice_request },
+					});
+					telemetry::set_mailbox_get_metric(mailbox_type, 1);
+					continue;
+				},
 				MailboxType::ArkoorReceive |
 					MailboxType::RecoveryVtxoId => {},
 			}
@@ -595,7 +634,8 @@ impl<'t> Tx<'t> {
 					},
 					MailboxType::RoundParticipationCompleted
 						| MailboxType::LnRecvPendingPayment
-						| MailboxType::LnSendFinished =>
+						| MailboxType::LnSendFinished
+						| MailboxType::InvoiceRequest =>
 					{
 						unreachable!("continued in match above");
 					},
@@ -621,7 +661,8 @@ impl<'t> Tx<'t> {
 				}
 				MailboxPayload::RoundParticipationCompleted { .. }
 					| MailboxPayload::LightningReceive { .. }
-					| MailboxPayload::LightningSendFinished { .. } =>
+					| MailboxPayload::LightningSendFinished { .. }
+					| MailboxPayload::InvoiceRequest { .. } =>
 				{
 					unreachable!("continued in match above");
 				}

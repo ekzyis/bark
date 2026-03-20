@@ -32,7 +32,7 @@ async fn reject_arkoor_with_bad_signature() {
 				Message::Arkoor(message) => {
 					Vtxo::deserialize(&message.vtxos[0]).unwrap()
 				},
-				_ => panic!("unexpected message type"),
+				m => panic!("unexpected mailbox message: {:?}", m),
 			};
 			vtxo.invalidate_final_sig();
 			let message = ArkoorMessage { vtxos: vec![vtxo.serialize()] };

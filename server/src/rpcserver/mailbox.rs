@@ -67,6 +67,16 @@ fn new_mailbox_msg(entry: MailboxEntry) -> protos::mailbox_server::MailboxMessag
 				checkpoint: entry.checkpoint.into(),
 			}
 		},
+		MailboxPayload::InvoiceRequest { invoice_request } => {
+			protos::mailbox_server::MailboxMessage {
+				message: Some(protos::mailbox_server::mailbox_message::Message::InvoiceRequest(
+					protos::mailbox_server::InvoiceRequestMessage {
+						invoice_request,
+					}
+				)),
+				checkpoint: entry.checkpoint.into(),
+			}
+		},
 	}
 }
 

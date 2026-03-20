@@ -1357,7 +1357,7 @@ async fn mailbox_post_and_process_with_auth() {
 			assert_eq!(vtxo.amount(), sent_amount);
 			let _ = read_vtxo.insert(vtxo);
 		},
-		_ => panic!("unexpected message type"),
+		m => panic!("unexpected mailbox message type: {:?}", m),
 	}
 
 	// Now we check that the server rejects requests with incorrect authorization
@@ -1426,7 +1426,7 @@ async fn mailbox_post_and_process_with_auth() {
 						assert_ne!(checkpoint, 0);
 						return
 					},
-					_ => panic!("unexpected message type"),
+					m => panic!("unexpected mailbox message: {:?}", m),
 				}
 			},
 		}
