@@ -14,7 +14,7 @@ use serde::Serialize;
 use ark::lightning::{PaymentHash, Preimage};
 use bark::Wallet;
 use bark::actions::lightning::pay::{LightningSendState, Progress};
-use bark_json::cli::{InvoiceInfo, LightningReceiveInfo};
+use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, OfferInfo};
 
 use bark_cli::util::output_json;
 
@@ -88,6 +88,18 @@ pub enum LightningCommand {
 	/// List all generated invoices
 	#[command()]
 	Invoices,
+	/// Register a new BOLT12 offer for receiving payments
+	#[command()]
+	Bolt12Offer {
+		/// Optional description for the offer
+		#[arg(long)]
+		description: Option<String>,
+		/// Optional fixed amount for the offer
+		///
+		/// Provided value must match format `<amount> <unit>`. Example: `250000 sats`.
+		#[arg(long)]
+		amount: Option<Amount>,
+	},
 	/// Claim the receipt of an invoice
 	#[command()]
 	Claim {
@@ -200,6 +212,10 @@ pub async fn execute_lightning_command(
 			// receives are ordered from newest to oldest, so we reverse them so last terminal item is newest
 			receives.reverse();
 			output_json(&receives.into_iter().map(LightningReceiveInfo::from).collect::<Vec<_>>());
+		},
+		LightningCommand::Bolt12Offer { description, amount } => {
+			let offer = wallet.register_new_offer(description, amount).await?;
+			output_json(&OfferInfo { offer: offer.to_string() });
 		},
 		LightningCommand::Claim { payment, wait, no_sync, token } => {
 			if !no_sync {

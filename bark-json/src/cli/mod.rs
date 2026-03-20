@@ -350,6 +350,13 @@ pub struct InvoiceInfo {
 	pub invoice: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct OfferInfo {
+	/// The BOLT12 offer string
+	pub offer: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
 pub struct OffboardResult {
