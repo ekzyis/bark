@@ -72,7 +72,6 @@ impl rpc::server::ArkService for Server {
 		&self,
 		_req: tonic::Request<protos::Empty>,
 	) -> Result<tonic::Response<protos::ArkInfo>, tonic::Status> {
-
 		Ok(tonic::Response::new(self.ark_info().to_status()?.into()))
 	}
 
@@ -344,7 +343,8 @@ impl rpc::server::ArkService for Server {
 	}
 
 	#[tracing::instrument(skip(self, req), fields(
-		amount_sats = ?req.get_ref().amount_sat
+		amount_sats = ?req.get_ref().amount_sat,
+		payment_hash = ?req.get_ref().payment_hash
 	))]
 	async fn start_lightning_receive(
 		&self,
@@ -369,6 +369,16 @@ impl rpc::server::ArkService for Server {
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(resp))
+	}
+
+	#[tracing::instrument(skip(self, req), fields(
+		bolt12 = ?req.get_ref().bolt12
+	))]
+	async fn start_bolt12_lightning_receive(
+		&self,
+		req: tonic::Request<protos::StartBolt12LightningReceiveRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		unimplemented!("bolt12 is not implemented");
 	}
 
 	#[tracing::instrument(skip(self, req))]
@@ -745,6 +755,14 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(protos::FinishOffboardResponse {
 			signed_offboard_tx: serialize(&tx),
 		}))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn register_bolt12_offer(
+		&self,
+		req: tonic::Request<protos::RegisterBolt12OfferRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		unimplemented!("register_bolt12_offer is not implemented");
 	}
 }
 

@@ -55,6 +55,11 @@ service ArkService {
 	rpc ClaimLightningReceive(ClaimLightningReceiveRequest) returns (ArkoorPackageCosignResponse) {}
 	rpc CancelLightningReceive(CancelLightningReceiveRequest) returns (core.Empty) {}
 
+	// * BOLT12 OFFERS
+
+	rpc RegisterBolt12Offer(RegisterBolt12OfferRequest) returns (core.Empty) {}
+	rpc StartBolt12LightningReceive(StartBolt12LightningReceiveRequest) returns (core.Empty) {}
+
 	// * OFFBOARDS
 
 	rpc PrepareOffboard(PrepareOffboardRequest) returns (PrepareOffboardResponse) {}
@@ -302,6 +307,11 @@ message StartLightningReceiveResponse {
 	string bolt11 = 1;
 }
 
+message StartBolt12LightningReceiveRequest {
+	bytes bolt12 = 1;
+	bytes payer_pubkey = 2;
+}
+
 message CheckLightningReceiveRequest {
 	bytes hash = 1;
 	bool wait = 2;
@@ -352,6 +362,22 @@ message CheckLightningReceiveResponse {
 	LightningReceiveStatus status = 3;
 	// Empty until the status is HTLCS_READY or SETTLED
 	repeated bytes htlc_vtxos = 4;
+}
+
+// bolt12 offers
+
+message RegisterBolt12OfferRequest {
+	// Hex-encoded offer id (32 bytes)
+	string offer_id = 1;
+	// The issuer signing pubkey
+	bytes issuer_signing_pubkey = 2;
+	// The mailbox identifier for delivering invoice requests
+	bytes mailbox_id = 3;
+}
+
+message InvoiceRequestEvent {
+	// The raw bolt12 invoice request bytes
+	bytes invoice_request = 1;
 }
 
 // offboard

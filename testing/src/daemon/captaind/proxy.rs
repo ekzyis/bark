@@ -100,6 +100,14 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.cancel_lightning_receive(req).await?.into_inner())
 	}
 
+	async fn start_bolt12_lightning_receive(
+		&self,
+		upstream: &mut ArkClient,
+		req: protos::StartBolt12LightningReceiveRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.start_bolt12_lightning_receive(req).await?.into_inner())
+	}
+
 	async fn check_lightning_receive(
 		&self,
 		upstream: &mut ArkClient,
@@ -164,6 +172,10 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 
 	async fn finish_offboard(&self, upstream: &mut ArkClient, req: protos::FinishOffboardRequest) -> Result<protos::FinishOffboardResponse, tonic::Status> {
 		Ok(upstream.finish_offboard(req).await?.into_inner())
+	}
+
+	async fn register_bolt12_offer(&self, upstream: &mut ArkClient, req: protos::RegisterBolt12OfferRequest) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.register_bolt12_offer(req).await?.into_inner())
 	}
 }
 
@@ -372,6 +384,13 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 		Ok(tonic::Response::new(ArkRpcProxy::cancel_lightning_receive(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
 	}
 
+	async fn start_bolt12_lightning_receive(
+		&self,
+		req: tonic::Request<protos::StartBolt12LightningReceiveRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		Ok(tonic::Response::new(ArkRpcProxy::start_bolt12_lightning_receive(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
+	}
+
 	async fn check_lightning_receive(
 		&self,
 		req: tonic::Request<protos::CheckLightningReceiveRequest>,
@@ -487,6 +506,13 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 	) -> Result<tonic::Response<protos::FinishOffboardResponse>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		Ok(tonic::Response::new(ArkRpcProxy::finish_offboard(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
+	}
+
+	async fn register_bolt12_offer(
+		&self,
+		req: tonic::Request<protos::RegisterBolt12OfferRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		Ok(tonic::Response::new(ArkRpcProxy::register_bolt12_offer(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
 	}
 }
 
