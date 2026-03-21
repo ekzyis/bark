@@ -88,7 +88,6 @@ bitcoind-async-client = { workspace = true, optional = true }
 # crate used by bdk_esplora, first version with submit_package
 esplora-client = { workspace = true }
 lightning.workspace = true
-chacha20poly1305.workspace = true
 
 tonic = { version = "0.14.2", default-features = false }
 # Used for `time::sleep` / `time::timeout` on non-wasm targets.

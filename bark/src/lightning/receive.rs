@@ -3,22 +3,26 @@ use std::time::Duration;
 
 use anyhow::Context;
 use ark::arkoor::package::ArkoorPackageBuilder;
+use ark::lightning::BlindedMessagePathExt;
 use bitcoin::{Amount, SignedAmount};
 use bitcoin::hex::DisplayHex;
 use futures::StreamExt;
+use lightning::blinded_path::message::BlindedMessagePath;
+use lightning::ln::inbound_payment::ExpandedKey;
+use lightning::offers::offer::OfferBuilder;
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, debug, info, warn};
 
 use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::attestations::{LightningReceiveAttestation};
 use ark::fees::validate_and_subtract_fee;
-use ark::lightning::{PaymentHash, Preimage};
-use bitcoin_ext::{BlockDelta, BlockHeight};
+use ark::lightning::{LightningEntropySource, Nonce, Offer, PaymentHash, Preimage};
+use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
 
 use crate::subsystem::{LightningMovement, LightningReceiveMovement, Subsystem};
-use crate::{Wallet, error};
+use crate::{SECP, Wallet, error};
 use crate::movement::{MovementDestination, MovementStatus};
 use crate::movement::update::MovementUpdate;
 use crate::persist::models::LightningReceive;
@@ -754,5 +758,85 @@ impl Wallet {
 		}
 
 		Ok(claimed)
+	}
+
+
+	/// Register a new BOLT12 offer
+	///
+	/// This function registers a new BOLT12 offer on the server.
+	///
+	/// # Arguments
+	///
+	/// * `description` - The description of the offer
+	/// * `amount` - The amount of the offer
+	///
+	/// # Returns
+	///
+	/// Returns an `anyhow::Result<Offer>`, which is:
+	/// * `Ok(Offer)` if the offer was registered successfully
+	/// * `Err` if an error occurs at any stage of the operation.
+	///
+	pub async fn register_new_offer(
+		&self,
+		description: Option<String>,
+		amount: Option<Amount>,
+	) -> anyhow::Result<Offer> {
+		let (_, ark_info) = self.require_server().await?;
+		let cln_node_id = ark_info.cln_node_id
+			.context("server has no connected lightning node")?;
+
+		let key = self.inner.seed.master.private_key;
+		let xkey = ExpandedKey::new(key.secret_bytes());
+
+		let entropy_source = LightningEntropySource;
+
+		let message_path = BlindedMessagePath::one_hop_cln_compatible(
+			cln_node_id, &entropy_source,
+		)?;
+
+		let network = self.network().await?;
+		let nonce = Nonce::from_entropy_source(&entropy_source);
+
+		// Use deriving_signing_pubkey so each offer gets a unique signing
+		// pubkey derived from the nonce + expanded key. When .path() is
+		// set, LDK derives the signing pubkey automatically.
+		let node_id = key.public_key(&SECP);
+		let mut offer = OfferBuilder::deriving_signing_pubkey(
+			node_id, &xkey, nonce, &SECP,
+		).chain(network);
+
+		if let Some(description) = description {
+			offer = offer.description(description);
+		}
+
+		if let Some(amount) = amount {
+			offer = offer.amount_msats(amount.to_msat());
+		}
+
+		let offer = offer
+			.path(message_path)
+			.build()
+			.map_err(|e| anyhow::anyhow!("Failed to build offer: {:?}", e))?;
+
+		let signing_pubkey = offer.issuer_signing_pubkey()
+			.context("derived offer has no signing pubkey")?;
+
+		self.inner.db.store_bolt12_offer(&offer, nonce, signing_pubkey).await?;
+
+		// Register the offer on the server so the onion message monitor
+		// knows to handle invoice requests for this offer.
+		let offer_id = {
+			let id_bytes = offer.id().0;
+			id_bytes.iter().map(|b| format!("{:02x}", b)).collect::<String>()
+		};
+		let (mut srv, _) = self.require_server().await?;
+		srv.client.register_bolt12_offer(protos::RegisterBolt12OfferRequest {
+			offer_id,
+			issuer_signing_pubkey: signing_pubkey.serialize().to_vec(),
+			mailbox_id: self.mailbox_identifier().serialize().to_vec(),
+		}).await.context("failed to register offer on server")?;
+
+		info!("Registered new BOLT12 offer with signing pubkey {}", signing_pubkey);
+		Ok(offer)
 	}
 }

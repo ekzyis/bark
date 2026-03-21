@@ -1,7 +1,9 @@
 use bitcoin::constants::ChainHash;
+use lightning::blinded_path::message::BlindedMessagePath;
 pub use lightning::offers::invoice::Bolt12Invoice;
 pub use lightning::offers::invoice_request::InvoiceRequest;
 pub use lightning::offers::nonce::Nonce;
+use lightning::sign::EntropySource;
 pub use lightning_invoice::Bolt11Invoice;
 pub use lightning::offers::offer::{Amount as OfferAmount, Offer};
 
@@ -12,7 +14,7 @@ use std::str::FromStr;
 use bitcoin::{Amount, Network};
 use bitcoin::bech32::{encode_to_fmt, Hrp, NoChecksum, primitives::decode::CheckedHrpstring};
 use bitcoin::hashes::{sha256, Hash};
-use bitcoin::secp256k1::Message;
+use bitcoin::secp256k1::{Message, PublicKey};
 use lightning::offers::parse::Bolt12ParseError;
 use lightning::util::ser::Writeable;
 
@@ -454,6 +456,79 @@ pub trait Bolt12InvoiceRequestExt: Borrow<InvoiceRequest> {
 }
 
 impl Bolt12InvoiceRequestExt for InvoiceRequest {}
+
+#[derive(Debug, thiserror::Error)]
+#[error("failed to parse blinded message path")]
+pub struct BlindedMessagePathParseError(pub String);
+
+
+pub trait BlindedMessagePathExt: Borrow<BlindedMessagePath> {
+	fn one_hop_cln_compatible(
+		recipient_node_id: PublicKey,
+		entropy_source: &impl EntropySource,
+	) -> Result<BlindedMessagePath, BlindedMessagePathParseError> {
+		use bitcoin::hashes::{sha256, Hash, HashEngine, hmac::{Hmac, HmacEngine}};
+		use bitcoin::secp256k1::SecretKey;
+		use lightning::blinded_path::BlindedHop;
+
+		// BOLT #4: E(i) = random scalar (session key for the path)
+		let blinding_bytes = entropy_source.get_secure_random_bytes();
+		let blinding_secret = SecretKey::from_slice(&blinding_bytes)
+			.map_err(|e| BlindedMessagePathParseError(e.to_string()))?;
+		let blinding_point = blinding_secret.public_key(&SECP);
+
+		// BOLT #4: ss(i) = ECDH(e(i), N(i))
+		let ss = bitcoin::secp256k1::ecdh::SharedSecret::new(
+			&recipient_node_id, &blinding_secret,
+		);
+
+		// BOLT #4: rho(i) = HMAC-SHA256("rho", ss(i))
+		let rho = {
+			let mut hmac = HmacEngine::<sha256::Hash>::new(b"rho");
+			hmac.input(ss.as_ref());
+			Hmac::from_engine(hmac).to_byte_array()
+		};
+
+		// Empty encrypted_data_tlv for the final hop — no path_id means CLN
+		// dispatches to onion_message_recv (not _secret). The offer's nonce
+		// is stored locally by bark for invoice_request verification.
+		let tlv_bytes: Vec<u8> = Vec::new();
+
+		// BOLT #4: encrypt with ChaCha20-Poly1305(rho, nonce=0, no AAD)
+		let encrypted_payload = {
+			use chacha20poly1305::{ChaCha20Poly1305, KeyInit, AeadInPlace};
+			let nonce = [0u8; 12];
+			let cipher = ChaCha20Poly1305::new(&rho.into());
+			let mut payload = tlv_bytes;
+			let tag = cipher.encrypt_in_place_detached(&nonce.into(), &[], &mut payload)
+				.map_err(|e| BlindedMessagePathParseError(e.to_string()))?;
+			payload.extend_from_slice(&tag);
+			payload
+		};
+
+		// BOLT #4: B(i) = HMAC-SHA256("blinded_node_id", ss(i)) * N(i)
+		let blinded_node_id = {
+			let mut hmac = HmacEngine::<sha256::Hash>::new(b"blinded_node_id");
+			hmac.input(ss.as_ref());
+			let tweak_bytes = Hmac::from_engine(hmac).to_byte_array();
+			let tweak = bitcoin::secp256k1::Scalar::from_be_bytes(tweak_bytes)
+				.map_err(|_| BlindedMessagePathParseError("invalid scalar for blinded_node_id".to_string()))?;
+			recipient_node_id.mul_tweak(&SECP, &tweak)
+				.map_err(|e| BlindedMessagePathParseError(e.to_string()))?
+		};
+
+		let hop = BlindedHop {
+			blinded_node_id,
+			encrypted_payload,
+		};
+
+		Ok(BlindedMessagePath::from_blinded_path(
+			recipient_node_id, blinding_point, vec![hop],
+		))
+	}
+}
+
+impl BlindedMessagePathExt for BlindedMessagePath {}
 
 #[cfg(test)]
 mod test {
