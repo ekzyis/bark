@@ -112,6 +112,9 @@ message ArkInfo {
 	FeeSchedule fees = 18;
 	uint32 max_vtxo_exit_depth = 19;
 
+	// The CLN node public key, if a lightning node is connected
+	optional bytes cln_node_id = 20;
+
 	// last index: 19
 }
 

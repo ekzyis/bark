@@ -53,6 +53,7 @@ type ClnGrpcClient = NodeClient<Channel>;
 #[derive(Clone)]
 pub(crate) struct NodeHandle {
 	pub(crate) id: LightningNodeId,
+	pub(crate) pubkey: PublicKey,
 	pub(crate) priority: u8,
 	pub(crate) rpc: ClnGrpcClient,
 	pub(crate) hold_rpc: Option<HoldClient<Channel>>,
@@ -80,6 +81,7 @@ impl ClnNodeOnlineState {
 		NodeHandle {
 			id: self.id,
 			priority,
+			pubkey: self.pubkey,
 			rpc: self.rpc.clone(),
 			hold_rpc: self.hold_rpc.clone(),
 			xpay: self.xpay.as_ref().expect("online node has live xpay monitor").client(),

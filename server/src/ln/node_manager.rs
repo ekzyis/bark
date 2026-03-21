@@ -182,7 +182,7 @@ impl LightningManager {
 	///
 	/// Reads the snapshot published by the manager process; the returned handle
 	/// talks to the node directly, without a control-channel round-trip.
-	fn active_node(&self) -> Option<NodeHandle> {
+	pub(crate) fn active_node(&self) -> Option<NodeHandle> {
 		self.node_handles.read().iter().min_by_key(|h| h.priority).cloned()
 	}
 

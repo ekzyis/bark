@@ -101,6 +101,9 @@ pub struct ArkInfo {
 	/// cosign further OOR transactions spending it. Clients should refresh
 	/// their VTXOs into a round before this limit is reached.
 	pub max_vtxo_exit_depth: u16,
+
+	/// The CLN node public key, if a lightning node is connected
+	pub cln_node_id: Option<PublicKey>,
 }
 
 /// Request for the creation of an vtxo.

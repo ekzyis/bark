@@ -73,7 +73,7 @@ impl rpc::server::ArkService for Server {
 		_req: tonic::Request<protos::Empty>,
 	) -> Result<tonic::Response<protos::ArkInfo>, tonic::Status> {
 
-		Ok(tonic::Response::new(self.ark_info().into()))
+		Ok(tonic::Response::new(self.ark_info().to_status()?.into()))
 	}
 
 	#[tracing::instrument(skip(self, _req))]

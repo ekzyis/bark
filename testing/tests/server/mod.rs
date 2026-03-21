@@ -1100,7 +1100,7 @@ async fn test_cosign_vtxo_tree() {
 	let srv = ctx.new_server_with_cfg("server", None, |_| { }).await;
 
 	let expiry = 100_000;
-	let exit_delta = srv.ark_info().vtxo_exit_delta;
+	let exit_delta = srv.ark_info().unwrap().vtxo_exit_delta;
 
 	let vtxo_key = Keypair::from_str("b44d09e86c02df6b57b6e92ac1c63b72c8781d5ed90d6f42073e4f47945d9e0d").unwrap();
 	let policy = VtxoPolicy::new_pubkey(vtxo_key.public_key());

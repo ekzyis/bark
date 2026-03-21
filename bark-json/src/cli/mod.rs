@@ -72,6 +72,9 @@ pub struct ArkInfo {
 	/// cosign further OOR transactions spending it. Clients should refresh
 	/// their VTXOs into a round before this limit is reached.
 	pub max_vtxo_exit_depth: u16,
+	/// The CLN node public key, if a lightning node is connected
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub cln_node_id: Option<PublicKey>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -103,6 +106,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
 			fees: v.fees.clone().into(),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
+			cln_node_id: v.cln_node_id,
 		}
 	}
 }
@@ -458,6 +462,7 @@ mod test {
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,
 				fees: j.fees.into(),
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
+				cln_node_id: j.cln_node_id,
 			}
 		}
 	}

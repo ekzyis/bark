@@ -260,9 +260,9 @@ impl Server {
 		self.mailbox_pubkey
 	}
 
-	#[allow(deprecated)] // offboard_feerate kept for old clients
-	pub fn ark_info(&self) -> ark::ArkInfo {
-		ark::ArkInfo {
+	pub fn ark_info(&self) -> anyhow::Result<ark::ArkInfo> {
+		#[allow(deprecated)] // offboard_feerate kept for old clients
+		Ok(ark::ArkInfo {
 			network: self.config.network,
 			server_pubkey: self.server_pubkey,
 			mailbox_pubkey: self.mailbox_pubkey,
@@ -280,7 +280,8 @@ impl Server {
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,
-		}
+			cln_node_id: self.cln.active_node().map(|node| node.pubkey),
+		})
 	}
 
 	pub fn database(&self) -> &database::Db {
