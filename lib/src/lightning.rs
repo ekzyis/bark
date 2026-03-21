@@ -10,7 +10,7 @@ use std::borrow::Borrow;
 use std::str::FromStr;
 
 use bitcoin::{Amount, Network};
-use bitcoin::bech32::{encode_to_fmt, EncodeError, Hrp, NoChecksum, primitives::decode::CheckedHrpstring};
+use bitcoin::bech32::{encode_to_fmt, Hrp, NoChecksum, primitives::decode::CheckedHrpstring};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::Message;
 use lightning::offers::parse::Bolt12ParseError;
@@ -290,15 +290,7 @@ impl fmt::Display for Invoice {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			Invoice::Bolt11(invoice) => write!(f, "{}", invoice.to_string()),
-			Invoice::Bolt12(invoice) => encode_to_fmt::<NoChecksum, _>(
-				f,
-				Hrp::parse("lni").unwrap(),
-				&invoice.bytes(),
-			)
-			.map_err(|e| match e {
-				EncodeError::Fmt(e) => e,
-				_ => fmt::Error {},
-			}),
+			Invoice::Bolt12(invoice) => write!(f, "{}", invoice.to_string()),
 		}
 	}
 }
@@ -377,6 +369,14 @@ pub trait Bolt12InvoiceExt: Borrow<Bolt12Invoice> {
 
 		let data = dec.byte_iter().collect::<Vec<_>>();
 		Bolt12Invoice::try_from(data)
+	}
+
+	fn to_string(&self) -> String {
+		let hrp = Hrp::parse("lni").expect("valid hrp");
+		let mut buf = String::new();
+		encode_to_fmt::<NoChecksum, _>(&mut buf, hrp, &self.bytes())
+			.expect("encoding to string");
+		buf
 	}
 
 	/// Checks the signature of the invoice against the signing pubkey
