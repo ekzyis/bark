@@ -1660,6 +1660,65 @@ async fn bark_can_receive_multiple_bolt12_offers() {
 	}
 }
 
+/// Test intra-server bolt12 payment where both payer and receiver are
+/// bark wallets on the same ark server. The server short-circuits CLN
+/// and delivers the invoice request directly via the mailbox.
+#[tokio::test]
+async fn bark_can_pay_bolt12_intra_server() {
+	let ctx = TestContext::new("lightningd/bark_can_pay_bolt12_intra_server").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	// Two bark wallets on the same server
+	let bark_receiver = Arc::new(ctx.bark("bark-receiver", &srv).funded(btc(5)).create().await);
+	let bark_sender = Arc::new(ctx.bark("bark-sender", &srv).funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark_receiver.board_and_confirm_and_register(&ctx, board_amount).await;
+	bark_sender.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Receiver registers a bolt12 offer
+	let offer_info = bark_receiver.bolt12_offer(Some("intra-server offer"), None).await;
+	info!("Registered offer: {}", offer_info.offer);
+
+	// Receiver starts mailbox subscription to handle invoice requests
+	let bark_client = bark_receiver.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	let pay_amount = sat(500_000);
+
+	// Sender pays the offer — the server detects this is a local offer
+	// and short-circuits: creates an InvoiceRequest, delivers it via
+	// mailbox, and receives the invoice via a oneshot channel. No CLN
+	// onion messages involved.
+	//
+	// For intra-ark, pay_lightning_wait blocks until settle_invoice is
+	// called (which sends the payment_update_tx notification). So we
+	// must run the pay and the claim concurrently.
+	let bark_sender2 = bark_sender.clone();
+	let pay_handle = tokio::spawn(async move {
+		bark_sender2.pay_lightning_wait(offer_info.offer, Some(pay_amount)).await;
+	});
+
+	// Wait for the async flow to store the pending receive
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// Receiver claims the lightning receive — this triggers settle_invoice
+	// which unblocks the sender's get_payment_status.
+	bark_receiver.lightning_receive_all().wait_millis(15_000).await;
+
+	pay_handle.await.unwrap();
+
+	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
+}
+
+/// Test bolt11 and bolt12 receive over a 5-hop lightning route.
 ///
 /// Topology: sender → hop1 → hop2 → ... → hop4 → receiver
 /// (5 nodes total, 4 channels)
