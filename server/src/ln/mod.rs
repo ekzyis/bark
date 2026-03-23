@@ -7,12 +7,16 @@ pub mod settler;
 use std::cmp;
 use std::collections::HashMap;
 use std::time::Duration;
+use std::str::FromStr;
 
 use anyhow::{bail, Context};
 use tokio::sync::broadcast;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
+use lightning::ln::channelmanager::PaymentId;
+use lightning::ln::inbound_payment::ExpandedKey;
+use lightning::sign::EntropySource;
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
 
@@ -23,7 +27,7 @@ use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignRespon
 use ark::attestations::LightningReceiveAttestation;
 use ark::fees::{validate_and_subtract_fee, VtxoFeeInfo};
 use ark::integration::TokenStatus;
-use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
+use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Bolt12InvoiceRequestExt, Invoice, LightningEntropySource, Nonce, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::util::IteratorExt;
 use server_rpc::protos::{self, InputVtxo, lightning_payment_status};
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
@@ -36,6 +40,7 @@ use crate::database::ln::{
 	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
 };
 use crate::error::ContextExt;
+use crate::invoice_request_manager::InvoiceReplyPath;
 use crate::{Server, CAPTAIND_API_KEY};
 
 
@@ -242,7 +247,77 @@ impl Server {
 
 	#[tracing::instrument(skip(self, offer))]
 	pub async fn fetch_bolt12_invoice(&self, offer: Offer, amount: Amount) -> anyhow::Result<Bolt12Invoice> {
+		// Check if this offer is registered on our server (intra-server payment).
+		if let Some(issuer_pubkey) = offer.issuer_signing_pubkey() {
+			let is_local = self.db.get_bolt12_offer_by_issuer_signing_pubkey(
+				&issuer_pubkey.to_string(),
+			).await?.is_some();
+
+			if is_local {
+				info!("Detected intra-server bolt12 offer, short-circuiting CLN");
+				return self.fetch_bolt12_invoice_local(offer, issuer_pubkey, amount).await;
+			}
+		}
+
 		let invoice = self.cln.fetch_bolt12_invoice(offer, amount).await?;
+		Ok(invoice)
+	}
+
+	/// Handle an intra-server bolt12 invoice fetch: create an invoice
+	/// request, deliver it to the receiver's mailbox, and wait for the
+	/// invoice response via a oneshot channel.
+	async fn fetch_bolt12_invoice_local(
+		&self,
+		offer: Offer,
+		issuer_pubkey: PublicKey,
+		amount: Amount,
+	) -> anyhow::Result<Bolt12Invoice> {
+		// Create a proper InvoiceRequest using LDK.
+		let entropy = LightningEntropySource;
+		let expanded_key = ExpandedKey::new(entropy.get_secure_random_bytes());
+		let nonce = Nonce::from_entropy_source(&entropy);
+		let payment_id = PaymentId(entropy.get_secure_random_bytes());
+		let secp = bitcoin::secp256k1::Secp256k1::new();
+
+		let invoice_request = offer
+			.request_invoice(&expanded_key, nonce, &secp, payment_id)
+			.map_err(|e| anyhow!("failed to create invoice request builder: {:?}", e))?
+			.chain(self.config.network)
+			.map_err(|e| anyhow!("failed to set chain: {:?}", e))?
+			.amount_msats(amount.to_msat())
+			.map_err(|e| anyhow!("failed to set amount: {:?}", e))?
+			.build_and_sign()
+			.map_err(|e| anyhow!("failed to build and sign invoice request: {:?}", e))?;
+
+		let payer_pubkey = invoice_request.payer_signing_pubkey();
+
+		// Create a oneshot channel for the invoice response.
+		let (tx, rx) = tokio::sync::oneshot::channel();
+
+		// Store the local reply channel.
+		self.invoice_request_manager.store_reply_path(
+			issuer_pubkey,
+			payer_pubkey,
+			InvoiceReplyPath::Local(tx),
+		);
+
+		// Deliver the invoice request to the receiver's mailbox.
+		let offer_record = self.db.get_bolt12_offer_by_issuer_signing_pubkey(
+			&issuer_pubkey.to_string(),
+		).await?.context("offer disappeared")?;
+
+		let mailbox_id = ark::mailbox::MailboxIdentifier::from_str(&offer_record.mailbox_id)
+			.context("invalid mailbox_id")?;
+
+		let checkpoint = self.db.write(async |t| t.store_invoice_request_in_mailbox(
+			mailbox_id, &invoice_request.bytes(),
+		).await).await?;
+		self.mailbox_manager.notify(mailbox_id, checkpoint);
+
+		// Wait for the receiver to build and submit the invoice.
+		let invoice = rx.await
+			.context("receiver did not respond with an invoice")?;
+
 		Ok(invoice)
 	}
 
