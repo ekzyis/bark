@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
-use futures::{FutureExt, StreamExt};
+use futures::StreamExt;
 use log::{info, warn};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -111,9 +111,9 @@ impl DaemonProcess {
 				}
 			}
 
-			futures::select! {
-				_ = tokio::time::sleep(SLOW_INTERVAL).fuse() => {},
-				_ = self.shutdown.cancelled().fuse() => {
+			tokio::select! {
+				_ = tokio::time::sleep(SLOW_INTERVAL) => {},
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting mailbox messages process...");
 					break;
 				},
@@ -150,10 +150,10 @@ impl DaemonProcess {
 				warn!("An error occured while performing maintenance refresh: {e:#}");
 			}
 
-			futures::select! {
-				_ = tokio::time::sleep(SLOW_INTERVAL).fuse() => {},
+			tokio::select! {
+				_ = tokio::time::sleep(SLOW_INTERVAL) => {},
 
-				_ = self.shutdown.cancelled().fuse() => {
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting maintenance refresh process...");
 					break;
 				},
@@ -180,14 +180,14 @@ impl DaemonProcess {
 		let mut events = self.wallet.subscribe_round_events().await?;
 
 		loop {
-			futures::select! {
-				res = events.next().fuse() => {
+			tokio::select! {
+				res = events.next() => {
 					let event = res.context("events stream broke")?
 						.context("error on event stream")?;
 
 					self.wallet.progress_pending_rounds(Some(&event)).await?;
 				},
-				_ = self.shutdown.cancelled().fuse() => {
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting inner round events process...");
 					return Ok(());
 				},
@@ -206,9 +206,9 @@ impl DaemonProcess {
 				}
 			}
 
-			futures::select! {
-				_ = tokio::time::sleep(SLOW_INTERVAL).fuse() => {},
-				_ = self.shutdown.cancelled().fuse() => {
+			tokio::select! {
+				_ = tokio::time::sleep(SLOW_INTERVAL) => {},
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting round events process...");
 					break;
 				},
@@ -219,9 +219,9 @@ impl DaemonProcess {
 	/// Run a process that will recursively check the server connection
 	async fn run_server_connection_check_process(&self) {
 		loop {
-			futures::select! {
-				_ = tokio::time::sleep(FAST_INTERVAL).fuse() => {},
-				_ = self.shutdown.cancelled().fuse() => {
+			tokio::select! {
+				_ = tokio::time::sleep(FAST_INTERVAL) => {},
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting server connection check process...");
 					break;
 				},
@@ -241,8 +241,8 @@ impl DaemonProcess {
 		slow_interval.reset();
 
 		loop {
-			futures::select! {
-				_ = fast_interval.tick().fuse() => {
+			tokio::select! {
+				_ = fast_interval.tick() => {
 					if !self.connected.load(Ordering::Relaxed) {
 						continue;
 					}
@@ -250,7 +250,7 @@ impl DaemonProcess {
 					self.run_lightning_sync().await;
 					fast_interval.reset();
 				},
-				_ = medium_interval.tick().fuse() => {
+				_ = medium_interval.tick() => {
 					if !self.connected.load(Ordering::Relaxed) {
 						continue;
 					}
@@ -259,7 +259,7 @@ impl DaemonProcess {
 					self.run_offboards_sync().await;
 					medium_interval.reset();
 				},
-				_ = slow_interval.tick().fuse() => {
+				_ = slow_interval.tick() => {
 					if !self.connected.load(Ordering::Relaxed) {
 						continue;
 					}
@@ -268,7 +268,7 @@ impl DaemonProcess {
 					self.run_exits().await;
 					slow_interval.reset();
 				},
-				_ = self.shutdown.cancelled().fuse() => {
+				_ = self.shutdown.cancelled() => {
 					info!("Shutdown signal received! Shutting sync processes...");
 					break;
 				},
