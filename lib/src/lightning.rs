@@ -432,6 +432,15 @@ pub trait OfferAmountExt: Borrow<OfferAmount> {
 
 impl OfferAmountExt for OfferAmount {}
 
+pub struct LightningEntropySource;
+
+impl lightning::sign::EntropySource for LightningEntropySource {
+	fn get_secure_random_bytes(&self) -> [u8; 32] {
+		bitcoin::secp256k1::rand::random()
+	}
+}
+
+
 #[cfg(test)]
 mod test {
 	use super::*;
