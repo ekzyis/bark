@@ -1,5 +1,6 @@
 use bitcoin::constants::ChainHash;
 pub use lightning::offers::invoice::Bolt12Invoice;
+pub use lightning::offers::invoice_request::InvoiceRequest;
 pub use lightning::offers::nonce::Nonce;
 pub use lightning_invoice::Bolt11Invoice;
 pub use lightning::offers::offer::{Amount as OfferAmount, Offer};
@@ -440,6 +441,19 @@ impl lightning::sign::EntropySource for LightningEntropySource {
 	}
 }
 
+pub trait Bolt12InvoiceRequestExt: Borrow<InvoiceRequest> {
+	fn bytes(&self) -> Vec<u8> {
+		let mut bytes = Vec::new();
+		self.borrow().write(&mut bytes).expect("Writing into a Vec is infallible");
+		bytes
+	}
+
+	fn from_bytes(bytes: &[u8]) -> Result<InvoiceRequest, Bolt12ParseError> {
+		InvoiceRequest::try_from(bytes.to_vec())
+	}
+}
+
+impl Bolt12InvoiceRequestExt for InvoiceRequest {}
 
 #[cfg(test)]
 mod test {
