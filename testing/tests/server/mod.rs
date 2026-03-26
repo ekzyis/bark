@@ -1,5 +1,6 @@
 mod ban;
 mod block_index;
+mod mailbox;
 mod postgres;
 mod postgres_migrations;
 
