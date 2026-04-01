@@ -1718,6 +1718,74 @@ async fn bark_can_pay_bolt12_intra_server() {
 	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
 }
 
+/// Test bolt12 payment across two different Ark servers.
+///
+/// Topology:
+///   bark_receiver (srv1, CLN receiver with offers disabled)
+///   bark_sender   (srv2, CLN sender with offers enabled)
+///
+/// The sender's CLN fetches the invoice from the receiver's CLN via
+/// onion messages. The receiver's offers plugin must be disabled so
+/// the hold plugin handles the invoice request instead.
+#[tokio::test]
+async fn bark_can_receive_bolt12_inter_ark() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_inter_ark").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd_receiver").await;
+
+	// Two separate Ark servers, each linked to their own CLN node
+	let srv1 = ctx.captaind("server_receiver")
+		.lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let srv2 = ctx.captaind("server_sender")
+		.lightningd(&lightning.external).funded(btc(10)).create().await;
+
+	let bark_receiver = Arc::new(ctx.bark("bark-receiver", &srv1)
+		.funded(btc(5)).create().await);
+	let bark_sender = Arc::new(ctx.bark("bark-sender", &srv2)
+		.funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark_receiver.board_and_confirm_and_register(&ctx, board_amount).await;
+	bark_sender.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Receiver registers a bolt12 offer and subscribes to mailbox
+	let offer_info = bark_receiver.bolt12_offer(Some("inter-ark offer"), None).await;
+	info!("Registered offer: {}", offer_info.offer);
+
+	let bark_client = bark_receiver.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// Ensure vtxopool is ready before the payment starts — the claim
+	// needs VTXOs from the pool and we don't want to waste time waiting
+	// during the payment flow.
+	srv1.wait_for_vtxopool(&ctx).await;
+
+	// Sender pays the offer across the two Ark servers.
+	// The inter-ark flow is longer than intra-server: onion round trip
+	// for fetchinvoice, then CLN payment, then claim.
+	let pay_amount = sat(500_000);
+	let bark_sender2 = bark_sender.clone();
+	let offer_str = offer_info.offer.clone();
+	let pay_handle = tokio::spawn(async move {
+		bark_sender2.pay_lightning_wait(offer_str, Some(pay_amount)).await;
+	});
+
+	// Wait for the full bolt12 round trip: onion invoice_request →
+	// mailbox → bark builds invoice → onion reply → CLN payment →
+	// hold plugin catches HTLC → pending receive stored.
+	tokio::time::sleep(Duration::from_secs(5)).await;
+
+	bark_receiver.lightning_receive_all().wait_millis(15_000).await;
+
+	pay_handle.await.unwrap();
+
+	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
+}
+
 /// Test bolt11 and bolt12 receive over a 5-hop lightning route.
 ///
 /// Topology: sender → hop1 → hop2 → ... → hop4 → receiver
