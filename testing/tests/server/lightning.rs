@@ -8,7 +8,9 @@ use bitcoin::secp256k1::Keypair;
 use log::{info, trace};
 
 use ark::{ProtocolEncoding, Vtxo, SECP};
+use ark::VtxoPolicy;
 use ark::arkoor::ArkoorDestination;
+use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::attestations::ArkoorCosignAttestation;
 use ark::vtxo::Full;
 use bark::Wallet;
@@ -870,4 +872,107 @@ async fn initiate_lightning_payment_fails_without_register_vtxos() {
 	let err = bark_1.try_pay_lightning(invoice, None, false).await.unwrap_err();
 	assert!(err.to_string().contains("does not exist") || err.to_string().contains("NULL signed_tx"),
 		"Expected error about missing or unsigned transaction, got: {err}");
+}
+
+/// A VTXO created in a round whose forfeit transactions have not been
+/// signed yet must not be spendable. This test reproduces the bug where
+/// the server accepts a lightning payment using such a locked VTXO.
+#[tokio::test]
+async fn should_refuse_spending_locked_vtxo() {
+	let ctx = TestContext::new("server/should_refuse_spending_locked_vtxo").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("server")
+		.lightningd(&lightning.sender)
+		.funded(btc(10))
+		.create().await;
+
+	// Set round_tx_required_confirmations very high so that bark never
+	// signs the forfeit transactions after a refresh round. This leaves
+	// the new VTXO in a "locked" state on the server: it exists in the
+	// database but its input forfeits have not been signed yet.
+	let bark = ctx.bark("bark", &srv)
+		.cfg(|cfg| cfg.round_tx_required_confirmations = 999)
+		.funded(sat(1_000_000))
+		.create().await;
+
+	bark.board_all().await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	bark.sync().await;
+
+	// Refresh the VTXO in a round. Because round_tx_required_confirmations
+	// is set very high, bark will never sign the forfeits.
+	let wallet = bark.client().await;
+	let vtxos = wallet.spendable_vtxos().await.unwrap();
+	let (refresh, _) = tokio::join!(
+		wallet.refresh_vtxos(vtxos),
+		srv.trigger_round(),
+	);
+	refresh.unwrap();
+
+	// Get the unlock_hash from the pending round state in bark's database
+	let pending = wallet.pending_round_states().await.unwrap();
+	assert_eq!(pending.len(), 1, "should have exactly one pending round");
+	let unlock_hash = pending[0].state().unlock_hash()
+		.expect("non-interactive round should have an unlock_hash");
+
+	// Query the server for the output VTXOs using the unlock_hash.
+	// These are the new VTXOs created by the round whose forfeits
+	// have not been signed — they should not be spendable.
+	let mut rpc = srv.get_public_rpc().await;
+	let resp = rpc.round_participation_status(protos::RoundParticipationStatusRequest {
+		unlock_hash: unlock_hash.to_byte_array().to_vec(),
+	}).await.unwrap().into_inner();
+
+	let new_vtxos = resp.output_vtxos.into_iter()
+		.map(|v| <Vtxo<Full>>::deserialize(&v))
+		.collect::<Result<Vec<_>, _>>()
+		.expect("invalid output VTXOs from server");
+	assert_eq!(new_vtxos.len(), 1, "should have exactly one new VTXO");
+	let locked_vtxo = new_vtxos.into_iter().next().unwrap();
+
+	// Get the keypair for the locked VTXO's user pubkey
+	let (_, keypair) = wallet.pubkey_keypair(&locked_vtxo.user_pubkey()).await.unwrap()
+		.expect("should have keypair for locked vtxo");
+
+	// Construct a lightning payment request using the locked VTXO
+	let ark_info = srv.ark_info().await;
+	let tip = ctx.bitcoind().get_block_count().await as u32;
+	let expiry = tip + ark_info.htlc_send_expiry_delta as u32;
+
+	let pay_amount = sat(100_000);
+	let invoice: Bolt11Invoice = lightning.receiver
+		.invoice(Some(pay_amount), "locked_vtxo_test", "test").await
+		.parse().unwrap();
+
+	let (change_keypair, _) = wallet.derive_store_next_keypair().await.unwrap();
+	let htlc_policy = VtxoPolicy::new_server_htlc_send(
+		change_keypair.public_key(), invoice.payment_hash().clone().into(), expiry,
+	);
+
+	let input_amount = locked_vtxo.amount();
+	let builder = ArkoorPackageBuilder::new_with_checkpoints(
+		[locked_vtxo],
+		vec![
+			ArkoorDestination { total_amount: pay_amount, policy: htlc_policy },
+			ArkoorDestination {
+				total_amount: input_amount - pay_amount,
+				policy: VtxoPolicy::new_pubkey(change_keypair.public_key()),
+			},
+		],
+	).expect("failed to construct arkoor package")
+		.generate_user_nonces(&[keypair])
+		.expect("invalid nb of keypairs");
+
+	let package_cosign_request = protos::ArkoorPackageCosignRequest::from(
+		builder.cosign_request(),
+	);
+	let cosign_request = protos::LightningPayHtlcCosignRequest {
+		parts: package_cosign_request.parts,
+	};
+
+	// This should fail because the input VTXO is locked (forfeits not signed)
+	let result = rpc.request_lightning_pay_htlc_cosign(cosign_request).await;
+	assert!(result.is_err(), "server should refuse to cosign with a locked VTXO, but it succeeded");
 }
