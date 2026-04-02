@@ -7,6 +7,10 @@
 //!   lightning addresses, output scripts, bitcoin addresses, ark addresses)
 //!   and returns structured [`PaymentDetails`] with per-method fee estimates
 //!   and validation errors.
+//!
+//! - **Construction**: [`Wallet::bip321_uri`] returns a [`BarkBip321UriBuilder`]
+//!   for creating BIP 321 URIs backed by the wallet's Ark and Lightning
+//!   capabilities.
 
 use std::str::FromStr;
 
@@ -23,9 +27,10 @@ use bitcoin_ext::AmountExt;
 use crate::arkoor::ArkoorAddressError;
 use crate::{FeeEstimate, Wallet};
 use crate::movement::PaymentMethod;
+use crate::onchain::GetAddress;
 
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
-struct BarkExtension {
+pub struct BarkExtension {
 	ark: Vec<FieldWithAttributes<ark::Address>>,
 }
 
@@ -109,6 +114,171 @@ pub struct PaymentDetails {
 	pub label: Option<String>,
 	pub message: Option<String>,
 	pub methods: Vec<PaymentMethodDetails>,
+}
+
+/// Builder for constructing a [`Bip321Uri`] backed by a bark [`Wallet`].
+///
+/// Each setter records the intent; the actual address/invoice generation
+/// happens in [`build`](Self::build). The `bool` parameter on setters
+/// controls the BIP 321 `req-` flag: when `true` the parameter is marked
+/// as required, meaning wallets that do not understand it must reject the URI.
+///
+/// # Example
+///
+/// ```ignore
+/// let mut builder = wallet.bip321_uri();
+/// builder.set_amount(Amount::from_sat(100_000), false)?;
+/// builder.ark(false);
+/// builder.lightning_invoice(false)?;
+/// let uri = builder.build().await?;
+/// ```
+pub struct BarkBip321UriBuilder<'a> {
+	wallet: &'a mut Wallet,
+
+	amount: Option<Amount>,
+	label: Option<String>,
+	message: Option<String>,
+
+	onchain: Option<&'a mut dyn GetAddress>,
+	ark: Option<bool>,
+	lightning: Option<bool>,
+}
+
+impl<'a> BarkBip321UriBuilder<'a> {
+	pub fn new(wallet: &'a mut Wallet) -> Self {
+		Self {
+			wallet,
+
+			amount: None,
+			label: None,
+			message: None,
+
+			onchain: None,
+			ark: None,
+			lightning: None,
+		}
+	}
+
+	pub fn set_label(&mut self, label: String) {
+		self.label = Some(label);
+	}
+
+	pub fn label(&self) -> Option<&String> {
+		self.label.as_ref()
+	}
+
+	pub fn set_message(&mut self, message: String) {
+		self.message = Some(message);
+	}
+
+	pub fn message(&self) -> Option<&String> {
+		self.message.as_ref()
+	}
+
+	pub fn set_amount(&mut self, amount: Amount) -> anyhow::Result<()> {
+		if amount == Amount::ZERO {
+			bail!("amount cannot be zero")
+		} else {
+			self.amount = Some(amount);
+			Ok(())
+		}
+	}
+
+	pub fn amount(&self) -> Option<&Amount> {
+		self.amount.as_ref()
+	}
+
+	/// Include an onchain address destination in the URI.
+	pub fn onchain(&mut self, onchain: &'a mut dyn GetAddress) {
+		self.onchain = Some(onchain);
+	}
+
+	/// Include an Ark address destination in the URI.
+	pub fn ark(&mut self, required: bool) {
+		self.ark = Some(required);
+	}
+
+	/// Include a BOLT11 Lightning invoice destination in the URI.
+	///
+	/// Requires [`set_amount`](Self::set_amount) to have been called first,
+	/// because the builder needs an amount to generate the invoice.
+	pub fn lightning_invoice(&mut self, required: bool) -> anyhow::Result<()> {
+		if self.amount().is_none() {
+			bail!("amount is required to enable lightning invoice payment method");
+		}
+		self.lightning = Some(required);
+		Ok(())
+	}
+
+	/// Enable all supported payment methods (Ark + Lightning) as non-required.
+	///
+	/// Requires [`set_amount`](Self::set_amount) to have been called first.
+	pub fn all(&mut self, onchain: &'a mut dyn GetAddress) -> anyhow::Result<()> {
+		self.onchain(onchain);
+		self.all_offchain()?;
+		Ok(())
+	}
+
+	/// Enable all supported offchain payment methods (Ark + Lightning) as non-required.
+	///
+	/// Requires [`set_amount`](Self::set_amount) to have been called first.
+	pub fn all_offchain(&mut self) -> anyhow::Result<()> {
+		if self.amount().is_none() {
+			bail!("amount is required to enable all payment methods");
+		}
+		self.ark(false);
+		self.lightning_invoice(false)?;
+		Ok(())
+	}
+
+	/// Consume the builder, generate addresses/invoices, and return the URI.
+	pub async fn build(self) -> anyhow::Result<BarkBip321Uri> {
+		let mut uri = BarkBip321Uri::new();
+
+		if let Some(amount) = self.amount {
+			uri.set_amount(amount).context("failed to set amount")?;
+		}
+		if let Some(label) = self.label {
+			uri.set_label(label);
+		}
+		if let Some(message) = self.message {
+			uri.set_message(message);
+		}
+
+		if let Some(onchain) = self.onchain {
+			let address = onchain.address().await
+				.context("failed to get onchain address")?;
+			// As per BIP 321, onchain addresses are only supported on mainnet.
+			if self.wallet.network().await? == Network::Bitcoin {
+				uri.set_address(address.into_unchecked())
+					.context("failed to set address")?;
+			} else {
+				uri.push_tb(address.into_unchecked(), false)?;
+			}
+		}
+
+		if let Some(required) = self.ark {
+			let address = self.wallet.new_address().await
+				.context("failed to generate new ark address")?;
+
+			uri.extensions_mut().ark.push(FieldWithAttributes::new(address, required));
+		}
+
+		if let Some(required) = self.lightning {
+			let amount = self.amount
+				.context("lightning requires an amount to be set")?;
+
+			let invoice = self.wallet.bolt11_invoice(amount, None).await
+				.context("failed to generate lightning invoice")?;
+
+			uri.push_lightning(invoice, required);
+		}
+
+		let res = uri.validate();
+		debug_assert!(res.is_ok());
+
+		Ok(uri)
+	}
 }
 
 impl Wallet {
@@ -502,5 +672,29 @@ impl Wallet {
 			m.fee_estimate.as_ref().map(|f| f.fee).unwrap_or(Amount::MAX)
 		});
 		Ok(details)
+	}
+
+	/// Create a builder for constructing a BIP 321 payment URI.
+	pub fn bip321_uri<'a>(&'a mut self) -> BarkBip321UriBuilder<'a> {
+		BarkBip321UriBuilder::new(self)
+	}
+
+	/// Create a BIP 321 URI with all payment methods enabled.
+	pub fn bip321_uri_all_enabled<'a>(
+		&'a mut self, onchain: &'a mut dyn GetAddress, input_amount: Amount
+	) -> anyhow::Result<BarkBip321UriBuilder<'a>> {
+		let mut builder = self.bip321_uri();
+		builder.set_amount(input_amount)?;
+		builder.all(onchain)?;
+		Ok(builder)
+	}
+
+	pub fn bip321_uri_all_offchain_enabled<'a>(
+		&'a mut self, input_amount: Amount
+	) -> anyhow::Result<BarkBip321UriBuilder<'a>> {
+		let mut builder = self.bip321_uri();
+		builder.set_amount(input_amount)?;
+		builder.all_offchain()?;
+		Ok(builder)
 	}
 }

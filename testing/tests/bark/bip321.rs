@@ -35,6 +35,57 @@ async fn parse_payment_details() {
 
 	let amount = sat(50_000);
 
+	// -- BIP 321 with ark + lightning --
+	// NB: onchain is omitted because the builder requires a GetAddress implementor
+	// (OnchainWallet) which is not available through the test Wallet API.
+	{
+		let mut wallet1 = uri_builder_bark.client().await;
+		let mut onchain1 = uri_builder_bark.onchain_client().await;
+		let mut builder = wallet1.bip321_uri();
+		builder.set_amount(amount).unwrap();
+		builder.all(&mut onchain1).unwrap();
+		builder.set_label("test-label".to_string());
+		builder.set_message("test-message".to_string());
+
+		let res = builder.build().await;
+		assert!(res.is_ok(), "build should succeed: {:?}", res);
+		let uri = res.unwrap();
+
+		let details = uri_parser_bark.try_parse_payment_details(&uri.to_string(), None).await.unwrap();
+
+		assert_eq!(details.amount, Some(amount));
+		assert_eq!(details.label.as_deref(), Some("test-label"));
+		assert_eq!(details.message.as_deref(), Some("test-message"));
+		assert_eq!(details.methods.len(), 3);
+		assert!(details.methods.iter().any(|m| m.method.is_bitcoin()), "should have onchain method");
+		assert!(details.methods.iter().any(|m| m.method.is_ark()), "should have ark method");
+		assert!(details.methods.iter().any(|m| m.method.is_lightning()), "should have lightning method");
+		assert!(
+			details.methods.iter().all(|m| m.errors.is_empty()),
+			"all methods should be valid",
+		);
+	}
+
+	// -- BIP 321 with ark only --
+	{
+		let mut wallet1 = uri_builder_bark.client().await;
+		let mut builder = wallet1.bip321_uri();
+		builder.set_amount(amount).unwrap();
+		builder.ark(false);
+		let uri = builder.build().await.unwrap();
+
+		let details = uri_parser_bark.try_parse_payment_details(&uri.to_string(), None).await.unwrap();
+
+		assert!(details.methods[0].method.is_ark());
+		assert_eq!(details.methods[0].fee_estimate, Some(FeeEstimate {
+			gross_amount: amount,
+			fee: Amount::ZERO,
+			net_amount: amount,
+			vtxos_spent: vec![vtxo],
+		}));
+		assert!(details.methods[0].errors.is_empty());
+	}
+
 	// -- BIP 321 with invalid ark address (foreign server, manual URI) --
 	{
 		let btc_addr = ctx.bitcoind().get_new_address();
@@ -71,6 +122,28 @@ async fn parse_payment_details() {
 			.expect("ark method should be present");
 		assert_eq!(ark_method.method, PaymentMethod::Ark(foreign_ark_addr));
 		assert_eq!(ark_method.errors, vec![PaymentMethodError::InvalidArkAddress(ArkoorAddressError::ServerMismatch)]);
+	}
+
+	// -- BIP 321 with amount only (onchain, manual URI) --
+	{
+		let mut wallet1 = uri_builder_bark.client().await;
+		let mut onchain1 = uri_builder_bark.onchain_client().await;
+		let mut builder = wallet1.bip321_uri();
+		builder.set_amount(amount).unwrap();
+		builder.onchain(&mut onchain1);
+		let uri = builder.build().await.unwrap();
+		let details = uri_parser_bark.try_parse_payment_details(&uri.to_string(), None).await.unwrap();
+
+		assert_eq!(details.amount, Some(amount));
+		assert_eq!(details.methods.len(), 1);
+		assert!(details.methods[0].method.is_bitcoin());
+		assert_eq!(details.methods[0].fee_estimate, Some(FeeEstimate {
+			gross_amount: amount + Amount::from_sat(938),
+			fee: Amount::from_sat(938),
+			net_amount: amount,
+			vtxos_spent: vec![vtxo],
+		}));
+		assert!(details.methods[0].errors.is_empty(), "valid address should have no errors");
 	}
 
 	// -- Bare lightning invoice (built by wallet_1, parsed by wallet_2) --
