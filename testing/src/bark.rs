@@ -256,13 +256,13 @@ impl Bark {
 		wallet.estimate_offboard(address, &vtxos).await.unwrap()
 	}
 
-	pub async fn estimate_send_onchain(
+	pub async fn estimate_send_onchain_fee(
 		&self,
 		address: &Address,
 		amount: Amount,
 	) -> bark::FeeEstimate {
 		let wallet = self.client().await;
-		wallet.estimate_send_onchain(address, amount).await.unwrap()
+		wallet.estimate_send_onchain_fee(address, amount).await.unwrap()
 	}
 
 	pub fn bitcoind(&self) -> Option<&Bitcoind> {

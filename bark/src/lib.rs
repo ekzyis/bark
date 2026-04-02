@@ -308,6 +308,7 @@ pub mod pid_lock;
 
 mod arkoor;
 mod board;
+mod bip321;
 mod config;
 mod daemon;
 mod fees;
