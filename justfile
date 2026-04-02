@@ -94,6 +94,12 @@ test-unit-codecov TEST="":
 		--exclude ark-testing --no-report {{TEST}}
 
 test-integration TEST="": ensure-build-bins docker-pull
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ -d "{{BITCOIND_SNAPSHOT_DIR}}" ]; then
+		echo "Removing existing bitcoind snapshot..."
+		rm -rf "{{BITCOIND_SNAPSHOT_DIR}}"
+	fi
 	cargo nextest run --no-fail-fast --profile {{NEXTEST_PROFILE}} --package ark-testing \
 		-E 'not binary(tor)' {{TEST}}
 alias int := test-integration
