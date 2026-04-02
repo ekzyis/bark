@@ -151,7 +151,7 @@ let
 		ESPLORA_ELECTRS_EXEC = "${esploraElectrs}/bin/electrs";
 		MEMPOOL_ELECTRS_EXEC = "${mempoolElectrs}/bin/electrs";
 		LIGHTNINGD_EXEC = if isDarwin then null else "${clightning}/bin/lightningd";
-		LIGHTNINGD_DOCKER_IMAGE = if isDarwin then "docker.io/secondark/cln-hold:v${lightningVersion}" else null;
+		LIGHTNINGD_DOCKER_IMAGE = if isDarwin then "docker.io/acidbunny21/cln-hold:v25.12.1-prio1" else null;
 		LIGHTNINGD_PLUGIN_DIR = if isDarwin then "/plugins" else "${cln-plugins}";
 		TOR_EXEC = "${pkgs.tor}/bin/tor";
 		# For CC crate to compile C code to WASM

@@ -23,9 +23,9 @@ RUN echo "Installing Rust toolchains version ${RUSTUP_TOOLCHAIN_VERSION}..." && 
 	rustup toolchain install ${RUSTUP_TOOLCHAIN_VERSION}
 
 RUN echo "Installing c-lightning hold invoice plugin in /hold/" && \
-	git clone https://github.com/BoltzExchange/hold.git && \
+	git clone https://github.com/acidbunny21/hold.git && \
 	cd hold && \
-	git checkout v0.3.3 && \
+	git checkout hooks-priorization && \
 	cargo build && \
 	chown root:root /hold/target/debug/hold && \
 	chmod a+x /hold/target/debug/hold
