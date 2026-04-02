@@ -135,7 +135,7 @@ use bitcoin::{
 	Address, Amount, FeeRate, Psbt, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness, sighash
 };
 use bitcoin::consensus::Params;
-use log::{error, info, trace, warn};
+use log::{debug, error, info, trace, warn};
 
 use ark::{Vtxo, VtxoId};
 use ark::vtxo::Full;
@@ -320,8 +320,8 @@ impl Exit {
 				"Exit not started: all {} VTXOs (total {}) are below the dust limit. \
 				To exit and consolidate dust, you need to refresh your VTXOs first \
 				(requires total balance >= {})",
-				dust.len(), 
-				dust.iter().map(|v| v.amount()).sum::<Amount>(), 
+				dust.len(),
+				dust.iter().map(|v| v.amount()).sum::<Amount>(),
 				P2TR_DUST,
 			);
 			return Ok(());
@@ -352,7 +352,7 @@ impl Exit {
 			let vtxo = vtxo.borrow();
 			let vtxo_id = vtxo.id();
 			if self.exit_vtxos.iter().any(|ev| ev.id() == vtxo_id) {
-				warn!("VTXO {} is already in the exit process", vtxo_id);
+				debug!("VTXO {} is already in the exit process", vtxo_id);
 				continue;
 			}
 
@@ -366,7 +366,7 @@ impl Exit {
 
 			// We avoid composing the TXID vector since that requires access to the onchain wallet,
 			// as such the ExitVtxo will be considered uninitialized.
-			trace!("Starting exit for VTXO: {}", vtxo_id);
+			warn!("Starting exit for VTXO: {}", vtxo_id);
 			let exit = ExitVtxo::new(vtxo, tip);
 			self.persister.store_exit_vtxo_entry(&StoredExit::new(&exit)).await?;
 			self.persister.update_vtxo_state_checked(
