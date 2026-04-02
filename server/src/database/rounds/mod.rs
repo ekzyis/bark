@@ -20,7 +20,7 @@ use ark::rounds::{RoundId, RoundSeq};
 use ark::tree::signed::{CachedSignedVtxoTree, UnlockHash, UnlockPreimage};
 use bitcoin_ext::BlockHeight;
 
-use crate::database::model::VirtualTransaction;
+use crate::database::model::{SpendState, VirtualTransaction};
 use crate::database::Db;
 use crate::database::query;
 use crate::round::InteractiveParticipation;
@@ -127,13 +127,22 @@ impl Db {
 			.chain(signed_internal_vtxs)
 			.collect::<Vec<_>>();
 
+		// Insert internal (structural) VTXOs as spendable — they get immediately
+		// consumed by spend_info within the same transaction.
+		// Insert output (leaf) VTXOs as unclaimed — the server hasn't released the
+		// unlock preimage yet, so they should not be spendable until claimed.
 		query::update_virtual_transaction_tree(
 			&tx,
 			vtxs,
-			signed_tree.internal_vtxos()
-				.chain(signed_tree.output_vtxos().map(ServerVtxo::from)),
+			signed_tree.internal_vtxos(),
 			signed_tree.spend_info(),
+			SpendState::Spendable,
 		).await?;
+		query::upsert_vtxos(
+			&tx,
+			signed_tree.output_vtxos().map(ServerVtxo::from),
+			SpendState::Unclaimed,
+		).await.context("failed to insert output vtxos")?;
 
 		// and the virtual txs (unsigned at this point, signed tx will be set after signing)
 		query::upsert_virtual_transaction(&tx, funding_txid, None, true, None).await?;

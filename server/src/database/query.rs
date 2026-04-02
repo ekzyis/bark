@@ -448,6 +448,7 @@ pub async fn update_virtual_transaction_tree<'a, G, V>(
 	new_virtual_txs: impl IntoIterator<Item = VirtualTransaction<'a>>,
 	new_vtxos: impl IntoIterator<Item = V>,
 	spend_info: impl IntoIterator<Item = (VtxoId, Txid)>,
+	spend_state: SpendState,
 ) -> anyhow::Result<()>
 where
 	V: Borrow<ServerVtxo<G>>,
@@ -459,12 +460,33 @@ where
 		).await?;
 	}
 
-	upsert_vtxos(tx, new_vtxos, SpendState::Spendable).await
+	upsert_vtxos(tx, new_vtxos, spend_state).await
 		.context("failed to upsert VTXOs")?;
 
 	let (vtxos, txids) = spend_info.into_iter().collect::<(Vec<_>, Vec<_>)>();
 	oor::mark_package_spent(tx, &vtxos, &txids).await
 		.context("failed to mark VTXO as spent")?;
+
+	Ok(())
+}
+
+/// Transition VTXOs from `unclaimed` to `spendable`.
+///
+/// Round output VTXOs start as `unclaimed` because the server hasn't released
+/// the unlock preimage yet. Once all forfeits are signed and the preimage is
+/// released, this function claims the VTXOs, making them available for spending.
+///
+/// Only affects VTXOs whose `spend_state` is currently `unclaimed`.
+pub async fn claim_vtxos<T: GenericClient>(
+	client: &T,
+	vtxo_ids: &[VtxoId],
+) -> anyhow::Result<()> {
+	let ids: Vec<String> = vtxo_ids.iter().map(|id| id.to_string()).collect();
+	client.execute(
+		"UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
+		WHERE vtxo_id = ANY($1) AND spend_state = 'unclaimed';",
+		&[&ids],
+	).await.context("failed to mark vtxos as spendable")?;
 
 	Ok(())
 }

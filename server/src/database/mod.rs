@@ -311,10 +311,18 @@ impl Db {
 		let mut conn = self.get_conn().await.context("failed to connect to db")?;
 		let tx = conn.transaction().await.context("failed to start db transaction")?;
 
-		query::update_virtual_transaction_tree(&tx, new_virtual_txs, new_vtxos, spend_info).await?;
+		query::update_virtual_transaction_tree(
+			&tx, new_virtual_txs, new_vtxos, spend_info, SpendState::Spendable,
+		).await?;
 
 		tx.commit().await?;
 		Ok(())
+	}
+
+	/// Transition VTXOs from `unclaimed` to `spendable` after the unlock preimage is released.
+	pub async fn claim_vtxos(&self, vtxo_ids: &[VtxoId]) -> anyhow::Result<()> {
+		let conn = self.get_conn().await?;
+		query::claim_vtxos(&*conn, vtxo_ids).await
 	}
 
 	pub async fn upsert_virtual_transaction(
@@ -768,7 +776,9 @@ impl Db {
 			input_vtxos.iter().map(|v| v.id()),
 			offboard_txid,
 		).collect::<Vec<_>>();
-		query::update_virtual_transaction_tree(&tx, vtxs, server_vtxos, spend_info).await?;
+		query::update_virtual_transaction_tree(
+			&tx, vtxs, server_vtxos, spend_info, SpendState::Spendable,
+		).await?;
 
 		// we already check for spendableness in the above call
 		// we can't check here again because the above call sets "oor_spent_in" column

@@ -149,6 +149,22 @@ impl Server {
 		self.db.mark_server_may_own_descendants(txids).await
 			.context("failed to mark server_may_own_descendants")?;
 
+		// Mark the output VTXOs as spendable now that the preimage is being released.
+		let round_id = part.round_id
+			.context("round participation has no round_id")?;
+		let round = self.db.get_round(round_id).await?
+			.context("round not found for participation")?;
+		let tree = round.signed_tree.into_cached_tree();
+		let output_vtxo_ids = part.outputs.iter()
+			.map(|output| {
+				let idx = tree.spec.spec.leaf_idx_of_req(&output.vtxo_request)
+					.with_context(|| format!("output req {:?} not in round {}", output, round_id))?;
+				Ok(tree.build_vtxo(idx).id())
+			})
+			.collect::<anyhow::Result<Vec<_>>>()?;
+		self.db.claim_vtxos(&output_vtxo_ids).await
+			.context("failed to mark output vtxos as spendable")?;
+
 		Ok(part.unlock_preimage.leak_owned())
 	}
 }
