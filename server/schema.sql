@@ -388,12 +388,14 @@ BEGIN
 		server_pubkey, amount, anchor_point,
 		oor_spent_txid, spent_in_round, offboarded_in,
 		lightning_htlc_subscription_id, banned_until_height,
+		spend_state,
 		created_at, updated_at
 	) VALUES (
 		OLD.id, OLD.vtxo_id, OLD.vtxo_txid, OLD.vtxo, OLD.expiry, OLD.exit_delta, OLD.policy_type, OLD.policy,
 		OLD.server_pubkey, OLD.amount, OLD.anchor_point,
 		OLD.oor_spent_txid, OLD.spent_in_round, OLD.offboarded_in,
 		OLD.lightning_htlc_subscription_id, OLD.banned_until_height,
+		OLD.spend_state,
 		OLD.created_at, OLD.updated_at
 	);
 
@@ -1187,7 +1189,9 @@ CREATE TABLE public.vtxo (
     server_pubkey text NOT NULL,
     amount bigint NOT NULL,
     anchor_point text NOT NULL,
-    banned_until_height integer
+    banned_until_height integer,
+    spend_state text NOT NULL,
+    CONSTRAINT vtxo_spend_state_check CHECK ((spend_state = ANY (ARRAY['spendable'::text, 'unclaimed'::text, 'spent'::text])))
 );
 
 
@@ -1214,7 +1218,8 @@ CREATE TABLE public.vtxo_history (
     amount bigint,
     anchor_point text,
     lightning_htlc_subscription_id bigint,
-    banned_until_height integer
+    banned_until_height integer,
+    spend_state text
 );
 
 
@@ -1953,7 +1958,7 @@ CREATE INDEX vtxo_pool_vtxo_id_ix ON public.vtxo_pool USING btree (vtxo_id);
 -- Name: vtxo_spendable_ix; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX vtxo_spendable_ix ON public.vtxo USING btree (((oor_spent_txid IS NULL)), ((spent_in_round IS NULL)), ((offboarded_in IS NULL)), vtxo_id);
+CREATE INDEX vtxo_spendable_ix ON public.vtxo USING btree (spend_state, vtxo_id) WHERE (spend_state = 'spendable'::text);
 
 
 --
