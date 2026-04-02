@@ -237,6 +237,7 @@ impl Db {
 	pub async fn upsert_vtxos<V>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
+		spend_state: SpendState,
 	) -> anyhow::Result<()>
 	where
 		V: Borrow<ServerVtxo<Full>>,
@@ -244,7 +245,7 @@ impl Db {
 		let mut conn = self.get_conn().await?;
 		let tx = conn.transaction().await?;
 
-		query::upsert_vtxos(&tx, vtxos).await?;
+		query::upsert_vtxos(&tx, vtxos, spend_state).await?;
 
 		tx.commit().await?;
 		Ok(())
@@ -772,7 +773,7 @@ impl Db {
 		// we already check for spendableness in the above call
 		// we can't check here again because the above call sets "oor_spent_in" column
 		let stmt = tx.prepare_typed(
-			"UPDATE vtxo SET offboarded_in = $2, updated_at = NOW() WHERE vtxo_id = $1;",
+			"UPDATE vtxo SET offboarded_in = $2, spend_state = 'spent', updated_at = NOW() WHERE vtxo_id = $1;",
 			&[Type::TEXT, Type::TEXT],
 		).await?;
 		for vtxo in input_vtxos {

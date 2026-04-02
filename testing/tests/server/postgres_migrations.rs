@@ -1,7 +1,7 @@
 use ark::encode::ProtocolEncoding;
 use ark::ServerVtxo;
 use ark::test_util::VTXO_VECTORS;
-use server::database::Db;
+use server::database::{Db, SpendState};
 
 use ark_testing::TestContext;
 
@@ -15,7 +15,7 @@ async fn get_bare_vtxo_by_id() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos([vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos([vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	let bare = db.get_bare_vtxo_by_id(vtxo.id()).await.unwrap();
 

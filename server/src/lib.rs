@@ -32,7 +32,7 @@ mod txindex;
 pub mod utils;
 
 
-use crate::database::{BlockTable, VirtualTransaction};
+use crate::database::{BlockTable, SpendState, VirtualTransaction};
 pub use crate::intman::{CAPTAIND_API_KEY, CAPTAIND_CLI_API_KEY};
 pub use crate::config::Config;
 
@@ -953,10 +953,11 @@ impl Server {
 	pub async fn register_vtxos<V>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
+		spend_state: SpendState,
 	) -> anyhow::Result<()>
 	where
 		V: Borrow<ServerVtxo<Full>>,
 	{
-		self.db.upsert_vtxos(vtxos).await.context("db error occurred")
+		self.db.upsert_vtxos(vtxos, spend_state).await.context("db error occurred")
 	}
 }

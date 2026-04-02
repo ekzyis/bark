@@ -9,7 +9,7 @@ use ark::{ProtocolEncoding, ServerVtxo, SECP};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::test_util::dummy::DummyTestVtxoSpec;
 
-use server::database::{Db, MailboxPayload};
+use server::database::{Db, MailboxPayload, SpendState};
 use server_rpc::protos;
 
 use ark_testing::TestContext;
@@ -54,7 +54,8 @@ async fn mailbox_checkpoint_visibility_gap() {
 	}).collect();
 
 	db.upsert_vtxos(
-		vtxo_pairs.iter().map(|(_, v)| ServerVtxo::from(v.clone()))
+		vtxo_pairs.iter().map(|(_, v)| ServerVtxo::from(v.clone())),
+		SpendState::Spendable,
 	).await.expect("upsert vtxos");
 
 	let writers_done = Arc::new(AtomicBool::new(false));

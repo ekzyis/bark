@@ -63,9 +63,8 @@ impl Db {
 
 		// mark the input vtxos as refreshed
 		let stmt = tx.prepare_typed(
-			"UPDATE vtxo SET spent_in_round = $2, updated_at = NOW()
-			WHERE vtxo_id = $1 AND
-				oor_spent_txid IS NULL AND spent_in_round IS NULL AND offboarded_in IS NULL;",
+			"UPDATE vtxo SET spent_in_round = $2, spend_state = 'spent', updated_at = NOW()
+			WHERE vtxo_id = $1 AND spend_state = 'spendable';",
 			&[Type::TEXT, Type::INT8],
 		).await?;
 		for vtxo_id in input_vtxos {
@@ -348,7 +347,7 @@ impl Db {
 		}
 
 		let stmt = tx.prepare_typed(
-			"UPDATE vtxo SET oor_spent_txid = $2, updated_at = NOW() WHERE vtxo_id = $1",
+			"UPDATE vtxo SET oor_spent_txid = $2, spend_state = 'spent', updated_at = NOW() WHERE vtxo_id = $1",
 			&[Type::TEXT, Type::TEXT],
 		).await.context("error preparing vtxo query")?;
 		let rows_affected = tx.execute(&stmt, &[
