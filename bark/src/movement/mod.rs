@@ -285,8 +285,12 @@ impl MovementDestination {
 		Self::new(address.into(), amount)
 	}
 
-	pub fn bitcoin(address: bitcoin::Address, amount: Amount) -> Self {
+	pub fn bitcoin_address(address: bitcoin::Address, amount: Amount) -> Self {
 		Self::new(address.into(), amount)
+	}
+
+	pub fn bitcoin_script(script: bitcoin::ScriptBuf, amount: Amount) -> Self {
+		Self::new(script.into(), amount)
 	}
 
 	pub fn invoice(invoice: Invoice, amount: Amount) -> Self {

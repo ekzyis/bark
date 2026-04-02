@@ -866,16 +866,19 @@ pub async fn send_onchain(
 ) -> HandlerResult<Json<bark_json::cli::OffboardResult>> {
 	let wallet = state.require_wallet()?;
 
-	let addr = bitcoin::Address::from_str(&body.destination)
-		.badarg("invalid destination address")?
-		.require_network(wallet.network().await?)
-		.badarg("address is not valid for configured network")?;
-
 	let amount = Amount::from_sat(body.amount_sat);
 
-	let offboard_txid = wallet.send_onchain(addr, amount).await?;
+	let offboard_txid = if let Ok(addr) = bitcoin::Address::from_str(&body.destination) {
+		let addr = addr.require_network(wallet.network().await?)
+			.badarg("address is not valid for configured network")?;
+		wallet.send_onchain_address(addr, amount).await?
+	} else if let Ok(script) = bitcoin::ScriptBuf::from_hex(&body.destination) {
+		wallet.send_onchain_script(script, amount).await?
+	} else {
+		badarg!("invalid destination");
+	};
 
-	Ok(axum::Json(bark_json::cli::OffboardResult { offboard_txid }))
+	return Ok(axum::Json(bark_json::cli::OffboardResult { offboard_txid }))
 }
 
 #[utoipa::path(

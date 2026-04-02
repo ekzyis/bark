@@ -193,6 +193,12 @@ impl From<bitcoin::Address<NetworkChecked>> for PaymentMethod {
 	}
 }
 
+impl From<bitcoin::ScriptBuf> for PaymentMethod {
+	fn from(script: bitcoin::ScriptBuf) -> Self {
+		PaymentMethod::OutputScript(script)
+	}
+}
+
 impl From<Bolt11Invoice> for PaymentMethod {
 	fn from(invoice: Bolt11Invoice) -> Self {
 		PaymentMethod::Invoice(invoice.into())

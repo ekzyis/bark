@@ -172,13 +172,12 @@ impl Wallet {
 	///
 	/// If the wallet is lacking enough funds to send `amount` onchain, then the estimate will be
 	/// the maximum possible fee, assuming the user acquires enough funds to cover the payment.
-	pub async fn estimate_send_onchain(
+	pub async fn estimate_send_onchain_fee(
 		&self,
-		address: &bitcoin::Address,
+		script_buf: &bitcoin::ScriptBuf,
 		amount: Amount,
 	) -> Result<FeeEstimate> {
 		let (_, ark_info) = self.require_server().await?;
-		let script_buf = address.script_pubkey();
 
 		let (inputs, fee) = match self.select_vtxos_to_cover_with_fee(
 			amount, |a, v|
