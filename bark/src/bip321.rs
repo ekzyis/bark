@@ -15,7 +15,7 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use bitcoin::{Amount, Network};
+use bitcoin::{Amount, Network, Txid};
 use bitcoin::constants::ChainHash;
 use lnurllib::lightning_address::LightningAddress;
 use log::warn;
@@ -114,6 +114,12 @@ pub struct PaymentDetails {
 	pub label: Option<String>,
 	pub message: Option<String>,
 	pub methods: Vec<PaymentMethodDetails>,
+}
+
+pub enum PaymentInitOutput {
+	Onchain(Txid),
+	Lightning(Invoice),
+	Ark,
 }
 
 /// Builder for constructing a [`Bip321Uri`] backed by a bark [`Wallet`].
@@ -455,7 +461,6 @@ impl Wallet {
 				errors.push(PaymentMethodError::InvalidArkAddress(e));
 			},
 		}
-
 		let fee_estimate = match amount {
 			Some(amount) => {
 				match self.estimate_arkoor_payment_fee(amount).await {
@@ -672,6 +677,54 @@ impl Wallet {
 			m.fee_estimate.as_ref().map(|f| f.fee).unwrap_or(Amount::MAX)
 		});
 		Ok(details)
+	}
+
+	pub async fn send_payment(
+		&self,
+		payment_method: &PaymentMethod,
+		input_amount: Option<Amount>,
+		comment: Option<impl AsRef<str>>,
+	) -> anyhow::Result<PaymentInitOutput> {
+		let network = self.network().await?;
+
+		if comment.is_some() && !payment_method.supports_comment() {
+			warn!("comment ignored for payment method {}", payment_method.type_str());
+		}
+
+		let output = match payment_method {
+			PaymentMethod::Bitcoin(address) => {
+				let address = address.clone().require_network(network)?;
+				let amount = input_amount.context("amount is required for bitcoin address")?;
+				let txid = self.send_onchain(address, amount).await?;
+				PaymentInitOutput::Onchain(txid)
+			},
+			PaymentMethod::Invoice(invoice) => {
+				let ln_send = self.pay_lightning_invoice(invoice.clone(), input_amount).await?;
+				PaymentInitOutput::Lightning(ln_send.invoice)
+			},
+			PaymentMethod::Offer(offer) => {
+				let ln_send = self.pay_lightning_offer(offer.clone(), input_amount).await?;
+				PaymentInitOutput::Lightning(ln_send.invoice)
+			},
+			PaymentMethod::LightningAddress(address) => {
+				let amount = input_amount.context("amount is required for lightning address")?;
+				let ln_send = self.pay_lightning_address(&address, amount, comment).await?;
+				PaymentInitOutput::Lightning(ln_send.invoice)
+			},
+			PaymentMethod::Ark(address) => {
+				let amount = input_amount.context("amount is required for arkoor payment")?;
+				self.send_arkoor_payment(&address, amount).await?;
+				PaymentInitOutput::Ark
+			},
+			PaymentMethod::OutputScript(_) => {
+				bail!("sending to output scripts is not supported");
+			},
+			PaymentMethod::Custom(_) => {
+				bail!("custom payment methods are not supported for sending");
+			},
+		};
+
+		Ok(output)
 	}
 
 	/// Create a builder for constructing a BIP 321 payment URI.

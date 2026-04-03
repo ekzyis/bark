@@ -51,5 +51,6 @@ tonic.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["macros", "fs", "signal", "rt-multi-thread"] }
 
+dialoguer = "0.12"
 home = "=0.5.9"
 

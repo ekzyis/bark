@@ -323,7 +323,7 @@ mod utils;
 
 pub use self::arkoor::{ArkoorCreateResult, ArkoorAddressError};
 pub use self::bip321::{
-	PaymentDetails, PaymentMethodDetails, PaymentMethodError,
+	PaymentDetails, PaymentInitOutput, PaymentMethodDetails, PaymentMethodError,
 };
 pub use self::config::{BarkNetwork, Config};
 pub use self::daemon::DaemonHandle;
