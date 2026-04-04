@@ -126,6 +126,7 @@ impl ClnXpay {
 		&self,
 		invoice: Box<Invoice>,
 		payment_amount: Amount,
+		max_routing_fee: Amount,
 		max_cltv_expiry_delta: BlockDelta,
 	) {
 		tokio::spawn(handle_pay_invoice(
@@ -134,6 +135,7 @@ impl ClnXpay {
 			self.rpc.clone(),
 			invoice,
 			payment_amount,
+			max_routing_fee,
 			max_cltv_expiry_delta,
 		));
 	}
@@ -478,11 +480,12 @@ async fn handle_pay_invoice(
 	mut rpc: ClnGrpcClient,
 	invoice: Box<Invoice>,
 	payment_amount: Amount,
+	max_routing_fee: Amount,
 	max_cltv_expiry_delta: BlockDelta,
 ) {
 	let payment_hash = invoice.payment_hash();
 	match call_xpay(
-		&mut rpc, &invoice, payment_amount, max_cltv_expiry_delta,
+		&mut rpc, &invoice, payment_amount, max_routing_fee, max_cltv_expiry_delta,
 	).await {
 		Ok(preimage) => {
 			// NB we don't do db stuff when it's succesful, because
@@ -523,6 +526,7 @@ async fn call_xpay(
 	rpc: &mut ClnGrpcClient,
 	invoice: &Invoice,
 	payment_amount: Amount,
+	max_routing_fee: Amount,
 	max_cltv_expiry_delta: BlockDelta,
 ) -> anyhow::Result<Preimage> {
 	let payment_hash = invoice.payment_hash();
@@ -538,7 +542,7 @@ async fn call_xpay(
 		invstring: invoice.to_string(),
 		amount_msat: Some(payment_amount.into()),
 		maxdelay: Some(max_cltv_expiry_delta as u32),
-		maxfee: None,
+		maxfee: Some(max_routing_fee.into()),
 		retry_for: None,
 		partial_msat: None,
 		layers: vec![],
