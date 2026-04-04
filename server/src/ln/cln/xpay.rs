@@ -27,13 +27,14 @@ use std::time::Duration;
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
-use bitcoin_ext::{AmountExt, BlockDelta};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
 use tracing::{debug, error, trace, warn};
+
 use ark::lightning::{Invoice, PaymentHash, Preimage};
+use bitcoin_ext::BlockDelta;
 use cln_rpc::listpays_pays::ListpaysPaysStatus;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 use cln_rpc::node_client::NodeClient;
@@ -124,7 +125,7 @@ impl ClnXpay {
 	pub fn pay(
 		&self,
 		invoice: Box<Invoice>,
-		user_amount: Option<Amount>,
+		payment_amount: Amount,
 		max_cltv_expiry_delta: BlockDelta,
 	) {
 		tokio::spawn(handle_pay_invoice(
@@ -132,7 +133,7 @@ impl ClnXpay {
 			self.payment_update_tx.clone(),
 			self.rpc.clone(),
 			invoice,
-			user_amount,
+			payment_amount,
 			max_cltv_expiry_delta,
 		));
 	}
@@ -177,7 +178,7 @@ impl ClnXpayProcess {
 			status: None,
 			index: Some(kind as i32),
 			start: Some(start_index),
-			limit: None
+			limit: None,
 		}).await?.into_inner();
 
 		let mut max_index = start_index;
@@ -476,11 +477,13 @@ async fn handle_pay_invoice(
 	payment_update_tx: broadcast::Sender<PaymentHash>,
 	mut rpc: ClnGrpcClient,
 	invoice: Box<Invoice>,
-	amount: Option<Amount>,
+	payment_amount: Amount,
 	max_cltv_expiry_delta: BlockDelta,
 ) {
 	let payment_hash = invoice.payment_hash();
-	match call_xpay(&mut rpc, &invoice, amount, max_cltv_expiry_delta).await {
+	match call_xpay(
+		&mut rpc, &invoice, payment_amount, max_cltv_expiry_delta,
+	).await {
 		Ok(preimage) => {
 			// NB we don't do db stuff when it's succesful, because
 			// it will happen in the sendpay stream of the monitor process
@@ -519,41 +522,21 @@ async fn handle_pay_invoice(
 async fn call_xpay(
 	rpc: &mut ClnGrpcClient,
 	invoice: &Invoice,
-	user_amount: Option<Amount>,
+	payment_amount: Amount,
 	max_cltv_expiry_delta: BlockDelta,
 ) -> anyhow::Result<Preimage> {
-	match (user_amount, invoice.amount_msat()) {
-		(Some(user), Some(inv)) => {
-			let inv = Amount::from_msat_ceil(inv);
-			if user != inv {
-				bail!("invoice amount {inv} and given amount {user} don't match");
-			}
-		},
-		(None, None) => {
-			bail!("Amount not encoded in invoice nor provided by user. Please provide amount");
-		},
-		_ => {},
-	}
-
-	let amount = user_amount.unwrap_or_else(|| Amount::from_msat_ceil(invoice.amount_msat().unwrap()));
 	let payment_hash = invoice.payment_hash();
 
 	slog!(XpayRpcCalled,
 		payment_hash: payment_hash,
-		amount: amount,
+		payment_amount: payment_amount,
 		invoice: invoice.to_string(),
 		max_delay: max_cltv_expiry_delta as u32,
 	);
 
 	let pay_result = rpc.xpay(cln_rpc::XpayRequest {
 		invstring: invoice.to_string(),
-		amount_msat: {
-			if invoice.amount_msat().is_none() {
-				Some(user_amount.unwrap().into())
-			} else {
-				None
-			}
-		},
+		amount_msat: Some(payment_amount.into()),
 		maxdelay: Some(max_cltv_expiry_delta as u32),
 		maxfee: None,
 		retry_for: None,
@@ -566,7 +549,7 @@ async fn call_xpay(
 		Ok(resp) => {
 			let bytes = resp.into_inner().payment_preimage;
 			if bytes.is_empty() {
-				Err(anyhow::anyhow!("missing preimage"))
+				Err(anyhow!("missing preimage"))
 			} else {
 				bytes.try_into().ok().context("invalid preimage not 32 bytes")
 			}
