@@ -321,7 +321,10 @@ mod proxy;
 mod psbtext;
 mod utils;
 
-pub use self::arkoor::ArkoorCreateResult;
+pub use self::arkoor::{ArkoorCreateResult, ArkoorAddressError};
+pub use self::bip321::{
+	PaymentDetails, PaymentMethodDetails, PaymentMethodError,
+};
 pub use self::config::{BarkNetwork, Config};
 pub use self::daemon::DaemonHandle;
 pub use self::fees::FeeEstimate;
