@@ -332,7 +332,7 @@ async fn bark_refresh_ln_change_vtxo() {
 	lightning.sync().await;
 
 	assert_eq!(bark_1.spendable_balance().await, board_amount);
-	bark_1.pay_lightning(invoice, None).await;
+	bark_1.pay_lightning_wait(invoice, None).await;
 	assert_eq!(bark_1.spendable_balance().await, btc(3));
 
 	ctx.refresh_all(&srv, &[&bark_1]).await;

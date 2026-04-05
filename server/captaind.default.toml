@@ -112,8 +112,8 @@ cln_reconnect_interval = "10s"
 # Interval to double check on pending invoices
 invoice_check_interval = "3s"
 
-# Minimum interval to keep between two consecutive checks of an invoice
-invoice_recheck_delay = "2s"
+# The time we give xpay to try finish a payment
+cln_xpay_timeout = "60s"
 
 # FIXME
 invoice_check_base_delay = "10s"
