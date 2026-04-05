@@ -39,6 +39,10 @@ use cln_rpc::listpays_pays::ListpaysPaysStatus;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 use cln_rpc::node_client::NodeClient;
 
+
+/// The buffer we add to the xpay timeout before we check invoice
+pub const XPAY_TIMEOUT_BUFFER: Duration = Duration::from_secs(15);
+
 use crate::database;
 use crate::database::ln::{ClnNodeId, LightningPaymentStatus};
 use crate::system::RuntimeManager;
@@ -48,7 +52,8 @@ use super::ClnGrpcClient;
 #[derive(Debug, Clone)]
 pub struct ClnXpayConfig {
 	pub invoice_check_interval: Duration,
-	pub invoice_recheck_delay: Duration,
+	/// The time we give xpay to try finish a payment
+	pub cln_xpay_timeout: Duration,
 	pub check_base_delay: Duration,
 	pub max_check_delay: Duration,
 }
@@ -58,6 +63,7 @@ pub struct ClnXpayConfig {
 /// Tracks outbound payment status via CLN's listsendpays streams
 /// and periodically verifies open payment attempts.
 pub struct ClnXpay {
+	config: ClnXpayConfig,
 	db: database::Db,
 	payment_update_tx: broadcast::Sender<PaymentHash>,
 	rpc: ClnGrpcClient,
@@ -85,7 +91,7 @@ impl ClnXpay {
 		);
 
 		let proc = ClnXpayProcess {
-			config,
+			config: config.clone(),
 			db: db.clone(),
 			payment_update_tx: payment_update_tx.clone(),
 			node_id,
@@ -109,7 +115,7 @@ impl ClnXpay {
 			ret
 		});
 
-		Ok(ClnXpay { db, payment_update_tx, rpc, jh })
+		Ok(ClnXpay { config, db, payment_update_tx, rpc, jh })
 	}
 
 	pub fn is_running(&self) -> bool {
@@ -137,6 +143,7 @@ impl ClnXpay {
 			payment_amount,
 			max_routing_fee,
 			max_cltv_expiry_delta,
+			self.config.cln_xpay_timeout,
 		));
 	}
 }
@@ -195,6 +202,15 @@ impl ClnXpayProcess {
 				Some(r) => r,
 				None => continue, // NB this is unrelated traffic on cln node
 			};
+
+			let timeout = self.config.cln_xpay_timeout + XPAY_TIMEOUT_BUFFER;
+			if attempt.created_at + timeout > Local::now() {
+				trace!("Lightning invoice ({}): Skipping since it might still be trying",
+					attempt.lightning_invoice_id,
+				);
+
+				continue;
+			}
 
 			match update.status() {
 				ListpaysPaysStatus::Pending => {
@@ -294,8 +310,9 @@ impl ClnXpayProcess {
 				continue;
 			}
 
-			if attempt.created_at > Local::now() - self.config.invoice_recheck_delay {
-				trace!("Lightning invoice ({}): Skipping since it was just created.",
+			let timeout = self.config.cln_xpay_timeout + XPAY_TIMEOUT_BUFFER;
+			if attempt.created_at + timeout > Local::now() {
+				trace!("Lightning invoice ({}): Skipping since it might still be trying",
 					attempt.lightning_invoice_id,
 				);
 
@@ -482,10 +499,11 @@ async fn handle_pay_invoice(
 	payment_amount: Amount,
 	max_routing_fee: Amount,
 	max_cltv_expiry_delta: BlockDelta,
+	retry_timeout: Duration,
 ) {
 	let payment_hash = invoice.payment_hash();
 	match call_xpay(
-		&mut rpc, &invoice, payment_amount, max_routing_fee, max_cltv_expiry_delta,
+		&mut rpc, &invoice, payment_amount, max_routing_fee, max_cltv_expiry_delta, retry_timeout,
 	).await {
 		Ok(preimage) => {
 			// NB we don't do db stuff when it's succesful, because
@@ -528,6 +546,7 @@ async fn call_xpay(
 	payment_amount: Amount,
 	max_routing_fee: Amount,
 	max_cltv_expiry_delta: BlockDelta,
+	retry_timeout: Duration,
 ) -> anyhow::Result<Preimage> {
 	let payment_hash = invoice.payment_hash();
 
@@ -543,7 +562,7 @@ async fn call_xpay(
 		amount_msat: Some(payment_amount.into()),
 		maxdelay: Some(max_cltv_expiry_delta as u32),
 		maxfee: Some(max_routing_fee.into()),
-		retry_for: None,
+		retry_for: Some(retry_timeout.as_secs() as u32),
 		partial_msat: None,
 		layers: vec![],
 	}).await;
