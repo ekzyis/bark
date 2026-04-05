@@ -1,0 +1,4 @@
+- fix issues related to lightning payment attempt update races
+  - remove `invoice_recheck_delay` config
+  - add `cln_xpay_timeout` config
+  [#1876](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1876)
