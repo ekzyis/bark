@@ -33,6 +33,7 @@ use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use ark::vtxo::Full;
 use bark::Wallet;
 use bark_json::primitives::WalletVtxoInfo;
+use server::database::SpendState;
 use server::secret::Secret;
 use server_log::{FullRound, RoundError, RoundFinished, RoundStarted, RoundUserVtxoAlreadyRegistered, WatchmanAddedFundingTx};
 use server_rpc::protos::{self};
@@ -1106,7 +1107,7 @@ async fn test_cosign_vtxo_tree() {
 	}
 
 	let vtxos = vtxos.into_iter().map(ServerVtxo::from).collect::<Vec<_>>();
-	srv.register_vtxos(vtxos).await.unwrap();
+	srv.register_vtxos(vtxos, SpendState::Spendable).await.unwrap();
 }
 
 #[tokio::test]

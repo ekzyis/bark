@@ -19,7 +19,7 @@ use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin_ext::BlockRef;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
-use server::database::{BlockTable, Db, MailboxPayload};
+use server::database::{BlockTable, Db, MailboxPayload, SpendState};
 use server::database::ln::LightningHtlcSubscriptionStatus;
 use server::database::vtxopool::PoolVtxo;
 use server::filters;
@@ -43,12 +43,12 @@ async fn upsert_vtxo() {
 	let vtxo2 = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
 	let vtxo3 = ServerVtxo::from(VTXO_VECTORS.arkoor_htlc_out_vtxo.clone());
 
-	db.upsert_vtxos([vtxo1.clone(), vtxo2.clone()]).await.expect("Query succeeded");
+	db.upsert_vtxos([vtxo1.clone(), vtxo2.clone()], SpendState::Spendable).await.expect("Query succeeded");
 	db.get_user_vtxos_by_id(&[vtxo1.id(), vtxo2.id()]).await.expect("Query succeeded");
 	db.get_user_vtxos_by_id(&[vtxo3.id()]).await.expect_err("Query Failed because 3 isn't in the db yet");
 
 	// It shouldn't complain if vtxo2 is already present
-	db.upsert_vtxos([vtxo2.into(), vtxo3.clone()]).await.expect("Query succeeded");
+	db.upsert_vtxos([vtxo2.into(), vtxo3.clone()], SpendState::Spendable).await.expect("Query succeeded");
 }
 
 
@@ -551,7 +551,7 @@ async fn upsert_vtxos_with_txid() {
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
 
 	// Upsert vtxos
-	db.upsert_vtxos([vtxo.clone()]).await.expect("Failed to upsert vtxo");
+	db.upsert_vtxos([vtxo.clone()], SpendState::Spendable).await.expect("Failed to upsert vtxo");
 
 	// Retrieve vtxos and verify they exist
 	let vtxos = db.get_user_vtxos_by_id(&[vtxo.id()]).await.expect("Failed to get vtxo");
@@ -924,7 +924,7 @@ async fn ban_vtxo() {
 	// Insert a vtxo
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
 	let vtxo_id = vtxo.id();
-	db.upsert_vtxos(&[vtxo]).await.expect("upsert succeeded");
+	db.upsert_vtxos(&[vtxo], SpendState::Spendable).await.expect("upsert succeeded");
 
 	// Initially no vtxos are banned
 	let banned = db.list_banned_vtxos(100).await.expect("list succeeded");
@@ -1042,7 +1042,7 @@ async fn postgres_offboards() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	// Register the vtxo's transactions in the virtual transaction tree
 	for tx_item in vtxo.transactions() {
@@ -1177,7 +1177,7 @@ async fn vtxo_mailbox() {
 	db.upsert_vtxos(&[
 		ServerVtxo::from(vtxo1.clone()),
 		ServerVtxo::from(vtxo2.clone()),
-	]).await.unwrap();
+	], SpendState::Spendable).await.unwrap();
 
 	// Empty mailbox returns nothing
 	let result = db.get_mailbox_entries(mailbox_id.clone(), 0, 10).await.unwrap();
@@ -1250,7 +1250,7 @@ async fn vtxo_pool() {
 	db.upsert_vtxos(&[
 		ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone()),
 		ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone()),
-	]).await.unwrap();
+	], SpendState::Spendable).await.unwrap();
 
 	// Load from empty pool
 	let pool: Vec<_> = db.load_vtxopool().await.unwrap().try_collect().await.unwrap();
@@ -1288,7 +1288,7 @@ async fn watchman_frontier() {
 
 	// First, store the vtxo object itself (watchman_vtxo_frontier JOINs vtxo)
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	// Also store the funding virtual transaction that watchman queries for
 	let funding_txid = vtxo.point().txid;
@@ -1343,7 +1343,7 @@ async fn watchman_reorg() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 	db.add_vtxo_to_frontier(vtxo.id()).await.unwrap();
 	db.register_vtxo_confirmation(vtxo.id(), 100).await.unwrap();
 
@@ -1368,7 +1368,7 @@ async fn watchman_get_vtxos_by_txid() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	let vtxo_txid = vtxo.point().txid;
 	let vtxos = db.get_vtxos_by_txid(vtxo_txid).await.unwrap();
@@ -1402,7 +1402,7 @@ async fn watchman_unfrontiered_funding_txids() {
 
 	// Insert vtxo + its funding virtual_transaction (is_funding = true)
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 	let funding_txid = vtxo.point().txid;
 	db.upsert_virtual_transaction(funding_txid, None, true, None).await.unwrap();
 
@@ -1426,7 +1426,7 @@ async fn oor_mark_package_spent() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	// Verify vtxo is spendable
 	let state = db.get_server_vtxo_by_id(vtxo.id()).await.unwrap();
@@ -1464,7 +1464,7 @@ async fn oor_mark_package_spent_idempotent() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	let spend_tx = Transaction {
 		version: bitcoin::transaction::Version::non_standard(56),
@@ -1524,7 +1524,7 @@ async fn round_participation() {
 
 	// Insert a vtxo to use as an input
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	let unlock_preimage: UnlockPreimage = [1u8; 32];
 
@@ -1577,7 +1577,7 @@ async fn round_participation_same_vtxo_multiple_pending() {
 	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
 
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	let preimage1: UnlockPreimage = [1u8; 32];
 	let preimage2: UnlockPreimage = [2u8; 32];
@@ -1775,7 +1775,7 @@ async fn lightning_generated_invoice_and_htlc_subscription() {
 
 	// Insert a vtxo and attach it to the subscription (htlcs-ready transition)
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
-	db.upsert_vtxos(&[vtxo.clone()]).await.unwrap();
+	db.upsert_vtxos(&[vtxo.clone()], SpendState::Spendable).await.unwrap();
 
 	db.update_lightning_htlc_subscription_with_htlcs(sub_id, [vtxo.id()]).await.unwrap();
 

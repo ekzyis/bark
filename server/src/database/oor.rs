@@ -18,9 +18,8 @@ pub async fn mark_package_spent<T>(
 
 	let statement = client.prepare_typed(
 		"UPDATE vtxo \
-		SET oor_spent_txid = $2, updated_at = NOW() \
-		WHERE vtxo_id = $1 AND \
-			oor_spent_txid IS NULL AND spent_in_round IS NULL AND offboarded_in IS NULL;",
+		SET oor_spent_txid = $2, spend_state = 'spent', updated_at = NOW() \
+		WHERE vtxo_id = $1 AND spend_state = 'spendable';",
 		&[Type::TEXT, Type::TEXT],
 	).await.context("failed to prepare query")?;
 

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Context, bail};
@@ -15,6 +16,46 @@ use ark::{ProtocolEncoding, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy};
 
 // Used by mailbox as an always increasing number for data sorting.
 pub type Checkpoint = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpendState {
+	/// The vtxo is available for spending.
+	Spendable,
+	/// The vtxo originates from a round but forfeits haven't been signed yet.
+	/// The server didn't release the unlock preimage yet.
+	Unclaimed,
+	/// The vtxo has been fully spent (via round, OOR, or offboard).
+	Spent,
+}
+
+impl SpendState {
+	pub fn as_str(&self) -> &'static str {
+		match self {
+			SpendState::Spendable => "spendable",
+			SpendState::Unclaimed => "unclaimed",
+			SpendState::Spent => "spent",
+		}
+	}
+}
+
+impl fmt::Display for SpendState {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(self.as_str())
+	}
+}
+
+impl FromStr for SpendState {
+	type Err = anyhow::Error;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		match s {
+			"spendable" => Ok(SpendState::Spendable),
+			"unclaimed" => Ok(SpendState::Unclaimed),
+			"spent" => Ok(SpendState::Spent),
+			other => bail!("invalid spend_state: {}", other),
+		}
+	}
+}
 
 #[derive(Debug)]
 pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
@@ -33,6 +74,9 @@ pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 
 	/// If this VTXO was offboarded, the offboard tx's txid
 	pub offboarded_in: Option<Txid>,
+
+	/// The consolidated spend state used for double-spend protection.
+	pub spend_state: SpendState,
 
 	/// If this vtxo is banned, the block height until which it is banned
 	// NB keep this type explicit as u32 instead of BlockHeight to ensure encoding is stable
@@ -54,6 +98,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					oor_spent_txid: self.oor_spent_txid,
 					spent_in_round: self.spent_in_round,
 					offboarded_in: self.offboarded_in,
+					spend_state: self.spend_state,
 					banned_until_height: self.banned_until_height,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
@@ -67,6 +112,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					oor_spent_txid: self.oor_spent_txid,
 					spent_in_round: self.spent_in_round,
 					offboarded_in: self.offboarded_in,
+					spend_state: self.spend_state,
 					banned_until_height: self.banned_until_height,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
@@ -77,33 +123,33 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 }
 
 impl<G, P: Policy> VtxoState<G, P> {
-	/// A vtxo is spendable if it is unspent and not banned at the given tip
+	/// A vtxo is spendable if its spend_state is Spendable and not banned at the given tip
 	pub fn is_spendable(&self, chain_tip: BlockHeight) -> bool {
-		self.is_unspent() && !self.is_banned_at(chain_tip)
+		self.spend_state == SpendState::Spendable && !self.is_banned_at(chain_tip)
 	}
 
 	/// Check that the vtxo is spendable, returning a descriptive error if not.
 	pub fn check_spendable(&self, chain_tip: BlockHeight) -> anyhow::Result<()> {
-		if self.is_spent() {
-			bail!("vtxo {} is already spent", self.vtxo_id);
+		match self.spend_state {
+			SpendState::Spendable => {},
+			SpendState::Spent => bail!("vtxo {} is already spent", self.vtxo_id),
+			SpendState::Unclaimed => bail!("vtxo {} is unclaimed", self.vtxo_id),
 		}
 		self.check_not_banned(chain_tip)
 	}
 
 	/// Like [check_spendable] but tolerates a vtxo that was already
 	/// OOR-spent by the same `oor_txid` (idempotent cosign retry).
-	/// Rejects vtxos spent via rounds, offboards, or a *different* OOR tx.
 	pub fn check_spendable_for_oor(&self, chain_tip: BlockHeight, oor_txid: Txid) -> anyhow::Result<()> {
-		if self.spent_in_round.is_some() {
-			bail!("vtxo {} is already spent in a round", self.vtxo_id);
-		}
-		if self.offboarded_in.is_some() {
-			bail!("vtxo {} is already offboarded", self.vtxo_id);
+		if self.spend_state == SpendState::Unclaimed {
+			bail!("vtxo {} is unclaimed", self.vtxo_id);
 		}
 		if let Some(existing) = self.oor_spent_txid {
 			if existing != oor_txid {
 				bail!("vtxo {} is already spent in a different OOR tx", self.vtxo_id);
 			}
+		} else if self.spend_state == SpendState::Spent {
+			bail!("vtxo {} is already spent", self.vtxo_id);
 		}
 		self.check_not_banned(chain_tip)
 	}
@@ -133,17 +179,6 @@ impl<G, P: Policy> VtxoState<G, P> {
 		}
 	}
 
-	/// Returns true if the vtxo has not been spent in any way
-	pub fn is_unspent(&self) -> bool {
-		self.oor_spent_txid.is_none()
-			&& self.spent_in_round.is_none()
-			&& self.offboarded_in.is_none()
-	}
-
-	/// Returns true if the vtxo has been spent (via oor, round, or offboard)
-	pub fn is_spent(&self) -> bool {
-		!self.is_unspent()
-	}
 }
 
 impl<P: Policy> AsRef<Vtxo<Full, P>> for VtxoState<Full, P> {
@@ -173,6 +208,7 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Full, P> {
 				.get::<_, Option<&str>>("offboarded_in")
 				.map(|txid| Txid::from_str(txid))
 				.transpose()?,
+			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
 			banned_until_height: row.get::<_, Option<i32>>("banned_until_height")
 				.map(|h| u32::try_from(h))
 				.transpose()?,
@@ -214,6 +250,7 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Bare, P> {
 				.get::<_, Option<&str>>("offboarded_in")
 				.map(|txid| Txid::from_str(txid))
 				.transpose()?,
+			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
 			banned_until_height: row
 				.get::<_, Option<i32>>("banned_until_height")
 				.map(|h| u32::try_from(h))
@@ -345,6 +382,7 @@ mod test {
 			oor_spent_txid: None,
 			spent_in_round: None,
 			offboarded_in: None,
+			spend_state: SpendState::Spendable,
 			banned_until_height: None,
 			created_at: Local::now(),
 			updated_at: Local::now(),
@@ -354,8 +392,7 @@ mod test {
 	#[test]
 	fn unspent_unbanned_is_spendable() {
 		let v = unspent();
-		assert!(v.is_unspent());
-		assert!(!v.is_spent());
+		assert_eq!(v.spend_state, SpendState::Spendable);
 		assert!(!v.is_banned_at(100));
 		assert!(v.is_spendable(100));
 		assert!(v.check_spendable(100).is_ok());
@@ -365,8 +402,8 @@ mod test {
 	fn spent_oor_is_not_spendable() {
 		let mut v = unspent();
 		v.oor_spent_txid = Some(Txid::all_zeros());
-		assert!(!v.is_unspent());
-		assert!(v.is_spent());
+		v.spend_state = SpendState::Spent;
+		assert_eq!(v.spend_state, SpendState::Spent);
 		assert!(!v.is_spendable(100));
 		assert!(v.check_spendable(100).is_err());
 	}
@@ -375,7 +412,7 @@ mod test {
 	fn spent_in_round_is_not_spendable() {
 		let mut v = unspent();
 		v.spent_in_round = Some(1);
-		assert!(!v.is_unspent());
+		v.spend_state = SpendState::Spent;
 		assert!(!v.is_spendable(100));
 	}
 
@@ -383,7 +420,7 @@ mod test {
 	fn offboarded_is_not_spendable() {
 		let mut v = unspent();
 		v.offboarded_in = Some(Txid::all_zeros());
-		assert!(!v.is_unspent());
+		v.spend_state = SpendState::Spent;
 		assert!(!v.is_spendable(100));
 	}
 
@@ -391,7 +428,7 @@ mod test {
 	fn banned_in_future_is_not_spendable() {
 		let mut v = unspent();
 		v.banned_until_height = Some(200);
-		assert!(v.is_unspent());
+		assert_eq!(v.spend_state, SpendState::Spendable);
 		assert!(v.is_banned_at(100));
 		assert!(!v.is_spendable(100));
 
@@ -430,6 +467,7 @@ mod test {
 	fn spent_and_banned() {
 		let mut v = unspent();
 		v.oor_spent_txid = Some(Txid::all_zeros());
+		v.spend_state = SpendState::Spent;
 		v.banned_until_height = Some(200);
 		assert!(!v.is_spendable(100));
 		let err = v.check_spendable(100).unwrap_err();
@@ -442,6 +480,7 @@ mod test {
 		let mut v = unspent();
 		let txid = Txid::all_zeros();
 		v.oor_spent_txid = Some(txid);
+		v.spend_state = SpendState::Spent;
 		// check_spendable rejects it
 		assert!(v.check_spendable(100).is_err());
 		// but check_spendable_for_oor allows it when the txid matches
@@ -452,6 +491,7 @@ mod test {
 	fn oor_spent_different_tx_is_not_spendable_for_oor() {
 		let mut v = unspent();
 		v.oor_spent_txid = Some(Txid::all_zeros());
+		v.spend_state = SpendState::Spent;
 		let other_txid = "0000000000000000000000000000000000000000000000000000000000000001"
 			.parse().unwrap();
 		let err = v.check_spendable_for_oor(100, other_txid).unwrap_err();
@@ -463,6 +503,7 @@ mod test {
 	fn round_spent_is_not_spendable_for_oor() {
 		let mut v = unspent();
 		v.spent_in_round = Some(1);
+		v.spend_state = SpendState::Spent;
 		assert!(v.check_spendable_for_oor(100, Txid::all_zeros()).is_err());
 	}
 
@@ -470,6 +511,7 @@ mod test {
 	fn offboarded_is_not_spendable_for_oor() {
 		let mut v = unspent();
 		v.offboarded_in = Some(Txid::all_zeros());
+		v.spend_state = SpendState::Spent;
 		assert!(v.check_spendable_for_oor(100, Txid::all_zeros()).is_err());
 	}
 

@@ -891,7 +891,7 @@ async fn check_funding_tx_confirmations(
 	funding_tx: &Transaction,
 ) -> anyhow::Result<bool> {
 	let tip = wallet.chain.tip().await.context("chain source error")?;
-	let conf_height = tip - wallet.config.round_tx_required_confirmations + 1;
+	let conf_height = tip.saturating_sub(wallet.config.round_tx_required_confirmations) + 1;
 	let tx_status = wallet.chain.tx_status(funding_txid).await.context("chain source error")?;
 	trace!("Round funding tx {} confirmation status: {:?} (tip={})",
 		funding_txid, tx_status, tip,

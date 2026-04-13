@@ -24,7 +24,7 @@ use ark::rounds::RoundId;
 use ark::tree::signed::{UnlockHash, UnlockPreimage};
 use ark::vtxo::{Bare, Full};
 
-use crate::database::model::{VirtualTransaction, VtxoState};
+use crate::database::model::{SpendState, VirtualTransaction, VtxoState};
 use crate::database::oor;
 use crate::database::rounds::{StoredRoundInput, StoredRoundOutput, StoredRoundParticipation};
 use crate::error::ContextExt;
@@ -101,6 +101,7 @@ pub async fn get_first_unsigned_virtual_transaction<T: GenericClient>(
 pub async fn upsert_vtxos<G, T, V>(
 	client: &T,
 	vtxos: impl IntoIterator<Item = V>,
+	spend_state: SpendState,
 ) -> Result<(), tokio_postgres::Error>
 where
 	T: GenericClient,
@@ -110,16 +111,16 @@ where
 	let statement = client.prepare_typed("
 		INSERT INTO vtxo (
 			vtxo_id, vtxo_txid, vtxo, expiry, exit_delta, policy_type, policy,
-			server_pubkey, amount, anchor_point, created_at, updated_at
+			server_pubkey, amount, anchor_point, spend_state, created_at, updated_at
 		) VALUES (
 			UNNEST($1), UNNEST($2), UNNEST($3), UNNEST($4), UNNEST($5), UNNEST($6),
-			UNNEST($7), UNNEST($8), UNNEST($9), UNNEST($10), NOW(), NOW()
+			UNNEST($7), UNNEST($8), UNNEST($9), UNNEST($10), $11, NOW(), NOW()
 		)
 		ON CONFLICT DO NOTHING
 	", &[
 		Type::TEXT_ARRAY, Type::TEXT_ARRAY, Type::BYTEA_ARRAY, Type::INT4_ARRAY,
 		Type::INT4_ARRAY, Type::TEXT_ARRAY, Type::BYTEA_ARRAY, Type::TEXT_ARRAY,
-		Type::INT8_ARRAY, Type::TEXT_ARRAY,
+		Type::INT8_ARRAY, Type::TEXT_ARRAY, Type::TEXT,
 	]).await?;
 
 	let vtxos = vtxos.into_iter();
@@ -151,7 +152,7 @@ where
 		&statement,
 		&[
 			&vtxo_ids, &vtxo_txids, &data, &expiry, &exit_deltas, &policy_types,
-			&policies, &server_pubkeys, &amounts, &anchor_points,
+			&policies, &server_pubkeys, &amounts, &anchor_points, &spend_state.as_str(),
 		]
 	).await?;
 
@@ -169,7 +170,7 @@ pub async fn get_vtxo_by_id<T>(
 {
 	let stmt = client.prepare_typed("
 		SELECT id, vtxo_id, vtxo, expiry, oor_spent_txid, spent_in_round, offboarded_in,
-			banned_until_height, created_at, updated_at
+			spend_state, banned_until_height, created_at, updated_at
 		FROM vtxo
 		WHERE vtxo_id = $1;
 	", &[Type::TEXT]).await?;
@@ -193,7 +194,7 @@ pub async fn get_vtxos_by_id<T>(
 {
 	let statement = client.prepare_typed("
 		SELECT id, vtxo_id, vtxo, expiry, oor_spent_txid, spent_in_round, offboarded_in,
-			banned_until_height, created_at, updated_at
+			spend_state, banned_until_height, created_at, updated_at
 		FROM vtxo
 		WHERE vtxo_id = ANY($1);
 	", &[Type::TEXT_ARRAY]).await?;
@@ -232,7 +233,7 @@ pub async fn get_bare_vtxo_by_id<T>(
 		SELECT id, vtxo_id, expiry, exit_delta, policy_type, policy,
 			server_pubkey, amount, anchor_point,
 			oor_spent_txid, spent_in_round, offboarded_in,
-			banned_until_height, created_at, updated_at
+			spend_state, banned_until_height, created_at, updated_at
 		FROM vtxo
 		WHERE vtxo_id = $1;
 	", &[Type::TEXT]).await?;
@@ -447,6 +448,7 @@ pub async fn update_virtual_transaction_tree<'a, G, V>(
 	new_virtual_txs: impl IntoIterator<Item = VirtualTransaction<'a>>,
 	new_vtxos: impl IntoIterator<Item = V>,
 	spend_info: impl IntoIterator<Item = (VtxoId, Txid)>,
+	spend_state: SpendState,
 ) -> anyhow::Result<()>
 where
 	V: Borrow<ServerVtxo<G>>,
@@ -458,12 +460,33 @@ where
 		).await?;
 	}
 
-	upsert_vtxos(tx, new_vtxos).await
+	upsert_vtxos(tx, new_vtxos, spend_state).await
 		.context("failed to upsert VTXOs")?;
 
 	let (vtxos, txids) = spend_info.into_iter().collect::<(Vec<_>, Vec<_>)>();
 	oor::mark_package_spent(tx, &vtxos, &txids).await
 		.context("failed to mark VTXO as spent")?;
+
+	Ok(())
+}
+
+/// Transition VTXOs from `unclaimed` to `spendable`.
+///
+/// Round output VTXOs start as `unclaimed` because the server hasn't released
+/// the unlock preimage yet. Once all forfeits are signed and the preimage is
+/// released, this function claims the VTXOs, making them available for spending.
+///
+/// Only affects VTXOs whose `spend_state` is currently `unclaimed`.
+pub async fn claim_vtxos<T: GenericClient>(
+	client: &T,
+	vtxo_ids: &[VtxoId],
+) -> anyhow::Result<()> {
+	let ids: Vec<String> = vtxo_ids.iter().map(|id| id.to_string()).collect();
+	client.execute(
+		"UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
+		WHERE vtxo_id = ANY($1) AND spend_state = 'unclaimed';",
+		&[&ids],
+	).await.context("failed to mark vtxos as spendable")?;
 
 	Ok(())
 }
