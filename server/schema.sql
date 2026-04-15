@@ -826,7 +826,6 @@ CREATE TABLE public.lightning_invoice_history (
     invoice text NOT NULL,
     payment_hash text NOT NULL,
     final_amount_msat bigint,
-    preimage text,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     history_created_at timestamp with time zone DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text) NOT NULL
