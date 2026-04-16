@@ -506,22 +506,26 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 			}
 		},
 		Command::SendOnchain { destination, amount, no_sync } => {
-			if let Ok(addr) = bitcoin::Address::from_str(&destination) {
+			if !no_sync {
+				info!("Syncing wallet...");
+				wallet.sync().await;
+			}
+
+			let offboard_txid = if let Ok(addr) = bitcoin::Address::from_str(&destination) {
 				let addr = addr.require_network(net).with_context(|| {
 					format!("address is not valid for configured network {}", net)
 				})?;
 
-				if !no_sync {
-					info!("Syncing wallet...");
-					wallet.sync().await;
-				}
-
 				info!("Sending on-chain payment of {} to {}", amount, addr);
-				let offboard_txid = wallet.send_onchain(addr, amount).await?;
-				output_json(&json::OffboardResult { offboard_txid });
+				wallet.send_onchain_address(addr, amount).await
+			} else if let Ok(script) = bitcoin::ScriptBuf::from_hex(&destination) {
+				info!("Sending on-chain payment of {} to script {}", amount, script);
+				wallet.send_onchain_script(script, amount).await
 			} else {
 				bail!("Invalid destination");
-			}
+			}?;
+
+			output_json(&json::OffboardResult { offboard_txid });
 		},
 		Command::Offboard { address, vtxos , all, no_sync } => {
 			let address = if let Some(address) = address {

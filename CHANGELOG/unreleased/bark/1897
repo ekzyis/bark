@@ -1,0 +1,5 @@
+- Support sending to onchain scripts
+  Bark can now send to arbitrary onchain scripts, not just addresses. This
+  enables payments to outputs that don't have a standard address representation.
+  [#1897](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1897)
+  - **BREAKING:** `Wallet::send_onchain` renamed to `Wallet::send_onchain_address`

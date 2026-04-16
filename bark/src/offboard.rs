@@ -1,6 +1,6 @@
 
 use anyhow::Context;
-use bitcoin::{Amount, SignedAmount, Transaction, Txid};
+use bitcoin::{Amount, ScriptBuf, SignedAmount, Transaction, Txid};
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::Keypair;
@@ -92,20 +92,25 @@ impl Wallet {
 	}
 
 	/// Send to an onchain address using your offchain balance
-	pub async fn send_onchain(
-		&self,
-		destination: bitcoin::Address,
-		amount: Amount,
+	pub async fn send_onchain_address(
+		&self, address: bitcoin::Address, amount: Amount,
+	) -> anyhow::Result<Txid> {
+		self.send_onchain_script(address.script_pubkey(), amount).await
+	}
+
+	/// Send to an onchain script using your offchain balance
+	pub async fn send_onchain_script(
+		&self, script: ScriptBuf, amount: Amount,
 	) -> anyhow::Result<Txid> {
 		if amount < P2TR_DUST {
 			bail!("it doesn't make sense to send dust");
 		}
 
+		let network = self.network().await?;
 		let (mut srv, ark) = self.require_server().await?;
 
-		let destination_spk = destination.script_pubkey();
 		let (vtxos, fee) = self.select_vtxos_to_cover_with_fee(amount, |a, v| {
-			ark.fees.offboard.calculate(&destination_spk, a, ark.offboard_feerate, v)
+			ark.fees.offboard.calculate(&script, a, ark.offboard_feerate, v)
 				.ok_or_else(|| anyhow!("failed to calculate offboard fee for {}", a))
 		}).await?;
 		let required_amount = amount + fee;
@@ -129,6 +134,12 @@ impl Wallet {
 		self.mark_vtxos_as_spent(&arkoor.inputs).await
 			.context("error marking used input VTXOs as spent")?;
 
+		let params = bitcoin::params::Params::new(network);
+		let destination = match bitcoin::Address::from_script(&script, params) {
+			Ok(address) => MovementDestination::bitcoin_address(address, amount),
+			Err(_) => MovementDestination::bitcoin_script(script.clone(), amount),
+		};
+
 		let mut movement = self.movements.new_guarded_movement_with_update(
 			Subsystem::OFFBOARD,
 			OffboardMovement::SendOnchain.to_string(),
@@ -145,7 +156,7 @@ impl Wallet {
 						arkoor.created.iter().map(|v| v.id()).collect::<Vec<_>>(),
 					).expect("offboard_vtxos can serde"),
 				)])
-				.sent_to([MovementDestination::bitcoin(destination.clone(), amount)])
+				.sent_to([destination])
 		).await?;
 		let state = VtxoState::Locked { movement_id: Some(movement.id()) };
 		self.set_vtxo_states(&arkoor.created, &state, &[]).await
@@ -155,7 +166,7 @@ impl Wallet {
 		let vtxos = arkoor.created;
 
 		let req = OffboardRequest {
-			script_pubkey: destination_spk.clone(),
+			script_pubkey: script.clone(),
 			net_amount: amount,
 			deduct_fees_from_gross_amount: false,
 			fee_rate: ark.offboard_feerate,
@@ -188,7 +199,7 @@ impl Wallet {
 				offboard_txid: signed_offboard_tx.compute_txid(),
 				offboard_tx: signed_offboard_tx.clone(),
 				vtxo_ids,
-				destination: destination.to_string(),
+				destination: script.to_string(),
 				created_at: chrono::Local::now(),
 			}).await.context("error storing pending offboard")?;
 
@@ -247,7 +258,7 @@ impl Wallet {
 				.effective_balance(effective_amt)
 				.fee(fee)
 				.consumed_vtxos(&vtxos)
-				.sent_to([MovementDestination::bitcoin(destination, net_amount)])
+				.sent_to([MovementDestination::bitcoin_address(destination, net_amount)])
 				.metadata(OffboardMovement::metadata(&signed_offboard_tx)),
 		).await?;
 
