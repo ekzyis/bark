@@ -10,15 +10,28 @@ use bitcoin::secp256k1::rand::{self, RngCore};
 use log::info;
 use tokio::process::Command;
 
-use bark_json::cli::{ArkInfo, Balance, NextRoundStart, PendingBoardInfo};
-use bark_json::cli::onchain::{Address, OnchainBalance};
+use bark_json::cli::{
+	ArkInfo, Balance, ExitProgressResponse, ExitTransactionStatus, InvoiceInfo,
+	LightningReceiveInfo, Movement, NextRoundStart, OffboardResult, PendingBoardInfo,
+};
+use bark_json::cli::onchain::{Address, OnchainBalance, Send};
 use bark_rest::auth::AuthToken;
 use bark_json::primitives::{TransactionInfo, UtxoInfo, WalletVtxoInfo};
-use bark_json::web::EncodedVtxoResponse;
-use bark_json::web::{BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse, CreateWalletRequest, TipResponse};
+use bark_json::web::{
+	ArkAddressResponse, BarkNetwork, BitcoindAuth, ChainSourceConfig, ConnectedResponse,
+	CreateWalletRequest, EncodedVtxoResponse, ExitClaimResponse, ExitStartResponse,
+	LightningPayResponse,
+	PendingRoundInfo, SendResponse, TipResponse,
+};
 use bark_json::web::{FeeEstimateResponse, OnchainFeeRatesResponse};
 use bark_rest_client::apis::configuration::Configuration;
-use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, fees_api, onchain_api, wallet_api};
+use bark_rest_client::apis::{bitcoin_api, boards_api, default_api, exits_api, fees_api, lightning_api, onchain_api, wallet_api};
+use bark_rest_client::models::{
+	BoardRequest, ExitClaimAllRequest, ExitClaimVtxosRequest, ExitProgressRequest,
+	ExitStartRequest, ImportVtxoRequest, LightningInvoiceRequest, LightningPayRequest,
+	OffboardAllRequest, OffboardVtxosRequest, OnchainDrainRequest, OnchainSendManyRequest,
+	OnchainSendRequest, RefreshRequest, SendOnchainRequest, SendRequest,
+};
 
 use crate::{Bitcoind, Daemon, DaemonHelper};
 use crate::constants::env::{BARKD_EXEC, BARK_TOKIO_WORKER_THREADS};
@@ -86,7 +99,7 @@ impl Barkd {
 		format!("http://127.0.0.1:{}", self.inner.port)
 	}
 
-	fn client_config(&self) -> Configuration {
+	pub fn client_config(&self) -> Configuration {
 		let mut headers = reqwest::header::HeaderMap::new();
 		headers.insert(
 			reqwest::header::AUTHORIZATION,
@@ -220,13 +233,6 @@ impl Barkd {
 			.expect("failed to get barkd bark balance")
 	}
 
-	/// List VTXOs in the wallet.
-	pub async fn vtxos(&self, all: Option<bool>) -> Vec<WalletVtxoInfo> {
-		let config = self.client_config();
-		wallet_api::vtxos(&config, all).await
-			.expect("failed to list barkd vtxos")
-	}
-
 	/// Get a single VTXO by id.
 	pub async fn get_vtxo(&self, id: &str) -> WalletVtxoInfo {
 		let config = self.client_config();
@@ -260,7 +266,6 @@ impl Barkd {
 
 	/// Sync the on-chain wallet then board the specified amount into Ark.
 	pub async fn board_amount(&self, amount: Amount) -> PendingBoardInfo {
-		use bark_rest_client::models::BoardRequest;
 		info!("{}: Boarding {} via REST", self.name, amount);
 		self.onchain_sync().await;
 		let config = self.client_config();
@@ -288,6 +293,214 @@ impl Barkd {
 		let config = self.client_config();
 		fees_api::onchain_fee_rates(&config).await
 			.expect("failed to get barkd onchain fee rates")
+	}
+
+	/// Generate a new Ark receiving address.
+	pub async fn address(&self) -> ArkAddressResponse {
+		let config = self.client_config();
+		wallet_api::address(&config).await
+			.expect("failed to get barkd ark address")
+	}
+
+	/// Peek at the Ark address at the given derivation index without advancing.
+	pub async fn peek_address(&self, index: i32) -> ArkAddressResponse {
+		let config = self.client_config();
+		wallet_api::peek_address(&config, index).await
+			.expect("failed to peek barkd ark address")
+	}
+
+	/// List wallet VTXOs. Pass `Some(true)` to include spent VTXOs.
+	pub async fn vtxos(&self, all: Option<bool>) -> Vec<WalletVtxoInfo> {
+		let config = self.client_config();
+		wallet_api::vtxos(&config, all).await
+			.expect("failed to list barkd vtxos")
+	}
+
+	/// Return the wallet movement history.
+	pub async fn history(&self) -> Vec<Movement> {
+		let config = self.client_config();
+		wallet_api::history(&config).await
+			.expect("failed to get barkd history")
+	}
+
+	/// Send on-chain funds to a single address.
+	pub async fn onchain_send(&self, destination: &str, amount: Amount) -> Send {
+		let config = self.client_config();
+		onchain_api::onchain_send(&config, OnchainSendRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd onchain_send failed")
+	}
+
+	/// Send on-chain funds to multiple addresses in one transaction.
+	pub async fn onchain_send_many(&self, destinations: Vec<String>) -> Send {
+		let config = self.client_config();
+		onchain_api::onchain_send_many(&config, OnchainSendManyRequest {
+			destinations,
+			immediate: None,
+		}).await.expect("barkd onchain_send_many failed")
+	}
+
+	/// Send an Ark off-chain (arkoor) payment to a destination.
+	pub async fn send(&self, destination: &str, amount: Amount) -> SendResponse {
+		let config = self.client_config();
+		wallet_api::send(&config, SendRequest {
+			destination: destination.to_string(),
+			amount_sat: Some(amount.to_sat()),
+			comment: None,
+		}).await.expect("barkd send failed")
+	}
+
+	/// Drain all on-chain funds to the given address.
+	pub async fn onchain_drain(&self, destination: &str) -> Send {
+		let config = self.client_config();
+		onchain_api::onchain_drain(&config, OnchainDrainRequest {
+			destination: destination.to_string(),
+		}).await.expect("barkd onchain_drain failed")
+	}
+
+	/// Refresh all VTXOs in the next round.
+	pub async fn refresh_all(&self) -> PendingRoundInfo {
+		let config = self.client_config();
+		wallet_api::refresh_all(&config).await
+			.expect("barkd refresh_all failed")
+	}
+
+	/// Refresh specific VTXOs by ID.
+	pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> PendingRoundInfo {
+		let config = self.client_config();
+		wallet_api::refresh_vtxos(&config, RefreshRequest {
+			vtxos: vtxo_ids,
+		}).await.expect("barkd refresh_vtxos failed")
+	}
+
+	/// Refresh counterparty VTXOs (received via arkoor).
+	pub async fn refresh_counterparty(&self) -> PendingRoundInfo {
+		let config = self.client_config();
+		wallet_api::refresh_counterparty(&config).await
+			.expect("barkd refresh_counterparty failed")
+	}
+
+	/// List pending rounds.
+	pub async fn pending_rounds(&self) -> Vec<PendingRoundInfo> {
+		let config = self.client_config();
+		wallet_api::pending_rounds(&config).await
+			.expect("failed to get barkd pending rounds")
+	}
+
+	/// Offboard all VTXOs to an on-chain address.
+	pub async fn offboard_all(&self, address: Option<&str>) -> OffboardResult {
+		let config = self.client_config();
+		wallet_api::offboard_all(&config, OffboardAllRequest {
+			address: address.map(|a| a.to_string()),
+		}).await.expect("barkd offboard_all failed")
+	}
+
+	/// Offboard specific VTXOs to an on-chain address.
+	pub async fn offboard_vtxos(&self, address: Option<&str>, vtxo_ids: Vec<String>) -> OffboardResult {
+		let config = self.client_config();
+		wallet_api::offboard_vtxos(&config, OffboardVtxosRequest {
+			address: address.map(|a| a.to_string()),
+			vtxos: vtxo_ids,
+		}).await.expect("barkd offboard_vtxos failed")
+	}
+
+	/// Send from Ark balance to an on-chain address.
+	pub async fn send_onchain(&self, destination: &str, amount: Amount) -> OffboardResult {
+		let config = self.client_config();
+		wallet_api::send_onchain(&config, SendOnchainRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd send_onchain failed")
+	}
+
+	/// Start emergency exit for all VTXOs.
+	pub async fn exit_start_all(&self) -> ExitStartResponse {
+		let config = self.client_config();
+		exits_api::exit_start_all(&config).await
+			.expect("barkd exit_start_all failed")
+	}
+
+	/// Start emergency exit for specific VTXOs.
+	pub async fn exit_start_vtxos(&self, vtxo_ids: Vec<String>) -> ExitStartResponse {
+		let config = self.client_config();
+		exits_api::exit_start_vtxos(&config, ExitStartRequest {
+			vtxos: vtxo_ids,
+		}).await.expect("barkd exit_start_vtxos failed")
+	}
+
+	/// Progress all in-flight exits by one step.
+	pub async fn exit_progress(&self) -> ExitProgressResponse {
+		let config = self.client_config();
+		exits_api::exit_progress(&config, ExitProgressRequest {
+			wait: None,
+			fee_rate: None,
+		}).await.expect("barkd exit_progress failed")
+	}
+
+	/// Return the status of all emergency exits.
+	pub async fn get_all_exit_status(&self, history: Option<bool>, transactions: Option<bool>) -> Vec<ExitTransactionStatus> {
+		let config = self.client_config();
+		exits_api::get_all_exit_status(&config, history, transactions).await
+			.expect("failed to get barkd exit status")
+	}
+
+	/// Return the status of a specific exit by VTXO ID.
+	pub async fn get_exit_status(&self, vtxo_id: &str, history: Option<bool>, transactions: Option<bool>) -> ExitTransactionStatus {
+		let config = self.client_config();
+		exits_api::get_exit_status_by_vtxo_id(&config, vtxo_id, history, transactions).await
+			.expect("failed to get barkd exit status by vtxo id")
+	}
+
+	/// Claim all claimable exit outputs to an on-chain address.
+	pub async fn exit_claim_all(&self, destination: &str) -> ExitClaimResponse {
+		let config = self.client_config();
+		exits_api::exit_claim_all(&config, ExitClaimAllRequest {
+			destination: destination.to_string(),
+			fee_rate: None,
+		}).await.expect("barkd exit_claim_all failed")
+	}
+
+	/// Claim specific exit outputs to an on-chain address.
+	pub async fn exit_claim_vtxos(&self, destination: &str, vtxo_ids: Vec<String>) -> ExitClaimResponse {
+		let config = self.client_config();
+		exits_api::exit_claim_vtxos(&config, ExitClaimVtxosRequest {
+			destination: destination.to_string(),
+			vtxos: vtxo_ids,
+			fee_rate: None,
+		}).await.expect("barkd exit_claim_vtxos failed")
+	}
+
+	/// Generate a Lightning bolt11 invoice for the given amount.
+	pub async fn generate_invoice(&self, amount: Amount) -> InvoiceInfo {
+		let config = self.client_config();
+		lightning_api::generate_invoice(&config, LightningInvoiceRequest {
+			amount_sat: amount.to_sat(),
+		}).await.expect("barkd generate_invoice failed")
+	}
+
+	/// List all Lightning receive statuses.
+	pub async fn list_receive_statuses(&self) -> Vec<LightningReceiveInfo> {
+		let config = self.client_config();
+		lightning_api::list_receive_statuses(&config).await
+			.expect("failed to list barkd lightning receive statuses")
+	}
+
+	/// Get the status of a specific Lightning receive by identifier (invoice, payment hash, or preimage).
+	pub async fn get_receive_status(&self, identifier: &str) -> LightningReceiveInfo {
+		let config = self.client_config();
+		lightning_api::get_receive_status(&config, identifier).await
+			.expect("failed to get barkd lightning receive status")
+	}
+
+	/// Pay a Lightning invoice, offer, or lightning address.
+	pub async fn lightning_pay(&self, destination: &str, amount: Option<Amount>) -> LightningPayResponse {
+		let config = self.client_config();
+		lightning_api::pay(&config, LightningPayRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.map(|a| a.to_sat()),
+			comment: None,
+		}).await.expect("barkd lightning_pay failed")
 	}
 }
 

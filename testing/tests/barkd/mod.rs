@@ -1,4 +1,12 @@
 mod boards;
 mod core;
+mod edge_cases;
+mod exits;
+mod helpers;
+mod lightning;
+mod offboard;
 mod onchain;
+mod refresh;
+mod send;
 mod vtxo;
+mod wallet;
