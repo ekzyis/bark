@@ -728,6 +728,9 @@ impl Server {
 			user_pub_nonce,
 		);
 
+		self.db.record_board_cosign_attempt(utxo, self.config.max_board_attempts).await
+			.context("board cosign attempt rejected")?;
+
 		info!("Cosigning board request for utxo {}", utxo);
 		let resp = builder.server_cosign(self.server_key.leak_ref());
 

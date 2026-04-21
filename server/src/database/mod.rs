@@ -5,6 +5,7 @@ mod embedded {
 }
 
 mod ban;
+mod board;
 pub mod block;
 pub mod data_migrations;
 pub mod watchman;

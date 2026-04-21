@@ -306,6 +306,11 @@ pub struct Config {
 	pub max_arkoor_fanout: usize,
 	/// Number of confirmations needed for board vtxos to be spend in rounds.
 	pub required_board_confirmations: usize,
+	/// Maximum number of cosign attempts allowed per board input UTXO.
+	/// Prevents a single UTXO from being used to spam the vtxo table with
+	/// many distinct pubkey-vtxo rows (each varying expiry/pubkey produces a
+	/// different exit txid and thus a new row).
+	pub max_board_attempts: usize,
 	/// Minimum number of confirmations for a UTXO to be considered trusted.
 	pub min_trusted_confs: u32,
 

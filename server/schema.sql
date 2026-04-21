@@ -485,6 +485,17 @@ ALTER TABLE public.bitcoin_transaction ALTER COLUMN id ADD GENERATED ALWAYS AS I
 
 
 --
+-- Name: board_cosign_attempt; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.board_cosign_attempt (
+    utxo text NOT NULL,
+    funding_txid text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: captaind_block; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1750,6 +1761,20 @@ CREATE INDEX arkoor_mailbox_pubkey_ix ON public.arkoor_mailbox USING btree (pubk
 --
 
 CREATE UNIQUE INDEX arkoor_mailbox_vtxo_id_uix ON public.arkoor_mailbox USING btree (vtxo_id);
+
+
+--
+-- Name: board_cosign_attempt_funding_txid_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX board_cosign_attempt_funding_txid_idx ON public.board_cosign_attempt USING btree (funding_txid);
+
+
+--
+-- Name: board_cosign_attempt_utxo_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX board_cosign_attempt_utxo_idx ON public.board_cosign_attempt USING btree (utxo);
 
 
 --

@@ -36,6 +36,9 @@ max_arkoor_fanout = 4
 # Number of confirmation required for a board tx to be accepted as a VTXO
 required_board_confirmations = 3
 
+# Maximum number of cosign attempts allowed per board input UTXO
+max_board_attempts = 3
+
 # Minimum number of confirmations for a UTXO to be considered trusted.
 min_trusted_confs = 2
 
