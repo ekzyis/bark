@@ -368,7 +368,9 @@ impl BoardBuilder<state::CanGenerateNonces> {
 	pub fn exit_tx(&self) -> &Transaction {
 		&self.exit_data.as_ref().expect("state invariant").tx
 	}
+}
 
+impl<S: state::HasFundingDetails> BoardBuilder<S> {
 	/// Returns the txid of the exit transaction.
 	pub fn exit_txid(&self) -> Txid {
 		self.exit_data.as_ref().expect("state invariant").txid

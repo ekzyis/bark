@@ -26,6 +26,9 @@ pub enum SpendState {
 	Unclaimed,
 	/// The vtxo has been fully spent (via round, OOR, or offboard).
 	Spent,
+	/// The vtxo was stored at cosign time but the user has not yet
+	/// called register_board. Not yet spendable in rounds or OOR.
+	UnregisteredBoard,
 }
 
 impl SpendState {
@@ -34,6 +37,7 @@ impl SpendState {
 			SpendState::Spendable => "spendable",
 			SpendState::Unclaimed => "unclaimed",
 			SpendState::Spent => "spent",
+			SpendState::UnregisteredBoard => "unregistered-board",
 		}
 	}
 }
@@ -52,6 +56,7 @@ impl FromStr for SpendState {
 			"spendable" => Ok(SpendState::Spendable),
 			"unclaimed" => Ok(SpendState::Unclaimed),
 			"spent" => Ok(SpendState::Spent),
+			"unregistered-board" => Ok(SpendState::UnregisteredBoard),
 			other => bail!("invalid spend_state: {}", other),
 		}
 	}

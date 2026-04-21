@@ -731,6 +731,31 @@ impl Server {
 		info!("Cosigning board request for utxo {}", utxo);
 		let resp = builder.server_cosign(self.server_key.leak_ref());
 
+		// Pre-register vtxos at cosign time so the watchman frontier is
+		// populated before register_board is called. This eliminates the race
+		// where the exit tx can confirm between register_board's "UTXO unspent"
+		// check and the frontier insertion.
+		let exit_txid = builder.exit_txid();
+		let [funding_vtxo, user_vtxo] = builder.build_unsigned_vtxos()
+			.try_into().expect("two board vtxos");
+
+		let update = VtxoTreeUpdate::new()
+			.upsert_unsigned_funding_tx(utxo.txid)
+			.upsert_unsigned_tx([exit_txid])
+			.insert_oor_spent_vtxos([(funding_vtxo, exit_txid)])
+			.insert_unregistered_board_vtxos([user_vtxo]);
+		self.db.execute_vtxo_tree_update(update).await
+			.context("failed to pre-register board vtxos at cosign time")?;
+
+		self.db.add_funding_vtxos_to_frontier(utxo.txid, None).await
+			.context("failed to add board vtxo to frontier at cosign time")?;
+		// Then check if it's already confirmed and update accordingly
+		if let TxStatus::Confirmed(b) = self.bitcoind.tx_status(utxo.txid)? {
+			warn!("Board tx already confirmed at cosign time: {}", utxo.txid);
+			self.db.add_funding_vtxos_to_frontier(utxo.txid, Some(b.height)).await
+				.context("failed to add board vtxo to frontier at cosign time")?;
+		}
+
 		slog!(CosignedBoard, utxo, amount, fee);
 
 		Ok(resp)
@@ -746,16 +771,15 @@ impl Server {
 	pub async fn register_board(&self, vtxo: Vtxo<Full>) -> anyhow::Result<()> {
 		let funding_txid = vtxo.chain_anchor().txid;
 		let funding_vout = vtxo.chain_anchor().vout;
-		let tx_info = self.bitcoind.custom_get_raw_transaction_info(funding_txid, None)
+
+		let confirmed_height = match self.bitcoind.tx_status(funding_txid)
 			.with_context(|| format!("failed to fetch funding tx {funding_txid}"))?
-			.with_context(|| format!("funding tx not found: {funding_txid}"))?;
-
-		let confirmed_hash = tx_info.blockhash
-			.context("board funding tx still unconfirmed")?;
-		let confirmed_height = self.bitcoind.get_block_header_info(&confirmed_hash)?
-			.height as BlockHeight;
-
-		let confirmations = tx_info.confirmations.unwrap_or(0) as usize;
+		{
+			TxStatus::NotFound => bail!("funding tx not found: {funding_txid}"),
+			TxStatus::Mempool => bail!("board funding tx still unconfirmed"),
+			TxStatus::Confirmed(b) => b.height,
+		};
+		let confirmations = (self.chain_tip().height + 1 - confirmed_height) as usize;
 		if confirmations < self.config.required_board_confirmations {
 			slog!(UnconfirmedBoardRegisterAttempt, vtxo: vtxo.id(), confirmations);
 			return badarg!(
@@ -764,8 +788,8 @@ impl Server {
 			);
 		}
 
-		let funding_tx = bitcoin::consensus::deserialize::<Transaction>(&tx_info.hex)
-			.context("failed to deserialize funding transaction")?;
+		let funding_tx = self.bitcoind.get_raw_transaction(&funding_txid, None)
+			.with_context(|| format!("bitcoind couldn't find funding tx {}", funding_txid))?;
 
 		// bitcoind rpc documents that if a mempool tx spends a utxo in the utxoset,
 		// if will not appear in gettxout when include_mempool is set to true
@@ -788,8 +812,14 @@ impl Server {
 		let update = VtxoTreeUpdate::new()
 			.upsert_funding_tx(&funding_tx)
 			.upsert_unsigned_tx([builder.exit_txid()])
+			// These two lines are backward-compat no-ops for boards cosigned
+			// after this change (vtxos are pre-inserted at cosign time). For
+			// boards cosigned before this change the insert path runs as before.
 			.insert_spendable_vtxos(builder.build_unsigned_vtxos())
-			.mark_vtxos_oor_spent(builder.spend_info());
+			.mark_vtxos_oor_spent(builder.spend_info())
+			// Promote the pubkey vtxo from unregistered-board to spendable.
+			// Idempotent: no-op if already spendable (backward-compat path).
+			.mark_board_vtxos_registered([vtxo.id()]);
 		self.db.execute_vtxo_tree_update(update).await?;
 
 		self.db.add_funding_vtxos_to_frontier(funding_txid, Some(confirmed_height)).await

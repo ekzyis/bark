@@ -27,7 +27,8 @@ impl Db {
 		conn.execute(
 			"INSERT INTO watchman_vtxo_frontier (vtxo_id, confirmed_height)
 			SELECT vtxo_id, $2 FROM vtxo WHERE vtxo_txid = $1
-			ON CONFLICT DO NOTHING",
+			ON CONFLICT (vtxo_id) DO UPDATE SET
+				confirmed_height = COALESCE(watchman_vtxo_frontier.confirmed_height, EXCLUDED.confirmed_height)",
 			&[&funding_txid.to_string(), &confirmed_height.map(|h| h as i32)],
 		).await?;
 
