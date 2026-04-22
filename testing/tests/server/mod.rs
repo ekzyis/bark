@@ -1081,8 +1081,8 @@ async fn test_ephemeral_keys() {
 	let pubkey = srv.generate_ephemeral_cosign_key(secs(1)).await.unwrap().public_key();
 	assert_eq!(srv.get_ephemeral_cosign_key(pubkey).await.unwrap().public_key(), pubkey);
 	tokio::time::sleep(Duration::from_millis(1500)).await;
-	// to trigger the cleanup
-	let _ = srv.generate_ephemeral_cosign_key(secs(1)).await.unwrap().public_key();
+	// trigger the cleanup
+	db.clean_expired_ephemeral_tweaks().await.unwrap();
 	assert!(db.fetch_ephemeral_tweak(pubkey).await.unwrap().is_none());
 	assert!(db.drop_ephemeral_tweak(pubkey).await.unwrap().is_none());
 }

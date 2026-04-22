@@ -411,6 +411,7 @@ impl TestContext {
 			ln_receive_anti_dos_required: false,
 			ln_max_fee_ppm: 900_000,
 			max_read_mailbox_items: 100,
+			db_cleanup_interval: Some(Duration::from_secs(5)),
 			fees: FeeSchedule {
 				board: BoardFees {
 					min_fee: Amount::ZERO,

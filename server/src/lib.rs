@@ -449,6 +449,8 @@ impl Server {
 		let vtxopool = VtxoPool::new(cfg.vtxopool.clone(), &db).await
 			.context("failed to initiate vtxopool")?;
 
+		database::run_cleanup_procedure(rtmgr.clone(), cfg.clone(), db.clone(), bitcoind.clone());
+
 		let (round_event_tx, _rx) = broadcast::channel(8);
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);

@@ -463,6 +463,12 @@ pub struct Config {
 	#[serde(alias = "read_mailbox_max_items")]
 	pub max_read_mailbox_items: usize,
 
+	/// The interval with which to run the database cleanup procedures
+	///
+	/// Can be disabled by setting to none.
+	#[serde(with = "utils::serde::duration::opt")]
+	pub db_cleanup_interval: Option<Duration>,
+
 	/// The fee schedule outlining any fees that must be paid to interact with the Ark server.
 	pub fees: FeeSchedule,
 }

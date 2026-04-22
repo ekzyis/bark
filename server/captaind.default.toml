@@ -71,6 +71,9 @@ otel_deployment_name = "my_regtest"
 # The maximum number of items we return to mailbox queries
 max_read_mailbox_items = 100
 
+# The interval with which to run the database cleanup procedures
+db_cleanup_interval = "1min"
+
 
 ##########
 # ROUNDS #
