@@ -4,6 +4,21 @@ use bitcoin::{Amount, OutPoint};
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanedExpiredBoardVtxo {
+	pub vtxo_id: VtxoId,
+	pub is_user: bool,
+}
+impl_slog!(CleanedExpiredBoardVtxo, DEBUG, "cleaned failed board vtxo");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanedExpiredBoardAttempts {
+	pub nb_vtxos: usize,
+	pub nb_cosign_attempts: usize,
+}
+impl_slog!(CleanedExpiredBoardAttempts, INFO, "cleaned up expired failed board attempts");
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CosignedBoard {
 	pub utxo: OutPoint,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
