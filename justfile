@@ -203,7 +203,7 @@ DEFAULT_DOCS_PATH := "bark/struct.Wallet.html"
 rustdocs ARG="":
 	mkdir -p {{RUSTDOCSDIR}}
 	cargo doc --target-dir {{RUSTDOCSDIR}} --locked --all --lib --examples {{ARG}} \
-		--features "onchain-bdk indexed-db"
+		--features "onchain-bdk"
 	echo "Open Rust docs at file://{{RUSTDOCSDIR}}/doc/{{DEFAULT_DOCS_PATH}}"
 
 [windows]
