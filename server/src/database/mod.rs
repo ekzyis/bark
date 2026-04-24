@@ -168,6 +168,7 @@ impl Db {
 			.max_size(postgres_config.max_connections)
 			.connection_timeout(Duration::from_secs(postgres_config.connection_timeout_secs))
 			.idle_timeout(Some(Duration::from_secs(postgres_config.idle_timeout_secs)))
+			.test_on_checkout(true)
 			.error_sink(Box::new(PoolErrorSink))
 			.build(manager).await?)
 	}
