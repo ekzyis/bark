@@ -11,6 +11,7 @@ use std::iter;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
+
 use bitcoin::hex::FromHex;
 use bitcoin::{absolute, transaction, Address, Amount, Network, OutPoint, Transaction};
 use bitcoin::secp256k1::{Keypair, PublicKey, rand::thread_rng};
@@ -1824,5 +1825,45 @@ async fn board_exit_tx_prevents_registration() {
 
 	let balance = bark.spendable_balance_no_sync().await;
 	assert_eq!(balance, Amount::ZERO, "spendable balance should be zero since board was not registered");
+}
+
+#[tokio::test]
+async fn server_rejects_board_after_max_attempts() {
+	let ctx = TestContext::new("bark/server_rejects_board_after_max_attempts").await;
+
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.max_board_attempts = 1;
+	}).create().await;
+
+	// A proxy that fires each cosign request twice with the same UTXO.
+	// With max_board_attempts=1, the first request consumes the only allowed
+	// attempt, and the second is rejected by the server.
+	#[derive(Clone)]
+	struct DoubleCoSignProxy;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for DoubleCoSignProxy {
+		async fn request_board_cosign(
+			&self, upstream: &mut ArkClient, req: protos::BoardCosignRequest,
+		) -> Result<protos::BoardCosignResponse, tonic::Status> {
+			let results = join_all(iter::repeat_with(|| async {
+				upstream.clone().request_board_cosign(req.clone()).await
+			}).take(16)).await;
+			// check there is at most one success
+			// fast firing can cause false positives on the limit check
+			assert!(results.iter().filter(|r| r.is_ok()).count() <= 1, "results: {:?}", results);
+			// then return any of the failed ones
+			Err(results.into_iter().filter_map(|r| r.err()).next().unwrap())
+		}
+	}
+
+	let proxy = srv.start_proxy_no_mailbox(DoubleCoSignProxy).await;
+	let bark = ctx.bark("bark", &proxy).funded(sat(100_000)).create().await;
+
+	let res = bark.try_board(sat(90_000)).await;
+	assert!(
+		res.unwrap_err().to_string().contains("too many cosign attempts"),
+		"expected 'too many cosign attempts' error",
+	);
 }
 
