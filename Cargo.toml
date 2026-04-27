@@ -5,6 +5,7 @@ members = [
   "lib",
   "bark",
   "bark-cli",
+  "bark-cosignerd-log",
   "bark-json",
   "bark-rest",
   "server",

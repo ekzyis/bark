@@ -409,6 +409,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-cosignerd-log"
+version = "0.1.4"
+dependencies = [
+ "ark-lib",
+ "bark-bitcoin-ext",
+ "bitcoin",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "bark-json"
 version = "0.1.4"
 dependencies = [
