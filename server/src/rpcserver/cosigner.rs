@@ -181,4 +181,13 @@ impl rpc::server::CosignerService for Server {
 		rx.wait_for_status().await?;
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
+
+	#[tracing::instrument(skip(self, _req))]
+	async fn submit_cosigner_partial_sigs(
+		&self,
+		_req: tonic::Request<protos::SubmitCosignerPartialSigsRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		// Wired in the next commit once the server stores cosigner partial sigs.
+		Err(tonic::Status::unimplemented("SubmitCosignerPartialSigs not yet implemented"))
+	}
 }

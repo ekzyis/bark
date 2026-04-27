@@ -593,6 +593,12 @@ pub trait CosignerRpcProxy: Send + Sync + Clone + 'static {
 	) -> Result<protos::Empty, tonic::Status> {
 		Ok(upstream.submit_cosigner_attempt(req).await?.into_inner())
 	}
+
+	async fn submit_cosigner_partial_sigs(
+		&self, upstream: &mut CosignerClient, req: protos::SubmitCosignerPartialSigsRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.submit_cosigner_partial_sigs(req).await?.into_inner())
+	}
 }
 
 struct CosignerRpcProxyWrapper<T: CosignerRpcProxy> {
@@ -634,6 +640,15 @@ impl<T: CosignerRpcProxy> rpc::server::CosignerService for CosignerRpcProxyWrapp
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		Ok(tonic::Response::new(CosignerRpcProxy::submit_cosigner_attempt(
+			&self.proxy, &mut self.upstream.clone(), req.into_inner(),
+		).await?))
+	}
+
+	async fn submit_cosigner_partial_sigs(
+		&self, req: tonic::Request<protos::SubmitCosignerPartialSigsRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(CosignerRpcProxy::submit_cosigner_partial_sigs(
 			&self.proxy, &mut self.upstream.clone(), req.into_inner(),
 		).await?))
 	}

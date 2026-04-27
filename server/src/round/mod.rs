@@ -930,6 +930,8 @@ impl CollectingPayments {
 			unsigned_round_tx: unsigned_round_tx.clone(),
 			vtxos_spec: vtxos_spec.clone(),
 			cosign_agg_nonces: cosign_agg_nonces.clone(),
+			// Populated by the next commit that threads cosigners through musig.
+			cosigner_participations: Vec::new(),
 		}));
 
 		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
@@ -989,7 +991,7 @@ enum ProcessHarkParticipationError {
 /// commit, not anything downstream. We retain only the data the round
 /// state machine actually consumes: the per-attempt MuSig pub_nonces (for
 /// `cosign_agg_nonces`), and the structural binding (forwarded to bark
-/// clients on `VtxoProposal.cosigner_attestations`).
+/// clients on `VtxoProposal.cosigner_participations`).
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CommittedCosigner {

@@ -392,6 +392,20 @@ message VtxoProposal {
 	bytes vtxos_spec = 3;
 	bytes unsigned_round_tx = 4;
 	repeated bytes vtxos_agg_nonces = 5;
+	/// One entry per cosigner committed to this attempt. Bark clients can
+	/// verify the attestation against an out-of-band whitelist of
+	/// `master_pubkey`s to prove cosigner participation.
+	repeated CosignerParticipation cosigner_participations = 6;
+}
+
+message CosignerParticipation {
+	/// The cosigner's whitelisted master pubkey (33 bytes compressed).
+	bytes master_pubkey = 1;
+	/// The fresh per-attempt musig pubkey (33 bytes compressed).
+	bytes ephemeral_pubkey = 2;
+	/// Schnorr proof of knowledge of the tweak `t` such that
+	/// `ephemeral_pubkey == master_pubkey + t·G`.
+	bytes binding_attestation = 3;
 }
 
 message RoundFinished {
@@ -618,6 +632,13 @@ service CosignerService {
 	/// while the round is in its payment window (between `RoundAttempt` and
 	/// `VtxoProposal`).
 	rpc SubmitCosignerAttempt(SubmitCosignerAttemptRequest) returns (core.Empty) {}
+
+	/// Submit the cosigner's partial musig signatures for each internal
+	/// VTXO-tree node of a single round attempt. Valid only while the round
+	/// is collecting VTXO signatures (between `VtxoProposal` and
+	/// `RoundFinished`). The cosigner must have already committed via
+	/// `SubmitCosignerAttempt` for this (round_seq, attempt_seq).
+	rpc SubmitCosignerPartialSigs(SubmitCosignerPartialSigsRequest) returns (core.Empty) {}
 }
 
 message CosignerChallengeRequest {
@@ -660,4 +681,19 @@ message SubmitCosignerAttemptRequest {
 	bytes attempt_attestation = 6;
 	/// Proves that the master pubkey is linked to the ephemeral pubkey.
 	bytes binding_attestation = 7;
+}
+
+message SubmitCosignerPartialSigsRequest {
+	/// The round this attempt belongs to.
+	uint64 round_seq = 1;
+	/// The attempt within that round.
+	uint64 attempt_seq = 2;
+	/// The cosigner's master, whitelisted pubkey (33 bytes compressed).
+	bytes master_pubkey = 3;
+	/// The per-attempt musig pubkey the cosigner committed (33 bytes).
+	/// Lets the server match this submission to the earlier commit.
+	bytes ephemeral_pubkey = 4;
+	/// One partial signature per internal tree node, same order as the
+	/// committed `pub_nonces`.
+	repeated bytes partial_sigs = 5;
 }
