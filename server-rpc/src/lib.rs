@@ -85,6 +85,11 @@ pub mod server {
 	pub use crate::protos::bark_server::ban_admin_service_server::{BanAdminService, BanAdminServiceServer};
 	pub use crate::protos::intman::integration_service_server::{IntegrationService, IntegrationServiceServer};
 	pub use crate::protos::mailbox_server::mailbox_service_server::{MailboxService, MailboxServiceServer};
+	pub use crate::protos::bark_server::cosigner_service_server::{CosignerService, CosignerServiceServer};
+}
+
+pub mod cosigner {
+	pub use crate::protos::bark_server::cosigner_service_client::CosignerServiceClient;
 }
 
 pub mod mailbox {
