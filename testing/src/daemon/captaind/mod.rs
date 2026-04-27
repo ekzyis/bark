@@ -20,7 +20,7 @@ use server_log::{parse_record, FinishedPoolIssuance, ParsedRecord, LogMsg, Synce
 use server_rpc::{self as rpc, protos};
 pub use server::config::{self, Config};
 
-use crate::daemon::captaind::proxy::{ArkRpcProxy, ArkRpcProxyServer, MailboxRpcProxy};
+use crate::daemon::captaind::proxy::{ArkRpcProxy, ArkRpcProxyServer, CosignerRpcProxy, MailboxRpcProxy};
 use crate::{secs, Bitcoind, Daemon, DaemonHelper, TestContext};
 use crate::daemon::{DaemonState, LogHandler, STDOUT_LOGFILE};
 use crate::constants::env::CAPTAIND_EXEC;
@@ -30,6 +30,7 @@ pub type Captaind = Daemon<CaptaindHelper>;
 
 pub type ArkClient = rpc::ArkServiceClient<tonic::transport::Channel>;
 pub type MailboxClient = rpc::mailbox::MailboxServiceClient<tonic::transport::Channel>;
+pub type CosignerClient = rpc::cosigner::CosignerServiceClient<tonic::transport::Channel>;
 pub type WalletAdminClient = rpc::admin::WalletAdminServiceClient<tonic::transport::Channel>;
 pub type RoundAdminClient = rpc::admin::RoundAdminServiceClient<tonic::transport::Channel>;
 pub type SweepAdminClient = rpc::admin::SweepAdminServiceClient<tonic::transport::Channel>;
@@ -196,16 +197,38 @@ impl Captaind {
 		MailboxClient::connect(self.ark_url()).await.expect("can't connect server public rpc")
 	}
 
-	pub async fn start_proxy_no_mailbox(&self, proxy: impl ArkRpcProxy) -> ArkRpcProxyServer {
-		let ark = (proxy, self.get_public_rpc().await);
-		let mailbox = ((), self.get_mailbox_public_rpc().await);
-		ArkRpcProxyServer::start(ark, mailbox).await
+	pub async fn get_cosigner_rpc(&self) -> CosignerClient {
+		CosignerClient::connect(self.ark_url()).await.expect("can't connect server cosigner rpc")
 	}
 
-	pub async fn start_proxy_with_mailbox(&self, ark: impl ArkRpcProxy, mailbox: impl MailboxRpcProxy) -> ArkRpcProxyServer {
+	/// Starts a proxy without any extra services such as the mailbox or cosigner.
+	pub async fn start_proxy_no_extras(&self, proxy: impl ArkRpcProxy) -> ArkRpcProxyServer {
+		let ark = (proxy, self.get_public_rpc().await);
+		let mailbox = ((), self.get_mailbox_public_rpc().await);
+		let cosigner = ((), self.get_cosigner_rpc().await);
+		ArkRpcProxyServer::start(ark, mailbox, cosigner).await
+	}
+
+	pub async fn start_proxy_with_mailbox(
+		&self,
+		ark: impl ArkRpcProxy,
+		mailbox: impl MailboxRpcProxy,
+	) -> ArkRpcProxyServer {
 		let ark = (ark, self.get_public_rpc().await);
 		let mailbox = (mailbox, self.get_mailbox_public_rpc().await);
-		ArkRpcProxyServer::start(ark, mailbox).await
+		let cosigner = ((), self.get_cosigner_rpc().await);
+		ArkRpcProxyServer::start(ark, mailbox, cosigner).await
+	}
+
+	pub async fn start_proxy_with_cosigner(
+		&self,
+		ark: impl ArkRpcProxy,
+		cosigner: impl CosignerRpcProxy,
+	) -> ArkRpcProxyServer {
+		let ark = (ark, self.get_public_rpc().await);
+		let mailbox = ((), self.get_mailbox_public_rpc().await);
+		let cosigner = (cosigner, self.get_cosigner_rpc().await);
+		ArkRpcProxyServer::start(ark, mailbox, cosigner).await
 	}
 
 	pub async fn get_wallet_rpc(&self) -> WalletAdminClient {

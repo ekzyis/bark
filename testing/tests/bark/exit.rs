@@ -474,7 +474,7 @@ async fn bark_should_exit_a_pending_board() {
 	}
 
 	let srv = ctx.captaind("server").create().await;
-	let proxy = srv.start_proxy_no_mailbox(InvalidSigProxy).await;
+	let proxy = srv.start_proxy_no_extras(InvalidSigProxy).await;
 	let bark = ctx.bark("bark1", &proxy.address).funded(sat(1_000_000)).create().await;
 	let board_amount = sat(500_000);
 	let res = bark.try_board(board_amount).await;
@@ -595,7 +595,7 @@ async fn bark_should_exit_a_failed_htlc_out_that_server_refuse_to_revoke() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO
 	let onchain_amount = btc(3);
@@ -731,7 +731,7 @@ async fn bark_should_exit_a_pending_htlc_out_that_server_refuse_to_revoke() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO
 	let onchain_amount = btc(3);
@@ -1056,7 +1056,7 @@ async fn bark_should_exit_a_htlc_recv_that_server_refuse_to_cosign() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO to be able to board
 	let bark = ctx.bark("bark", &proxy.address).funded(btc(2.1)).create().await;

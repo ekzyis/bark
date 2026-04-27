@@ -492,7 +492,7 @@ async fn full_round() {
 	}
 
 	let proxy = Proxy(Arc::new(Mutex::new(0)), Arc::new(tx));
-	let proxy = srv.start_proxy_no_mailbox(proxy).await;
+	let proxy = srv.start_proxy_no_extras(proxy).await;
 	futures::future::join_all(barks.iter().map(|bark| bark.set_ark_url(&proxy))).await;
 
 	let mut log_full = srv.subscribe_log::<FullRound>();
@@ -635,7 +635,7 @@ async fn double_spend_round() {
 	}
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	let bark = ctx.bark("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
 	bark.board(sat(800_000)).await;
@@ -675,7 +675,7 @@ async fn test_participate_round_wrong_step() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(ProxyA).await;
+	let proxy = srv.start_proxy_no_extras(ProxyA).await;
 	bark.set_ark_url(&proxy).await;
 	let (err, _) = tokio::join!(
 		async { bark.try_refresh_all_no_retry().await.unwrap_err().to_alt_string() },
@@ -702,7 +702,7 @@ async fn test_participate_round_wrong_step() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(ProxyB).await;
+	let proxy = srv.start_proxy_no_extras(ProxyB).await;
 	bark.set_timeout(srv.max_round_delay());
 	bark.set_ark_url(&proxy).await;
 	let err = bark.try_refresh_all_no_retry().await.expect_err("refresh should fail").to_alt_string();
@@ -726,7 +726,7 @@ async fn spend_unregistered_board() {
 	}
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	let bark = ctx.bark("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
 	bark.board(sat(800_000)).await;
@@ -879,7 +879,7 @@ async fn reject_dust_board_cosign() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 	let bark = ctx.bark("bark", &proxy.address).funded(sat(1_000_000)).create().await;
 
 	let err = bark.try_board_all().await.unwrap_err().to_alt_string();
@@ -913,7 +913,7 @@ async fn reject_below_minimum_board_cosign() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 	let bark = ctx.bark("bark", &proxy.address).funded(sat(100_000)).create().await;
 
 	let err = bark.try_board_all().await.unwrap_err().to_alt_string();
@@ -993,7 +993,7 @@ async fn reject_dust_vtxo_request() {
 		wallet: Arc::new(bark_client),
 		challenge: Arc::new(Mutex::new(None)),
 	};
-	let proxy = srv.start_proxy_no_mailbox(proxy).await;
+	let proxy = srv.start_proxy_no_extras(proxy).await;
 
 	bark.set_ark_url(&proxy.address).await;
 
@@ -1179,7 +1179,7 @@ async fn should_refuse_oor_with_invalid_attestation() {
 	let addr = bark2.address().await;
 
 	// Wrong-key signature should be rejected
-	let proxy = srv.start_proxy_no_mailbox(TamperOwnershipProofs).await;
+	let proxy = srv.start_proxy_no_extras(TamperOwnershipProofs).await;
 	bark.set_ark_url(&proxy.address).await;
 
 	let err = bark.try_send_oor(&addr, sat(100_000), true).await
@@ -1224,7 +1224,7 @@ async fn should_refuse_ln_pay_with_invalid_attestation() {
 	}
 
 	// Wrong-key signature should be rejected
-	let proxy = srv.start_proxy_no_mailbox(TamperOwnershipProofs).await;
+	let proxy = srv.start_proxy_no_extras(TamperOwnershipProofs).await;
 	bark.set_ark_url(&proxy.address).await;
 
 	let invoice = lightningd.invoice(Some(sat(100_000)), "test invoice", "test").await;
@@ -1281,7 +1281,7 @@ async fn should_refuse_oor_input_vtxo_that_is_being_exited() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(
+	let proxy = srv.start_proxy_no_extras(
 		Proxy(Arc::new(bark.client().await), vtxo_a.clone())
 	).await;
 
@@ -1507,7 +1507,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 		challenge: Arc::new(Mutex::new(None)),
 		vtxo: vtxo_a.clone(),
 	};
-	let proxy = srv.start_proxy_no_mailbox(proxy).await;
+	let proxy = srv.start_proxy_no_extras(proxy).await;
 
 	bark.set_ark_url(&proxy.address).await;
 	bark.set_timeout(srv.max_round_delay());

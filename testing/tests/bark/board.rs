@@ -144,7 +144,7 @@ async fn bark_recover_unregistered_board() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy(Arc::new(AtomicBool::new(true)))).await;
+	let proxy = srv.start_proxy_no_extras(Proxy(Arc::new(AtomicBool::new(true)))).await;
 
 	let bark = ctx.bark("bark", &proxy.address).funded(sat(1_000_00)).create().await;
 	// Only asks server to cosign, not register a board.

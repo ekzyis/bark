@@ -41,7 +41,7 @@ async fn access_token_is_sent() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(TokenProxy).await;
+	let proxy = srv.start_proxy_no_extras(TokenProxy).await;
 
 	let bark = ctx.bark("bark", &proxy.address)
 		.cfg(|cfg| cfg.server_access_token = Some(TOKEN.to_string()))
