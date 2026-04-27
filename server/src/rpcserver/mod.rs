@@ -1,6 +1,7 @@
 
 pub mod admin;
 pub mod ark;
+pub mod cosigner;
 pub mod intman;
 pub mod mailbox;
 mod middleware;
