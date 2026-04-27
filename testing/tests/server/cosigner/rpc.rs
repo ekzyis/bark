@@ -1,12 +1,22 @@
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bitcoin::{secp256k1, Amount};
 use bitcoin::hex::DisplayHex;
-use bitcoin::secp256k1::{Keypair, rand::thread_rng};
+use bitcoin::secp256k1::Keypair;
+use bitcoin::secp256k1::rand::thread_rng;
 
-use ark::{ProtocolEncoding, SECP};
-use ark::attestations::{Challenge, CosignerHealthCheckAttestation, CosignerRegistrationAttestation};
+use ark::ProtocolEncoding;
+use ark::attestations::{
+	Challenge, CosignerAttemptAttestation, CosignerEphemeralKeyAttestation,
+	CosignerHealthCheckAttestation, CosignerRegistrationAttestation,
+};
+use ark::musig;
+use ark::rounds::{RoundEvent, RoundSeq};
+use ark::SECP;
+use ark_testing::{btc, TestContext};
+use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::CosignerClient;
-use ark_testing::TestContext;
 use ark_testing::util::ToAltString;
 use server_rpc::protos;
 
@@ -198,4 +208,276 @@ async fn cosigner_health_check_rejected_without_signature() {
 
 	let err = client.cosigner_health_check(req).await.unwrap_err();
 	assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+}
+
+
+// ===========================================================================
+// * Cosigner attempt submission tests.
+// *
+// * All drive the CosignerService RPCs directly without spawning a daemon.
+// ===========================================================================
+
+/// Derive a fresh ephemeral keypair from `master` via a random scalar
+/// tweak.
+fn derive_ephemeral_keypair(master: &Keypair) -> Keypair {
+	let tweak_bytes = secp256k1::rand::random::<[u8; 32]>();
+	let tweak = secp256k1::Scalar::from_be_bytes(tweak_bytes)
+		.expect("very improbable");
+	let ephemeral_seckey = master.secret_key()
+		.add_tweak(&tweak).expect("tweak error");
+	Keypair::from_secret_key(&*SECP, &ephemeral_seckey)
+}
+
+/// Build a valid `SubmitCosignerAttemptRequest` for the given round attempt.
+///
+/// The ephemeral keypair is derived by tweaking `master` with a fresh
+/// scalar — this lets us build a *valid* `CosignerEphemeralKeyAttestation`
+/// alongside the attempt attestation.
+fn build_submit_request(
+	master: &Keypair,
+	round_seq: RoundSeq,
+	attempt_seq: usize,
+	challenge: Challenge,
+	nb_round_nonces: usize,
+) -> protos::SubmitCosignerAttemptRequest {
+	let ephemeral = derive_ephemeral_keypair(master);
+	let (_sec_nonces, pub_nonces): (Vec<_>, Vec<_>) = (0..nb_round_nonces)
+		.map(|_| musig::nonce_pair(&ephemeral))
+		.unzip();
+	let attempt_attestation = CosignerAttemptAttestation::new(
+		round_seq, attempt_seq, challenge,
+		&pub_nonces, &ephemeral.public_key(), master,
+	);
+	let binding_attestation = CosignerEphemeralKeyAttestation::new(master, &ephemeral);
+	protos::SubmitCosignerAttemptRequest {
+		round_seq: round_seq.inner(),
+		attempt_seq: attempt_seq as u64,
+		master_pubkey: master.public_key().serialize().to_vec(),
+		ephemeral_pubkey: ephemeral.public_key().serialize().to_vec(),
+		pub_nonces: pub_nonces.iter().map(|n| n.serialize().to_vec()).collect(),
+		attempt_attestation: attempt_attestation.serialize().to_vec(),
+		binding_attestation: binding_attestation.serialize().to_vec(),
+	}
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_unregistered() {
+	// The request is signed with the real whitelisted key, but the server
+	// requires the cosigner to have completed the challenge/register
+	// handshake first.
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_unregistered").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let mut client = srv.get_cosigner_rpc().await;
+	let req = build_submit_request(
+		&keypair, RoundSeq::new(1), 0, Challenge::generate(), 8,
+	);
+	let err = client.submit_cosigner_attempt(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+	assert!(err.to_alt_string().contains("not registered"), "unexpected: {}", err.to_alt_string());
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_wrong_phase() {
+	// Submitting for a nonexistent (round_seq, attempt_seq) combination while
+	// no round is active: the request is rejected as wrong-phase.
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_wrong_phase").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let mut client = srv.get_cosigner_rpc().await;
+	register_keypair(&mut client, &keypair).await.expect("should register");
+
+	let req = build_submit_request(
+		&keypair, RoundSeq::new(999_999_999), 42, Challenge::generate(), 8,
+	);
+	let err = client.submit_cosigner_attempt(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_tampered_attestation() {
+	// Register properly, then submit with a valid-looking request whose
+	// attestation signature has been flipped. The round-loop verification
+	// rejects it cleanly.
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_tampered_attestation").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let bark = ctx.bark("bark", &srv).funded(Amount::from_sat(1_000_000)).create().await;
+	bark.board(Amount::from_sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let mut ark = srv.get_public_rpc().await;
+	let mut cosigner = srv.get_cosigner_rpc().await;
+	register_keypair(&mut cosigner, &keypair).await.expect("should register");
+
+	let rejected = async move {
+		let mut stream = ark.subscribe_rounds(protos::Empty {}).await
+			.expect("subscribe").into_inner();
+		loop {
+			let msg = stream.message().await.expect("stream error")
+				.expect("stream ended");
+			if let Ok(RoundEvent::Attempt(a)) = RoundEvent::try_from(msg) {
+				let mut req = build_submit_request(
+					&keypair, a.round_seq, a.attempt_seq, a.challenge, 8,
+				);
+				let last = req.attempt_attestation.len() - 1;
+				req.attempt_attestation[last] ^= 0x01;
+				return cosigner.submit_cosigner_attempt(req).await.unwrap_err();
+			}
+		}
+	};
+
+	let (err, _, _) = tokio::join!(
+		rejected,
+		async { bark.refresh_all_no_retry().await; },
+		srv.trigger_round(),
+	);
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("attestation"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_duplicate_master() {
+	// After a legitimate commit lands, a second SubmitCosignerAttempt from the
+	// same master key for the same (round_seq, attempt_seq) is rejected.
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_duplicate_master").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let bark = ctx.bark("bark", &srv).funded(Amount::from_sat(1_000_000)).create().await;
+	bark.board(Amount::from_sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let mut ark = srv.get_public_rpc().await;
+	let mut cosigner_rpc = srv.get_cosigner_rpc().await;
+	register_keypair(&mut cosigner_rpc, &keypair).await.expect("should register");
+
+	let rejected = async move {
+		let mut stream = ark.subscribe_rounds(protos::Empty {}).await
+			.expect("subscribe").into_inner();
+		loop {
+			let msg = stream.message().await.expect("stream error")
+				.expect("stream ended");
+			if let Ok(RoundEvent::Attempt(a)) = RoundEvent::try_from(msg) {
+				let req1 = build_submit_request(
+					&keypair, a.round_seq, a.attempt_seq, a.challenge, 8,
+				);
+				cosigner_rpc.submit_cosigner_attempt(req1).await
+					.expect("first commit should be accepted");
+
+				let req2 = build_submit_request(
+					&keypair, a.round_seq, a.attempt_seq, a.challenge, 8,
+				);
+				return cosigner_rpc.submit_cosigner_attempt(req2).await.unwrap_err();
+			}
+		}
+	};
+
+	let (err2, _, _) = tokio::join!(
+		rejected,
+		async { bark.refresh_all_no_retry().await; },
+		srv.trigger_round(),
+	);
+	assert_eq!(err2.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err2.to_alt_string().contains("already committed"),
+		"unexpected reason: {}", err2.to_alt_string(),
+	);
+
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_wrong_nonce_count() {
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_wrong_nonce_count").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.nb_round_nonces = 8;
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let mut client = srv.get_cosigner_rpc().await;
+	register_keypair(&mut client, &keypair).await.expect("should register");
+
+	let req = build_submit_request(
+		&keypair, RoundSeq::new(1), 0, Challenge::generate(), 4,
+	);
+	let err = client.submit_cosigner_attempt(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("pub nonces"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_attempt_rejected_malformed_pubkey() {
+	// Garbage bytes in `master_pubkey` are caught at the RPC decode layer
+	// before any state-machine logic runs.
+	let ctx = TestContext::new("cosigner/cosigner_attempt_rejected_malformed_pubkey").await;
+
+	let srv = ctx.captaind("server").create().await;
+	let mut client = srv.get_cosigner_rpc().await;
+
+	let req = protos::SubmitCosignerAttemptRequest {
+		master_pubkey: vec![0u8; 10], // not 33 bytes
+		round_seq: 1,
+		attempt_seq: 0,
+		ephemeral_pubkey: vec![0u8; 33],
+		pub_nonces: vec![],
+		attempt_attestation: vec![],
+		binding_attestation: vec![],
+	};
+	let err = client.submit_cosigner_attempt(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("master_pubkey"),
+		"unexpected error message: {}", err.to_alt_string(),
+	);
+
+	let req = protos::SubmitCosignerAttemptRequest {
+		master_pubkey: vec![0u8; 33], // not 33 bytes
+		round_seq: 1,
+		attempt_seq: 0,
+		ephemeral_pubkey: vec![0u8; 10],
+		pub_nonces: vec![],
+		attempt_attestation: vec![],
+		binding_attestation: vec![],
+	};
+	let err = client.submit_cosigner_attempt(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("master_pubkey"),
+		"unexpected error message: {}", err.to_alt_string(),
+	);
 }
