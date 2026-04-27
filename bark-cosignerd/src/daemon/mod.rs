@@ -1,6 +1,7 @@
 mod register;
 mod round;
 
+use std::collections::HashMap;
 use std::fs;
 use std::str::FromStr;
 use std::time::Duration;
@@ -13,6 +14,8 @@ use tokio::time::interval;
 use tonic::transport::Channel;
 use tracing::{error, info, warn};
 
+use ark::musig;
+use ark::rounds::{RoundSeq, VtxoProposal};
 use cosignerd_log::slog;
 use server_rpc::{protos, ServerConnection};
 use server_rpc::cosigner::CosignerServiceClient;
@@ -22,6 +25,29 @@ use crate::config::Config;
 /// HD path for the cosigner key (distinct from server key paths).
 pub const COSIGNER_KEY_PATH: &str = "m/3'/0'";
 
+/// Contains data relating to a specific round attempt, used to verify that the cosigner
+/// successfully participated in a round or whether the server acting maliciously.
+#[allow(dead_code)]
+struct Participation {
+	ephemeral: Keypair,
+	sec_nonces: Vec<musig::SecretNonce>,
+}
+
+/// Track the state of a round attempt, including our participation in the round as a cosigner.
+struct Round {
+	participation: Option<Participation>,
+	proposal: Option<VtxoProposal>,
+}
+
+impl Round {
+	fn new() -> Self {
+		Self {
+			proposal: None,
+			participation: None,
+		}
+	}
+}
+
 /// A simple daemon that subscribes to round events and attempts to cosign each round.
 pub struct Daemon {
 	config: Config,
@@ -29,6 +55,7 @@ pub struct Daemon {
 	pubkey: PublicKey,
 	server: ServerConnection,
 	client: CosignerServiceClient<Channel>,
+	rounds: HashMap<(RoundSeq, usize), Round>,
 }
 
 impl Daemon {
@@ -73,6 +100,7 @@ impl Daemon {
 			pubkey,
 			server: ark_conn,
 			client: cosigner_client,
+			rounds: HashMap::new(),
 		})
 	}
 
@@ -95,33 +123,35 @@ impl Daemon {
 					info!("Received shutdown signal, exiting");
 					break;
 				},
-				_ = health_tick.tick() => {
-					match self.health_check(challenge).await {
-						Ok(()) => (),
-						Err(e) => {
-							slog!(CosignerHealthCheckFailed, reason: format!("{:#}", e));
-							match self.register().await {
-								Ok(new_challenge) => challenge = new_challenge,
-								Err(e) => {
-									error!("Failed to re-register after failed health check: {:#}", e);
-									bail!("Failed to re-register after failed health check");
-								},
-							}
-						},
-					}
+				_ = health_tick.tick() => match self.health_check(challenge).await {
+					Ok(()) => (),
+					Err(e) => {
+						slog!(CosignerHealthCheckFailed, reason: format!("{:#}", e));
+						match self.register().await {
+							Ok(new_challenge) => challenge = new_challenge,
+							Err(e) => {
+								error!("Failed to re-register after failed health check: {:#}", e);
+								bail!("Failed to re-register after failed health check");
+							},
+						}
+					},
 				},
-				msg = round_events.message() => {
-					match msg {
-						Ok(Some(event)) => self.log_round_event(event),
-						Ok(None) => {
-							warn!("Round event stream ended; exiting");
-							break;
-						},
-						Err(e) => {
-							error!("Round event stream error: {:#}; exiting", e);
-							break;
-						},
-					}
+				msg = round_events.message() => match msg {
+					Ok(Some(event)) => {
+						let ark_info = self.server.ark_info().await
+							.context("failed to get ark info")?;
+						if let Err(e) = self.handle_round_event(event, &ark_info).await {
+							error!("An error occurred while processing a round event: {:#}", e);
+						}
+					},
+					Ok(None) => {
+						warn!("Round event stream ended; exiting");
+						break;
+					},
+					Err(e) => {
+						error!("Round event stream error: {}; exiting", e);
+						break;
+					},
 				},
 			}
 		}
