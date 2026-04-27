@@ -182,12 +182,58 @@ impl rpc::server::CosignerService for Server {
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
 
-	#[tracing::instrument(skip(self, _req))]
+	#[tracing::instrument(skip(self, req))]
 	async fn submit_cosigner_partial_sigs(
 		&self,
-		_req: tonic::Request<protos::SubmitCosignerPartialSigsRequest>,
+		req: tonic::Request<protos::SubmitCosignerPartialSigsRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
-		// Wired in the next commit once the server stores cosigner partial sigs.
-		Err(tonic::Status::unimplemented("SubmitCosignerPartialSigs not yet implemented"))
+		let req = req.into_inner();
+
+		let master_pubkey = PublicKey::from_slice(&req.master_pubkey)
+			.map_err(|_| tonic::Status::invalid_argument("invalid master_pubkey"))?;
+		let ephemeral_pubkey = PublicKey::from_slice(&req.ephemeral_pubkey)
+			.map_err(|_| tonic::Status::invalid_argument("invalid ephemeral_pubkey"))?;
+
+		if !self.is_cosigner_whitelisted(&master_pubkey) {
+			let reason = "pubkey not in whitelist";
+			slog!(CosignerPartialSigsUnregistered,
+				master_pubkey,
+				ephemeral_pubkey,
+				round_seq: RoundSeq::new(req.round_seq),
+				attempt_seq: req.attempt_seq as usize,
+				reason: reason.to_string(),
+			);
+			return Err(tonic::Status::permission_denied(reason));
+		}
+		if !self.is_cosigner_registered(&master_pubkey) {
+			let reason = "cosigner not registered";
+			slog!(CosignerPartialSigsUnregistered,
+				master_pubkey,
+				ephemeral_pubkey,
+				round_seq: RoundSeq::new(req.round_seq),
+				attempt_seq: req.attempt_seq as usize,
+				reason: reason.to_string(),
+			);
+			return Err(tonic::Status::failed_precondition(reason));
+		}
+
+		let partial_sigs = req.partial_sigs.iter()
+			.map(|s| musig::PartialSignature::from_bytes(s))
+			.collect::<Result<Vec<_>, _>>()
+			.map_err(|e| tonic::Status::invalid_argument(format!("invalid partial sig: {e}")))?;
+
+		let (tx, rx) = oneshot::channel();
+		let inp = RoundInput::SubmitCosignerPartialSigs {
+			master_pubkey,
+			round_seq: RoundSeq::new(req.round_seq),
+			attempt_seq: req.attempt_seq as usize,
+			ephemeral_pubkey,
+			partial_sigs,
+		};
+		self.rounds.round_input_tx.send((inp, tx))
+			.expect("input channel closed");
+
+		rx.wait_for_status().await?;
+		Ok(tonic::Response::new(protos::Empty {}))
 	}
 }

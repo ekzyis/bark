@@ -280,6 +280,39 @@ pub struct CosignerAttemptServerRejected {
 impl_slog!(CosignerAttemptServerRejected, DEBUG, "Rejected cosigner attempt submission");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerPartialSigsAccepted {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+}
+impl_slog!(CosignerPartialSigsAccepted, INFO, "Accepted cosigner partial signatures");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerPartialSigsUnregistered {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub reason: String,
+}
+impl_slog!(CosignerPartialSigsUnregistered, DEBUG, "Unregistered cosigner signatures");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerPartialSigsServerRejected {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub reason: String,
+}
+impl_slog!(CosignerPartialSigsServerRejected, DEBUG, "Rejected cosigner partial signatures");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceivedRoundVtxoSignatures {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
