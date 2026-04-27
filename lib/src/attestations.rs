@@ -9,7 +9,9 @@ use crate::{SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest, SECP};
 use crate::arkoor::ArkoorDestination;
 use crate::encode::{ProtocolEncoding, ProtocolDecodingError};
 use crate::lightning::PaymentHash;
+use crate::musig;
 use crate::offboard::OffboardRequest;
+use crate::rounds::RoundSeq;
 
 /// Random 32-byte challenge for challenge-response protocols
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,6 +498,175 @@ impl ProtocolEncoding for CosignerHealthCheckAttestation {
 	}
 }
 
+/// Attestation by an external cosigner committing to signing a single round attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct CosignerAttemptAttestation {
+	signature: schnorr::Signature,
+}
+
+impl CosignerAttemptAttestation {
+	const CHALLENGE_MESSAGE_PREFIX: &'static [u8; 32] = b"Ark cosigner attempt attestation";
+
+	pub fn new(
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		challenge: Challenge,
+		pub_nonces: &[musig::PublicNonce],
+		ephemeral_pubkey: &PublicKey,
+		master_keypair: &Keypair,
+	) -> Self {
+		let msg = Self::compute_message(
+			round_seq, attempt_seq, challenge, pub_nonces, ephemeral_pubkey,
+		);
+		let signature = SECP.sign_schnorr_with_aux_rand(&msg, master_keypair, &rand::random());
+		Self { signature }
+	}
+
+	pub fn signature(&self) -> &schnorr::Signature {
+		&self.signature
+	}
+
+	pub fn verify(
+		&self,
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		challenge: Challenge,
+		pub_nonces: &[musig::PublicNonce],
+		ephemeral_pubkey: &PublicKey,
+		master_pubkey: &PublicKey,
+	) -> Result<(), secp256k1::Error> {
+		let msg = Self::compute_message(
+			round_seq, attempt_seq, challenge, pub_nonces, ephemeral_pubkey,
+		);
+		SECP.verify_schnorr(&self.signature, &msg, &master_pubkey.x_only_public_key().0)
+	}
+
+	fn compute_message(
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		challenge: Challenge,
+		pub_nonces: &[musig::PublicNonce],
+		ephemeral_pubkey: &PublicKey,
+	) -> Message {
+		let mut eng = sha256::Hash::engine();
+		eng.input(Self::CHALLENGE_MESSAGE_PREFIX);
+		eng.emit_u64(round_seq.inner()).unwrap();
+		eng.emit_u64(attempt_seq as u64).unwrap();
+		eng.input(&challenge.inner());
+		eng.emit_u32(pub_nonces.len() as u32).unwrap();
+		for nonce in pub_nonces {
+			nonce.encode(&mut eng).unwrap();
+		}
+		ephemeral_pubkey.encode(&mut eng).unwrap();
+		Message::from_digest(sha256::Hash::from_engine(eng).to_byte_array())
+	}
+}
+
+impl ProtocolEncoding for CosignerAttemptAttestation {
+	fn encode<W: io::Write + ?Sized>(&self, writer: &mut W) -> Result<(), io::Error> {
+		self.signature.encode(writer)
+	}
+
+	fn decode<R: io::Read + ?Sized>(reader: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let signature = schnorr::Signature::decode(reader)?;
+		Ok(Self { signature })
+	}
+}
+
+/// Zero-knowledge proof that `ephemeral_pubkey` is structurally derived from
+/// `master_pubkey` via a known scalar tweak `t`, where
+/// `ephemeral_pubkey == master_pubkey + t·G`.
+///
+/// The proof is a Schnorr signature whose verification key is
+/// `Q = ephemeral_pubkey - master_pubkey = t·G` and whose signing key is
+/// `t = ephemeral_seckey - master_seckey`. A valid signature implies the
+/// signer knew `t`, which is exactly the binding R2 wants: a bark wallet that
+/// holds a whitelisted `master_pubkey` can confirm — without learning
+/// `t` — that whoever produced this proof knew the discrete log linking the
+/// two pubkeys, and therefore that `ephemeral_pubkey` is a genuinely-derived
+/// ephemeral of that whitelisted identity.
+///
+/// We deliberately do *not* publish `t`: revealing the tweak would mean any
+/// future compromise of `ephemeral_seckey` cascades to recovering
+/// `master_seckey = ephemeral_seckey - t`. The Schnorr proof costs 32
+/// extra bytes on the wire over a raw tweak but eliminates that exposure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct CosignerEphemeralKeyAttestation {
+	signature: schnorr::Signature,
+}
+
+impl CosignerEphemeralKeyAttestation {
+	const CHALLENGE_MESSAGE_PREFIX: &'static [u8; 32] = b"Cosigner ephemeral key signature";
+
+	/// Build a binding proof for `ephemeral_keypair` against the master
+	/// identity `master_keypair`. The two keypairs must be related by a
+	/// single scalar tweak: `ephemeral_seckey == master_seckey + t (mod n)`.
+	///
+	/// Panics if the two keypairs share the same secret key (i.e. `t = 0`,
+	/// which the curve add-tweak refuses) — callers always pick a fresh
+	/// non-zero tweak per attempt so this is unreachable in practice.
+	pub fn new(
+		master_keypair: &Keypair,
+		ephemeral_keypair: &Keypair,
+	) -> Self {
+		// t = ephemeral_seckey - master_seckey. We compute -master_seckey
+		// (still a valid scalar below the curve order) and add it to
+		// ephemeral_seckey to recover the tweak.
+		let neg_master_bytes = master_keypair.secret_key().negate().secret_bytes();
+		let neg_master = secp256k1::Scalar::from_be_bytes(neg_master_bytes)
+			.expect("a valid secret-key scalar is below the curve order");
+		let tweak_sk = ephemeral_keypair.secret_key()
+			.add_tweak(&neg_master)
+			.expect("ephemeral_keypair must differ from master_keypair");
+		let tweak_kp = Keypair::from_secret_key(&*SECP, &tweak_sk);
+
+		let msg = Self::compute_message(
+			&master_keypair.public_key(),
+			&ephemeral_keypair.public_key(),
+		);
+		let signature = SECP.sign_schnorr_with_aux_rand(&msg, &tweak_kp, &rand::random());
+		Self { signature }
+	}
+
+	/// Verify the proof: that the signer knew the scalar `t` such that
+	/// `ephemeral_pubkey == master_pubkey + t·G`. Returns `Ok(())` iff
+	/// the Schnorr signature verifies under the reconstructed
+	/// `Q = ephemeral_pubkey - master_pubkey`.
+	pub fn verify(
+		&self,
+		master_pubkey: &PublicKey,
+		ephemeral_pubkey: &PublicKey,
+	) -> Result<(), secp256k1::Error> {
+		let neg_master = master_pubkey.negate(&*SECP);
+		let q = neg_master.combine(ephemeral_pubkey)
+			.map_err(|_| secp256k1::Error::InvalidPublicKey)?;
+		let msg = Self::compute_message(master_pubkey, ephemeral_pubkey);
+		SECP.verify_schnorr(&self.signature, &msg, &q.x_only_public_key().0)
+	}
+
+	fn compute_message(
+		master_pubkey: &PublicKey,
+		ephemeral_pubkey: &PublicKey,
+	) -> Message {
+		let mut eng = sha256::Hash::engine();
+		eng.input(Self::CHALLENGE_MESSAGE_PREFIX);
+		master_pubkey.encode(&mut eng).unwrap();
+		ephemeral_pubkey.encode(&mut eng).unwrap();
+		Message::from_digest(sha256::Hash::from_engine(eng).to_byte_array())
+	}
+}
+
+impl ProtocolEncoding for CosignerEphemeralKeyAttestation {
+	fn encode<W: io::Write + ?Sized>(&self, writer: &mut W) -> Result<(), io::Error> {
+		self.signature.encode(writer)
+	}
+
+	fn decode<R: io::Read + ?Sized>(reader: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let signature = schnorr::Signature::decode(reader)?;
+		Ok(Self { signature })
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -653,6 +824,66 @@ mod tests {
 	}
 
 	#[test]
+	fn test_cosigner_attempt_attestation() {
+		let master_keypair = DUMMY_USER_KEY.clone();
+
+		// Derive the per-attempt ephemeral keypair by tweaking the master
+		// key with a fresh 32-byte scalar — mirrors how the server generates
+		// its ephemeral cosigning keys (see `Server::generate_ephemeral_cosign_key`).
+		let tweak_bytes = rand::random::<[u8; 32]>();
+		let tweak = secp256k1::Scalar::from_be_bytes(tweak_bytes)
+			.expect("very improbable");
+		let ephemeral_seckey = master_keypair.secret_key()
+			.add_tweak(&tweak).expect("tweak error");
+		let ephemeral_keypair = Keypair::from_secret_key(&*SECP, &ephemeral_seckey);
+		let ephemeral_pubkey = ephemeral_keypair.public_key();
+
+		// Verifiable link: ephemeral_pk = master_pk + tweak·G. This is the
+		// cryptographic binding between the master identity and the
+		// ephemeral — independent of the attestation signature.
+		let expected_pk = master_keypair.public_key()
+			.add_exp_tweak(&*SECP, &tweak).expect("tweak error");
+		assert_eq!(ephemeral_pubkey, expected_pk);
+
+		let round_seq = RoundSeq::new(42);
+		let attempt_seq = 3usize;
+		let challenge = *TEST_CHALLENGE;
+		let pub_nonces = (0..5)
+			.map(|_| musig::nonce_pair(&ephemeral_keypair).1)
+			.collect::<Vec<_>>();
+
+		let attestation = CosignerAttemptAttestation::new(
+			round_seq,
+			attempt_seq,
+			challenge,
+			&pub_nonces,
+			&ephemeral_pubkey,
+			&master_keypair,
+		);
+		println!("CosignerAttemptAttestation hex: {}", attestation.serialize().as_hex());
+		encoding_roundtrip(&attestation);
+
+		attestation.verify(
+			round_seq,
+			attempt_seq,
+			challenge,
+			&pub_nonces,
+			&ephemeral_pubkey,
+			&master_keypair.public_key(),
+		).expect("verification failed");
+
+		// Wrong attempt_seq must not verify.
+		attestation.verify(
+			round_seq,
+			attempt_seq + 1,
+			challenge,
+			&pub_nonces,
+			&ephemeral_pubkey,
+			&master_keypair.public_key(),
+		).expect_err("attempt_seq mismatch must not verify");
+	}
+
+	#[test]
 	fn test_offboard_request_attestation() {
 		let spec = DummyTestVtxoSpec::default();
 		let (_tx, vtxo) = spec.build();
@@ -724,5 +955,41 @@ mod tests {
 			.expect("valid attestation");
 		hardcoded.verify(challenge, timestamp_secs, &keypair.public_key())
 			.expect("hardcoded verification failed");
+	}
+
+	#[test]
+	fn test_cosigner_ephemeral_key_attestation() {
+		let master_keypair = DUMMY_USER_KEY.clone();
+
+		// Derive the ephemeral the same way production does: master_seckey
+		// + tweak. The binding proof should then verify against the resulting
+		// pubkey pair.
+		let tweak_bytes = rand::random::<[u8; 32]>();
+		let tweak = secp256k1::Scalar::from_be_bytes(tweak_bytes)
+			.expect("very improbable");
+		let ephemeral_seckey = master_keypair.secret_key()
+			.add_tweak(&tweak).expect("tweak error");
+		let ephemeral_keypair = Keypair::from_secret_key(&*SECP, &ephemeral_seckey);
+
+		let attestation = CosignerEphemeralKeyAttestation::new(
+			&master_keypair, &ephemeral_keypair,
+		);
+		println!("CosignerEphemeralKeyAttestation hex: {}",
+			attestation.serialize().as_hex());
+		encoding_roundtrip(&attestation);
+		attestation.verify(&master_keypair.public_key(), &ephemeral_keypair.public_key())
+			.expect("verification failed");
+
+		// Negative: an ephemeral *not* derived from `master_keypair` must
+		// not verify under the binding. This is the property bark wallets
+		// rely on to reject impostor ephemerals.
+		let unrelated = Keypair::new(&*SECP, &mut secp256k1::rand::thread_rng());
+		attestation.verify(&master_keypair.public_key(), &unrelated.public_key())
+			.expect_err("attestation must not verify under an unrelated ephemeral");
+
+		// Negative: swapping in a different master must also fail.
+		let other_master = Keypair::new(&*SECP, &mut secp256k1::rand::thread_rng());
+		attestation.verify(&other_master.public_key(), &ephemeral_keypair.public_key())
+			.expect_err("attestation must not verify under a different master");
 	}
 }
