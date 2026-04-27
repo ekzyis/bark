@@ -481,3 +481,215 @@ async fn cosigner_attempt_rejected_malformed_pubkey() {
 		"unexpected error message: {}", err.to_alt_string(),
 	);
 }
+
+
+// ===========================================================================
+// * Cosigner partial-sig submission tests.
+// *
+// * All drive the CosignerService RPCs directly without spawning a daemon.
+// ===========================================================================
+
+/// Build a `SubmitCosignerPartialSigsRequest` with placeholder (zero-byte)
+/// partial sigs of the correct 32-byte size. Sufficient for RPC-layer
+/// validation tests.
+///
+/// The ephemeral keypair is derived from `master` via a fresh tweak so
+/// the `(master, ephemeral)` pairing matches what production cosigners
+/// always submit.
+fn build_partial_sigs_request(
+	master: &Keypair,
+	round_seq: RoundSeq,
+	attempt_seq: usize,
+	nb_sigs: usize,
+) -> protos::SubmitCosignerPartialSigsRequest {
+	let ephemeral = derive_ephemeral_keypair(master);
+	let placeholder = vec![0u8; 32];
+	protos::SubmitCosignerPartialSigsRequest {
+		round_seq: round_seq.inner(),
+		attempt_seq: attempt_seq as u64,
+		master_pubkey: master.public_key().serialize().to_vec(),
+		ephemeral_pubkey: ephemeral.public_key().serialize().to_vec(),
+		partial_sigs: (0..nb_sigs).map(|_| placeholder.clone()).collect(),
+	}
+}
+
+#[tokio::test]
+async fn cosigner_partial_sigs_rejected_unregistered() {
+	// Submitting partial sigs without ever registering is rejected at the
+	// RPC layer before reaching the round state machine.
+	let ctx = TestContext::new("cosigner/cosigner_partial_sigs_rejected_unregistered").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+		cfg.nb_round_nonces = 8;
+	}).create().await;
+
+	let req = build_partial_sigs_request(&keypair, RoundSeq::new(1), 0, 8);
+
+	let mut client = srv.get_cosigner_rpc().await;
+	let err = client.submit_cosigner_partial_sigs(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+	assert!(
+		err.to_alt_string().contains("not registered"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_partial_sigs_rejected_no_round() {
+	// Registered cosigner submits partial sigs for a round that isn't active.
+	let ctx = TestContext::new("cosigner/cosigner_partial_sigs_rejected_no_round").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+		cfg.nb_round_nonces = 8;
+	}).create().await;
+
+	let mut client = srv.get_cosigner_rpc().await;
+	register_keypair(&mut client, &keypair).await.expect("should register");
+
+	let req = build_partial_sigs_request(&keypair, RoundSeq::new(1), 0, 8);
+	let err = client.submit_cosigner_partial_sigs(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("no round in progress"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_partial_sigs_rejected_wrong_round_seq() {
+	// A round IS active, but partial sigs are submitted with a deliberately
+	// wrong `round_seq`. The dispatcher routes to `register_cosigner_signature`
+	// where the seq check rejects the request before any "did not commit"
+	// or signature-validation logic runs.
+	let ctx = TestContext::new("cosigner/cosigner_partial_sigs_rejected_wrong_round_seq").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let bark = ctx.bark("bark", &srv).funded(Amount::from_sat(1_000_000)).create().await;
+	bark.board(Amount::from_sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let mut ark = srv.get_public_rpc().await;
+	let mut cosigner_rpc = srv.get_cosigner_rpc().await;
+	register_keypair(&mut cosigner_rpc, &keypair).await.expect("should register");
+
+	let rejected = async move {
+		let mut stream = ark.subscribe_rounds(protos::Empty {}).await
+			.expect("subscribe").into_inner();
+		loop {
+			let msg = stream.message().await.expect("stream error")
+				.expect("stream ended");
+			if let Ok(RoundEvent::VtxoProposal(p)) = RoundEvent::try_from(msg) {
+				let bogus_round_seq = RoundSeq::new(p.round_seq.inner() + 999);
+				let req = build_partial_sigs_request(
+					&keypair, bogus_round_seq, p.attempt_seq, p.cosign_agg_nonces.len(),
+				);
+				return cosigner_rpc.submit_cosigner_partial_sigs(req).await.unwrap_err();
+			}
+		}
+	};
+
+	let (err, _, _) = tokio::join!(
+		rejected,
+		async { bark.refresh_all_no_retry().await; },
+		srv.trigger_round(),
+	);
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("wrong round or attempt"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_partial_sigs_rejected_bad_sig_bytes() {
+	// Malformed bytes in `partial_sigs` are rejected at the RPC decode layer
+	// with `invalid_argument` before the request ever hits the round loop.
+	let ctx = TestContext::new("cosigner/cosigner_partial_sigs_rejected_bad_sig_bytes").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+	let srv = ctx.captaind("server").cfg(move |cfg| {
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+		cfg.nb_round_nonces = 8;
+	}).create().await;
+
+	let mut client = srv.get_cosigner_rpc().await;
+	register_keypair(&mut client, &keypair).await.expect("should register");
+
+	let mut req = build_partial_sigs_request(&keypair, RoundSeq::new(1), 0, 8);
+	req.partial_sigs = vec![vec![0u8; 16]]; // not 32 bytes
+	let err = client.submit_cosigner_partial_sigs(req).await.unwrap_err();
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("partial sig"),
+		"unexpected error message: {}", err.to_alt_string(),
+	);
+}
+
+#[tokio::test]
+async fn cosigner_partial_sigs_rejected_without_commit() {
+	// Cosigner registers + round proceeds to the signing window, but the
+	// cosigner never submitted an Attempt. Submitting partial sigs at that
+	// point is rejected because there's no committed `(master, ephemeral)`
+	// record to match against.
+	let ctx = TestContext::new("cosigner/cosigner_partial_sigs_rejected_without_commit").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let pubkey_hex = keypair.public_key().serialize().to_lower_hex_string();
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let bark = ctx.bark("bark", &srv).funded(Amount::from_sat(1_000_000)).create().await;
+	bark.board(Amount::from_sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let mut ark = srv.get_public_rpc().await;
+	let mut cosigner_rpc = srv.get_cosigner_rpc().await;
+	register_keypair(&mut cosigner_rpc, &keypair).await.expect("should register");
+
+	let rejected = async move {
+		let mut stream = ark.subscribe_rounds(protos::Empty {}).await
+			.expect("subscribe").into_inner();
+		loop {
+			let msg = stream.message().await.expect("stream error")
+				.expect("stream ended");
+			if let Ok(RoundEvent::VtxoProposal(p)) = RoundEvent::try_from(msg) {
+				let req = build_partial_sigs_request(
+					&keypair, p.round_seq, p.attempt_seq, p.cosign_agg_nonces.len(),
+				);
+				return cosigner_rpc.submit_cosigner_partial_sigs(req).await.unwrap_err();
+			}
+		}
+	};
+
+	let (err, _, _) = tokio::join!(
+		rejected,
+		async { bark.refresh_all_no_retry().await; },
+		srv.trigger_round(),
+	);
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("did not commit"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+}
+
