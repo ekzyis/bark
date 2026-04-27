@@ -68,6 +68,10 @@ otel_deployment_name = "my_regtest"
 # The maximum number of items we return to mailbox queries
 max_read_mailbox_items = 100
 
+# List of hex-encoded compressed public keys of cosigners allowed to register.
+# If empty, no cosigners are accepted.
+cosigner_whitelist = []
+
 
 ##########
 # ROUNDS #
