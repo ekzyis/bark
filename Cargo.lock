@@ -157,6 +157,8 @@ dependencies = [
  "async-trait",
  "bark-bitcoin-ext",
  "bark-cln-rpc",
+ "bark-cosignerd",
+ "bark-cosignerd-log",
  "bark-json",
  "bark-rest",
  "bark-rest-client",

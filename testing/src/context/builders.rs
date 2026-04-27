@@ -1,17 +1,25 @@
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ark::{ProtocolEncoding, SECP};
 use bark::BarkNetwork;
-use bitcoin::Amount;
+use bark_cosignerd::daemon::COSIGNER_KEY_PATH;
+use bip39::Mnemonic;
+use bitcoin::{secp256k1, Amount};
+use bitcoin::Network;
+use bitcoin::bip32::{DerivationPath, Xpriv};
+use bitcoin::secp256k1::PublicKey;
 use server::wallet::MNEMONIC_FILE;
 use tokio::fs;
 
-use crate::daemon::barkd::{Barkd, BarkdChainSource};
+use crate::context::ToArkUrl;
+use crate::daemon::cosignerd::{Cosignerd, COSIGNERD_MNEMONIC_FILE};
 use crate::daemon::watchmand::Watchmand;
-use crate::{Bark, Bitcoind, Captaind, Lightningd, LightningdConfig};
+use crate::{Bark, Barkd, Bitcoind, Captaind, Lightningd, LightningdConfig};
+use crate::daemon::barkd::BarkdChainSource;
 use crate::util::FutureExt;
 use super::TestContext;
-
 
 pub struct CaptaindBuilder<'a> {
 	ctx: &'a TestContext,
@@ -374,5 +382,70 @@ impl<'a> LightningdBuilder<'a> {
 		}.wait_millis(5000).await;
 
 		ret
+	}
+}
+
+// ── CosignerdBuilder ────────────────────────────────────────────────
+
+pub struct CosignerdBuilder<'a> {
+	ctx: &'a TestContext,
+	name: String,
+	mnemonic: Mnemonic,
+	pubkey: PublicKey,
+	health_check_interval_secs: u64,
+}
+
+impl<'a> CosignerdBuilder<'a> {
+	pub(super) fn new(ctx: &'a TestContext, name: impl AsRef<str>) -> Self {
+		// Generate a random mnemonic and derive the cosigner pubkey so the
+		// caller can add it to captaind's whitelist before starting either
+		// daemon.
+		let entropy = secp256k1::rand::random::<[u8; 32]>();
+		let mnemonic = Mnemonic::from_entropy(&entropy).expect("valid entropy");
+
+		let seed = mnemonic.to_seed("");
+		let master = Xpriv::new_master(Network::Regtest, &seed).expect("master key");
+		let path = DerivationPath::from_str(COSIGNER_KEY_PATH).expect("hd path");
+		let xpriv = master.derive_priv(&*SECP, &path).expect("derive");
+		let pubkey = xpriv.private_key.public_key(&*SECP);
+
+		CosignerdBuilder {
+			ctx,
+			mnemonic,
+			pubkey,
+			name: name.as_ref().to_string(),
+			health_check_interval_secs: 5,
+		}
+	}
+
+	/// The cosigner's master pubkey (hex). Available before `create` so the caller can add it to
+	/// captaind's `cosigner_whitelist`.
+	pub fn pubkey_hex(&self) -> String {
+		self.pubkey.serialize_hex()
+	}
+
+	pub fn health_check_interval_secs(mut self, secs: u64) -> Self {
+		self.health_check_interval_secs = secs;
+		self
+	}
+
+	pub async fn create(self, srv: &dyn ToArkUrl) -> Cosignerd {
+		self.try_create(srv).await.unwrap()
+	}
+
+	pub async fn try_create(self, srv: &dyn ToArkUrl) -> anyhow::Result<Cosignerd> {
+		let datadir = self.ctx.datadir.join(&self.name);
+		let mnemonic_file = datadir.join(COSIGNERD_MNEMONIC_FILE);
+
+		let cfg = bark_cosignerd::Config {
+			server_url: srv.ark_url(),
+			network: Network::Regtest,
+			mnemonic_file,
+			health_check_interval_secs: self.health_check_interval_secs,
+		};
+
+		let mut ret = Cosignerd::new(&self.name, cfg, self.mnemonic.to_string(), self.pubkey);
+		ret.start().await?;
+		Ok(ret)
 	}
 }
