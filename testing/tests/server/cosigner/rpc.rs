@@ -17,7 +17,8 @@ use ark::SECP;
 use ark_testing::{btc, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::CosignerClient;
-use ark_testing::util::ToAltString;
+use ark_testing::util::{FutureExt, ToAltString};
+use server_log::CosignerBannedForRound;
 use server_rpc::protos;
 
 async fn register_keypair(
@@ -693,3 +694,74 @@ async fn cosigner_partial_sigs_rejected_without_commit() {
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 }
 
+#[tokio::test]
+async fn cosigner_banned_after_failing_to_sign_within_round() {
+	// Drive a "bad cosigner" via raw RPC: commit, never submit partial sigs.
+	// After the attempt's sign window times out, the server installs a ban.
+	// A fresh commit attempt (same master key) on the next attempt of
+	// the same round is rejected as banned.
+	let ctx = TestContext::new("cosigner/cosigner_banned_after_failing_to_sign_within_round").await;
+
+	let keypair = Keypair::new(&*SECP, &mut thread_rng());
+	let master_pubkey = keypair.public_key();
+	let pubkey_hex = master_pubkey.serialize().to_lower_hex_string();
+
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(move |cfg| {
+		cfg.round_interval = Duration::from_secs(10_000);
+		cfg.cosigner_whitelist = vec![pubkey_hex.clone()];
+	}).create().await;
+
+	let bark = ctx.bark("bark", &srv).funded(Amount::from_sat(1_000_000)).create().await;
+	bark.board(Amount::from_sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Subscribe to every RoundAttempt event. On attempt 0 submit a valid
+	// commit and then stay silent (no partial sigs) so the server is forced
+	// to time out and retry. On attempt 1 try to commit again and capture
+	// the rejection response.
+	let mut ark = srv.get_public_rpc().await;
+	let mut cosigner_rpc = srv.get_cosigner_rpc().await;
+	register_keypair(&mut cosigner_rpc, &keypair).await.expect("should register");
+
+	let run = async move {
+		let mut stream = ark.subscribe_rounds(protos::Empty {}).await
+			.expect("subscribe").into_inner();
+		let mut seen_attempt_0 = false;
+		loop {
+			let msg = stream.message().await.expect("stream error")
+				.expect("stream ended");
+			if let Ok(RoundEvent::Attempt(a)) = RoundEvent::try_from(msg) {
+				let req = build_submit_request(
+					&keypair, a.round_seq, a.attempt_seq, a.challenge, 8,
+				);
+				let result = cosigner_rpc.submit_cosigner_attempt(req).await;
+				if !seen_attempt_0 {
+					result.expect("first commit should be accepted");
+					seen_attempt_0 = true;
+				} else {
+					return result.unwrap_err();
+				}
+			}
+		}
+	};
+
+	let mut banned_stream = srv.subscribe_log::<CosignerBannedForRound>();
+
+	let (err, _, _) = tokio::join!(
+		run,
+		async { bark.refresh_all_no_retry().await; },
+		srv.trigger_round(),
+	);
+
+	// Second attempt's commit was rejected as banned.
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(
+		err.to_alt_string().contains("banned"),
+		"unexpected reason: {}", err.to_alt_string(),
+	);
+
+	// And the server logged the ban installation.
+	let banned = banned_stream.recv().wait_millis(5_000).await
+		.expect("server did not emit a ban slog");
+	assert_eq!(banned.master_pubkey, master_pubkey);
+}
