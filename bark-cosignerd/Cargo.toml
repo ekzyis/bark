@@ -1,0 +1,41 @@
+[package]
+name = "bark-cosignerd"
+version = "0.1.4"
+license = "MIT"
+authors = [ "Team Second <hello@second.tech>" ]
+repository = "https://gitlab.com/ark-bitcoin/bark"
+description = "Cosigner daemon for the bitcoin Ark protocol built by Second"
+edition = "2024"
+
+[lib]
+name = "bark_cosignerd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bark-cosignerd"
+path = "src/main.rs"
+
+[dependencies]
+# OWN
+ark-lib = { version = "0.1.4", path = "../lib" }
+bark-cosignerd-log = { version = "0.1.4", path = "../bark-cosignerd-log" }
+bark-server-rpc = { version = "0.1.4", path = "../server-rpc", default-features = false, features = ["tonic-native", "tls-native-roots"] }
+bark-bitcoin-ext = { version = "0.1.4", path = "../bitcoin-ext" }
+
+# EXPORTED
+bitcoin.workspace = true
+anyhow.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+# INTERNAL
+clap.workspace = true
+config.workspace = true
+toml.workspace = true
+bip39.workspace = true
+tonic.workspace = true
+tokio = { workspace = true, features = ["macros", "signal", "rt-multi-thread"] }
+rand.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+json-subscriber.workspace = true
