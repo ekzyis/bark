@@ -313,6 +313,20 @@ pub struct CosignerPartialSigsServerRejected {
 impl_slog!(CosignerPartialSigsServerRejected, DEBUG, "Rejected cosigner partial signatures");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerBannedForRound {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub reason: String,
+}
+impl_slog!(CosignerBannedForRound, INFO,
+	"Banning cosigner for remainder of round (committed but did not sign)",
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceivedRoundVtxoSignatures {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,

@@ -185,6 +185,11 @@ pub struct CollectingPayments {
 	/// `progress()` when extending `global_cosign_pubkeys` and computing
 	/// `cosign_agg_nonces`.
 	committed_cosigners: Vec<CommittedCosigner>,
+	/// Master pubkeys of cosigners that committed to a prior attempt in
+	/// this round but failed to produce partial sigs. They are rejected if
+	/// they try to re-commit in this or any subsequent attempt of the same
+	/// round. Empty on the first attempt; refreshes to empty on a new round.
+	banned_cosigners: Vec<PublicKey>,
 
 	common_round_tx_input: Option<WalletUtxoGuard>,
 
@@ -201,6 +206,7 @@ impl CollectingPayments {
 		locked_inputs: OwnedVtxoFluxGuard,
 		allowed_inputs: Option<HashSet<VtxoId>>,
 		common_round_tx_input: Option<WalletUtxoGuard>,
+		banned_cosigners: Vec<PublicKey>,
 	) -> CollectingPayments {
 		CollectingPayments {
 			round_data,
@@ -216,6 +222,7 @@ impl CollectingPayments {
 			inputs_per_cosigner: HashMap::new(),
 			interactive_participants: HashMap::new(),
 			committed_cosigners: Vec::new(),
+			banned_cosigners,
 
 			common_round_tx_input,
 			round_step: RoundStep::AttemptInitiation.with_instant(round_seq, attempt_seq),
@@ -598,7 +605,9 @@ impl CollectingPayments {
 				round_seq, attempt_seq,
 			);
 		}
-
+		if self.banned_cosigners.contains(&master_pubkey) {
+			return badarg!("cosigner banned for this round after failing to sign a prior attempt");
+		}
 		let duplicate = self.committed_cosigners.iter()
 			.any(|c| c.master_pubkey == master_pubkey);
 		if duplicate {
@@ -1004,6 +1013,7 @@ impl CollectingPayments {
 			common_round_tx_input,
 			cosigner_part_sigs: HashMap::with_capacity(self.committed_cosigners.len()),
 			committed_cosigners: self.committed_cosigners,
+			banned_cosigners: self.banned_cosigners,
 			round_step,
 			proceed,
 		})
@@ -1074,6 +1084,10 @@ pub struct SigningVtxoTree {
 	/// cosigner's ephemeral pubkey (the same key used as a global signer
 	/// in the musig aggregation).
 	cosigner_part_sigs: HashMap<PublicKey, Vec<musig::PartialSignature>>,
+	/// Master of cosigners banned earlier in this round.
+	/// Carried from `CollectingPayments` and threaded through `restart()`
+	/// onto the next attempt's ban list.
+	banned_cosigners: Vec<PublicKey>,
 
 	round_step: TimedRoundStep,
 
@@ -1200,6 +1214,26 @@ impl SigningVtxoTree {
 				}
 			}
 		}
+
+		// Any cosigner that committed to this attempt but didn't return partial
+		// sigs gets banned for the rest of the round. The ban set carries
+		// forward across retries within the same `RoundSeq`; `perform_round`
+		// instantiates the first attempt with an empty ban set.
+		let mut banned_cosigners = self.banned_cosigners;
+		for c in &self.committed_cosigners {
+			if !self.cosigner_part_sigs.contains_key(&c.ephemeral_pubkey)
+				&& !banned_cosigners.contains(&c.master_pubkey)
+			{
+				client_rslog!(CosignerBannedForRound,
+					self.round_step,
+					master_pubkey: c.master_pubkey,
+					ephemeral_pubkey: c.ephemeral_pubkey,
+					reason: "missing partial sigs".to_string(),
+				);
+				banned_cosigners.push(c.master_pubkey);
+			}
+		}
+
 		CollectingPayments::new(
 			self.round_step.round_seq(),
 			self.round_step.attempt_seq() + 1,
@@ -1207,6 +1241,7 @@ impl SigningVtxoTree {
 			self.locked_inputs,
 			Some(allowed_inputs),
 			Some(self.common_round_tx_input),
+			banned_cosigners,
 		)
 	}
 
@@ -1597,7 +1632,8 @@ async fn perform_round(
 	};
 
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
-		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, None,
+		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(),
+		None, None, Vec::new(),
 	));
 	telemetry::set_round_state(round_state.kind());
 
@@ -2119,7 +2155,9 @@ mod tests {
 			nb_vtxo_nonces: max_output_vtxos / 3 + 1, // add 1 for rounding
 			max_vtxo_amount: None,
 		};
-		CollectingPayments::new(0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, None)
+		CollectingPayments::new(
+			0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, None, Vec::new(),
+		)
 	}
 
 	#[test]
