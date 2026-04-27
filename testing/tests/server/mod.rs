@@ -1,5 +1,6 @@
 mod ban;
 mod block_index;
+mod cosigner;
 mod lightning;
 mod mailbox;
 mod postgres;
