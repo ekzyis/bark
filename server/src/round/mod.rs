@@ -22,7 +22,10 @@ use ark::vtxo::Full;
 use ark::{
 	ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest,
 };
-use ark::attestations::{Challenge, DelegatedRoundParticipationAttestation};
+use ark::attestations::{
+	Challenge, CosignerAttemptAttestation, CosignerEphemeralKeyAttestation,
+	DelegatedRoundParticipationAttestation,
+};
 use ark::fees::{RefreshFees, VtxoFeeInfo};
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
@@ -93,6 +96,15 @@ pub enum RoundInput {
 		pubkey: PublicKey,
 		signatures: Vec<musig::PartialSignature>,
 	},
+	SubmitCosignerAttempt {
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		pub_nonces: Vec<PublicNonce>,
+		attempt_attestation: CosignerAttemptAttestation,
+		binding_attestation: CosignerEphemeralKeyAttestation,
+	},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +174,8 @@ pub struct CollectingPayments {
 	/// Keep track of which input vtxos belong to which inputs.
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
 	interactive_participants: HashMap<UnlockHash, InteractiveParticipation>,
+	#[allow(dead_code)]
+	committed_cosigners: Vec<CommittedCosigner>,
 
 	common_round_tx_input: Option<WalletUtxoGuard>,
 
@@ -192,6 +206,7 @@ impl CollectingPayments {
 			all_outputs: Vec::new(),
 			inputs_per_cosigner: HashMap::new(),
 			interactive_participants: HashMap::new(),
+			committed_cosigners: Vec::new(),
 
 			common_round_tx_input,
 			round_step: RoundStep::AttemptInitiation.with_instant(round_seq, attempt_seq),
@@ -555,6 +570,55 @@ impl CollectingPayments {
 		Ok(())
 	}
 
+	pub async fn process_cosigner_participation(
+		&mut self,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		pub_nonces: Vec<PublicNonce>,
+		attempt_attestation: CosignerAttemptAttestation,
+		binding_attestation: CosignerEphemeralKeyAttestation,
+	) -> anyhow::Result<()> {
+		let expected_round_seq = self.round_step.round_seq();
+		let expected_attempt_seq = self.round_step.attempt_seq();
+		if round_seq != expected_round_seq || attempt_seq != expected_attempt_seq {
+			return badarg!(
+				"wrong round or attempt (expected {}/{}, got {}/{})",
+				expected_round_seq, expected_attempt_seq,
+				round_seq, attempt_seq,
+			);
+		}
+
+		let duplicate = self.committed_cosigners.iter()
+			.any(|c| c.master_pubkey == master_pubkey);
+		if duplicate {
+			return badarg!("cosigner already committed this attempt");
+		}
+
+		// Ensure that the given nonces are valid for use in the round.
+		attempt_attestation.verify(
+			expected_round_seq, expected_attempt_seq,
+			self.round_attempt_challenge, &pub_nonces,
+			&ephemeral_pubkey, &master_pubkey,
+		).map_err(|e| badarg_err!("attestation verification failed: {e:#}"))?;
+
+		// Now we should verify that the ephemeral key does actually belong to the cosigners master
+		// key.
+		binding_attestation.verify(
+			&master_pubkey, &ephemeral_pubkey,
+		).map_err(|e| badarg_err!("binding_attestation verification failed: {e:#}"))?;
+
+		client_rslog!(CosignerAttemptAccepted, self.round_step, master_pubkey, ephemeral_pubkey);
+		self.committed_cosigners.push(CommittedCosigner {
+			master_pubkey,
+			ephemeral_pubkey,
+			pub_nonces,
+			binding_attestation,
+		});
+		Ok(())
+	}
+
 	#[tracing::instrument(
 		skip(self, srv, participation),
 		fields(
@@ -900,6 +964,7 @@ impl CollectingPayments {
 			inputs_per_cosigner: self.inputs_per_cosigner,
 			output_mailbox_ids,
 			common_round_tx_input,
+			committed_cosigners: self.committed_cosigners,
 			round_step,
 			proceed,
 		})
@@ -915,6 +980,23 @@ impl CollectingPayments {
 enum ProcessHarkParticipationError {
 	RoundFull,
 	BadParticipation(anyhow::Error),
+}
+
+/// A cosigner commitment accepted during the payment window.
+///
+/// The round-binding `CosignerAttemptAttestation` is verified at acceptance
+/// time and discarded — it's only used to authenticate the cosigner's
+/// commit, not anything downstream. We retain only the data the round
+/// state machine actually consumes: the per-attempt MuSig pub_nonces (for
+/// `cosign_agg_nonces`), and the structural binding (forwarded to bark
+/// clients on `VtxoProposal.cosigner_attestations`).
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct CommittedCosigner {
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub pub_nonces: Vec<PublicNonce>,
+	pub binding_attestation: CosignerEphemeralKeyAttestation,
 }
 
 pub struct SigningVtxoTree {
@@ -945,6 +1027,9 @@ pub struct SigningVtxoTree {
 	output_mailbox_ids: Vec<Option<ark::mailbox::MailboxIdentifier>>,
 
 	common_round_tx_input: WalletUtxoGuard,
+
+	#[allow(dead_code)]
+	committed_cosigners: Vec<CommittedCosigner>,
 
 	round_step: TimedRoundStep,
 
@@ -1460,6 +1545,26 @@ async fn receive_payments(
 								e
 							})
 					},
+					RoundInput::SubmitCosignerAttempt {
+						master_pubkey, ephemeral_pubkey,  round_seq, attempt_seq,
+						pub_nonces, attempt_attestation, binding_attestation,
+					} => {
+						state
+							.process_cosigner_participation(
+								master_pubkey, ephemeral_pubkey,
+								round_seq, attempt_seq, pub_nonces,
+								attempt_attestation, binding_attestation,
+							).await
+							.map_err(|e| {
+								client_rslog!(CosignerAttemptServerRejected,
+									state.round_step,
+									master_pubkey,
+									ephemeral_pubkey,
+									reason: format!("{:#}", e),
+								);
+								e
+							})
+					},
 					_ => badarg!("unexpected message. current step is payment registration"),
 				};
 
@@ -1563,6 +1668,9 @@ async fn receive_vtxo_signatures(
 					RoundInput::RegisterPayment { .. } => {
 						badarg!("Round already started. \
 							Message arrived late or round was full.")
+					},
+					RoundInput::SubmitCosignerAttempt { .. } => {
+						badarg!("cosigner commit window has closed")
 					},
 				};
 
@@ -1712,7 +1820,18 @@ pub async fn run_round_coordinator(
 					info!("Starting round based on admin RPC trigger");
 					break 'sleep;
 				},
-				_ = round_input_rx.recv() => {},
+				input = round_input_rx.recv() => {
+					match input {
+						Some((RoundInput::SubmitCosignerAttempt { .. }, tx)) => {
+							// Avoids ambiguity when no response is received. This way, if the
+							// cosigner gets no response, they know the action succeeded.
+							let _ = tx.send(badarg_err!(
+								"no round in progress; cosigner commit window not open",
+							));
+						},
+						_ => {},
+					}
+				},
 				_ = srv.rtmgr.shutdown_signal() => {
 					info!("Shutdown signal received. Exiting round coordinator loop...");
 					return Ok(());

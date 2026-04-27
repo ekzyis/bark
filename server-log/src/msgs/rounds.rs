@@ -247,6 +247,39 @@ pub struct RoundVtxoSignaturesRegistered {
 impl_slog!(RoundVtxoSignaturesRegistered, TRACE, "Registered VTXO tree signatures from a participant");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerAttemptAccepted {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+}
+impl_slog!(CosignerAttemptAccepted, INFO, "Accepted cosigner attempt submission");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerAttemptUnregistered {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub reason: String,
+}
+impl_slog!(CosignerAttemptUnregistered, DEBUG, "Unregistered cosigner attempt");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosignerAttemptServerRejected {
+	pub round_seq: RoundSeq,
+	pub attempt_seq: usize,
+	#[serde(with = "crate::serde_utils::duration_millis")]
+	pub client_duration: Duration,
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub reason: String,
+}
+impl_slog!(CosignerAttemptServerRejected, DEBUG, "Rejected cosigner attempt submission");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceivedRoundVtxoSignatures {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
