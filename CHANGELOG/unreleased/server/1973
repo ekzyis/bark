@@ -1,0 +1,25 @@
+- Round coordinator threads external cosigners through every attempt
+  Builds on the `CosignerService` registration handshake from #1970:
+  registered cosigners can now commit per-attempt nonces, return
+  partial signatures, and have those signatures aggregated into the
+  final round transaction alongside captaind's own signing.
+  [#1973](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1973)
+  - Receive `SubmitCosignerAttempt` and `SubmitCosignerPartialSigs`
+    inputs during the payment-collection and signing windows; the
+    round dispatcher forwards each to `CollectingPayments` /
+    `SigningVtxoTree` and the round only proceeds once every committed
+    cosigner has returned valid partial sigs.
+  - Each accepted commit extends `global_cosign_pubkeys` and
+    `global_signer_cosign_nonces` before nonce aggregation; partial
+    sigs are verified per-cosigner and combined in the same order they
+    appear on the tree.
+  - When `committed_cosigners` is empty (no external cosigner
+    participated), the produced `global_cosign_pubkeys`,
+    `cosign_agg_nonces`, and `combine_partial_signatures` output are
+    byte-identical to before — existing rounds with no cosigners are
+    unaffected.
+  - Cosigners that commit to an attempt but miss the
+    `round_sign_time` partial-sig deadline are added to a per-round
+    ban set; subsequent commits from the same master pubkey within the
+    same `RoundSeq` are rejected. The ban set is reset on each new
+    round so transient outages don't permanently lock a cosigner out.

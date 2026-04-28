@@ -1,0 +1,9 @@
+- Add cosigner attempt-commit and partial-sig RPCs
+  Extends the bark server proto with `SubmitCosignerAttempt` and
+  `SubmitCosignerPartialSigs` so registered cosigner daemons can
+  participate in every round attempt: commit nonces during the payment
+  window, then return partial signatures after `VtxoProposal`. Also
+  adds a `cosigner_participations` field to the `VtxoProposal` round
+  event so bark wallets can audit which external cosigners
+  contributed.
+  [#1973](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1973)
