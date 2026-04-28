@@ -1,0 +1,14 @@
+- Add `CosignerService` for external round cosigner registration
+  External cosigner daemons can now register with captaind and keep
+  their registration alive via a two-step challenge-response handshake.
+  Lays the groundwork for delegating per-attempt cosigning to dedicated
+  cosignerd processes.
+  [#1970](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1970)
+  - Add `cosigner_whitelist` config field gating which compressed
+    pubkeys may register; defaults to empty so existing deployments
+    accept no cosigners until explicitly configured.
+  - Add in-memory `CosignerRegistry` tracking which whitelisted
+    cosigners are currently registered.
+  - Implement the `CosignerService` gRPC handlers backing the new
+    proto: challenge issuance, registration verification, and periodic
+    health checks.
