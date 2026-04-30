@@ -121,6 +121,10 @@ impl VtxoInserts {
 		self.push_vtxo(vtxo, SpendState::Unclaimed, None);
 	}
 
+	fn push_unregistered_board(&mut self, vtxo: &ServerVtxo<Full>) {
+		self.push_vtxo(vtxo, SpendState::UnregisteredBoard, None);
+	}
+
 	fn push_oor_spent(&mut self, vtxo: &ServerVtxo<Full>, oor_spent_txid: Txid) {
 		self.push_vtxo(vtxo, SpendState::Spent, Some(oor_spent_txid));
 	}
@@ -137,6 +141,7 @@ struct VtxoUpdates {
 	round_forfeits: Vec<RoundForfeitUpdate>,
 	round_unspends: Vec<UndoRoundUpdate>,
 	claims: Vec<VtxoId>,
+	board_registrations: Vec<VtxoId>,
 }
 
 impl VtxoUpdates {
@@ -148,6 +153,7 @@ impl VtxoUpdates {
 			round_forfeits: Vec::new(),
 			round_unspends: Vec::new(),
 			claims: Vec::new(),
+			board_registrations: Vec::new(),
 		}
 	}
 
@@ -240,6 +246,20 @@ impl VtxoTreeUpdate {
 	) -> Self {
 		for vtxo in vtxos {
 			self.vtxo_inserts.push_unclaimed(&vtxo);
+		}
+		self
+	}
+
+	/// Insert vtxos with `spend_state = 'unregistered-board'`.
+	///
+	/// Used at cosign time to pre-register the pubkey vtxo so the watchman
+	/// frontier is populated before register_board is called.
+	pub fn insert_unregistered_board_vtxos(
+		mut self,
+		vtxos: impl IntoIterator<Item = ServerVtxo<Full>>,
+	) -> Self {
+		for vtxo in vtxos {
+			self.vtxo_inserts.push_unregistered_board(&vtxo);
 		}
 		self
 	}
@@ -364,6 +384,22 @@ impl VtxoTreeUpdate {
 		self.vtxo_updates.claims.extend(ids);
 		self
 	}
+
+	/// Transition unregistered-board vtxos to spendable.
+	///
+	/// Called at register_board time once the funding tx is confirmed and
+	/// the exit UTXO is verified to be unspent.
+	///
+	/// Always idempotent: silently skips vtxos that are not in the
+	/// 'unregistered-board' state (e.g. already spendable from the
+	/// backward-compat insert path).
+	pub fn mark_board_vtxos_registered(
+		mut self,
+		ids: impl IntoIterator<Item = VtxoId>,
+	) -> Self {
+		self.vtxo_updates.board_registrations.extend(ids);
+		self
+	}
 }
 
 // -- Execution --
@@ -468,6 +504,7 @@ async fn apply_vtxo_updates<T: GenericClient>(
 	do_round_forfeit_updates(client, &vu.round_forfeits).await?;
 	do_undo_round_updates(client, &vu.round_unspends).await?;
 	do_claim_updates(client, &vu.claims).await?;
+	do_board_registration_updates(client, &vu.board_registrations).await?;
 	Ok(())
 }
 
@@ -647,6 +684,21 @@ async fn do_claim_updates<T: GenericClient>(
 	Ok(())
 }
 
+/// Transitions unregistered-board vtxos to spendable at register_board time.
+/// Always idempotent: silently skips vtxos not in 'unregistered-board' state.
+async fn do_board_registration_updates<T: GenericClient>(
+	client: &T,
+	ids: &[VtxoId],
+) -> anyhow::Result<()> {
+	if ids.is_empty() { return Ok(()) }
+	let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+	client.execute("
+		UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
+		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'unregistered-board'
+	", &[&ids]).await.context("failed to mark board VTXOs as registered")?;
+	Ok(())
+}
+
 // -- Validation --
 
 /// Validate the update for internal consistency (debug only).
@@ -664,7 +716,8 @@ fn validate(update: &VtxoTreeUpdate) -> anyhow::Result<()> {
 		.chain(vu.round_spends.iter().map(|s| &s.vtxo_id))
 		.chain(vu.offboard_spends.iter().map(|s| &s.vtxo_id))
 		.chain(vu.round_forfeits.iter().map(|f| &f.vtxo_id))
-		.chain(vu.claims.iter());
+		.chain(vu.claims.iter())
+		.chain(vu.board_registrations.iter());
 	for id in all_update_ids {
 		if !seen_update_ids.insert(id) {
 			bail!("duplicate vtxo id {} in vtxo updates", id);

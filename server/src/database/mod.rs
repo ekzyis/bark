@@ -5,6 +5,7 @@ mod embedded {
 }
 
 mod ban;
+mod board;
 pub mod block;
 pub mod data_migrations;
 pub mod watchman;
@@ -39,19 +40,21 @@ use bdk_wallet::{chain::Merge, ChangeSet};
 use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::{serialize, deserialize};
 use bitcoin::secp256k1::{self, PublicKey};
+use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt};
 use chrono::Local;
 use futures::Stream;
 use tokio_postgres::{Client, NoTls, GenericClient, RowStream};
 use tokio_postgres::types::Type;
-use tracing::{info, warn};
+use tracing::{error, info};
 use ark::{ServerVtxo, ServerVtxoPolicy, Vtxo, VtxoId};
 use ark::lightning::PaymentHash;
 use ark::mailbox::{MailboxIdentifier, MailboxType};
 use ark::encode::ProtocolEncoding;
 
+use crate::system::RuntimeManager;
 use crate::wallet::WalletKind;
 use crate::config::Postgres as PostgresConfig;
-use crate::telemetry;
+use crate::{telemetry, Config};
 
 /// Can be used as function argument when there are no query_raw arguments
 const NOARG: &[&bool] = &[];
@@ -910,10 +913,6 @@ impl Db {
 		tweak: secp256k1::Scalar,
 		lifetime: Duration,
 	) -> anyhow::Result<()> {
-		if let Err(e) = self.clean_expired_ephemeral_tweaks().await {
-			warn!("Error while trying to clean up expired ephemeral tweaks: {:#}", e);
-		}
-
 		let conn = self.get_conn().await?;
 
 		let stmt = conn.prepare("
@@ -983,6 +982,45 @@ impl Db {
 		}
 		Ok(())
 	}
+}
+
+pub fn run_cleanup_procedure(
+	rtmgr: RuntimeManager,
+	config: Config,
+	db: Db,
+	bitcoind: BitcoinRpcClient,
+) {
+	let interval = match config.db_cleanup_interval {
+		Some(i) => i,
+		None => {
+			info!("Database cleanup procedure is disabled in config");
+			return;
+		},
+	};
+
+	let _jh = tokio::spawn(async move {
+		let _worker = rtmgr.spawn("DatabaseCleanup");
+		let mut interval = tokio::time::interval(interval);
+
+		loop {
+			tokio::select! {
+				_ = interval.tick() => {},
+				_ = rtmgr.shutdown_signal() => return,
+			}
+
+			if let Err(e) = db.clean_expired_ephemeral_tweaks().await {
+				error!("Error cleaning expired ephemeral tweaks: {:#}", e);
+			}
+
+			if let Ok(tip) = bitcoind.tip() {
+				if let Err(e) = db.clean_failed_board_attempts(
+					tip.height, config.vtxo_lifetime,
+				).await {
+					error!("Error cleaning failed board attempts: {:#}", e);
+				}
+			}
+		}
+	});
 }
 
 /// A wrapper around [RowStream] that bundles the connection along with it

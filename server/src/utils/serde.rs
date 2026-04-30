@@ -211,6 +211,44 @@ pub mod duration {
 		}
 		d.deserialize_str(Visitor)
 	}
+
+	pub mod opt {
+		use super::*;
+
+
+		pub fn serialize<S: Serializer>(duration: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
+			if let Some(dur) = duration {
+				s.collect_str(&humantime::format_duration(*dur))
+			} else {
+				s.serialize_none()
+			}
+		}
+
+		pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+			struct Visitor;
+
+			impl<'de> de::Visitor<'de> for Visitor {
+				type Value = Option<Duration>;
+
+				fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+					f.write_str("an optional duration")
+				}
+
+				fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+					Ok(Some(humantime::parse_duration(s).map_err(serde::de::Error::custom)?))
+				}
+
+				fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+					Ok(None)
+				}
+
+				fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+					d.deserialize_str(Visitor)
+				}
+			}
+			d.deserialize_option(Visitor)
+		}
+	}
 }
 
 pub mod fee_rate {

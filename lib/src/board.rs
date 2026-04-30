@@ -368,18 +368,20 @@ impl BoardBuilder<state::CanGenerateNonces> {
 	pub fn exit_tx(&self) -> &Transaction {
 		&self.exit_data.as_ref().expect("state invariant").tx
 	}
+}
 
+impl<S: state::HasFundingDetails> BoardBuilder<S> {
 	/// Returns the txid of the exit transaction.
 	pub fn exit_txid(&self) -> Txid {
 		self.exit_data.as_ref().expect("state invariant").txid
 	}
 
-	/// Builds the internal unsigned VTXOs created by this board operation.
+	/// Builds the unsigned VTXOs created by this board operation.
 	///
 	/// Returns two VTXOs:
 	/// 1. An expiry VTXO with empty genesis (for server tracking)
 	/// 2. A pubkey VTXO with an arkoor genesis transition
-	pub fn build_internal_unsigned_vtxos(&self) -> Vec<ServerVtxo<Full>> {
+	pub fn build_unsigned_vtxos(&self) -> Vec<ServerVtxo<Full>> {
 		let amount = self.amount.expect("state invariant");
 		let fee = self.fee.expect("state invariant");
 		let exit_data = self.exit_data.as_ref().expect("state invariant");
@@ -685,7 +687,7 @@ mod test {
 		let builder = BoardBuilder::new_from_vtxo(&vtxo, &funding_tx, server_key.public_key())
 			.expect("Is valid");
 
-		let server_vtxos = builder.build_internal_unsigned_vtxos();
+		let server_vtxos = builder.build_unsigned_vtxos();
 		assert_eq!(server_vtxos.len(), 2);
 		assert!(matches!(server_vtxos[0].policy(), ServerVtxoPolicy::Expiry(..)));
 		assert!(matches!(server_vtxos[1].policy(), ServerVtxoPolicy::User(VtxoPolicy::Pubkey {..})));

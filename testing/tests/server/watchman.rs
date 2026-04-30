@@ -11,10 +11,11 @@ use server_log::{
 	ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, ProgressBroadcast,
 	ProgressCpfpFailure,
 };
+use server_rpc::protos;
 
 use ark_testing::{TestContext, btc, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
-use ark_testing::daemon::captaind::SlogHandler;
+use ark_testing::daemon::captaind::{self, ArkClient, SlogHandler};
 use ark_testing::exit::{complete_exit, progress_exit_until_awaiting_delta};
 use ark_testing::util::FutureExt;
 
@@ -564,4 +565,60 @@ async fn watchman_sweeps_exit_after_oor_then_forfeit() {
 	assert!(claim.vtxo_ids.iter().any(|v| v.to_point().txid == progress.txid));
 
 	failures.assert_empty();
+}
+
+/// Tests that the watchman sweeps a board vtxo even when register_board is
+/// never called. This validates the cosign-time pre-registration: vtxos are
+/// inserted into the watchman frontier at cosign_board time, so the watchman
+/// can sweep them regardless of whether the user completes the registration.
+#[tokio::test]
+async fn watchman_sweeps_board_without_register() {
+	let ctx = TestContext::new("server/watchman_sweeps_board_without_register").await;
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+		cfg.watchman = OptionalService::Disabled;
+		cfg.vtxo_lifetime = 144;
+		cfg.vtxopool.vtxo_targets = vec![];
+	}).create().await;
+	let failures = WatchmanFailureCollector::default();
+	let wm = ctx.watchmand("watchman").cfg(|cfg| {
+		cfg.watchman.process_interval = Duration::from_secs(15 * 60);
+	}).create(&srv).await;
+	wm.add_slog_handler(failures.clone());
+
+	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+
+	// Permanently block register_board to simulate a user who abandons the
+	// board flow after cosigning without ever registering. The board vtxo must
+	// still be swept because cosign_board pre-inserts it into the watchman
+	// frontier.
+	#[derive(Clone)]
+	struct BlockRegisterBoard;
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for BlockRegisterBoard {
+		async fn register_board_vtxo(
+			&self, _upstream: &mut ArkClient, _req: protos::BoardVtxoRequest,
+		) -> Result<protos::Empty, tonic::Status> {
+			Err(tonic::Status::from_error("register_board blocked for test".into()))
+		}
+	}
+
+	let proxy = srv.start_proxy_no_mailbox(BlockRegisterBoard).await;
+	let bark = ctx.bark("bark", &proxy.address).funded(sat(200_000)).create().await;
+
+	bark.board(sat(100_000)).await;
+
+	// Confirm the funding tx. register_board is permanently blocked.
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Advance past the vtxo's expiry height.
+	let tip = ctx.generate_blocks(srv.config().vtxo_lifetime as u32 + 2).await;
+	wm.wait_for_sync_height(tip as u32).await;
+
+	wm.trigger_sweep().await;
+	let msg = log_claim.recv().wait_millis(15000).await
+		.expect("watchman should sweep board vtxo even without register_board");
+	failures.assert_empty();
+
+	assert_eq!(1, msg.vtxo_ids.len());
+	assert_eq!(100_000, msg.total_input_value.to_sat());
 }

@@ -336,6 +336,7 @@ impl TestContext {
 			nb_round_nonces: 8,
 			round_forfeit_nonces_timeout: Duration::from_secs(30),
 			required_board_confirmations: constants::BOARD_CONFIRMATIONS as usize,
+			max_board_attempts: 10,
 			min_trusted_confs: 1,
 			max_vtxo_amount: None,
 			max_vtxo_exit_depth: 50,
@@ -410,6 +411,7 @@ impl TestContext {
 			ln_receive_anti_dos_required: false,
 			ln_max_fee_ppm: 900_000,
 			max_read_mailbox_items: 100,
+			db_cleanup_interval: Some(Duration::from_secs(5)),
 			fees: FeeSchedule {
 				board: BoardFees {
 					min_fee: Amount::ZERO,
