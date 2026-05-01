@@ -3,7 +3,7 @@ use std::io::{self, Write as _};
 use bitcoin::consensus::WriteExt;
 use bitcoin::hashes::{sha256, Hash, HashEngine};
 use bitcoin::key::Keypair;
-use bitcoin::secp256k1::{self, schnorr, Message};
+use bitcoin::secp256k1::{self, schnorr, Message, PublicKey};
 
 use crate::{SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest, SECP};
 use crate::arkoor::ArkoorDestination;
@@ -410,6 +410,92 @@ impl ProtocolEncoding for ArkoorCosignAttestation {
 	}
 }
 
+/// Attestation for proving ownership of the pubkey of a global round cosigner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct CosignerRegistrationAttestation {
+	signature: schnorr::Signature,
+}
+
+impl CosignerRegistrationAttestation {
+	const CHALLENGE_MESSAGE_PREFIX: &'static [u8; 32] = b"Cosigner registration challenge ";
+
+	pub fn new(challenge: Challenge, keypair: &Keypair) -> Self {
+		let msg = Self::compute_message(challenge);
+		let signature = SECP.sign_schnorr_with_aux_rand(&msg, keypair, &rand::random());
+		Self { signature }
+	}
+
+	pub fn verify(&self, challenge: Challenge, pubkey: &PublicKey) -> Result<(), secp256k1::Error> {
+		let msg = Self::compute_message(challenge);
+		SECP.verify_schnorr(&self.signature, &msg, &pubkey.x_only_public_key().0)
+	}
+
+	fn compute_message(challenge: Challenge) -> Message {
+		let mut engine = sha256::Hash::engine();
+		engine.input(Self::CHALLENGE_MESSAGE_PREFIX);
+		engine.input(&challenge.0);
+		let hash = sha256::Hash::from_engine(engine).to_byte_array();
+		Message::from_digest(hash)
+	}
+}
+
+impl ProtocolEncoding for CosignerRegistrationAttestation {
+	fn encode<W: io::Write + ?Sized>(&self, writer: &mut W) -> Result<(), io::Error> {
+		self.signature.encode(writer)
+	}
+
+	fn decode<R: io::Read + ?Sized>(reader: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let signature = schnorr::Signature::decode(reader)?;
+		Ok(Self { signature })
+	}
+}
+
+/// Attestation for proving ownership of the pubkey of a global round cosigner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct CosignerHealthCheckAttestation {
+	signature: schnorr::Signature,
+}
+
+impl CosignerHealthCheckAttestation {
+	const CHALLENGE_MESSAGE_PREFIX: &'static [u8; 32] = b"Cosigner health check signature ";
+
+	pub fn new(challenge: Challenge, timestamp_secs: u64, keypair: &Keypair) -> Self {
+		let msg = Self::compute_message(challenge, timestamp_secs);
+		let signature = SECP.sign_schnorr_with_aux_rand(&msg, keypair, &rand::random());
+		Self { signature }
+	}
+
+	pub fn verify(
+		&self,
+		challenge: Challenge,
+		timestamp_secs: u64,
+		pubkey: &PublicKey,
+	) -> Result<(), secp256k1::Error> {
+		let msg = Self::compute_message(challenge, timestamp_secs);
+		SECP.verify_schnorr(&self.signature, &msg, &pubkey.x_only_public_key().0)
+	}
+
+	fn compute_message(challenge: Challenge, timestamp_secs: u64) -> Message {
+		let mut engine = sha256::Hash::engine();
+		engine.input(Self::CHALLENGE_MESSAGE_PREFIX);
+		engine.input(&challenge.0);
+		engine.emit_u64(timestamp_secs).unwrap();
+		let hash = sha256::Hash::from_engine(engine).to_byte_array();
+		Message::from_digest(hash)
+	}
+}
+
+impl ProtocolEncoding for CosignerHealthCheckAttestation {
+	fn encode<W: io::Write + ?Sized>(&self, writer: &mut W) -> Result<(), io::Error> {
+		self.signature.encode(writer)
+	}
+
+	fn decode<R: io::Read + ?Sized>(reader: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let signature = schnorr::Signature::decode(reader)?;
+		Ok(Self { signature })
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -597,5 +683,46 @@ mod tests {
 		let hardcoded = OffboardRequestAttestation::deserialize_hex(&vector)
 			.expect("valid attestation");
 		hardcoded.verify(&offboard_req, &inputs, &vtxo).expect("hardcoded verification failed");
+	}
+
+	#[test]
+	fn test_cosigner_registration_attestation() {
+		let challenge = *TEST_CHALLENGE;
+		let keypair = DUMMY_USER_KEY.clone();
+
+		let attestation = CosignerRegistrationAttestation::new(challenge, &keypair);
+		println!("CosignerRegistrationAttestation hex: {}", attestation.serialize().as_hex());
+		encoding_roundtrip(&attestation);
+		attestation.verify(challenge, &keypair.public_key())
+			.expect("verification failed");
+
+		// Hard-coded attestation test
+		let vector = "0c852679b7140503e50b8ae9ee612d97ed1e80c7044fc9ed96046f9ad7d0200c655a7e7651017db979876203eeee627b996905efb30516f57dea24781595bb65";
+		let hardcoded = CosignerRegistrationAttestation::deserialize_hex(&vector)
+			.expect("valid attestation");
+		hardcoded.verify(challenge, &keypair.public_key())
+			.expect("hardcoded verification failed");
+	}
+
+	#[test]
+	fn test_cosigner_health_check_attestation() {
+		let challenge = *TEST_CHALLENGE;
+		let timestamp_secs = 1_700_000_000u64;
+		let keypair = DUMMY_USER_KEY.clone();
+
+		let attestation = CosignerHealthCheckAttestation::new(
+			challenge, timestamp_secs, &keypair,
+		);
+		println!("CosignerHealthCheckAttestation hex: {}", attestation.serialize().as_hex());
+		encoding_roundtrip(&attestation);
+		attestation.verify(challenge, timestamp_secs, &keypair.public_key())
+			.expect("verification failed");
+
+		// Hard-coded attestation test
+		let vector = "f39035e36cbb94057a771772c930e5f22a7e6e9d3afb01d85d4ef2b0f36e8e203bcc96a9556beb336f4c26b419f8b0d50257ffe90053051784a787fad9300508";
+		let hardcoded = CosignerHealthCheckAttestation::deserialize_hex(&vector)
+			.expect("valid attestation");
+		hardcoded.verify(challenge, timestamp_secs, &keypair.public_key())
+			.expect("hardcoded verification failed");
 	}
 }

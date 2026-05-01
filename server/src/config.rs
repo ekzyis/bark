@@ -460,6 +460,11 @@ pub struct Config {
 
 	/// The fee schedule outlining any fees that must be paid to interact with the Ark server.
 	pub fees: FeeSchedule,
+
+	/// List of hex-encoded compressed public keys of cosigners allowed to register.
+	/// If empty, no cosigners are accepted.
+	#[serde(default)]
+	pub cosigner_whitelist: Vec<String>,
 }
 
 impl Config {

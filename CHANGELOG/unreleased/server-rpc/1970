@@ -1,0 +1,6 @@
+- Add `CosignerService` proto for cosigner registration and health checks
+  Defines `RequestCosignerChallenge`, `RegisterCosigner`, and
+  `CosignerHealthCheck` gRPC methods used by external cosigner daemons
+  to authenticate with captaind via a two-step challenge-response
+  handshake.
+  [#1970](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1970)

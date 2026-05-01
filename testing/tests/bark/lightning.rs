@@ -776,7 +776,7 @@ async fn bark_revoke_expired_pending_ln_payment() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO
 	let onchain_amount = btc(3);
@@ -1002,7 +1002,7 @@ async fn server_rejects_claim_receive_for_bad_vtxo_proof() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	// create a proxy to invalidate the proof
-	let proxy = srv.start_proxy_no_mailbox(InvalidVtxoProofProxy).await;
+	let proxy = srv.start_proxy_no_extras(InvalidVtxoProofProxy).await;
 
 	// Start a bark and create a VTXO to be able to board
 	let bark = Arc::new(ctx.bark("bark1", &proxy.address).funded(btc(3)).create().await);
@@ -1434,7 +1434,7 @@ async fn bark_cannot_cancel_lightning_receive_after_preimage_revealed() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(DropClaim).await;
+	let proxy = srv.start_proxy_no_extras(DropClaim).await;
 
 	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
 	bark.board(btc(2)).await;

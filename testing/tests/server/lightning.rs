@@ -53,7 +53,7 @@ async fn server_settles_invoice_from_on_chain_htlc_preimage(
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(BlockCooperativeSettlement).await;
+	let proxy = srv.start_proxy_no_extras(BlockCooperativeSettlement).await;
 
 	// bark_recv connects through the proxy so cooperative settlement is blocked
 	let bark_recv = ctx.bark("bark-recv", &proxy.address).funded(btc(3)).create().await;
@@ -132,7 +132,7 @@ async fn reject_revocation_on_successful_lightning_payment() {
 	let onchain_amount = btc(7);
 	let board_amount = btc(5);
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(onchain_amount).create().await;
 
 	bark_1.board(board_amount).await;
@@ -170,7 +170,7 @@ async fn server_refuse_claim_invoice_not_settled() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO to be able to board
 	let bark = Arc::new(ctx.bark("bark", &proxy.address).funded(btc(3)).create().await);
@@ -392,7 +392,7 @@ async fn should_refuse_paying_invoice_not_matching_htlcs() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy(dummy_invoice)).await;
+	let proxy = srv.start_proxy_no_extras(Proxy(dummy_invoice)).await;
 
 	// Start a bark and create a VTXO to be able to board
 	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;
@@ -425,7 +425,7 @@ async fn should_refuse_paying_invoice_whose_amount_is_higher_than_htlcs() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO to be able to board
 	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;
@@ -489,7 +489,7 @@ async fn should_refuse_ln_pay_input_vtxo_that_is_being_exited() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(
+	let proxy = srv.start_proxy_no_extras(
 		Proxy(Arc::new(bark.client().await), vtxo_a.clone())
 	).await;
 
@@ -548,7 +548,7 @@ async fn should_refuse_over_max_vtxo_amount_lightning_receive_request() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	bark.set_ark_url(&proxy.address).await;
 
@@ -683,7 +683,7 @@ async fn initiate_lightning_payment_fails_without_register_vtxo_transactions() {
 		}
 	}
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 
 	// Start a bark and create a VTXO
 	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;

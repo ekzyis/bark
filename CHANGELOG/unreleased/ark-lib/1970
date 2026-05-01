@@ -1,0 +1,6 @@
+- Add cosigner registration and health-check attestations
+  Introduces `CosignerRegistrationAttestation` and
+  `CosignerHealthCheckAttestation` for proving ownership of a cosigner
+  pubkey via Schnorr signatures over domain-separated challenge
+  messages. Used by the new `CosignerService` RPC handshake.
+  [#1970](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1970)

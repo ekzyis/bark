@@ -158,7 +158,7 @@ async fn second_round_attempt() {
 	bark1.send_oor(bark2_addr, sat(200_000)).await;
 	let bark2_vtxo = bark2.vtxos().await.get(0).expect("should have 1 vtxo").id;
 
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
+	let proxy = srv.start_proxy_no_extras(Proxy).await;
 	bark2.set_ark_url(&proxy.address).await;
 
 	let mut log_not_allowed = srv.subscribe_log::<RoundUserVtxoNotAllowed>();

@@ -599,3 +599,43 @@ message WalletStatusResponse {
 message LightningNodeUri {
 	string uri = 1;
 }
+
+/// Cosigner registration and health check service.
+service CosignerService {
+	/// Request a challenge for proving key ownership during registration.
+	rpc RequestCosignerChallenge(CosignerChallengeRequest) returns (CosignerChallengeResponse) {}
+
+	/// Register a cosigner with the server. Requires a signed challenge from RequestCosignerChallenge to prove key
+	// ownership. Returns `Empty` on success; a non-OK `tonic::Status` on rejection.
+	rpc RegisterCosigner(RegisterCosignerRequest) returns (core.Empty) {}
+
+	/// Periodic health check. The cosigner calls this to confirm its registration is still active and the server is
+	/// reachable. The cosigner proves ownership of the long-lived key by providing a signature for a timestamped health
+	/// check attestation.
+	rpc CosignerHealthCheck(CosignerHealthCheckRequest) returns (CosignerHealthCheckResponse) {}
+}
+
+message CosignerChallengeRequest {
+	bytes pubkey = 1;
+}
+
+message CosignerChallengeResponse {
+	bytes challenge = 1;
+}
+
+message RegisterCosignerRequest {
+	bytes pubkey = 1;
+	bytes attestation = 2;
+	optional string cosigner_version = 3;
+}
+
+message CosignerHealthCheckRequest {
+	bytes pubkey = 1;
+	/// Unix timestamp in seconds at the moment the cosigner signed the request.
+	uint64 timestamp_secs = 2;
+	bytes attestation = 3;
+}
+
+message CosignerHealthCheckResponse {
+	uint64 block_height = 2;
+}

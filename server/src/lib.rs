@@ -7,6 +7,7 @@
 mod error;
 
 pub mod arkoor;
+pub mod cosigner;
 pub mod sync;
 pub mod config;
 pub mod database;
@@ -47,6 +48,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction, Txid};
+use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
 use futures::Stream;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -68,6 +70,7 @@ use bitcoin_ext::bdk::WalletExt;
 use bitcoin_ext::rpc::{BitcoinRpcClient, BitcoinRpcExt, RpcApi};
 
 use crate::bitcoind::BitcoinRpcClientExt;
+use crate::cosigner::CosignerRegistry;
 use crate::sync::{ChainEventListener, SyncManager};
 use crate::error::ContextExt;
 use crate::watchman::VtxoExitFrontier;
@@ -198,6 +201,8 @@ pub struct Server {
 	watchman_handle: Option<watchman::WatchmanHandle>,
 	pending_offboards: parking_lot::Mutex<TimedEntryMap<Txid, Option<offboards::PendingOffboard>>>,
 	fee_estimator: Arc<FeeEstimator>,
+	/// In-memory tracking of registered cosigners.
+	cosigners: parking_lot::Mutex<CosignerRegistry>,
 }
 
 impl Server {
@@ -485,6 +490,7 @@ impl Server {
 			watchman_handle,
 			pending_offboards: parking_lot::Mutex::new(TimedEntryMap::new()),
 			fee_estimator,
+			cosigners: parking_lot::Mutex::new(CosignerRegistry::new()),
 		};
 
 		let srv = Arc::new(srv);
@@ -589,6 +595,12 @@ impl Server {
 
 	pub fn chain_tip(&self) -> BlockRef {
 		self.sync_manager.chain_tip()
+	}
+
+	/// Check if a public key is in the cosigner whitelist.
+	pub fn is_cosigner_whitelisted(&self, pubkey: &PublicKey) -> bool {
+		let hex = pubkey.serialize().to_lower_hex_string();
+		self.config.cosigner_whitelist.iter().any(|k| k == &hex)
 	}
 
 	/// Sync all the system's wallets.

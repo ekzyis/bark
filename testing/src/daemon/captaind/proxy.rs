@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio_stream::Stream;
 use server_rpc::{self as rpc, protos};
 
-use crate::daemon::captaind::{ArkClient, MailboxClient};
+use crate::daemon::captaind::{ArkClient, CosignerClient, MailboxClient};
 use crate::util::FutureExt;
 
 /// Trait used to easily implement Ark proxy interfaces.
@@ -171,8 +171,13 @@ pub struct ArkRpcProxyServer {
 }
 
 impl ArkRpcProxyServer {
-	/// Run an ark proxy server.
-	pub async fn start(ark: (impl ArkRpcProxy, ArkClient), mailbox: (impl MailboxRpcProxy, MailboxClient)) -> ArkRpcProxyServer {
+	/// Run an ark proxy server. Uses `()` as the cosigner proxy (transparent
+	/// pass-through of the CosignerService RPCs).
+	pub async fn start(
+		ark: (impl ArkRpcProxy, ArkClient),
+		mailbox: (impl MailboxRpcProxy, MailboxClient),
+		cosigner: (impl CosignerRpcProxy, CosignerClient),
+	) -> ArkRpcProxyServer {
 		loop {
 			let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
 			let stop_rx = futures::FutureExt::map(stop_rx, |_| ());
@@ -189,15 +194,21 @@ impl ArkRpcProxyServer {
 				upstream: mailbox.1.clone(),
 			});
 
+			let cosigner_server = rpc::server::CosignerServiceServer::new(CosignerRpcProxyWrapper {
+				proxy: cosigner.0.clone(),
+				upstream: cosigner.1.clone(),
+			});
+
 			// The serve_with_shutdown call stays running if the port number
 			// is accepted, but returns immediatelly if it's not.
 			// So we have to ignore the port usage error and then check if
 			// the future yields fast.
 			let server_res = tokio::spawn(async move {
-				let ret = tonic::transport::Server::builder()
+				let builder = tonic::transport::Server::builder()
 					.add_service(ark_server)
 					.add_service(mailbox_server)
-					.serve_with_shutdown(addr, stop_rx).await;
+					.add_service(cosigner_server);
+				let ret = builder.serve_with_shutdown(addr, stop_rx).await;
 				if let Err(ref e) = ret {
 					if let Some(e) = std::error::Error::source(&e) {
 						if let Some(e) = e.downcast_ref::<io::Error>() {
@@ -549,3 +560,69 @@ impl<T: MailboxRpcProxy> rpc::server::MailboxService for MailboxRpcProxyWrapper<
 }
 
 impl MailboxRpcProxy for () {}
+
+/// Trait used to easily implement cosigner proxy interfaces. Every default
+/// impl forwards to the upstream captaind; override individual methods to
+/// inspect or mutate requests/responses.
+#[async_trait]
+pub trait CosignerRpcProxy: Send + Sync + Clone + 'static {
+	async fn on_request(&self, _metadata: &tonic::metadata::MetadataMap) -> Result<(), tonic::Status> {
+		Ok(())
+	}
+
+	async fn request_cosigner_challenge(
+		&self, upstream: &mut CosignerClient, req: protos::CosignerChallengeRequest,
+	) -> Result<protos::CosignerChallengeResponse, tonic::Status> {
+		Ok(upstream.request_cosigner_challenge(req).await?.into_inner())
+	}
+
+	async fn register_cosigner(
+		&self, upstream: &mut CosignerClient, req: protos::RegisterCosignerRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.register_cosigner(req).await?.into_inner())
+	}
+
+	async fn cosigner_health_check(
+		&self, upstream: &mut CosignerClient, req: protos::CosignerHealthCheckRequest,
+	) -> Result<protos::CosignerHealthCheckResponse, tonic::Status> {
+		Ok(upstream.cosigner_health_check(req).await?.into_inner())
+	}
+
+}
+
+struct CosignerRpcProxyWrapper<T: CosignerRpcProxy> {
+	proxy: T,
+	upstream: CosignerClient,
+}
+
+#[async_trait]
+impl<T: CosignerRpcProxy> rpc::server::CosignerService for CosignerRpcProxyWrapper<T> {
+	async fn request_cosigner_challenge(
+		&self, req: tonic::Request<protos::CosignerChallengeRequest>,
+	) -> Result<tonic::Response<protos::CosignerChallengeResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(CosignerRpcProxy::request_cosigner_challenge(
+			&self.proxy, &mut self.upstream.clone(), req.into_inner(),
+		).await?))
+	}
+
+	async fn register_cosigner(
+		&self, req: tonic::Request<protos::RegisterCosignerRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(CosignerRpcProxy::register_cosigner(
+			&self.proxy, &mut self.upstream.clone(), req.into_inner(),
+		).await?))
+	}
+
+	async fn cosigner_health_check(
+		&self, req: tonic::Request<protos::CosignerHealthCheckRequest>,
+	) -> Result<tonic::Response<protos::CosignerHealthCheckResponse>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(CosignerRpcProxy::cosigner_health_check(
+			&self.proxy, &mut self.upstream.clone(), req.into_inner(),
+		).await?))
+	}
+}
+
+impl CosignerRpcProxy for () {}
