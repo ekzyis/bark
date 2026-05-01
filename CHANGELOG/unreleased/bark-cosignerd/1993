@@ -1,0 +1,22 @@
+- Add `bark-cosignerd` daemon for external round cosigning
+  Completes the cosigner protocol introduced in #1970 and #1973: a
+  standalone daemon that registers with captaind, observes round events,
+  submits per-attempt commits and musig partial signatures, and runs a
+  post-broadcast self-audit to confirm its participation in every round
+  it signed.
+  [#1993](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1993)
+  - Boots from a config file and a BIP-39 mnemonic; derives the cosigner
+    master key at `m/3'/0'`. Performs the challenge/response handshake
+    against `CosignerService` to register and runs periodic health
+    checks, automatically re-registering if the server reports a stale
+    challenge.
+  - Subscribes to round events from the Ark server and attempts to
+    participate by providing the unique signatures of a per-round
+    ephemeral key, generated from the cosigner master key. The daemon
+    will verify and log the status of each attempt to ensure that the
+    server is an honest actor.
+  - Ships with a companion `bark-cosignerd-log` crate defining
+    structured slog types (`CosignerStarted`, `CosignerRegistered`,
+    `CosignerRoundAttemptSubmitted`, `CosignerRoundPartialSigsSubmitted`,
+    `CosignerRoundSignedSuccessfully`, etc.) for operator monitoring and
+    integration-test assertions.
