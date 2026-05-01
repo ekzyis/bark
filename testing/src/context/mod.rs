@@ -255,6 +255,10 @@ impl TestContext {
 		builders::WatchmandBuilder::new(self, name)
 	}
 
+	pub fn cosignerd(&self, name: impl AsRef<str>) -> builders::CosignerdBuilder<'_> {
+		builders::CosignerdBuilder::new(self, name)
+	}
+
 	pub fn lightningd(&self, name: impl AsRef<str>) -> builders::LightningdBuilder<'_> {
 		builders::LightningdBuilder::new(self, name)
 	}

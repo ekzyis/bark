@@ -1,6 +1,7 @@
 pub mod captaind;
 pub mod bitcoind;
 pub mod barkd;
+pub mod cosignerd;
 pub mod electrs;
 pub mod lightningd;
 pub mod postgres;

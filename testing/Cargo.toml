@@ -29,6 +29,8 @@ slow_test = []
 
 [dependencies]
 ark-lib = { path = "../lib", features = ["test-util"] }
+bark-cosignerd = { path = "../bark-cosignerd" }
+bark-cosignerd-log = { path = "../bark-cosignerd-log" }
 bark-server = { path = "../server" }
 bark-server-log = { path = "../server-log" }
 bark-server-rpc = { path = "../server-rpc", features = ["server"] }

@@ -19,6 +19,7 @@ pub use daemon::{Daemon, DaemonHelper};
 pub use daemon::bitcoind::{Bitcoind, BitcoindConfig};
 pub use daemon::electrs::{Electrs, ElectrsConfig};
 pub use daemon::captaind::Captaind;
+pub use daemon::cosignerd::Cosignerd;
 pub use daemon::barkd::Barkd;
 pub use daemon::lightningd::{Lightningd, LightningdConfig};
 pub use daemon::tor::{Tor, TorConfig, HiddenServiceConfig};

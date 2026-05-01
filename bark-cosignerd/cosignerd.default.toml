@@ -1,0 +1,15 @@
+#
+# This is a template config file for bark-cosignerd.
+#
+
+# The URL of the Ark server to connect to
+server_url = "http://127.0.0.1:3535"
+
+# The bitcoin network (must match the server's network)
+network = "regtest"
+
+# Path to a file containing the BIP39 mnemonic for key derivation
+mnemonic_file = "./cosigner-mnemonic"
+
+# Interval in seconds between health check calls to the server
+health_check_interval_secs = 300

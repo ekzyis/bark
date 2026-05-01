@@ -48,6 +48,7 @@ test-integration-btc30-codecov:
     - export RUN_DATETIME=$(cat RUN_DATETIME)
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/debug/captaind
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/debug/bark
+    - export COSIGNERD_EXEC=${CI_PROJECT_DIR}/target/debug/bark-cosignerd
     - bash ./contrib/ci-run-test.sh test-integration-codecov
 
 code-coverage:

@@ -51,6 +51,7 @@ build:
       - target/ci/watchmand
       - target/ci/bark
       - target/ci/barkd
+      - target/ci/bark-cosignerd
       - target/ci/pid-lock-holder
     expire_in: 1 day
 
@@ -346,6 +347,7 @@ core-server:
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
+    - export COSIGNERD_EXEC=${CI_PROJECT_DIR}/target/ci/bark-cosignerd
     - bash ./contrib/ci-run-test.sh test-integration-core-prebuilt
 
 compat-bark-0.1.3:
