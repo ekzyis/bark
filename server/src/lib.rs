@@ -603,6 +603,11 @@ impl Server {
 		self.config.cosigner_whitelist.iter().any(|k| k == &hex)
 	}
 
+	/// Check if a cosigner is currently registered.
+	pub fn is_cosigner_registered(&self, pubkey: &PublicKey) -> bool {
+		self.cosigners.lock().is_registered(pubkey)
+	}
+
 	/// Sync all the system's wallets.
 	#[tracing::instrument(skip(self))]
 	pub async fn sync_wallets(&self) -> anyhow::Result<()> {

@@ -348,6 +348,7 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 				},
 				ark::rounds::RoundEvent::VtxoProposal(ark::rounds::VtxoProposal {
 					round_seq, attempt_seq, vtxos_spec, unsigned_round_tx, cosign_agg_nonces,
+					cosigner_participations,
 				}) => {
 					protos::round_event::Event::VtxoProposal(protos::VtxoProposal {
 						round_seq: (*round_seq).into(),
@@ -357,6 +358,15 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 						vtxos_agg_nonces: cosign_agg_nonces.into_iter()
 							.map(|n| n.serialize().to_vec())
 							.collect(),
+						cosigner_participations: cosigner_participations.into_iter().map(|a| {
+							protos::CosignerParticipation {
+								master_pubkey: a.master_pubkey.serialize().to_vec(),
+								ephemeral_pubkey: a.ephemeral_pubkey.serialize().to_vec(),
+								binding_attestation: ark::ProtocolEncoding::serialize(
+									&a.binding_attestation,
+								),
+							}
+						}).collect(),
 					})
 				},
 				ark::rounds::RoundEvent::Finished(ark::rounds::RoundFinished {
@@ -406,6 +416,17 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 						.map_err(|_| "invalid vtxos_spec")?,
 					cosign_agg_nonces: m.vtxos_agg_nonces.into_iter().map(|n| {
 						musig::AggregatedNonce::from_bytes(&n)
+					}).collect::<Result<_, _>>()?,
+					cosigner_participations: m.cosigner_participations.into_iter().map(|a| {
+						Ok::<_, ConvertError>(ark::rounds::CosignerParticipation {
+							master_pubkey: PublicKey::from_slice(&a.master_pubkey)
+								.map_err(|_| "invalid cosigner master_pubkey")?,
+							ephemeral_pubkey: PublicKey::from_slice(&a.ephemeral_pubkey)
+								.map_err(|_| "invalid cosigner ephemeral_pubkey")?,
+							binding_attestation: ark::ProtocolEncoding::deserialize(
+								&a.binding_attestation,
+							).map_err(|_| "invalid cosigner binding_attestation")?,
+						})
 					}).collect::<Result<_, _>>()?,
 				})
 			},

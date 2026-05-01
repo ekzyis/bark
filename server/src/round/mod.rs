@@ -22,7 +22,10 @@ use ark::vtxo::Full;
 use ark::{
 	ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest,
 };
-use ark::attestations::{Challenge, DelegatedRoundParticipationAttestation};
+use ark::attestations::{
+	Challenge, CosignerAttemptAttestation, CosignerEphemeralKeyAttestation,
+	DelegatedRoundParticipationAttestation,
+};
 use ark::fees::{RefreshFees, VtxoFeeInfo};
 use ark::musig::{self, PublicNonce, SecretNonce};
 use ark::rounds::{
@@ -93,6 +96,22 @@ pub enum RoundInput {
 		pubkey: PublicKey,
 		signatures: Vec<musig::PartialSignature>,
 	},
+	SubmitCosignerAttempt {
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		pub_nonces: Vec<PublicNonce>,
+		attempt_attestation: CosignerAttemptAttestation,
+		binding_attestation: CosignerEphemeralKeyAttestation,
+	},
+	SubmitCosignerPartialSigs {
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		partial_sigs: Vec<musig::PartialSignature>,
+	},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +181,15 @@ pub struct CollectingPayments {
 	/// Keep track of which input vtxos belong to which inputs.
 	inputs_per_cosigner: HashMap<PublicKey, Vec<VtxoId>>,
 	interactive_participants: HashMap<UnlockHash, InteractiveParticipation>,
+	/// Cosigner commitments accepted during the payment window. Consumed by
+	/// `progress()` when extending `global_cosign_pubkeys` and computing
+	/// `cosign_agg_nonces`.
+	committed_cosigners: Vec<CommittedCosigner>,
+	/// Master pubkeys of cosigners that committed to a prior attempt in
+	/// this round but failed to produce partial sigs. They are rejected if
+	/// they try to re-commit in this or any subsequent attempt of the same
+	/// round. Empty on the first attempt; refreshes to empty on a new round.
+	banned_cosigners: Vec<PublicKey>,
 
 	common_round_tx_input: Option<WalletUtxoGuard>,
 
@@ -178,6 +206,7 @@ impl CollectingPayments {
 		locked_inputs: OwnedVtxoFluxGuard,
 		allowed_inputs: Option<HashSet<VtxoId>>,
 		common_round_tx_input: Option<WalletUtxoGuard>,
+		banned_cosigners: Vec<PublicKey>,
 	) -> CollectingPayments {
 		CollectingPayments {
 			round_data,
@@ -192,6 +221,8 @@ impl CollectingPayments {
 			all_outputs: Vec::new(),
 			inputs_per_cosigner: HashMap::new(),
 			interactive_participants: HashMap::new(),
+			committed_cosigners: Vec::new(),
+			banned_cosigners,
 
 			common_round_tx_input,
 			round_step: RoundStep::AttemptInitiation.with_instant(round_seq, attempt_seq),
@@ -555,6 +586,57 @@ impl CollectingPayments {
 		Ok(())
 	}
 
+	pub async fn process_cosigner_participation(
+		&mut self,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		pub_nonces: Vec<PublicNonce>,
+		attempt_attestation: CosignerAttemptAttestation,
+		binding_attestation: CosignerEphemeralKeyAttestation,
+	) -> anyhow::Result<()> {
+		let expected_round_seq = self.round_step.round_seq();
+		let expected_attempt_seq = self.round_step.attempt_seq();
+		if round_seq != expected_round_seq || attempt_seq != expected_attempt_seq {
+			return badarg!(
+				"wrong round or attempt (expected {}/{}, got {}/{})",
+				expected_round_seq, expected_attempt_seq,
+				round_seq, attempt_seq,
+			);
+		}
+		if self.banned_cosigners.contains(&master_pubkey) {
+			return badarg!("cosigner banned for this round after failing to sign a prior attempt");
+		}
+		let duplicate = self.committed_cosigners.iter()
+			.any(|c| c.master_pubkey == master_pubkey);
+		if duplicate {
+			return badarg!("cosigner already committed this attempt");
+		}
+
+		// Ensure that the given nonces are valid for use in the round.
+		attempt_attestation.verify(
+			expected_round_seq, expected_attempt_seq,
+			self.round_attempt_challenge, &pub_nonces,
+			&ephemeral_pubkey, &master_pubkey,
+		).map_err(|e| badarg_err!("attestation verification failed: {e:#}"))?;
+
+		// Now we should verify that the ephemeral key does actually belong to the cosigners master
+		// key.
+		binding_attestation.verify(
+			&master_pubkey, &ephemeral_pubkey,
+		).map_err(|e| badarg_err!("binding_attestation verification failed: {e:#}"))?;
+
+		client_rslog!(CosignerAttemptAccepted, self.round_step, master_pubkey, ephemeral_pubkey);
+		self.committed_cosigners.push(CommittedCosigner {
+			master_pubkey,
+			ephemeral_pubkey,
+			pub_nonces,
+			binding_attestation,
+		});
+		Ok(())
+	}
+
 	#[tracing::instrument(
 		skip(self, srv, participation),
 		fields(
@@ -771,12 +853,21 @@ impl CollectingPayments {
 			});
 		}
 
+		// Global cosigners: the server, plus each external cosigner that
+		// committed during the payment window. Order is kept stable below so
+		// that global_signer_cosign_nonces and global_signer_part_sigs line up.
+		let mut global_cosign_pubkeys = Vec::with_capacity(1 + self.committed_cosigners.len());
+		global_cosign_pubkeys.push(self.cosign_key.public_key());
+		for c in &self.committed_cosigners {
+			global_cosign_pubkeys.push(c.ephemeral_pubkey);
+		}
+
 		let vtxos_spec = VtxoTreeSpec::new(
 			self.all_outputs.iter().map(|p| p.req.clone()).collect(),
 			srv.server_pubkey,
 			expiry_height,
 			srv.config.vtxo_exit_delta,
-			vec![self.cosign_key.public_key()],
+			global_cosign_pubkeys,
 		);
 
 		// Build round tx.
@@ -841,8 +932,18 @@ impl CollectingPayments {
 					.map(|pk| (pk, r.nonces.clone().expect("can't have cosign pk but no nonces")))
 			})
 			.collect::<HashMap<_, _>>();
+
+		// Global signer nonces, in the same order as `global_cosign_pubkeys`:
+		// server first, then each committed cosigner.
+		let mut global_signer_cosign_nonces = Vec::with_capacity(
+			1 + self.committed_cosigners.len(),
+		);
+		global_signer_cosign_nonces.push(&cosign_pub_nonces);
+		for c in &self.committed_cosigners {
+			global_signer_cosign_nonces.push(&c.pub_nonces);
+		}
 		let res = vtxos_spec.calculate_cosign_agg_nonces(
-			&user_cosign_nonces, &[&cosign_pub_nonces],
+			&user_cosign_nonces, &global_signer_cosign_nonces,
 		);
 		let cosign_agg_nonces = match res {
 			Ok(n) => n,
@@ -859,6 +960,14 @@ impl CollectingPayments {
 
 		let round_step = self.next_step(RoundStep::SendingVtxoProposal);
 
+		let cosigner_participations = self.committed_cosigners.iter()
+			.map(|c| ark::rounds::CosignerParticipation {
+				master_pubkey: c.master_pubkey,
+				ephemeral_pubkey: c.ephemeral_pubkey,
+				binding_attestation: c.binding_attestation,
+			})
+			.collect::<Vec<_>>();
+
 		// Send out a vtxo proposal to signers.
 		srv.rounds.broadcast_event(RoundEvent::VtxoProposal(VtxoProposal {
 			round_seq: round_step.round_seq(),
@@ -866,11 +975,13 @@ impl CollectingPayments {
 			unsigned_round_tx: unsigned_round_tx.clone(),
 			vtxos_spec: vtxos_spec.clone(),
 			cosign_agg_nonces: cosign_agg_nonces.clone(),
+			cosigner_participations,
 		}));
 
 		let unsigned_vtxo_tree = vtxos_spec.into_unsigned_tree(vtxos_utxo);
-		// proceed if no leaves need cosigning
-		let proceed = unsigned_vtxo_tree.nb_cosigned_leaves() == 0;
+		// proceed if no leaves need cosigning AND no external cosigners committed.
+		let proceed = unsigned_vtxo_tree.nb_cosigned_leaves() == 0
+			&& self.committed_cosigners.is_empty();
 
 		server_rslog!(SendVtxoProposal, round_step);
 		telemetry::set_round_step_duration(round_step);
@@ -900,6 +1011,9 @@ impl CollectingPayments {
 			inputs_per_cosigner: self.inputs_per_cosigner,
 			output_mailbox_ids,
 			common_round_tx_input,
+			cosigner_part_sigs: HashMap::with_capacity(self.committed_cosigners.len()),
+			committed_cosigners: self.committed_cosigners,
+			banned_cosigners: self.banned_cosigners,
 			round_step,
 			proceed,
 		})
@@ -915,6 +1029,22 @@ impl CollectingPayments {
 enum ProcessHarkParticipationError {
 	RoundFull,
 	BadParticipation(anyhow::Error),
+}
+
+/// A cosigner commitment accepted during the payment window.
+///
+/// The round-binding `CosignerAttemptAttestation` is verified at acceptance
+/// time and discarded — it's only used to authenticate the cosigner's
+/// commit, not anything downstream. We retain only the data the round
+/// state machine actually consumes: the per-attempt MuSig pub_nonces (for
+/// `cosign_agg_nonces`), and the structural binding (forwarded to bark
+/// clients on `VtxoProposal.cosigner_participations`).
+#[derive(Debug, Clone)]
+pub struct CommittedCosigner {
+	pub master_pubkey: PublicKey,
+	pub ephemeral_pubkey: PublicKey,
+	pub pub_nonces: Vec<PublicNonce>,
+	pub binding_attestation: CosignerEphemeralKeyAttestation,
 }
 
 pub struct SigningVtxoTree {
@@ -946,6 +1076,19 @@ pub struct SigningVtxoTree {
 
 	common_round_tx_input: WalletUtxoGuard,
 
+	/// External cosigners committed to this attempt, carried from
+	/// `CollectingPayments`. Each one must return partial sigs before
+	/// `finish()` can combine the tree signature.
+	committed_cosigners: Vec<CommittedCosigner>,
+	/// Partial signatures from each committed cosigner, keyed by the
+	/// cosigner's ephemeral pubkey (the same key used as a global signer
+	/// in the musig aggregation).
+	cosigner_part_sigs: HashMap<PublicKey, Vec<musig::PartialSignature>>,
+	/// Master of cosigners banned earlier in this round.
+	/// Carried from `CollectingPayments` and threaded through `restart()`
+	/// onto the next attempt's ban list.
+	banned_cosigners: Vec<PublicKey>,
+
 	round_step: TimedRoundStep,
 
 	proceed: bool,
@@ -957,7 +1100,7 @@ impl SigningVtxoTree {
 		self.round_step
 	}
 
-	pub fn register_signature(
+	pub fn register_vtxo_signature(
 		&mut self,
 		pubkey: PublicKey,
 		signatures: Vec<musig::PartialSignature>,
@@ -995,11 +1138,67 @@ impl SigningVtxoTree {
 
 		self.cosign_part_sigs.insert(pubkey, signatures);
 
-		// Stop the loop once we have all.
-		if self.cosign_part_sigs.len() == self.unsigned_vtxo_tree.nb_cosigned_leaves() {
+		self.update_proceed();
+		Ok(())
+	}
+
+	pub fn register_cosigner_signature(
+		&mut self,
+		round_seq: RoundSeq,
+		attempt_seq: usize,
+		master_pubkey: PublicKey,
+		ephemeral_pubkey: PublicKey,
+		signatures: Vec<musig::PartialSignature>,
+	) -> anyhow::Result<()> {
+		let expected_round_seq = self.round_step.round_seq();
+		let expected_attempt_seq = self.round_step.attempt_seq();
+		if round_seq != expected_round_seq || attempt_seq != expected_attempt_seq {
+			return badarg!(
+				"wrong round or attempt (expected {}/{}, got {}/{})",
+				expected_round_seq, expected_attempt_seq, round_seq, attempt_seq,
+			);
+		}
+		let committed = self.committed_cosigners.iter().find(|c| {
+			c.ephemeral_pubkey == ephemeral_pubkey && c.master_pubkey == master_pubkey
+		}).ok_or_else(|| badarg_err!(
+			"cosigner {} / ephemeral {} did not commit to this attempt",
+			master_pubkey, ephemeral_pubkey,
+		))?;
+
+		if self.cosigner_part_sigs.contains_key(&ephemeral_pubkey) {
+			return badarg!("duplicate cosigner partial signatures");
+		}
+		if signatures.len() != self.cosign_agg_nonces.len() {
+			return badarg!(
+				"expected {} partial sigs, got {}",
+				self.cosign_agg_nonces.len(), signatures.len(),
+			);
+		}
+		self.unsigned_vtxo_tree.verify_global_cosign_partial_sigs(
+			ephemeral_pubkey,
+			&self.cosign_agg_nonces,
+			&committed.pub_nonces,
+			&signatures,
+		).map_err(|e| badarg_err!("invalid cosigner partial sigs: {:#}", e))?;
+
+		self.cosigner_part_sigs.insert(ephemeral_pubkey, signatures);
+		self.update_proceed();
+		client_rslog!(CosignerPartialSigsAccepted,
+			self.round_step,
+			master_pubkey,
+			ephemeral_pubkey,
+		);
+		Ok(())
+	}
+
+	/// The round can only proceed once every committed cosigner has returned
+	/// partial sigs *and* every cosigned user leaf has a user signature.
+	fn update_proceed(&mut self) {
+		let users = self.cosign_part_sigs.len() == self.unsigned_vtxo_tree.nb_cosigned_leaves();
+		let cosigners = self.cosigner_part_sigs.len() == self.committed_cosigners.len();
+		if users && cosigners {
 			self.proceed = true;
 		}
-		Ok(())
 	}
 
 	fn restart(self) -> CollectingPayments {
@@ -1015,6 +1214,26 @@ impl SigningVtxoTree {
 				}
 			}
 		}
+
+		// Any cosigner that committed to this attempt but didn't return partial
+		// sigs gets banned for the rest of the round. The ban set carries
+		// forward across retries within the same `RoundSeq`; `perform_round`
+		// instantiates the first attempt with an empty ban set.
+		let mut banned_cosigners = self.banned_cosigners;
+		for c in &self.committed_cosigners {
+			if !self.cosigner_part_sigs.contains_key(&c.ephemeral_pubkey)
+				&& !banned_cosigners.contains(&c.master_pubkey)
+			{
+				client_rslog!(CosignerBannedForRound,
+					self.round_step,
+					master_pubkey: c.master_pubkey,
+					ephemeral_pubkey: c.ephemeral_pubkey,
+					reason: "missing partial sigs".to_string(),
+				);
+				banned_cosigners.push(c.master_pubkey);
+			}
+		}
+
 		CollectingPayments::new(
 			self.round_step.round_seq(),
 			self.round_step.attempt_seq() + 1,
@@ -1022,6 +1241,7 @@ impl SigningVtxoTree {
 			self.locked_inputs,
 			Some(allowed_inputs),
 			Some(self.common_round_tx_input),
+			banned_cosigners,
 		)
 	}
 
@@ -1048,10 +1268,23 @@ impl SigningVtxoTree {
 			&self.cosign_pub_nonces,
 			&srv_cosign_sigs,
 		), Ok(()));
+
+		// Global signer partial sigs, same order as `global_cosign_pubkeys`
+		// in progress(): server first, then each committed cosigner.
+		let mut global_signer_part_sigs = Vec::with_capacity(1 + self.committed_cosigners.len());
+		global_signer_part_sigs.push(&srv_cosign_sigs);
+		for c in &self.committed_cosigners {
+			let sigs = self.cosigner_part_sigs.get(&c.ephemeral_pubkey)
+				.ok_or_else(|| RoundError::Fatal(anyhow!(
+					"finish() reached without all cosigner partial sigs"
+				)))?;
+			global_signer_part_sigs.push(sigs);
+		}
+
 		let cosign_sigs = self.unsigned_vtxo_tree.combine_partial_signatures(
 			&self.cosign_agg_nonces,
 			&self.cosign_part_sigs,
-			&[&srv_cosign_sigs],
+			&global_signer_part_sigs,
 		).expect("failed to combine partial vtxo cosign signatures: should have checked partials");
 		debug_assert_eq!(self.unsigned_vtxo_tree.verify_cosign_sigs(&cosign_sigs), Ok(()));
 
@@ -1399,7 +1632,8 @@ async fn perform_round(
 	};
 
 	let mut round_state = RoundState::CollectingPayments(CollectingPayments::new(
-		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(), None, None,
+		round_seq, 0, round_data, srv.vtxos_in_flux.empty_guard().into_owned(),
+		None, None, Vec::new(),
 	));
 	telemetry::set_round_state(round_state.kind());
 
@@ -1457,6 +1691,26 @@ async fn receive_payments(
 							.await
 							.map_err(|e| {
 								debug!("error processing payment: {e:#}");
+								e
+							})
+					},
+					RoundInput::SubmitCosignerAttempt {
+						master_pubkey, ephemeral_pubkey,  round_seq, attempt_seq,
+						pub_nonces, attempt_attestation, binding_attestation,
+					} => {
+						state
+							.process_cosigner_participation(
+								master_pubkey, ephemeral_pubkey,
+								round_seq, attempt_seq, pub_nonces,
+								attempt_attestation, binding_attestation,
+							).await
+							.map_err(|e| {
+								client_rslog!(CosignerAttemptServerRejected,
+									state.round_step,
+									master_pubkey,
+									ephemeral_pubkey,
+									reason: format!("{:#}", e),
+								);
 								e
 							})
 					},
@@ -1554,15 +1808,35 @@ async fn receive_vtxo_signatures(
 				let res = match input {
 					RoundInput::VtxoSignatures { pubkey, signatures } => {
 						state
-							.register_signature(pubkey, signatures)
+							.register_vtxo_signature(pubkey, signatures)
 							.map_err(|e| {
 								client_rslog!(VtxoSignatureRegistrationFailed, round_step, error: e.to_string());
 								e
 						})
 					},
+					RoundInput::SubmitCosignerPartialSigs {
+						round_seq, attempt_seq, master_pubkey, ephemeral_pubkey, partial_sigs,
+					} => {
+						state
+							.register_cosigner_signature(
+								round_seq, attempt_seq,
+								master_pubkey, ephemeral_pubkey, partial_sigs,
+							).map_err(|e| {
+								client_rslog!(CosignerPartialSigsServerRejected,
+									state.round_step,
+									master_pubkey,
+									ephemeral_pubkey,
+									reason: format!("{e:#}")
+								);
+								e
+							})
+					},
 					RoundInput::RegisterPayment { .. } => {
 						badarg!("Round already started. \
 							Message arrived late or round was full.")
+					},
+					RoundInput::SubmitCosignerAttempt { .. } => {
+						badarg!("cosigner commit window has closed")
 					},
 				};
 
@@ -1712,7 +1986,23 @@ pub async fn run_round_coordinator(
 					info!("Starting round based on admin RPC trigger");
 					break 'sleep;
 				},
-				_ = round_input_rx.recv() => {},
+				input = round_input_rx.recv() => {
+					// Avoids ambiguity when no response is received. This way, if the
+					// cosigner gets no response, they know the action succeeded.
+					match input {
+						Some((RoundInput::SubmitCosignerAttempt { .. }, tx)) => {
+							let _ = tx.send(badarg_err!(
+								"no round in progress; cosigner commit window not open",
+							));
+						},
+						Some((RoundInput::SubmitCosignerPartialSigs { .. }, tx)) => {
+							let _ = tx.send(badarg_err!(
+								"no round in progress; cosigner partial sigs window not open",
+							));
+						},
+						_ => {},
+					}
+				},
 				_ = srv.rtmgr.shutdown_signal() => {
 					info!("Shutdown signal received. Exiting round coordinator loop...");
 					return Ok(());
@@ -1865,7 +2155,9 @@ mod tests {
 			nb_vtxo_nonces: max_output_vtxos / 3 + 1, // add 1 for rounding
 			max_vtxo_amount: None,
 		};
-		CollectingPayments::new(0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, None)
+		CollectingPayments::new(
+			0.into(), 0, round_data, OwnedVtxoFluxGuard::dummy(), None, None, Vec::new(),
+		)
 	}
 
 	#[test]

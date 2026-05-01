@@ -1,0 +1,8 @@
+- Add cosigner per-attempt and per-proposal attestations
+  Introduces `CosignerAttemptAttestation` (a Schnorr signature over the
+  per-attempt challenge, public nonces, and ephemeral pubkey, proving
+  the cosigner commits to a specific round attempt) and the cosigner
+  participation parts attached to `RoundEvent::VtxoProposal` so bark
+  clients can verify that the proposal they're being asked to sign was
+  built with the cosigners they expect.
+  [#1973](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1973)
