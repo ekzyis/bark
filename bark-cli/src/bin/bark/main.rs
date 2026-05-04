@@ -19,16 +19,13 @@ use bitcoin::{Amount};
 use clap::builder::BoolishValueParser;
 use clap::Parser;
 use futures::StreamExt;
-use ::lightning::offers::offer::Offer;
-use lightning_invoice::Bolt11Invoice;
-use lnurl::lightning_address::LightningAddress;
 use log::{debug, info, warn};
 use tokio::sync::RwLock;
 
 use ark::{ProtocolEncoding, VtxoId};
 use ark::lightning::PaymentHash;
-use bark::Wallet;
-use bark::onchain::ChainSync;
+use bark::{PaymentInitOutput, Wallet};
+use bark::onchain::{ChainSync, GetAddress};
 use bark::pid_lock::PidLock;
 use bark::vtxo::{VtxoFilter, VtxoStateKind};
 use bark_json as json;
@@ -128,6 +125,33 @@ enum Command {
 
 		#[command(subcommand)]
 		subcommand: Option<AddressCommand>,
+	},
+
+	/// Generate a BIP 321 payment string
+	#[command()]
+	Bip321 {
+		/// The amount to receive
+		///
+		/// Provided value must match format `<amount> <unit>`, where unit can be any amount denomination. Example: `250000 sats`.
+		amount: Amount,
+		/// The label to add to the payment
+		#[arg(long)]
+		label: Option<String>,
+		/// The message to add to the payment
+		#[arg(long)]
+		message: Option<String>,
+		/// Whether to include all payment methods
+		#[arg(long)]
+		all: bool,
+		/// Whether to include an onchain address in the payment
+		#[arg(long)]
+		onchain: bool,
+		/// Whether to include a Lightning invoice in the payment
+		#[arg(long)]
+		lightning: bool,
+		/// Whether to include an Ark address in the payment
+		#[arg(long)]
+		ark: bool,
 	},
 
 	/// Get the wallet balance
@@ -367,6 +391,44 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				},
 			}
 		},
+		Command::Bip321 {
+			amount, label, message,
+			onchain: onchain_enabled,
+			lightning: lightning_enabled,
+			ark: ark_enabled,
+			all: all_enabled,
+		} => {
+			let mut builder = if all_enabled {
+				wallet.bip321_uri_all_enabled(&mut onchain, amount)?
+			} else {
+				let payment_methods = vec![
+					onchain_enabled, lightning_enabled, ark_enabled,
+				].into_iter().filter(|enabled| *enabled).collect::<Vec<_>>();
+				if payment_methods.is_empty() {
+					bail!("at least one payment method must be enabled");
+				}
+				let required = payment_methods.len() == 1;
+
+				let mut builder = wallet.bip321_uri();
+				builder.set_amount(amount)?;
+
+				if onchain_enabled { builder.onchain(&mut onchain); }
+				if lightning_enabled { builder.lightning_invoice(required)?; }
+				if ark_enabled { builder.ark(required); }
+
+				builder
+			};
+
+			if let Some(label) = label {
+				builder.set_label(label);
+			}
+			if let Some(message) = message {
+				builder.set_message(message);
+			}
+
+			let uri = builder.build().await?;
+			println!("Your BIP 321 payment URI:\n{}", uri);
+		},
 		Command::Balance { no_sync } => {
 			if !no_sync {
 				info!("Syncing wallet...");
@@ -489,35 +551,70 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				wallet.sync().await;
 			}
 
-			if let Ok(addr) = ark::Address::from_str(&destination) {
-				let amount = amount.context("amount missing")?;
-				if comment.is_some() {
-					bail!("comment not supported for Ark address");
-				}
+			let parsed_payment = wallet.parse_payment_details(&destination, amount).await?;
 
-				info!("Sending arkoor payment of {} to address {}", amount, addr);
-				wallet.send_arkoor_payment(&addr, amount).await?;
-				info!("Payment sent successfully!");
-			} else if let Ok(inv) = Bolt11Invoice::from_str(&destination) {
-				if comment.is_some() {
-					bail!("comment is not supported for BOLT-11 invoices");
+			let mut valid = Vec::with_capacity(parsed_payment.methods.len());
+			let mut invalid = Vec::with_capacity(parsed_payment.methods.len());
+
+			for d in parsed_payment.methods {
+				let fee_str = match &d.fee_estimate {
+					Some(fee) => format!("fee ~{}", fee.fee),
+					None => "unknown fee".to_string(),
+				};
+
+				let err_str = if d.errors.is_empty() {
+					String::new()
+				} else {
+					let msgs: Vec<_> = d.errors.iter()
+						.map(|e| e.to_string()).collect();
+					format!(" ({})", msgs.join(", "))
+				};
+
+				let label = format!("{} ({}){}", d.method.type_str(), fee_str, err_str);
+				if err_str.is_empty() {
+					valid.push((d, label));
+				} else {
+					invalid.push((d, label));
 				}
-				let ln_send = wallet.pay_lightning_invoice(inv, amount).await?;
-				wait_for_lightning_send(&wallet, ln_send.invoice.payment_hash(), wait).await;
-			} else if let Ok(offer) = Offer::from_str(&destination) {
-				if comment.is_some() {
-					bail!("comment is not supported for BOLT-12 offers");
-				}
-				let ln_send = wallet.pay_lightning_offer(offer, amount).await?;
-				wait_for_lightning_send(&wallet, ln_send.invoice.payment_hash(), wait).await;
-			} else if let Ok(addr) = LightningAddress::from_str(&destination) {
-				let amount = amount.context("amount is required for Lightning addresses")?;
-				let ln_send = wallet.pay_lightning_address(&addr, amount, comment).await?;
-				wait_for_lightning_send(&wallet, ln_send.invoice.payment_hash(), wait).await;
+			}
+
+			for (_, label) in invalid {
+				info!("Ignoring invalid payment method: {}", label);
+			}
+
+			if valid.is_empty() {
+				bail!("no valid payment methods found");
+			}
+
+			// If payment string has more than one valid method,
+			// prompt the user to select one.
+			let selected_method = if valid.len() == 1 {
+				info!("{} is only method supported, auto selected", valid[0].1);
+				&valid[0].0.method
 			} else {
-				bail!("Argument is not a valid destination. Supported are: \
-					VTXO pubkeys, bolt11 invoices, bolt12 offers and lightning addresses",
-				);
+				let options = valid.iter()
+					.map(|(_, label)| label.clone())
+					.collect::<Vec<String>>();
+
+				let selection = dialoguer::Select::new()
+					.with_prompt("Select payment method")
+					.items(&options)
+					.default(0)
+					.interact()
+					.context("failed to read user selection")?;
+
+				let (details, _) = &valid[selection];
+				&details.method
+			};
+
+			// Send the payment.
+			let output = wallet.send_payment(
+				selected_method, parsed_payment.amount, comment
+			).await?;
+
+			// Wait for lightning payment settlement if requested.
+			if let PaymentInitOutput::Lightning(invoice) = output {
+				wait_for_lightning_send(&wallet, invoice.payment_hash(), wait).await;
 			}
 		},
 		Command::SendOnchain { destination, amount, no_sync } => {

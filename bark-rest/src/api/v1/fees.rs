@@ -133,7 +133,7 @@ pub async fn send_onchain_fee(
 		.badarg("Address is not valid for configured network")?;
 
 	let amount = Amount::from_sat(query.amount_sat);
-	let estimate = wallet.estimate_send_onchain(&address, amount).await
+	let estimate = wallet.estimate_send_onchain_fee(&address, amount).await
 		.context("Failed to estimate send-onchain fee")?;
 
 	Ok(axum::Json(estimate.into()))

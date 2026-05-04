@@ -240,6 +240,7 @@ impl Wallet {
 		}
 
 		if delivered {
+			info!("Successfully sent arkoor vtxos");
 			movement.success().await?;
 		} else {
 			bail!("Failed to deliver arkoor vtxos to any destination");
