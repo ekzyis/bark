@@ -395,23 +395,36 @@ impl Metrics {
 			}
 		}
 
-		match tracing_subscriber::registry()
+		let json_layer = json_subscriber::layer()
+			.with_timer(MillisTimer)
+			.with_writer(std::io::stdout)
+			.with_target(true)
+			.with_thread_ids(false)
+			.with_thread_names(false)
+			.with_file(true)
+			.with_line_number(true)
+			.flatten_event(true)
+			.with_current_span(true)
+			.with_span_list(true)
+			.with_opentelemetry_ids(true);
+
+		let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+
+		// tokio-console: when enabled, spawns a gRPC server on
+		// localhost:6669 that the `tokio-console` CLI can connect to
+		// for live per-task introspection.
+		#[cfg(feature = "tokio-console")]
+		let console_layer = console_subscriber::spawn();
+
+		let registry = tracing_subscriber::registry()
 			.with(filter)
-			.with(
-				json_subscriber::layer()
-					.with_timer(MillisTimer)
-					.with_writer(std::io::stdout)
-					.with_target(true)
-					.with_thread_ids(false)
-					.with_thread_names(false)
-					.with_file(true)
-					.with_line_number(true)
-					.flatten_event(true)
-					.with_current_span(true)
-					.with_span_list(true)
-					.with_opentelemetry_ids(true))
-			.with(tracing_opentelemetry::layer().with_tracer(tracer))
-			.try_init() {
+			.with(json_layer)
+			.with(otel_layer);
+
+		#[cfg(feature = "tokio-console")]
+		let registry = registry.with(console_layer);
+
+		match registry.try_init() {
 			Ok(()) => {
 				global::set_tracer_provider(tracer_provider);
 
