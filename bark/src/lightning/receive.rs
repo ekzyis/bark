@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use anyhow::Context;
 use ark::arkoor::package::ArkoorPackageBuilder;
@@ -7,6 +8,7 @@ use bitcoin::hex::DisplayHex;
 use futures::StreamExt;
 use lightning_invoice::Bolt11Invoice;
 use log::{trace, debug, info, warn};
+use tokio::sync::Notify;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::attestations::{LightningReceiveAttestation};
@@ -572,6 +574,14 @@ impl Wallet {
 	/// * `Ok(LightningReceive)` if the claim was completed or is awaiting HTLC VTXOs
 	/// * `Err` if an error occurs at any stage of the operation.
 	///
+	/// # Concurrency
+	///
+	/// At most one claim runs at a time per `payment_hash` within a single wallet
+	/// process. If another task is already claiming the same hash, this call waits
+	/// for it to finish and then returns the post-claim [`LightningReceive`] row
+	/// freshly read from the database — so the returned value reflects the
+	/// in-flight task's committed result, not a pre-claim snapshot.
+	///
 	/// # Remarks
 	///
 	/// * The payment hash must be from an invoice previously generated using
@@ -584,23 +594,43 @@ impl Wallet {
 	) -> anyhow::Result<LightningReceive> {
 		trace!("Claiming lightning receive for payment hash: {}", payment_hash);
 
-		// Try to mark this payment as in-flight to prevent concurrent claim attempts.
-		// This prevents race conditions where multiple concurrent calls could both
-		// attempt to check/claim the same receive, leading to duplicate operations.
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			if !inflight.insert(payment_hash) {
-				bail!("Receive operation already in progress for this payment");
+		// Coordinate concurrent claims for the same payment hash. The in-flight
+		// task owns the `Notify`; latecomers register interest, await
+		// `notify_waiters()` from the in-flight task, and then re-read the
+		// updated row from the database.
+		let notify = {
+			let mut inflight = self.inflight_lightning_receives.lock().await;
+			if let Some(existing) = inflight.get(&payment_hash).cloned() {
+				// Register interest *while still holding the inflight lock* so
+				// the in-flight task cannot release the lock and call
+				// `notify_waiters()` between our drop and our registration —
+				// which would otherwise leave us waiting forever, since
+				// `notify_waiters()` only wakes already-registered listeners
+				// and stores no permit for late ones.
+				let notified = existing.notified();
+				tokio::pin!(notified);
+				notified.as_mut().enable();
+				drop(inflight);
+				debug!("Receive operation already in progress for {}, awaiting in-flight claim", payment_hash);
+				notified.await;
+				return self.db.fetch_lightning_receive_by_payment_hash(payment_hash).await?
+					.context("no receive for payment hash");
 			}
-		}
+			let notify = Arc::new(Notify::new());
+			inflight.insert(payment_hash, notify.clone());
+			notify
+		};
 
 		let result = self.try_claim_lightning_receive_inner(payment_hash, wait, token).await;
 
-		// Always remove from inflight set when done
+		// Remove the entry, then wake any latecomers waiting on this claim.
+		// The DB row has been updated by `try_claim_lightning_receive_inner`
+		// before we reach this point, so waiters will see the final state.
 		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
+			let mut inflight = self.inflight_lightning_receives.lock().await;
 			inflight.remove(&payment_hash);
 		}
+		notify.notify_waiters();
 
 		result
 	}

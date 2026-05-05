@@ -327,7 +327,7 @@ pub use self::fees::FeeEstimate;
 pub use self::notification::{WalletNotification, NotificationStream};
 pub use self::vtxo::WalletVtxo;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
@@ -336,7 +336,7 @@ use bitcoin::{Amount, Network, OutPoint};
 use bitcoin::bip32::{self, ChildNumber, Fingerprint};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
 use log::{trace, info, warn, error};
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
 
 use ark::lightning::PaymentHash;
 
@@ -740,6 +740,15 @@ pub struct Wallet {
 	/// Used to prevent concurrent payment attempts for the same invoice.
 	inflight_lightning_payments: Mutex<HashSet<PaymentHash>>,
 
+	/// Tracks lightning receive claims currently in flight, keyed by payment hash.
+	///
+	/// The in-flight task holds the entry; it calls `notify_waiters` once the
+	/// claim has finished (success or failure) and the DB row has been updated,
+	/// then removes the entry. Concurrent callers for the same hash await the
+	/// notification and then re-read the persisted row, so they observe the
+	/// final post-claim state instead of a pre-claim snapshot.
+	inflight_lightning_receives: Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+
 	/// Index of round states that are currently locked.
 	round_state_lock_index: RoundStateLockIndex,
 
@@ -1045,6 +1054,7 @@ impl Wallet {
 		Ok(Wallet {
 			config, db, seed, exit, movements, notifications, server, chain,
 			inflight_lightning_payments: Mutex::new(HashSet::new()),
+			inflight_lightning_receives: Mutex::new(HashMap::new()),
 			round_state_lock_index: RoundStateLockIndex::new(),
 			daemon: parking_lot::Mutex::new(None),
 		})
