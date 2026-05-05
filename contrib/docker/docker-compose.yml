@@ -68,8 +68,11 @@ services:
       cln:
         condition: service_started
   bark:
-    image:
-      docker.io/secondark/bark:latest
+    image: docker.io/secondark/bark:latest
+      # The 'debug' profile prevents this service from starting automatically with 'up'.
+      # This avoids the PidLock error.
+      # To use the CLI: docker compose run --rm bark bark <command>
+    profiles: ["debug"]
     volumes:
       - bark:/root
     depends_on:
