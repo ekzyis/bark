@@ -336,7 +336,7 @@ use bitcoin::{Amount, Network, OutPoint};
 use bitcoin::bip32::{self, ChildNumber, Fingerprint};
 use bitcoin::secp256k1::{self, Keypair, PublicKey};
 use log::{trace, info, warn, error};
-use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
+use tokio::sync::{Notify, OnceCell, RwLock};
 
 use ark::lightning::PaymentHash;
 
@@ -736,9 +736,12 @@ pub struct Wallet {
 	/// instead of each opening a fresh gRPC channel.
 	server: OnceCell<ServerConnection>,
 
-	/// Tracks payment hashes of lightning payments currently being processed.
-	/// Used to prevent concurrent payment attempts for the same invoice.
-	inflight_lightning_payments: Mutex<HashSet<PaymentHash>>,
+	/// Tracks lightning send operations currently in flight, keyed by payment hash.
+	///
+	/// Same pattern as `inflight_lightning_receives`: the in-flight task owns
+	/// the entry via a Drop guard; latecomers await the Notify and re-read the
+	/// DB row once the in-flight task finishes.
+	inflight_lightning_sends: parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
 
 	/// Tracks lightning receive claims currently in flight, keyed by payment hash.
 	///
@@ -1053,7 +1056,7 @@ impl Wallet {
 
 		Ok(Wallet {
 			config, db, seed, exit, movements, notifications, server, chain,
-			inflight_lightning_payments: Mutex::new(HashSet::new()),
+			inflight_lightning_sends: parking_lot::Mutex::new(HashMap::new()),
 			inflight_lightning_receives: parking_lot::Mutex::new(HashMap::new()),
 			round_state_lock_index: RoundStateLockIndex::new(),
 			daemon: parking_lot::Mutex::new(None),

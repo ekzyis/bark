@@ -1201,9 +1201,14 @@ async fn stress_test_track_all_stream() {
 ///
 /// This test spawns multiple concurrent tasks that all try to pay the same invoice
 /// using the wallet client directly. The expected behavior is:
-/// 1. Only one payment attempt should proceed
-/// 2. All other concurrent attempts should fail immediately with "Payment already in progress"
-/// 3. No orphaned state (locked VTXOs, pending movements) should remain after completion
+/// 1. At most one payment is actually executed against the server.
+/// 2. Concurrent callers that lose the inflight race coalesce onto the in-flight
+///    task: they await its completion and return the same persisted
+///    `LightningSend` row instead of bailing.
+/// 3. Late-arriving callers (after the in-flight task has finished) are caught
+///    by the `Invoice has already been paid` DB check.
+/// 4. No orphaned state (locked VTXOs, pending movements) remains after
+///    completion, regardless of which path each task took.
 ///
 /// This test verifies the fix for the race condition where multiple concurrent calls
 /// could all pass the initial `get_lightning_send` check before any of them completed,
@@ -1263,35 +1268,49 @@ async fn concurrent_payment_attempts_same_invoice() {
 	}
 
 	// Count successes and failures
-	let successes: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+	let successes: Vec<_> = results.iter().filter_map(|(i, r)| r.as_ref().ok().map(|s| (i, s))).collect();
 	let failures: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
 
 	info!("Results: {} successes, {} failures", successes.len(), failures.len());
 
-	// Exactly one should succeed
-	assert_eq!(
-		successes.len(), 1,
-		"Expected exactly 1 successful payment, got {}. Results: {:?}",
-		successes.len(),
-		results.iter().map(|(i, r)| (i, r.is_ok())).collect::<Vec<_>>()
+	// Concurrent callers for the same payment hash now coalesce: the inflight
+	// winner runs the payment, the rest wait on `Notify` and return the same
+	// persisted `LightningSend` row. So we expect AT LEAST one success.
+	assert!(
+		!successes.is_empty(),
+		"Expected at least one successful payment, got 0. Results: {:?}",
+		results.iter().map(|(i, r)| (i, r.is_ok())).collect::<Vec<_>>(),
 	);
 
-	// The rest should fail with an appropriate error
+	// All successful tasks must observe the same payment_hash and the same
+	// preimage — i.e. they all reflect the SAME underlying payment, not
+	// independent ones. This is the load-bearing no-double-spend check at
+	// the API layer; the balance check below verifies it at the wallet layer.
+	let first_send = successes[0].1;
+	for (i, send) in &successes {
+		assert_eq!(
+			send.invoice.payment_hash(), first_send.invoice.payment_hash(),
+			"Task {} returned a LightningSend with a different payment_hash", i,
+		);
+		assert_eq!(
+			send.preimage, first_send.preimage,
+			"Task {} returned a LightningSend with a different preimage", i,
+		);
+	}
+
+	// Any failures must be duplicate-detection errors from one of the layers
+	// (wallet, server, or DB). Late-arriving callers that find the inflight
+	// entry already removed will hit the `Invoice has already been paid`
+	// check inside `make_lightning_payment_inner`.
 	for (i, result) in &failures {
 		let err = result.as_ref().unwrap_err();
 		let err_str = err.to_string();
 		info!("Task {} error: {}", i, err_str);
 
-		// Acceptable errors:
-		// - "already been paid" / "already in progress" - wallet caught duplicate early
-		// - "htlc request failed" - server caught duplicate during cosign
-		// - "UNIQUE constraint" - DB caught duplicate at insert
-		// All of these indicate the duplicate was caught somewhere, which is acceptable.
-		// The real problem would be if the payment succeeded twice or if we see state corruption.
 		let acceptable = err_str.contains("already been paid") ||
-			err_str.contains("already in progress") ||
 			err_str.contains("UNIQUE constraint") ||
-			err_str.contains("htlc request failed");
+			err_str.contains("htlc request failed") ||
+			err_str.contains("aborted before persisting");
 
 		assert!(
 			acceptable,

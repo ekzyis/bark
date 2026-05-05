@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use anyhow::Context;
 use bitcoin::{Amount, SignedAmount};
@@ -7,6 +9,7 @@ use lightning::util::ser::Writeable;
 use lnurllib::lightning_address::LightningAddress;
 use log::{debug, error, info, trace, warn};
 use server_rpc::protos::{self, lightning_payment_status::PaymentStatus};
+use tokio::sync::Notify;
 
 use ark::{musig, VtxoPolicy};
 use ark::arkoor::ArkoorDestination;
@@ -22,6 +25,53 @@ use crate::movement::update::MovementUpdate;
 use crate::persist::models::LightningSend;
 use crate::subsystem::{LightningMovement, LightningSendMovement, Subsystem};
 
+/// RAII guard that cleans up the inflight-sends map on drop (including
+/// panic unwind and future cancellation), then wakes any waiting tasks.
+struct InflightSendGuard<'a> {
+	map: &'a parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+	payment_hash: PaymentHash,
+	notify: Arc<Notify>,
+}
+
+impl Drop for InflightSendGuard<'_> {
+	fn drop(&mut self) {
+		self.map.lock().remove(&self.payment_hash);
+		self.notify.notify_waiters();
+	}
+}
+
+enum InflightDecision {
+	/// Another task is already running this payment hash; wait for it.
+	Wait(Arc<Notify>),
+	/// We won the inflight slot and must run the inner code ourselves.
+	Own(Arc<Notify>),
+}
+
+/// Wait for the in-flight task identified by `existing` to finish.
+///
+/// The inflight map uses a sync `parking_lot::Mutex`, so the guard cannot be
+/// held across the await without making the wallet's futures `!Send`. That
+/// means we have to release the lock before registering for the wakeup, which
+/// opens a window where the in-flight task's `Drop` (and its `notify_waiters`)
+/// could run before our `Notified::enable()`. We close that window with a
+/// double-check: after registering, re-acquire the lock and verify the same
+/// `Arc<Notify>` is still in the map. If the entry is gone (or has been
+/// replaced by a fresh in-flight task with a different `Arc<Notify>`), the
+/// in-flight we cared about has already finished and we skip the await.
+async fn wait_for_inflight(
+	map: &parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+	payment_hash: PaymentHash,
+	existing: &Arc<Notify>,
+) {
+	let notified = existing.notified();
+	tokio::pin!(notified);
+	notified.as_mut().enable();
+	let still_inflight = map.lock().get(&payment_hash)
+		.is_some_and(|n| Arc::ptr_eq(n, existing));
+	if still_inflight {
+		notified.await;
+	}
+}
 
 impl Wallet {
 	/// Returns each pending lightning payment.
@@ -234,27 +284,32 @@ impl Wallet {
 	{
 		trace!("Checking lightning payment status for payment hash: {}", payment_hash);
 
-		// Try to mark this payment as in-flight to prevent concurrent status checks.
-		// This prevents race conditions where multiple concurrent calls could both
-		// attempt to process success/revocation, leading to duplicate operations.
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			if !inflight.insert(payment_hash) {
-				bail!("Payment operation already in progress for this invoice");
+		let decision = {
+			let mut inflight = self.inflight_lightning_sends.lock();
+			match inflight.get(&payment_hash).cloned() {
+				Some(existing) => InflightDecision::Wait(existing),
+				None => {
+					let notify = Arc::new(Notify::new());
+					inflight.insert(payment_hash, notify.clone());
+					InflightDecision::Own(notify)
+				}
 			}
-		}
+		};
 
-		let result = self.check_lightning_payment_inner(
-			payment_hash, wait, None,
-		).await;
+		let _guard = match decision {
+			InflightDecision::Wait(existing) => {
+				debug!("Send check already in progress for {}, awaiting in-flight task", payment_hash);
+				wait_for_inflight(&self.inflight_lightning_sends, payment_hash, &existing).await;
+				return Ok(self.db.get_lightning_send(payment_hash).await?);
+			},
+			InflightDecision::Own(notify) => InflightSendGuard {
+				map: &self.inflight_lightning_sends,
+				payment_hash,
+				notify,
+			},
+		};
 
-		// Always remove from inflight set when done
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			inflight.remove(&payment_hash);
-		}
-
-		result
+		self.check_lightning_payment_inner(payment_hash, wait, None).await
 	}
 
 	/// Like [`check_lightning_payment`](Self::check_lightning_payment) but accepts
@@ -268,23 +323,32 @@ impl Wallet {
 	{
 		trace!("Checking lightning payment status for payment hash: {}", payment_hash);
 
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			if !inflight.insert(payment_hash) {
-				bail!("Payment operation already in progress for this invoice");
+		let decision = {
+			let mut inflight = self.inflight_lightning_sends.lock();
+			match inflight.get(&payment_hash).cloned() {
+				Some(existing) => InflightDecision::Wait(existing),
+				None => {
+					let notify = Arc::new(Notify::new());
+					inflight.insert(payment_hash, notify.clone());
+					InflightDecision::Own(notify)
+				}
 			}
-		}
+		};
 
-		let result = self.check_lightning_payment_inner(
-			payment_hash, false, known_preimage,
-		).await;
+		let _guard = match decision {
+			InflightDecision::Wait(existing) => {
+				debug!("Send check already in progress for {}, awaiting in-flight task", payment_hash);
+				wait_for_inflight(&self.inflight_lightning_sends, payment_hash, &existing).await;
+				return Ok(self.db.get_lightning_send(payment_hash).await?);
+			},
+			InflightDecision::Own(notify) => InflightSendGuard {
+				map: &self.inflight_lightning_sends,
+				payment_hash,
+				notify,
+			},
+		};
 
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			inflight.remove(&payment_hash);
-		}
-
-		result
+		self.check_lightning_payment_inner(payment_hash, false, known_preimage).await
 	}
 
 	/// Internal implementation of lightning payment status check after concurrency check.
@@ -553,28 +617,40 @@ impl Wallet {
 
 		let payment_hash = invoice.payment_hash();
 
-		// Try to mark this payment as in-flight to prevent concurrent attempts.
-		// This prevents a race condition where multiple concurrent calls could all pass
-		// the DB check below before any of them complete, leading to orphaned state.
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			if !inflight.insert(payment_hash) {
-				bail!("Payment already in progress for this invoice");
+		let decision = {
+			let mut inflight = self.inflight_lightning_sends.lock();
+			match inflight.get(&payment_hash).cloned() {
+				Some(existing) => InflightDecision::Wait(existing),
+				None => {
+					let notify = Arc::new(Notify::new());
+					inflight.insert(payment_hash, notify.clone());
+					InflightDecision::Own(notify)
+				}
 			}
-		}
+		};
 
-		// Execute the payment, ensuring we remove from inflight set on any exit path
-		let result = self.make_lightning_payment_inner(
+		let _guard = match decision {
+			InflightDecision::Wait(existing) => {
+				debug!("Payment already in progress for {}, awaiting in-flight task", payment_hash);
+				wait_for_inflight(&self.inflight_lightning_sends, payment_hash, &existing).await;
+				return match self.db.get_lightning_send(payment_hash).await? {
+					Some(send) => Ok(send),
+					// In-flight task aborted (cancelled, panicked, or errored)
+					// before persisting the row. The inflight entry is gone, so
+					// the caller can safely retry.
+					None => bail!("concurrent payment attempt aborted before persisting; safe to retry"),
+				};
+			},
+			InflightDecision::Own(notify) => InflightSendGuard {
+				map: &self.inflight_lightning_sends,
+				payment_hash,
+				notify,
+			},
+		};
+
+		self.make_lightning_payment_inner(
 			invoice, original_payment_method, user_amount, payment_hash
-		).await;
-
-		// Always remove from inflight set when done
-		{
-			let mut inflight = self.inflight_lightning_payments.lock().await;
-			inflight.remove(&payment_hash);
-		}
-
-		result
+		).await
 	}
 
 	/// Internal implementation of lightning payment after concurrency check.
