@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -27,6 +28,44 @@ use crate::persist::models::LightningReceive;
 /// Leniency delta to allow claim when blocks were mined between htlc
 /// receive and claim preparation
 const LIGHTNING_PREPARE_CLAIM_DELTA: BlockDelta = 2;
+
+/// RAII guard that cleans up the inflight-receives map on drop (including
+/// panic unwind and future cancellation), then wakes any waiting tasks.
+struct InflightReceiveGuard<'a> {
+	map: &'a parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+	payment_hash: PaymentHash,
+	notify: Arc<Notify>,
+}
+
+impl Drop for InflightReceiveGuard<'_> {
+	fn drop(&mut self) {
+		self.map.lock().remove(&self.payment_hash);
+		self.notify.notify_waiters();
+	}
+}
+
+enum InflightReceiveDecision {
+	/// Another task is already claiming this payment hash; wait for it.
+	Wait(Arc<Notify>),
+	/// We won the inflight slot and must run the claim ourselves.
+	Own(Arc<Notify>),
+}
+
+/// See `wait_for_inflight` in `pay.rs` for the rationale; same pattern here.
+async fn wait_for_inflight_receive(
+	map: &parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+	payment_hash: PaymentHash,
+	existing: &Arc<Notify>,
+) {
+	let notified = existing.notified();
+	tokio::pin!(notified);
+	notified.as_mut().enable();
+	let still_inflight = map.lock().get(&payment_hash)
+		.is_some_and(|n| Arc::ptr_eq(n, existing));
+	if still_inflight {
+		notified.await;
+	}
+}
 
 impl Wallet {
 	/// Fetches all pending lightning receives ordered from newest to oldest.
@@ -595,44 +634,37 @@ impl Wallet {
 		trace!("Claiming lightning receive for payment hash: {}", payment_hash);
 
 		// Coordinate concurrent claims for the same payment hash. The in-flight
-		// task owns the `Notify`; latecomers register interest, await
-		// `notify_waiters()` from the in-flight task, and then re-read the
+		// task owns the guard; latecomers await the Notify and re-read the
 		// updated row from the database.
-		let notify = {
-			let mut inflight = self.inflight_lightning_receives.lock().await;
-			if let Some(existing) = inflight.get(&payment_hash).cloned() {
-				// Register interest *while still holding the inflight lock* so
-				// the in-flight task cannot release the lock and call
-				// `notify_waiters()` between our drop and our registration —
-				// which would otherwise leave us waiting forever, since
-				// `notify_waiters()` only wakes already-registered listeners
-				// and stores no permit for late ones.
-				let notified = existing.notified();
-				tokio::pin!(notified);
-				notified.as_mut().enable();
-				drop(inflight);
-				debug!("Receive operation already in progress for {}, awaiting in-flight claim", payment_hash);
-				notified.await;
-				return self.db.fetch_lightning_receive_by_payment_hash(payment_hash).await?
-					.context("no receive for payment hash");
+		let decision = {
+			let mut inflight = self.inflight_lightning_receives.lock();
+			match inflight.get(&payment_hash).cloned() {
+				Some(existing) => InflightReceiveDecision::Wait(existing),
+				None => {
+					let notify = Arc::new(Notify::new());
+					inflight.insert(payment_hash, notify.clone());
+					InflightReceiveDecision::Own(notify)
+				}
 			}
-			let notify = Arc::new(Notify::new());
-			inflight.insert(payment_hash, notify.clone());
-			notify
 		};
 
-		let result = self.try_claim_lightning_receive_inner(payment_hash, wait, token).await;
+		let _guard = match decision {
+			InflightReceiveDecision::Wait(existing) => {
+				debug!("Receive operation already in progress for {}, awaiting in-flight claim", payment_hash);
+				wait_for_inflight_receive(
+					&self.inflight_lightning_receives, payment_hash, &existing,
+				).await;
+				return self.db.fetch_lightning_receive_by_payment_hash(payment_hash).await?
+					.context("no receive for payment hash");
+			},
+			InflightReceiveDecision::Own(notify) => InflightReceiveGuard {
+				map: &self.inflight_lightning_receives,
+				payment_hash,
+				notify,
+			},
+		};
 
-		// Remove the entry, then wake any latecomers waiting on this claim.
-		// The DB row has been updated by `try_claim_lightning_receive_inner`
-		// before we reach this point, so waiters will see the final state.
-		{
-			let mut inflight = self.inflight_lightning_receives.lock().await;
-			inflight.remove(&payment_hash);
-		}
-		notify.notify_waiters();
-
-		result
+		self.try_claim_lightning_receive_inner(payment_hash, wait, token).await
 	}
 
 	/// Internal implementation of lightning receive claim after concurrency check.

@@ -747,7 +747,7 @@ pub struct Wallet {
 	/// then removes the entry. Concurrent callers for the same hash await the
 	/// notification and then re-read the persisted row, so they observe the
 	/// final post-claim state instead of a pre-claim snapshot.
-	inflight_lightning_receives: Mutex<HashMap<PaymentHash, Arc<Notify>>>,
+	inflight_lightning_receives: parking_lot::Mutex<HashMap<PaymentHash, Arc<Notify>>>,
 
 	/// Index of round states that are currently locked.
 	round_state_lock_index: RoundStateLockIndex,
@@ -1054,7 +1054,7 @@ impl Wallet {
 		Ok(Wallet {
 			config, db, seed, exit, movements, notifications, server, chain,
 			inflight_lightning_payments: Mutex::new(HashSet::new()),
-			inflight_lightning_receives: Mutex::new(HashMap::new()),
+			inflight_lightning_receives: parking_lot::Mutex::new(HashMap::new()),
 			round_state_lock_index: RoundStateLockIndex::new(),
 			daemon: parking_lot::Mutex::new(None),
 		})
