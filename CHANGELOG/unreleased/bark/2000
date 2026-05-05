@@ -1,0 +1,20 @@
+- Concurrent lightning send/receive calls for the same payment hash now coalesce
+  Previously a second concurrent call to `make_lightning_payment`,
+  `check_lightning_payment`, or `try_claim_lightning_receive` for the same
+  payment hash would `bail!` with an "operation already in progress" error.
+  Now the latecomer awaits the in-flight task and returns the persisted
+  result, so paths that race by design (e.g. `sync_mailbox` and
+  `try_claim_all_lightning_receives` during `sync()`) no longer surface
+  scary error logs for benign races.
+  [#2000](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2000)
+  - In-flight tracking for sends and receives is now split into two separate
+    maps. Previously a single `inflight_lightning_payments` set was shared
+    by both, so a send and a receive for the same payment hash would
+    mutually exclude.
+  - In-flight cleanup is now driven by an RAII `Drop` guard. If the
+    in-flight task is cancelled or panics mid-claim, the entry is removed
+    and waiters are woken; previously the entry would leak and block all
+    subsequent calls for that hash.
+  - **BREAKING (caller-visible behaviour):** callers that pattern-matched on
+    the `"already in progress"` error strings will no longer observe them;
+    the second call now returns the same `Ok` value as the first.
