@@ -1,0 +1,10 @@
+- Enforce VTXO transaction registration on arkoor cosign
+  The server now rejects arkoor cosign requests if the client has not called
+  `register_vtxo_transactions` for the input VTXOs first. Previously this was
+  enforced only on lightning pay and offboard. Round participation is
+  intentionally not covered: refreshes do not need it.
+  [#2017](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2017)
+  - **BREAKING:** bark clients older than 0.1.4 fail on arkoor sends. The
+    0.1.4 client added input pre-registration for the arkoor send path.
+    Other operations (rounds, board, lightning, offboard) remain compatible
+    across 0.1.x clients.
