@@ -115,6 +115,22 @@ impl Server {
 		// Check if the vtxo is not exited
 		self.check_vtxos_not_exited(builder.input_ids()).await?;
 
+		// Verify register_vtxo_transactions was called for the input VTXOs.
+		// Skipped when any input is a ServerHtlcRecv: those originate from
+		// the server-internal vtxopool, whose issuance leaf transactions are
+		// stored without signed_tx by design. All other paths through this
+		// method (regular arkoor, lightning pay HTLC cosign, lightning pay
+		// HTLC revoke) have client-side pre-registration on every released
+		// bark version this server supports.
+		let inputs_have_htlc_recv = builder.builders.iter()
+			.any(|b| matches!(b.input().policy(), VtxoPolicy::ServerHtlcRecv(_)));
+		if !inputs_have_htlc_recv {
+			let txids = builder.builders.iter()
+				.flat_map(|b| b.input().transactions().map(|i| i.tx.compute_txid()));
+			self.db.check_vtxo_transactions_registered(txids).await
+				.context("register_vtxo_transactions not called for input VTXOs")?;
+		}
+
 		let update = VtxoTreeUpdate::new()
 			.upsert_unsigned_tx(builder.virtual_transactions())
 			.insert_oor_spent_vtxos(builder.build_unsigned_internal_vtxos())
