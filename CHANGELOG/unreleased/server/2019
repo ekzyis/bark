@@ -1,0 +1,5 @@
+- Add `SubscribeArkInfo` streaming RPC to `ArkService`
+  Clients can now subscribe to a stream that pushes the current `ArkInfo`
+  on connect and whenever the server configuration changes, replacing
+  the need to poll `GetArkInfo`. `GetArkInfo` is now deprecated.
+  [#2019](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2019)

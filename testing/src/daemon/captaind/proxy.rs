@@ -22,8 +22,15 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.handshake(req).await?.into_inner())
 	}
 
+	#[allow(deprecated)]
 	async fn get_ark_info(&self, upstream: &mut ArkClient, req: protos::Empty) -> Result<protos::ArkInfo, tonic::Status> {
 		Ok(upstream.get_ark_info(req).await?.into_inner())
+	}
+
+	async fn subscribe_ark_info(&self, upstream: &mut ArkClient, req: protos::Empty) -> Result<Box<
+		dyn Stream<Item = Result<protos::ArkInfo, tonic::Status>> + Unpin + Send + 'static
+	>, tonic::Status> {
+		Ok(Box::new(upstream.subscribe_ark_info(req).await?.into_inner()))
 	}
 
 	async fn get_fresh_rounds(&self, upstream: &mut ArkClient, req: protos::FreshRoundsRequest) -> Result<protos::FreshRounds, tonic::Status> {
@@ -249,6 +256,17 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 	) -> Result<tonic::Response<protos::ArkInfo>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		Ok(tonic::Response::new(ArkRpcProxy::get_ark_info(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
+	}
+
+	type SubscribeArkInfoStream = Box<
+		dyn Stream<Item = Result<protos::ArkInfo, tonic::Status>> + Unpin + Send + 'static
+	>;
+
+	async fn subscribe_ark_info(
+		&self, req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<Self::SubscribeArkInfoStream>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::subscribe_ark_info(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
 	}
 
 	async fn get_fresh_rounds(

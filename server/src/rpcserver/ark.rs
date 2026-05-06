@@ -75,6 +75,19 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(self.ark_info().into()))
 	}
 
+	type SubscribeArkInfoStream = Box<
+		dyn Stream<Item = Result<protos::ArkInfo, tonic::Status>> + Unpin + Send + 'static
+	>;
+
+	#[tracing::instrument(skip(self, _req))]
+	async fn subscribe_ark_info(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<Self::SubscribeArkInfoStream>, tonic::Status> {
+		let stream = self.ark_info_handle.subscribe();
+		Ok(tonic::Response::new(Box::new(stream.map(|info| Ok(info.into())))))
+	}
+
 	#[tracing::instrument(skip(self, req))]
 	async fn get_fresh_rounds(
 		&self,

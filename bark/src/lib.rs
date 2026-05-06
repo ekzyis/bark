@@ -331,6 +331,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
+use futures::StreamExt;
 use bip39::Mnemonic;
 use bitcoin::{Amount, Network, OutPoint};
 use bitcoin::bip32::{self, ChildNumber, Fingerprint};
@@ -940,7 +941,7 @@ impl Wallet {
 		let (server_pubkey, mailbox_pubkey) = if !force {
 			match Self::connect_to_server(&config, network).await {
 				Ok(conn) => {
-					let ark_info = conn.ark_info().await?;
+					let ark_info = conn.ark_info().await;
 					(Some(ark_info.server_pubkey), Some(ark_info.mailbox_pubkey))
 				}
 				Err(err) => {
@@ -1129,7 +1130,7 @@ impl Wallet {
 				.context("You should be connected to Ark server to perform this action")
 		}).await?.clone();
 
-		let ark_info = conn.ark_info().await?;
+		let ark_info = conn.ark_info().await;
 		self.check_and_store_server_keys(&ark_info).await?;
 
 		Ok((conn, ark_info))
@@ -1148,7 +1149,7 @@ impl Wallet {
 		}).await?;
 
 		srv.check_connection().await?;
-		let ark_info = srv.ark_info().await?;
+		let ark_info = srv.ark_info().await;
 		ark_info.fees.validate().context("invalid fee schedule")?;
 		self.check_and_store_server_keys(&ark_info).await?;
 
@@ -1190,7 +1191,7 @@ impl Wallet {
 	/// Return [ArkInfo] fetched on last handshake with the Ark server
 	pub async fn ark_info(&self) -> anyhow::Result<Option<ArkInfo>> {
 		match self.server.get() {
-			Some(srv) => Ok(Some(srv.ark_info().await?)),
+			Some(srv) => Ok(Some(srv.ark_info().await)),
 			None => Ok(None),
 		}
 	}
@@ -1203,6 +1204,38 @@ impl Wallet {
 	pub async fn require_ark_info(&self) -> anyhow::Result<ArkInfo> {
 		let (_, ark_info) = self.require_server().await?;
 		Ok(ark_info)
+	}
+
+	/// Subscribe to ark info updates from the server.
+	///
+	/// Returns a stream of [ArkInfo] values. The first value is the
+	/// current server configuration; subsequent values are pushed when
+	/// the server's configuration changes.
+	pub async fn subscribe_ark_info(&self)
+		-> anyhow::Result<impl futures::Stream<Item = anyhow::Result<ArkInfo>> + Unpin>
+	{
+		let (srv, _) = self.require_server().await?;
+		let stream = srv.subscribe_ark_info().await?;
+		let network = self.properties().await?.network;
+		Ok(stream.map(move |msg| {
+			let msg = msg.context("error on ark info stream")?;
+			let info = ArkInfo::try_from(msg)
+				.context("invalid ark info from server")?;
+			if info.network != network {
+				bail!("server network mismatch: expected {}, got {}", network, info.network);
+			}
+			Ok(info)
+		}))
+	}
+
+	/// Update the cached ark info from a stream event.
+	pub async fn update_ark_info(&self, info: &ArkInfo) -> anyhow::Result<()> {
+		info.fees.validate().context("invalid fee schedule")?;
+		self.check_and_store_server_keys(info).await?;
+		if let Some(srv) = self.server.get() {
+			srv.update_ark_info(info.clone()).await;
+		}
+		Ok(())
 	}
 
 	/// Return the [Balance] of the wallet.
