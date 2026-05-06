@@ -904,8 +904,7 @@ dependencies = [
 [[package]]
 name = "bitreq"
 version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6df90cd78f0510165fd370574676aeb57dbec0ee3bfff68645bb7b0e9a65dbd5"
+source = "git+https://github.com/ErikDeSmedt/corepc.git?branch=bitreq-pipelining-fixes#2f25cfc25a06d202658d4928f743ed2db8dc49a7"
 dependencies = [
  "rustls",
  "rustls-webpki",

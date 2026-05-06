@@ -113,3 +113,6 @@ tracing-core = { version = "0.1.35" }
 tracing-opentelemetry = "0.31.0"
 tracing-subscriber = { version = "0.3.22", features = [ "std", "registry", "ansi", "fmt", "json", "env-filter" ] }
 tracing-attributes = "0.1.31"
+
+[patch.crates-io]
+bitreq = { git = "https://github.com/ErikDeSmedt/corepc.git", branch = "bitreq-pipelining-fixes" }
