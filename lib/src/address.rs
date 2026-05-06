@@ -495,7 +495,9 @@ impl Builder {
 			return Err("VTXO key does not match policy".into());
 		}
 
-		self.mailbox_id = Some(mailbox.to_blinded(server_mailbox_pubkey, vtxo_key));
+		let id = mailbox.to_blinded(server_mailbox_pubkey, vtxo_key)
+			.map_err(|_| "invalid mailbox identifier")?;
+		self.mailbox_id = Some(id);
 		Ok(self)
 	}
 
@@ -623,7 +625,8 @@ mod test {
 		};
 
 		let unblinded = MailboxIdentifier::from_blinded(
-			blinded, addr.policy().user_pubkey(), &server_mailbox_key);
+			blinded, addr.policy().user_pubkey(), &server_mailbox_key,
+		).unwrap();
 
 		assert_eq!(mailbox, unblinded);
 	}

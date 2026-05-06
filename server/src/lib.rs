@@ -871,8 +871,9 @@ impl Server {
 		&self,
 		blinded: BlindedMailboxIdentifier,
 		vtxo_pubkey: PublicKey,
-	) -> MailboxIdentifier {
+	) -> anyhow::Result<MailboxIdentifier> {
 		MailboxIdentifier::from_blinded(blinded, vtxo_pubkey, self.mailbox_key.leak_ref())
+			.badarg("invalid mailbox ID")
 	}
 
 	#[tracing::instrument(skip(self))]

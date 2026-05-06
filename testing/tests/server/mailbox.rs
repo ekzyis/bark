@@ -106,7 +106,7 @@ async fn mailbox_checkpoint_visibility_gap() {
 
 	let writer_handles: Vec<_> = vtxo_pairs.iter().map(|(kp, vtxo)| {
 		let ark_url = ark_url.clone();
-		let blinded_id = mailbox_id.to_blinded(mailbox_pubkey, kp);
+		let blinded_id = mailbox_id.to_blinded(mailbox_pubkey, kp).unwrap();
 		let vtxo_bytes = ProtocolEncoding::serialize(vtxo).to_vec();
 
 		tokio::spawn(async move {
