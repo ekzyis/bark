@@ -4,5 +4,6 @@ mod exits;
 mod helpers;
 mod lightning;
 mod notifications;
+mod offboard;
 mod onchain;
 mod vtxo;
