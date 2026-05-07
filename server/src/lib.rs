@@ -49,8 +49,8 @@ use anyhow::Context;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction, Txid};
 use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
 use futures::Stream;
-use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio_stream::wrappers::BroadcastStream;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::{info, trace, warn};
 
@@ -169,6 +169,30 @@ impl RoundHandle {
 	}
 }
 
+pub struct ArkInfoBroadcast {
+	tx: watch::Sender<ark::ArkInfo>,
+}
+
+impl ArkInfoBroadcast {
+	/// Subscribe to ark info updates.
+	///
+	/// The returned stream yields the current ArkInfo immediately,
+	/// then all subsequent updates.
+	pub fn subscribe(&self) -> WatchStream<ark::ArkInfo> {
+		WatchStream::new(self.tx.subscribe())
+	}
+
+	pub fn update(&self, info: ark::ArkInfo) {
+		self.tx.send_if_modified(|current| {
+			if *current == info {
+				return false;
+			}
+			*current = info;
+			true
+		});
+	}
+}
+
 pub struct Server {
 	config: Config,
 	db: database::Db,
@@ -188,6 +212,7 @@ pub struct Server {
 	rtmgr: RuntimeManager,
 	tx_nursery: TxNursery,
 	rounds: RoundHandle,
+	ark_info_handle: ArkInfoBroadcast,
 	// nb we store Option because remove is costly, we take the option and clean up later
 	forfeit_nonces: parking_lot::Mutex<TimedEntryMap<VtxoId, Option<HarkForfeitNonces>>>,
 	/// All vtxos that are currently being processed in any way.
@@ -448,6 +473,29 @@ impl Server {
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
 
+		// Build the initial ArkInfo for the watch channel. We construct it
+		// inline because Server::ark_info() is not available yet.
+		let initial_ark_info = ark::ArkInfo {
+			network: cfg.network,
+			server_pubkey: server_key.public_key(),
+			mailbox_pubkey: mailbox_key.public_key(),
+			round_interval: cfg.round_interval,
+			nb_round_nonces: cfg.nb_round_nonces,
+			vtxo_exit_delta: cfg.vtxo_exit_delta,
+			vtxo_expiry_delta: cfg.vtxo_lifetime,
+			htlc_send_expiry_delta: cfg.htlc_send_expiry_delta,
+			htlc_expiry_delta: cfg.htlc_expiry_delta,
+			max_vtxo_amount: cfg.max_vtxo_amount,
+			required_board_confirmations: cfg.required_board_confirmations,
+			max_user_invoice_cltv_delta: cfg.max_user_invoice_cltv_delta,
+			min_board_amount: cfg.min_board_amount,
+			offboard_feerate: fee_estimator.regular(),
+			ln_receive_anti_dos_required: cfg.ln_receive_anti_dos_required,
+			fees: cfg.fees.clone(),
+			max_vtxo_exit_depth: cfg.max_vtxo_exit_depth,
+		};
+		let (ark_info_tx, _) = watch::channel(initial_ark_info);
+
 		let srv = Server {
 			rounds_wallet,
 			watchman_wallet,
@@ -460,6 +508,7 @@ impl Server {
 					SystemTime::now() + cfg.round_interval
 				)),
 			},
+			ark_info_handle: ArkInfoBroadcast { tx: ark_info_tx },
 			forfeit_nonces: parking_lot::Mutex::new(TimedEntryMap::new()),
 			vtxos_in_flux: VtxosInFlux::new(),
 			config: cfg.clone(),
@@ -498,6 +547,24 @@ impl Server {
 		srv.cln.spawn_hold_settler(srv.clone(), settlement_stream);
 
 		srv.clone().start_offboard_retry_task().await;
+
+		let srv2 = srv.clone();
+		let rtmgr = srv.rtmgr.clone();
+		let fee_interval = cfg.fee_estimator.update_interval;
+		let worker = srv.rtmgr.spawn_critical("ark-info re-broadcast");
+		tokio::spawn(async move {
+			let _worker = worker;
+			let mut interval = tokio::time::interval(fee_interval);
+			interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+			loop {
+				tokio::select! {
+					_ = interval.tick() => {
+						srv2.ark_info_handle.update(srv2.ark_info());
+					}
+					_ = rtmgr.shutdown_signal() => break,
+				}
+			}
+		});
 
 		let srv2 = srv.clone();
 		tokio::spawn(async move {

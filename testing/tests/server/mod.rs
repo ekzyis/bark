@@ -1823,3 +1823,78 @@ async fn board_exit_tx_prevents_registration() {
 	assert_eq!(balance, Amount::ZERO, "spendable balance should be zero since board was not registered");
 }
 
+#[tokio::test]
+async fn subscribe_ark_info() {
+	let ctx = TestContext::new("server/subscribe_ark_info").await;
+
+	// Use a very low fallback fee rate so that once bitcoind has real fee
+	// estimation data the rate will change, triggering a stream update.
+	// Poll fees every second so the test doesn't wait long.
+	let srv = ctx.captaind("server").cfg(|cfg| {
+		cfg.fee_estimator.update_interval = Duration::from_secs(1);
+		cfg.fee_estimator.fallback_fee_rate_fast = bitcoin::FeeRate::from_sat_per_vb(1).unwrap();
+		cfg.fee_estimator.fallback_fee_rate_regular = bitcoin::FeeRate::from_sat_per_vb(1).unwrap();
+		cfg.fee_estimator.fallback_fee_rate_slow = bitcoin::FeeRate::from_sat_per_vb(1).unwrap();
+	}).create().await;
+
+	let mut rpc = srv.get_public_rpc().await;
+	let mut stream = rpc.subscribe_ark_info(protos::Empty {}).await
+		.unwrap().into_inner();
+
+	// The stream should immediately yield the current ArkInfo
+	let info = stream.next().wait(Duration::from_secs(5)).await
+		.expect("timed out waiting for initial ArkInfo")
+		.expect("stream error");
+
+	// Verify the initial ArkInfo has expected fields
+	assert!(!info.server_pubkey.is_empty(), "server pubkey should be set");
+	assert!(!info.mailbox_pubkey.is_empty(), "mailbox pubkey should be set");
+	assert!(info.round_interval_secs > 0, "round interval should be set");
+
+	// Verify it matches what GetArkInfo returns
+	#[allow(deprecated)]
+	let unary_info = rpc.get_ark_info(protos::Empty {}).await
+		.unwrap().into_inner();
+	assert_eq!(info.server_pubkey, unary_info.server_pubkey);
+	assert_eq!(info.round_interval_secs, unary_info.round_interval_secs);
+	assert_eq!(info.network, unary_info.network);
+
+	// A second subscriber should also get the current ArkInfo immediately
+	let mut rpc2 = srv.get_public_rpc().await;
+	let mut stream2 = rpc2.subscribe_ark_info(protos::Empty {}).await
+		.unwrap().into_inner();
+	let info2 = stream2.next().wait(Duration::from_secs(5)).await
+		.expect("timed out waiting for second subscriber ArkInfo")
+		.expect("stream error");
+	assert_eq!(info.server_pubkey, info2.server_pubkey);
+
+	// Create enough on-chain transactions and blocks so bitcoind's
+	// estimatesmartfee returns real data instead of failing. We need
+	// transactions spread across multiple blocks.
+	let addr = srv.get_rounds_funding_address().await;
+	for _ in 0..5 {
+		for _ in 0..3 {
+			ctx.bitcoind().fund_addr(&addr, sat(10_000)).await;
+		}
+		ctx.generate_blocks(1).await;
+	}
+
+	// Wait for the fee estimator to poll (1s interval) and the ark info
+	// stream to push the updated value. Both subscribers should receive it.
+	let updated = stream.next().wait(Duration::from_secs(15)).await
+		.expect("timed out waiting for fee rate update on stream 1")
+		.expect("stream error");
+	assert_ne!(
+		updated.offboard_feerate_sat_vkb, info.offboard_feerate_sat_vkb,
+		"offboard feerate should have changed after fee estimation kicked in",
+	);
+
+	let updated2 = stream2.next().wait(Duration::from_secs(15)).await
+		.expect("timed out waiting for fee rate update on stream 2")
+		.expect("stream error");
+	assert_eq!(
+		updated.offboard_feerate_sat_vkb, updated2.offboard_feerate_sat_vkb,
+		"both subscribers should see the same updated feerate",
+	);
+}
+

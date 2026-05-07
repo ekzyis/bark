@@ -497,23 +497,34 @@ impl ServerConnection {
 		Ok(())
 	}
 
-	/// Returns a [ArkInfoHandle]
+	/// Returns the cached ArkInfo.
 	///
-	/// If the Ark info is outdated, a new request will be sent to
-	/// the Ark server to refresh it asynchronously.
+	/// When an ark info subscription is active (via [Self::subscribe_ark_info]),
+	/// this always returns the latest server-pushed value. Otherwise falls back
+	/// to the value obtained at connection time.
+	pub async fn ark_info(&self) -> ArkInfo {
+		self.info.read().await.info.clone()
+	}
+
+	/// Subscribe to ark info updates from the server.
 	///
-	/// The handle also contains a receiver that will be signalled
-	/// when the Ark info is successfully refreshed.
-	pub async fn ark_info(&self) -> Result<ArkInfo, ConnectError> {
-		let mut current = self.info.write().await;
+	/// Returns a stream that yields an [ArkInfo] each time the server's
+	/// configuration changes. The caller is responsible for feeding updates
+	/// back into [Self::update_ark_info].
+	pub async fn subscribe_ark_info(&self) -> Result<
+		tonic::Streaming<protos::ArkInfo>,
+		ConnectError,
+	> {
+		let stream = self.client.clone()
+			.subscribe_ark_info(protos::Empty {}).await
+			.map_err(ConnectError::GetArkInfo)?
+			.into_inner();
+		Ok(stream)
+	}
 
-		let new_info = self.client.clone().ark_info(current.info.network).await?;
-		if current.is_outdated() {
-			current.update(new_info.clone());
-			return Ok(new_info);
-		}
-
-		Ok(current.info.clone())
+	/// Update the cached ark info from a stream event.
+	pub async fn update_ark_info(&self, info: ArkInfo) {
+		self.info.write().await.update(info);
 	}
 }
 trait ArkServiceClientExt {

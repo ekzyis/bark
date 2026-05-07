@@ -8,7 +8,10 @@ import "core.proto";
 /// Public ark service for arkd.
 service ArkService {
 	rpc Handshake(HandshakeRequest) returns (HandshakeResponse) {}
-	rpc GetArkInfo(core.Empty) returns (ArkInfo) {}
+	rpc GetArkInfo(core.Empty) returns (ArkInfo) {
+		option deprecated = true;
+	}
+	rpc SubscribeArkInfo(core.Empty) returns (stream ArkInfo) {}
 
 	// Get new round since the given round id
 	//

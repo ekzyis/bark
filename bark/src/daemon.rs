@@ -182,6 +182,57 @@ impl DaemonProcess {
 		}
 	}
 
+	/// Subscribe to the ark info stream, update the cached info and
+	/// drive the `connected` flag from stream health.
+	async fn inner_ark_info_subscribe(&self) -> anyhow::Result<()> {
+		let mut stream = self.wallet.subscribe_ark_info().await?;
+		self.connected.store(true, Ordering::Relaxed);
+		info!("Ark server connected");
+
+		loop {
+			futures::select! {
+				res = stream.next().fuse() => {
+					let info = res.context("ark info stream ended")?
+						.context("error on ark info stream")?;
+					if let Err(e) = self.wallet.update_ark_info(&info).await {
+						warn!("Failed to process ark info update: {e:#}");
+					}
+				},
+				_ = self.shutdown.cancelled().fuse() => {
+					info!("Shutdown signal received! Shutting ark info process...");
+					return Ok(());
+				},
+			}
+		}
+	}
+
+	/// Keep the ark info subscription alive. On stream failure, mark
+	/// as disconnected and retry after `sync_interval`. Also handles
+	/// initial connection establishment.
+	async fn run_ark_info_process(&self) {
+		loop {
+			match self.inner_ark_info_subscribe().await {
+				Ok(()) => break, // shutdown requested
+				Err(e) => {
+					let was_connected = self.connected.swap(false, Ordering::Relaxed);
+					if was_connected {
+						warn!("Ark info subscription failed: {e:#}");
+					} else {
+						warn!("Ark server connection failed: {e:#}");
+					}
+				}
+			}
+
+			futures::select! {
+				_ = tokio::time::sleep(self.sync_interval()).fuse() => {},
+				_ = self.shutdown.cancelled().fuse() => {
+					info!("Shutdown signal received! Shutting ark info process...");
+					break;
+				},
+			}
+		}
+	}
+
 	/// Subscribe to round event stream and process each incoming event
 	async fn inner_process_pending_rounds(&self) -> anyhow::Result<()> {
 		let mut events = self.wallet.subscribe_round_events().await?;
@@ -220,29 +271,6 @@ impl DaemonProcess {
 					break;
 				},
 			}
-		}
-	}
-
-	/// Run a process that will recursively check the server connection
-	async fn run_server_connection_check_process(&self) {
-		loop {
-			futures::select! {
-				_ = tokio::time::sleep(self.sync_interval()).fuse() => {},
-				_ = self.shutdown.cancelled().fuse() => {
-					info!("Shutdown signal received! Shutting server connection check process...");
-					break;
-				},
-			}
-
-			let was_connected = self.connected.load(Ordering::Relaxed);
-			let result = self.wallet.refresh_server().await;
-			let connected = result.is_ok();
-			match (was_connected, &result) {
-				(true, Err(e)) => warn!("Ark server refresh failed: {:#}", e),
-				(false, Ok(())) => info!("Ark server reconnected"),
-				_ => {},
-			}
-			self.connected.store(connected, Ordering::Relaxed);
 		}
 	}
 
@@ -295,13 +323,13 @@ impl DaemonProcess {
 		self.run_startup_tasks().await;
 
 		if self.wallet.config.daemon_manual_sync {
-			// In manual-sync mode only the server connection heartbeat keeps
-			// running; everything else must be triggered via the REST API.
+			// In manual-sync mode only the ark info stream keeps running
+			// for connectivity; everything else must be triggered via the REST API.
 			info!("Daemon running in manual-sync mode; background sync disabled");
-			let _ = self.run_server_connection_check_process().await;
+			let _ = self.run_ark_info_process().await;
 		} else {
 			let _ = futures::join!(
-				self.run_server_connection_check_process(),
+				self.run_ark_info_process(),
 				self.run_round_events_process(),
 				self.run_sync_processes(),
 				self.run_mailbox_messages_process(),

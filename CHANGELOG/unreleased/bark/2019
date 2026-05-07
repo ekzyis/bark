@@ -1,0 +1,8 @@
+- Use `SubscribeArkInfo` stream for server connectivity and config updates
+  The daemon now subscribes to a server-pushed ark info stream that
+  replaces both the per-second heartbeat and `GetArkInfo` polling.
+  The stream drives the connectivity state and keeps the cached
+  `ArkInfo` always up-to-date, reducing steady-state RPC traffic
+  from ~5 req/s to near zero per wallet.
+  [#2019](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2019)
+  - `ServerConnection::ark_info()` no longer returns `Result`
