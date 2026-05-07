@@ -28,7 +28,7 @@ use tower_http::cors::CorsLayer;
 use utoipa::{Modify, OpenApi};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa_axum::router::OpenApiRouter;
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_scalar::{Scalar, Servable};
 
 use bark::Wallet;
 use bark::onchain::OnchainWallet;
@@ -214,10 +214,22 @@ impl RestServer {
 
 		let state = ServerState::new(wallet, auth_token, on_wallet_create, on_wallet_delete);
 
+		let openapi_json = serde_json::to_string(&api)
+			.context("Failed to serialize OpenAPI spec")?;
+
 		let router = router
 			.route("/ping", get(ping))
 			.nest("/api/v1", api::v1::router(&state))
-			.merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", api.clone()))
+			.route(
+				"/api-docs/openapi.json",
+				get(move || {
+					let body = openapi_json.clone();
+					async move {
+						([(header::CONTENT_TYPE, "application/json")], body)
+					}
+				}),
+			)
+			.merge(Scalar::with_url("/scalar", api))
 			.layer(cors_layer(config))
 			.with_state(state)
 			.fallback(error::route_not_found);
