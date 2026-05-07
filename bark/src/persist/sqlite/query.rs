@@ -799,7 +799,7 @@ pub fn store_vtxo_key(
 	index: u32,
 	public_key: PublicKey
 ) -> anyhow::Result<()> {
-	let query = "INSERT INTO bark_vtxo_key (idx, public_key) VALUES (?1, ?2);";
+	let query = "INSERT OR IGNORE INTO bark_vtxo_key (idx, public_key) VALUES (?1, ?2);";
 	let mut statement = conn.prepare(query)?;
 	statement.execute([index.to_sql()?, public_key.to_string().to_sql()?])?;
 	Ok(())

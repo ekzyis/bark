@@ -209,6 +209,7 @@ mod vtxo_keys {
 		test_mailbox_checkpoint_empty_db(a, b).await;
 		test_vtxo_keys_empty(a, b).await;
 		test_vtxo_key_roundtrip(a, b).await;
+		test_vtxo_key_idempotent(a, b).await;
 		test_vtxo_key_last_index_advances(a, b).await;
 		test_mailbox_checkpoint_roundtrip(a, b).await;
 	}
@@ -246,6 +247,19 @@ mod vtxo_keys {
 		let ra = a.get_public_key_idx(&pk).await.expect("a: get_public_key_idx");
 		let rb = b.get_public_key_idx(&pk).await.expect("b: get_public_key_idx");
 		assert_eq!(ra, rb, "get_public_key_idx after store mismatch");
+	}
+
+	/// Storing the same vtxo key twice should not error (idempotent).
+	async fn test_vtxo_key_idempotent<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
+		let pk = test_pubkey();
+
+		// key at index 0 was already stored by test_vtxo_key_roundtrip
+		a.store_vtxo_key(0, pk).await.expect("a: store_vtxo_key duplicate should not error");
+		b.store_vtxo_key(0, pk).await.expect("b: store_vtxo_key duplicate should not error");
+
+		let ra = a.get_last_vtxo_key_index().await.expect("a: get_last_vtxo_key_index");
+		let rb = b.get_last_vtxo_key_index().await.expect("b: get_last_vtxo_key_index");
+		assert_eq!(ra, rb, "get_last_vtxo_key_index after idempotent store mismatch");
 	}
 
 	async fn test_vtxo_key_last_index_advances<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
