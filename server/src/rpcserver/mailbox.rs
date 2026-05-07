@@ -92,7 +92,7 @@ impl rpc::server::MailboxService for crate::Server {
 			self::badarg!("all vtxos should share vtxo pubkey when mailbox is provided");
 		}
 
-		let mailbox_id = self.unblind_mailbox_id(blinded_mailbox_id, vtxo_pubkey);
+		let mailbox_id = self.unblind_mailbox_id(blinded_mailbox_id, vtxo_pubkey).to_status()?;
 
 		let checkpoint = self.db.write(async |t| {
 			let cp = t.store_vtxos_in_mailbox(

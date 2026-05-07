@@ -1,0 +1,7 @@
+- make mailbox ID to pubkey conversion safe:
+  - replace `MailboxIdentifier::as_pubkey` with `to_pubkey` that returns `Result`
+  - `MailboxIdentifier::to_blinded` now returns `Result`
+  - `MailboxIdentifier::from_blinded` now returns `Result`
+  - `BlindedMailboxIdentifier::new` now returns `Result`
+  - replace `BlindedMailboxIdentifier::as_pubkey` with `to_pubkey` that returns `Result`
+  [#2020](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2020)

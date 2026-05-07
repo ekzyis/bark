@@ -5,7 +5,7 @@
 use std::{fmt, io};
 use std::str::FromStr;
 use bitcoin::hashes::{sha256, Hash, HashEngine};
-use bitcoin::secp256k1::{ecdh, schnorr, Keypair, Message, PublicKey};
+use bitcoin::secp256k1::{self, ecdh, schnorr, Keypair, Message, PublicKey};
 use bitcoin::secp256k1::constants::PUBLIC_KEY_SIZE;
 
 use crate::SECP;
@@ -99,8 +99,8 @@ impl_byte_newtype!(MailboxIdentifier, PUBLIC_KEY_SIZE);
 
 impl MailboxIdentifier {
 	/// Convert to public key
-	pub fn as_pubkey(&self) -> PublicKey {
-		PublicKey::from_slice(&self.0).expect("invalid pubkey")
+	pub fn to_pubkey(&self) -> Result<PublicKey, secp256k1::Error> {
+		PublicKey::from_slice(&self.0)
 	}
 
 	/// Convert from a public key
@@ -109,25 +109,28 @@ impl MailboxIdentifier {
 	}
 
 	/// Blind the mailbox id with the server pubkey and the VTXO privkey
+	///
+	/// Returns an error if this [MailboxIdentifier] is invalid.
 	pub fn to_blinded(
 		&self,
 		server_pubkey: PublicKey,
 		vtxo_key: &Keypair,
-	) -> BlindedMailboxIdentifier {
+	) -> Result<BlindedMailboxIdentifier, secp256k1::Error> {
 		BlindedMailboxIdentifier::new(*self, server_pubkey, vtxo_key)
 	}
 
 	/// Unblind a blinded mailbox identifier
+	///
+	/// Returns an error if the blinded identifier is invalid.
 	pub fn from_blinded(
 		blinded: BlindedMailboxIdentifier,
 		vtxo_pubkey: PublicKey,
 		server_key: &Keypair,
-	) -> MailboxIdentifier {
+	) -> Result<MailboxIdentifier, secp256k1::Error> {
 		let dh = ecdh::shared_secret_point(&vtxo_pubkey, &server_key.secret_key());
 		let neg_dh_pk = point_to_pubkey(&dh).negate(&SECP);
-		let ret = PublicKey::combine_keys(&[&blinded.as_pubkey(), &neg_dh_pk])
-			.expect("error adding DH secret to mailbox key");
-		Self(ret.serialize())
+		let ret = PublicKey::combine_keys(&[&blinded.to_pubkey()?, &neg_dh_pk])?;
+		Ok(Self(ret.serialize()))
 	}
 }
 
@@ -164,21 +167,23 @@ pub struct BlindedMailboxIdentifier([u8; PUBLIC_KEY_SIZE]);
 impl_byte_newtype!(BlindedMailboxIdentifier, PUBLIC_KEY_SIZE);
 
 impl BlindedMailboxIdentifier {
+	/// Create a new [BlindedMailboxIdentifier] from an unblinded [MailboxIdentifier]
+	///
+	/// Returns an error if the unblinded identifier is invalid.
 	pub fn new(
 		mailbox_id: MailboxIdentifier,
 		server_pubkey: PublicKey,
 		vtxo_key: &Keypair,
-	) -> BlindedMailboxIdentifier {
+	) -> Result<BlindedMailboxIdentifier, secp256k1::Error> {
 		let dh = ecdh::shared_secret_point(&server_pubkey, &vtxo_key.secret_key());
 		let dh_pk = point_to_pubkey(&dh);
-		let ret = PublicKey::combine_keys(&[&mailbox_id.as_pubkey(), &dh_pk])
-			.expect("error adding DH secret to mailbox key");
-		Self(ret.serialize())
+		let ret = PublicKey::combine_keys(&[&mailbox_id.to_pubkey()?, &dh_pk])?;
+		Ok(Self(ret.serialize()))
 	}
 
 	/// Convert to public key
-	pub fn as_pubkey(&self) -> PublicKey {
-		PublicKey::from_slice(&self.0).expect("invalid pubkey")
+	pub fn to_pubkey(&self) -> Result<PublicKey, secp256k1::Error> {
+		PublicKey::from_slice(&self.0)
 	}
 
 	/// Convert from a public key
@@ -255,7 +260,8 @@ impl MailboxAuthorization {
 	/// Verify the signature for the mailbox and block hash
 	pub fn verify(&self) -> bool {
 		let msg = Self::signable_message(self.expiry);
-		SECP.verify_schnorr(&self.sig, &msg, &self.id.as_pubkey().into()).is_ok()
+		let Ok(pk) = self.id.to_pubkey() else { return false };
+		SECP.verify_schnorr(&self.sig, &msg, &pk.into()).is_ok()
 	}
 
 	pub fn is_expired(&self) -> bool {
@@ -309,11 +315,11 @@ mod test {
 
 		let mailbox = MailboxIdentifier::from_pubkey(mailbox_key.public_key());
 
-		let blinded = mailbox.to_blinded(server_mailbox_key.public_key(), &vtxo_key);
+		let blinded = mailbox.to_blinded(server_mailbox_key.public_key(), &vtxo_key).unwrap();
 
 		let unblinded = MailboxIdentifier::from_blinded(
 			blinded, vtxo_key.public_key(), &server_mailbox_key,
-		);
+		).unwrap();
 
 		assert_eq!(unblinded, mailbox);
 	}
