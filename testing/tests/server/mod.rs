@@ -528,6 +528,11 @@ async fn double_spend_arkoor() {
 	let vtxo_keypair = bark_client.pubkey_keypair(&vtxo.user_pubkey()).await
 		.unwrap().unwrap().1;
 
+	// The server enforces register_vtxo_transactions on arkoor cosign; this
+	// test bypasses the wallet's send_arkoor_payment which would normally do
+	// this, so register here before the concurrent requests.
+	bark_client.register_vtxo_transactions_with_server(&[vtxo.clone()]).await.unwrap();
+
 	let pk1 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
 	let pk2 = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
 
