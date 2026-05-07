@@ -229,7 +229,10 @@ impl RestServer {
 					}
 				}),
 			)
-			.merge(Scalar::with_url("/scalar", api))
+			.merge(
+				Scalar::with_url("/scalar", api)
+					.custom_html(SCALAR_HTML),
+			)
 			.layer(cors_layer(config))
 			.with_state(state)
 			.fallback(error::route_not_found);
@@ -268,6 +271,24 @@ impl RestServer {
 		Ok(())
 	}
 }
+
+const SCALAR_HTML: &str = r##"<!doctype html>
+<html>
+<head>
+	<title>barkd REST API</title>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+</head>
+<body>
+	<script
+		id="api-reference"
+		type="application/json"
+		data-configuration='{"_integration":"html","proxyUrl":"","showSidebar":true,"hideDownloadButton":false,"hideClientButton":false,"hideTestRequestButton":false}'
+	>$spec</script>
+	<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.25.0"></script>
+</body>
+</html>
+"##;
 
 #[utoipa::path(
 	get,
