@@ -25,7 +25,6 @@ use server::vtxopool::VtxoTarget;
 use server::Server;
 use tokio::{fs, join};
 use tonic::transport::Uri;
-use server_rpc as rpc;
 
 use crate::daemon::bitcoind::BitcoindRpcHandle;
 use crate::daemon::bitcoind::snapshot;
@@ -173,7 +172,7 @@ impl TestContext {
 
 		snapshot::ensure_snapshot(&snapshot_dir).await;
 
-		let mut bitcoind = Bitcoind::new(
+		let bitcoind = Bitcoind::new(
 			"bitcoind".to_string(),
 			BitcoindConfig {
 				datadir: self.datadir.join("bitcoind"),
@@ -203,7 +202,7 @@ impl TestContext {
 					bitcoin_zmq_port: self.bitcoind().zmq_port(),
 					electrs_dir: self.datadir.join("electrs"),
 				};
-				let mut electrs = Electrs::new(&self.test_name, cfg, electrs_type);
+				let electrs = Electrs::new(&self.test_name, cfg, electrs_type);
 				electrs.start().await.unwrap();
 				Some(electrs)
 			},
@@ -269,7 +268,7 @@ impl TestContext {
 		let wallet = cfg.wallet;
 		let name = name.as_ref();
 
-		let mut bitcoind = Bitcoind::new(name.to_string(), cfg, Some(self.bitcoind().p2p_url()));
+		let bitcoind = Bitcoind::new(name.to_string(), cfg, Some(self.bitcoind().p2p_url()));
 		bitcoind.start().await.unwrap();
 		if wallet {
 			bitcoind.create_wallet(name).await;
@@ -373,9 +372,9 @@ impl TestContext {
 			fee_estimator: server::fee_estimator::Config {
 				update_interval: Duration::from_secs(60),
 				history_duration: Duration::from_secs(60 * 30),
-				fallback_fee_rate_fast: FeeRate::from_sat_per_vb_unchecked(25),
-				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_unchecked(7),
-				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_unchecked(5),
+				fallback_fee_rate_fast: FeeRate::from_sat_per_vb_u32(25),
+				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_u32(7),
+				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_u32(5),
 			},
 			transaction_rebroadcast_interval: std::time::Duration::from_secs(2),
 			rpc: server::config::Rpc {
@@ -472,9 +471,9 @@ impl TestContext {
 			fee_estimator: server::fee_estimator::Config {
 				update_interval: Duration::from_secs(60),
 				history_duration: Duration::from_secs(60 * 30),
-				fallback_fee_rate_fast: FeeRate::from_sat_per_vb_unchecked(25),
-				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_unchecked(7),
-				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_unchecked(5),
+				fallback_fee_rate_fast: FeeRate::from_sat_per_vb_u32(25),
+				fallback_fee_rate_regular: FeeRate::from_sat_per_vb_u32(7),
+				fallback_fee_rate_slow: FeeRate::from_sat_per_vb_u32(5),
 			},
 			transaction_rebroadcast_interval: std::time::Duration::from_secs(2),
 			bitcoind: server::config::Bitcoind {
@@ -524,11 +523,10 @@ impl TestContext {
 			vtxo_refresh_expiry_threshold: 24,
 			vtxo_exit_margin: 12,
 			htlc_recv_claim_delta: 18,
-			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_unchecked(5)),
+			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(5)),
 			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
-			daemon_fast_sync_interval_secs: 1,
-			daemon_slow_sync_interval_secs: 3,
+			daemon_sync_interval_secs: 3,
 			daemon_manual_sync: false,
 		}
 	}
@@ -573,11 +571,8 @@ impl TestContext {
 		info!("Fund {} {}", srv.name, amount);
 		let rounds_address = srv.get_rounds_funding_address().await;
 		self.bitcoind().fund_addr(rounds_address, amount).await;
-		tokio::time::sleep(Duration::from_millis(1000)).await;
 		self.bitcoind().generate(1).await;
-		tokio::time::sleep(Duration::from_millis(1000)).await;
-		srv.get_wallet_rpc().await.wallet_sync(rpc::protos::Empty {}).await
-			.expect("error calling wallet status after funding server");
+		self.await_block_count_sync().await;
 	}
 
 	/// Send `amount` to an onchain address of this Bark client.

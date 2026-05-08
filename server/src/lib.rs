@@ -65,7 +65,6 @@ use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, UnlockPre
 use ark::tree::signed::builder::{SignedTreeBuilder, SignedTreeCosignResponse};
 use bitcoin_ext::{BlockHeight, BlockRef, TxStatus, P2TR_DUST};
 use bitcoin_ext::bdk::WalletExt;
-use bitcoin_ext::rpc::BitcoinRpcClient;
 use bitcoind_async_client::Client as BitcoindClient;
 use bitcoind_async_client::traits::Reader;
 
@@ -184,12 +183,6 @@ pub struct Server {
 	rounds_wallet: InstrumentedLock<PersistedWallet>,
 	watchman_wallet: Option<InstrumentedLock<PersistedWallet>>,
 	bitcoind: BitcoindClient,
-	/// Sync companion to `bitcoind`, used inside `spawn_blocking` for the
-	/// `bdk_bitcoind_rpc::Emitter` (which is sync-only).
-	///
-	/// TODO: drop this (and the sync `bitcoincore_rpc` dep) once
-	/// `bdk_bitcoind_rpc::Emitter` is async upstream.
-	bitcoind_sync: BitcoinRpcClient,
 	// NB needs to be Arc so tasks started before Server is constructed can share it
 	sync_manager: Arc<SyncManager>,
 	rtmgr: RuntimeManager,
@@ -329,11 +322,6 @@ impl Server {
 		bcd::require_version(&bitcoind).await?;
 		bcd::require_txindex(&bitcoind).await?;
 
-		// Sync companion to `bitcoind` for the (sync-only) `bdk_bitcoind_rpc::Emitter`,
-		// which the wallet runs inside `tokio::task::spawn_blocking`.
-		let bitcoind_sync = BitcoinRpcClient::new(&cfg.bitcoind.url, cfg.bitcoind.auth())
-			.context("failed to create sync bitcoind rpc client")?;
-
 		let deep_tip = bcd::deep_tip(&bitcoind).await
 			.context("failed to query node for deep tip")?;
 		let wallet_xpriv = master_xpriv.derive_priv(
@@ -343,6 +331,7 @@ impl Server {
 			db.clone(), cfg.network, &wallet_xpriv, WalletKind::Rounds, deep_tip,
 			cfg.min_trusted_confs,
 		).await.context("error loading rounds wallet")?;
+		let rounds_wallet = InstrumentedLock::new("rounds_wallet", rounds_wallet);
 
 		let ephemeral_master_key = {
 			let path = bip32::DerivationPath::from_str(EPHEMERAL_KEY_PATH).unwrap();
@@ -384,12 +373,14 @@ impl Server {
 		));
 
 		let mut listeners: Vec<Box<dyn ChainEventListener>> = vec![];
+		listeners.push(Box::new(rounds_wallet.clone()));
 		let watchman_deps = if let Some(watchman_cfg) = cfg.watchman.enabled() {
 			let watchman_wallet = PersistedWallet::load_derive_from_master_xpriv(
 				db.clone(), cfg.network, &master_xpriv, WalletKind::Watchman, deep_tip,
 				cfg.min_trusted_confs,
 			).await.context("error loading watchman wallet")?;
 			let watchman_wallet = InstrumentedLock::new("watchman_wallet", watchman_wallet);
+			listeners.push(Box::new(watchman_wallet.clone()));
 
 			let frontier = VtxoExitFrontier::init(db.clone(), htlc_settler.clone()).await?;
 			let frontier = Arc::new(tokio::sync::RwLock::new(frontier));
@@ -418,14 +409,13 @@ impl Server {
 				Secret::new(ephemeral_master_key),
 				db.clone(),
 			);
-			let drain_address = rounds_wallet.peek_next_address().address;
+			let drain_address = rounds_wallet.lock().await.peek_next_address().address;
 			let sync_height_watcher = sync_manager.sync_height_watcher();
 
 			let watchman = watchman::Watchman::new(
 				watchman_cfg,
 				signer,
 				bitcoind.clone(),
-				bitcoind_sync.clone(),
 				db.clone(),
 				BlockTable::Captaind,
 				fee_estimator.clone(),
@@ -459,7 +449,7 @@ impl Server {
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
 
 		let srv = Server {
-			rounds_wallet: InstrumentedLock::new("rounds_wallet", rounds_wallet),
+			rounds_wallet,
 			watchman_wallet,
 			rounds: RoundHandle {
 				round_event_tx,
@@ -481,7 +471,6 @@ impl Server {
 			mailbox_manager,
 			ephemeral_master_key: Secret::new(ephemeral_master_key),
 			bitcoind,
-			bitcoind_sync,
 			sync_manager,
 			rtmgr,
 			tx_nursery: tx_nursery.clone(),
@@ -500,7 +489,7 @@ impl Server {
 		// Tails the htlc_settlement WAL via the settler's stream and
 		// settles CLN hold invoices when preimages appear.
 		//
-		let resume_cp = srv.db.get_htlc_settlement_resume_checkpoint().await
+		let resume_cp = srv.db.read(async |t| t.get_htlc_settlement_resume_checkpoint().await).await
 			.unwrap_or_else(|e| {
 				warn!("Failed to query HTLC settlement resume checkpoint, starting from 0: {:#}", e);
 				0
@@ -597,30 +586,12 @@ impl Server {
 		self.sync_manager.chain_tip()
 	}
 
-	/// Sync all the system's wallets.
-	#[tracing::instrument(skip(self))]
-	pub async fn sync_wallets(&self) -> anyhow::Result<()> {
-		tokio::try_join!(
-			async {
-				self.rounds_wallet.lock().await.sync(&self.bitcoind_sync, false).await?;
-				Ok::<_, anyhow::Error>(())
-			},
-			async {
-				if let Some(ref fw) = self.watchman_wallet {
-					fw.lock().await.sync(&self.bitcoind_sync, false).await?;
-				}
-				Ok::<_, anyhow::Error>(())
-			},
-		)?;
-		Ok(())
-	}
-
 	/// Rebalance coins between the rounds and watchman wallets.
 	///
 	/// If the watchman wallet balance is below `watchman_min_balance`,
 	/// sends bitcoin from the rounds wallet to top it up.
 	///
-	/// Should be called after `sync_wallets`.
+	/// Wallet syncing is handled by the SyncManager via the ChainEventListener.
 	#[tracing::instrument(skip(self))]
 	pub async fn rebalance_wallets(&self) -> anyhow::Result<()> {
 		let Some(ref watchman_wallet) = self.watchman_wallet else {
@@ -664,9 +635,6 @@ impl Server {
 				tokio::time::sleep(Duration::from_millis(500)).await;
 			}
 		}).await.context("waiting for tx broadcast timed out")?;
-
-		// then re-sync
-		watchman_wallet.lock().await.sync(&self.bitcoind_sync, false).await?;
 
 		Ok(())
 	}
@@ -799,10 +767,12 @@ impl Server {
 			.upsert_unsigned_tx([builder.exit_txid()])
 			.insert_spendable_vtxos(builder.build_internal_unsigned_vtxos())
 			.mark_vtxos_oor_spent(builder.spend_info());
-		self.db.execute_vtxo_tree_update(update).await?;
-
-		self.db.add_funding_vtxos_to_frontier(funding_txid, Some(confirmed_height)).await
-			.context("failed to add board vtxos to frontier")?;
+		self.db.write(async |t| {
+			t.execute_vtxo_tree_update(update).await?;
+			t.add_funding_vtxos_to_frontier(funding_txid, Some(confirmed_height)).await
+				.context("failed to add board vtxos to frontier")?;
+			Ok(())
+		}).await?;
 
 		slog!(RegisteredBoard,
 			onchain_utxo: vtxo.chain_anchor(),
@@ -826,12 +796,13 @@ impl Server {
 	) -> anyhow::Result<()> {
 		let mut signed_txs: Vec<Transaction> = Vec::new();
 		let mut seen_txids: HashSet<Txid> = HashSet::new();
+		let mut registered_ids: Vec<VtxoId> = Vec::new();
 		for vtxo in vtxos {
 			let vtxo = vtxo.as_ref();
 			let vtxo_id = vtxo.id();
 
 			// Check vtxo exists in database
-			let _stored_vtxo = self.db.get_user_vtxo_by_id(vtxo_id).await
+			let _stored_vtxo = self.db.read(async |t| t.get_user_vtxo_by_id(vtxo_id).await).await
 				.context(vtxo_id)
 				.badarg("vtxo not found in database")?;
 
@@ -842,7 +813,7 @@ impl Server {
 
 			// Get chain anchor transaction for validation
 			let anchor_txid = vtxo.chain_anchor().txid;
-			let anchor_vtx = self.db.get_virtual_transaction_by_txid(anchor_txid).await
+			let anchor_vtx = self.db.read(async |t| t.get_virtual_transaction_by_txid(anchor_txid).await).await
 				.context(anchor_txid)
 				.context("failed to query virtual transaction")?
 				.context(anchor_txid)
@@ -866,11 +837,17 @@ impl Server {
 					signed_txs.push(item.tx);
 				}
 			}
+
+			registered_ids.push(vtxo_id);
 		}
 
+		// Upsert the signed chain and flip the vtxos from `unregistered`
+		// to `spendable` in a single tx. Any vtxo already in another state
+		// (e.g. spendable from a round output, or spent) is left alone.
 		let update = VtxoTreeUpdate::new()
-			.upsert_signed_tx(signed_txs);
-		self.db.execute_vtxo_tree_update(update).await?;
+			.upsert_signed_tx(signed_txs)
+			.mark_vtxos_registered(registered_ids);
+		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
 		Ok(())
 	}
 
@@ -917,13 +894,13 @@ impl Server {
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
 		let key = Keypair::from_secret_key(&*SECP, &seckey);
-		self.db.store_ephemeral_tweak(key.public_key(), tweak, lifetime).await?;
+		self.db.write(async |t| t.store_ephemeral_tweak(key.public_key(), tweak, lifetime).await).await?;
 		Ok(key)
 	}
 
 	#[tracing::instrument(skip(self))]
 	pub async fn get_ephemeral_cosign_key(&self, pubkey: PublicKey) -> anyhow::Result<Keypair> {
-		let tweak = self.db.fetch_ephemeral_tweak(pubkey).await?
+		let tweak = self.db.read(async |t| t.fetch_ephemeral_tweak(pubkey).await).await?
 			.context("ephemeral pubkey unknown")?;
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
@@ -932,7 +909,7 @@ impl Server {
 
 	#[tracing::instrument(skip(self))]
 	pub async fn drop_ephemeral_cosign_key(&self, pubkey: PublicKey) -> anyhow::Result<Keypair> {
-		let tweak = self.db.drop_ephemeral_tweak(pubkey).await?
+		let tweak = self.db.write(async |t| t.drop_ephemeral_tweak(pubkey).await).await?
 			.context("ephemeral pubkey unknown")?;
 		let seckey = self.ephemeral_master_key.leak_ref().secret_key()
 			.add_tweak(&tweak).expect("tweak error");
@@ -992,11 +969,14 @@ impl Server {
 		&self,
 		request: &LeafVtxoCosignRequest,
 	) -> anyhow::Result<LeafVtxoCosignResponse> {
-		let [vtxo] = self.db.get_user_vtxos_by_id(&[request.vtxo_id]).await?
-			.try_into().expect("one argument one response");
-		let round_id = RoundId::new(vtxo.vtxo.chain_anchor().txid);
-		let round = self.db.get_round(round_id).await?
-			.badarg("VTXO's chain anchor is not a known round")?;
+		let (vtxo, round) = self.db.read(async |t| {
+			let [vtxo] = t.get_user_vtxos_by_id(&[request.vtxo_id]).await?
+				.try_into().expect("one argument one response");
+			let round_id = RoundId::new(vtxo.vtxo.chain_anchor().txid);
+			let round = t.get_round(round_id).await?
+				.badarg("VTXO's chain anchor is not a known round")?;
+			Ok((vtxo, round))
+		}).await?;
 		Ok(self.cosign_hashlocked_leaf(request, &vtxo.vtxo, &round.funding_tx))
 	}
 

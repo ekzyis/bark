@@ -50,7 +50,6 @@ use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{fee, BlockHeight, BlockRef, TxStatus, P2TR_DUST};
 use bitcoin_ext::bdk::{WalletExt, KEYCHAIN};
 use bitcoin_ext::cpfp::MakeCpfpFees;
-use bitcoin_ext::rpc::BitcoinRpcClient;
 use bitcoind_async_client::Client as BitcoindClient;
 use bitcoind_async_client::traits::Reader;
 
@@ -110,12 +109,6 @@ pub struct Watchman {
 	signer: WatchmanSigner,
 	/// Bitcoin RPC client for broadcasting transactions and querying the mempool.
 	bitcoind: BitcoindClient,
-	/// Sync companion for the (sync-only) `bdk_bitcoind_rpc::Emitter` driving
-	/// `watchman_wallet.sync()`.
-	///
-	/// TODO: drop this (and the sync `bitcoincore_rpc` dep) once
-	/// `bdk_bitcoind_rpc::Emitter` is async upstream.
-	bitcoind_sync: BitcoinRpcClient,
 	/// Database handle for persisting watchman state.
 	db: Db,
 	/// the block table in the db to use (captaind or watchmand)
@@ -142,7 +135,6 @@ impl Watchman {
 		config: Config,
 		signer: WatchmanSigner,
 		bitcoind: BitcoindClient,
-		bitcoind_sync: BitcoinRpcClient,
 		db: Db,
 		block_table: BlockTable,
 		fee_estimator: Arc<FeeEstimator>,
@@ -155,7 +147,6 @@ impl Watchman {
 			config,
 			signer: signer,
 			bitcoind,
-			bitcoind_sync,
 			db,
 			block_table,
 			fee_estimator,
@@ -204,11 +195,6 @@ impl Watchman {
 				},
 			}
 
-			// Sync the watchman wallet to update balance and detect confirmed UTXOs.
-			if let Err(e) = self.watchman_wallet.lock().await.sync(&self.bitcoind_sync, false).await {
-				warn!("Error syncing watchman wallet: {:#}", e);
-			}
-
 			if let Err(e) = self.process_all().await {
 				warn!("Error processing watchman: {:#}", e);
 			}
@@ -226,7 +212,7 @@ impl Watchman {
 	/// TODO: remove this once all deployments have run with finish_round adding vtxos
 	/// directly to the frontier. Called only once at startup to handle legacy data.
 	pub async fn sync_unfrontiered_funding(&self) -> anyhow::Result<()> {
-		let txids = self.db.get_unfrontiered_funding_txids().await?;
+		let txids = self.db.read(async |t| t.get_unfrontiered_funding_txids().await).await?;
 
 		trace!("We got {} unfrontiered funding txs", txids.len());
 
@@ -240,15 +226,15 @@ impl Watchman {
 			let confirmed_height = match bcd::tx_status(&self.bitcoind, txid).await? {
 				// Only use confirmed_height if the block is on the synced chain.
 				// Otherwise, add as unconfirmed and it will confirm during the next sync.
-				TxStatus::Confirmed(b) if self.db.get_block_by_height(
+				TxStatus::Confirmed(b) if self.db.read(async |t| t.get_block_by_height(
 					self.block_table, b.height,
-				).await?.is_some() => {
+				).await).await?.is_some() => {
 					Some(b.height)
 				},
 				TxStatus::Mempool | TxStatus::NotFound | TxStatus::Confirmed(_) => None,
 			};
 
-			let vtxos = self.db.get_vtxos_by_txid(txid).await?;
+			let vtxos = self.db.read(async |t| t.get_vtxos_by_txid(txid).await).await?;
 			let nb_vtxos = vtxos.len();
 			for vtxo in vtxos {
 				frontier.register(vtxo, confirmed_height).await?;
@@ -408,7 +394,7 @@ impl Watchman {
 	/// Detect the kind of spend for a transaction.
 	async fn detect_spend_kind(&self, txid: Txid) -> SpendKind {
 		// Check if it's a progress tx (in virtual_transaction table)
-		if let Ok(Some(_)) = self.db.get_virtual_transaction_by_txid(txid).await {
+		if let Ok(Some(_)) = self.db.read(async |t| t.get_virtual_transaction_by_txid(txid).await).await {
 			return SpendKind::Progress;
 		}
 
@@ -649,7 +635,7 @@ impl Watchman {
 		fee_rate: FeeRate,
 	) -> anyhow::Result<()> {
 		// Get the progress transaction from the database
-		let vtx = self.db.get_virtual_transaction_by_txid(txid).await?
+		let vtx = self.db.read(async |t| t.get_virtual_transaction_by_txid(txid).await).await?
 			.context(txid)
 			.context("progress tx not found")?;
 
