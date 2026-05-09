@@ -44,7 +44,7 @@ async fn exit_fee_anchor_only_covers_cost() {
 	bark.board_all().await;
 	ctx.fund_bark(&bark, sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark.sync().await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
 
 	// Bark should have 1 UTXO of 100,000 sats and 1 VTXO of 90,000 sats.
 	let vtxos = bark.vtxos().await;
@@ -93,7 +93,7 @@ async fn exit_fee_anchor_no_dust_change_error() {
 	bark.board_all().await;
 	ctx.fund_bark(&bark, sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark.sync().await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
 
 	// Bark should have 1 UTXO of 100,000 sats and 1 VTXO of 99,670 sats.
 	let _ = bark.history().await;
@@ -252,7 +252,7 @@ async fn refresh_fee_base_only() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
 	assert_eq!(bark.spendable_balance().await, sat(100_000));
 
@@ -296,7 +296,7 @@ async fn refresh_fee_with_ppm_expiry() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
 
 	// Estimate before refresh
@@ -336,7 +336,7 @@ async fn refresh_fee_with_multiple_vtxos() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board three separate VTXOs
 	bark.board(sat(100_000)).await;
@@ -389,7 +389,7 @@ async fn refresh_should_refresh_vtxos() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board VTXO A
 	bark.board(sat(100_000)).await;
@@ -462,8 +462,8 @@ async fn refresh_should_refresh_vtxos_no_dust() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board VTXO A
 	bark1.board(sat(100_000)).await;
@@ -535,7 +535,7 @@ async fn refresh_fee_rejects_dust_output() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
 
 	// Estimate should succeed even though the operation will fail
@@ -732,7 +732,7 @@ async fn send_onchain_fee_deducted() {
 	let addr = bark2.get_onchain_address().await;
 
 	// Estimate before send
-	let estimate = bark1.estimate_send_onchain_fee(&addr, send_amount).await;
+	let estimate = bark1.estimate_send_onchain(&addr, send_amount).await;
 
 	bark1.send_onchain(&addr, send_amount).await;
 	ctx.generate_blocks(2).await;

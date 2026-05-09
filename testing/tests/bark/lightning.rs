@@ -94,8 +94,13 @@ async fn bark_pay_ln_with_multiple_inputs() {
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	bark_1.board(btc(1)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark_2.sync().await;
+	// Wait for bark_2's daemon to ingest its 2-BTC board before sending,
+	// and for bark_1's daemon to register the second 1-BTC board so that
+	// after the arkoor receive bark_1 ends up with all three pieces.
+	ark_testing::wait::wait_for_boards_synced(bark_1.barkd()).await;
+	ark_testing::wait::wait_for_boards_synced(bark_2.barkd()).await;
 	bark_2.send_oor(bark_1.address().await, btc(1)).await;
+	ark_testing::wait::wait_for_spendable_balance(bark_1.barkd(), btc(3)).await;
 
 	let expected_balance = btc(3);
 	assert_eq!(bark_1.spendable_balance().await, expected_balance, "bark should have 3BTC spendable offchain");
@@ -134,7 +139,9 @@ async fn bark_pay_invoice_twice() {
 	bark_1.pay_lightning_wait(invoice.clone(), None).await;
 
 	let res = bark_1.try_pay_lightning(invoice, None, false).await;
-	assert!(res.unwrap_err().to_string().contains("Invoice has already been paid"));
+	let err = res.unwrap_err();
+	let err_str = format!("{:#}", err);
+	assert!(err_str.contains("Invoice has already been paid"), "actual error: {}", err_str);
 
 	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
 	let vtxos = bark_1.vtxos().await;
@@ -166,7 +173,8 @@ async fn another_bark_pays_invoice_after_first() {
 	bark_1.pay_lightning_wait(invoice.clone(), None).await;
 
 	let res = bark_2.try_pay_lightning(invoice, None, true).await;
-	assert!(res.unwrap_err().to_string().contains("invoice has already been paid"));
+	let err_str = format!("{:#}", res.unwrap_err());
+	assert!(err_str.contains("invoice has already been paid"), "actual error: {}", err_str);
 
 	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
 	let vtxos = bark_2.vtxos().await;
@@ -175,7 +183,9 @@ async fn another_bark_pays_invoice_after_first() {
 
 #[tokio::test]
 async fn bark_check_lightning_payment_twice_succeeds() {
+	// Bucket B — uses bark_1.client() to call wallet.check_lightning_payment.
 	require_bark_version!(> "0.1.4");
+
 
 	let ctx = TestContext::new("lightningd/bark_check_lightning_payment_twice_succeeds").await;
 
@@ -183,7 +193,7 @@ async fn bark_check_lightning_payment_twice_succeeds() {
 
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
 
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &srv).funded(btc(7)).create().await;
 
 	bark_1.board_and_confirm_and_register(&ctx, btc(5)).await;
 
@@ -238,7 +248,8 @@ async fn two_barks_try_to_pay_same_invoice() {
 	bark_1.pay_lightning(invoice.invoice.clone(), None).await;
 
 	let res = bark_2.try_pay_lightning(invoice.invoice, None, true).await;
-	assert!(res.unwrap_err().to_string().contains("payment already in progress"));
+	let err_str = format!("{:#}", res.unwrap_err());
+	assert!(err_str.contains("payment already in progress"), "actual error: {}", err_str);
 
 	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should not have changed");
 	let vtxos = bark_2.vtxos().await;
@@ -263,6 +274,7 @@ async fn bark_pay_ln_fails_then_succeeds() {
 	// Board funds into the Ark
 	bark.board(board_amount).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
 	let board_vtxo = bark.vtxos().await.into_iter().next().unwrap().id;
 
 	// Create a payable invoice
@@ -322,6 +334,7 @@ async fn bark_refresh_ln_change_vtxo() {
 
 	bark_1.board(board_amount).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark_1.barkd()).await;
 
 	// Create a payable invoice
 	let invoice_amount = btc(2);
@@ -361,6 +374,7 @@ async fn bark_refresh_payment_revocation() {
 	// Board funds into the Ark
 	bark_1.board(board_amount).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark_1.barkd()).await;
 
 	// Create a payable invoice
 	let invoice_amount = btc(1);
@@ -703,8 +717,12 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 	ctx.fund_captaind(&srv, btc(10)).await;
 	srv.wait_for_vtxopool(&ctx).await;
 
-	// Start a bark and create a VTXO to be able to board
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(3)).create().await;
+	// bark_1 is the receiver that intentionally never claims. We use a CLI
+	// bark here because the daemon-backed wrapper runs `run_lightning_sync`
+	// in the background and would auto-claim the receive — defeating the
+	// premise of this test. bark_2 (the sender) stays as the daemon under
+	// test so we can exercise its autonomous revocation path.
+	let bark_1 = ctx.bark_cli("bark-1", &srv).funded(btc(3)).create().await;
 	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(3)).create().await;
 
 	let board_amount = btc(2);
@@ -732,8 +750,11 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 	);
 	info!("Intra-ark payment cancellation detected in {:?}", elapsed);
 
-	// Now verify the sender can revoke and recover funds
-	bark_2.maintain().await;
+	// Now verify the sender can revoke and recover funds. barkd's
+	// background lightning-sync loop runs the revocation autonomously, so
+	// we wait for the resulting two VTXOs (change + revocation arkoor)
+	// rather than calling `maintain()`.
+	ark_testing::wait::wait_for_vtxos_count(bark_2.barkd(), 2).await;
 
 	let vtxos = bark_2.vtxos().await;
 	assert_eq!(vtxos.len(), 2, "user should get 2 VTXOs, change and revocation one");
@@ -807,6 +828,10 @@ async fn bark_revoke_expired_pending_ln_payment() {
 
 	// htlc expiry is 6 ahead of current block
 	ctx.generate_blocks(srv.config().htlc_send_expiry_delta as u32 + 6).await;
+	// Wait for the daemon's lightning-sync loop to detect the expired
+	// HTLC, revoke it, and produce the change + revocation VTXOs.
+	ark_testing::wait::wait_for_vtxos_count(bark_1.barkd(), 2).await;
+	ark_testing::wait::wait_for_pending_lightning_send_cleared(bark_1.barkd()).await;
 
 	let vtxos = bark_1.vtxos().await;
 	assert_eq!(vtxos.len(), 2, "user should get 2 VTXOs, change and revocation one");
@@ -1011,8 +1036,13 @@ async fn server_rejects_claim_receive_for_bad_vtxo_proof() {
 	// create a proxy to invalidate the proof
 	let proxy = srv.start_proxy_no_mailbox(InvalidVtxoProofProxy).await;
 
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark1", &proxy.address).funded(btc(3)).create().await);
+	// Start a bark and create a VTXO to be able to board. This stays on
+	// `BarkCli`: the test polls `try_lightning_receive_no_wait` expecting
+	// the claim attempt itself to surface an "vtxo attestation invalid"
+	// error. On `barkd` the autonomous lightning-sync loop performs the
+	// claim and only logs failures internally — the REST surface has no
+	// equivalent of "trigger one claim attempt and return its error".
+	let bark = Arc::new(ctx.bark_cli("bark1", &proxy.address).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -1064,7 +1094,7 @@ async fn server_allows_claim_receive_for_valid_token_but_not_for_invalid_or_used
 	let token = parts.next().unwrap().trim().to_string();
 
 	// Start a bark and don't board anything
-	let bark = Arc::new(ctx.bark("bark1", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark1", &srv).funded(btc(3)).create().await);
 
 	let invoice_info_1 = bark.bolt11_invoice(btc(1)).await;
 	let invoice_info_2 = bark.bolt11_invoice(btc(1)).await;
@@ -1226,10 +1256,12 @@ async fn concurrent_payment_attempts_same_invoice() {
 	// Start a server and link it to our cln installation
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
 
+	// Bucket B — drives concurrent in-process payments via bark.client(),
+	// and uses bark.maintain() to settle revoke state. Stays on BarkCli.
 	// Start a bark with enough funds for multiple potential payments
 	let onchain_amount = btc(10);
 	let board_amount = btc(8);
-	let bark = ctx.bark("bark", &srv).funded(onchain_amount).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(onchain_amount).create().await;
 
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
@@ -1448,6 +1480,7 @@ async fn bark_cannot_cancel_lightning_receive_after_preimage_revealed() {
 	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
 	bark.board(btc(2)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
 
@@ -1462,8 +1495,9 @@ async fn bark_cannot_cancel_lightning_receive_after_preimage_revealed() {
 
 	// Trying to cancel should fail because the preimage has been revealed
 	let err = bark.try_cancel_lightning_receive(&invoice_info.invoice).await.unwrap_err();
-	assert!(err.to_string().contains("cannot cancel: preimage has already been revealed"),
-		"expected preimage-revealed error, got: {err}");
+	let err_str = format!("{:#}", err);
+	assert!(err_str.contains("cannot cancel: preimage has already been revealed"),
+		"expected preimage-revealed error, got: {}", err_str);
 }
 
 /// Test bolt11 receive over a 5-hop lightning route.

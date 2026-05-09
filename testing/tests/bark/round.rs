@@ -104,6 +104,9 @@ async fn refresh_counterparty() {
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	// Wait for bark1's daemon to ingest the arkoor receive (board + round
+	// + arkoor = 3 VTXOs) before driving a counterparty refresh.
+	ark_testing::wait::wait_for_vtxos_count(bark1.barkd(), 3).await;
 
 	let (arkoor_vtxo, others): (Vec<_>, Vec<_>) = bark1.vtxos().await
 		.into_iter()
@@ -114,6 +117,7 @@ async fn refresh_counterparty() {
 		bark1.refresh_counterparty(),
 	);
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 
 	let vtxos = bark1.vtxos().await;
 	// there should still be 3 vtxos
@@ -148,10 +152,10 @@ async fn second_round_attempt() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark1 = ctx.bark("bark1".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1".to_string(), &srv).funded(sat(1_000_000)).create().await;
 	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
-	let bark2 = ctx.bark("bark2".to_string(), &srv).create().await;
+	let bark2 = ctx.bark_cli("bark2".to_string(), &srv).create().await;
 	let bark2_addr = bark2.address().await;
 
 	// Send arkoor package to mailbox
@@ -189,6 +193,16 @@ async fn bark_can_sign_up_to_round_during_signup_phase() {
 	//! push notification) after a round has already begun. The client should be
 	//! able to join the ongoing round during the signup phase, even though it
 	//! wasn't listening when the round started.
+	//!
+	//! Stays on `BarkCli` because the scenario is CLI-shaped: each
+	//! `bark refresh --all` invocation opens a fresh round subscription and
+	//! is expected to receive the in-flight `Attempt` event. The barkd
+	//! daemon keeps a long-lived round subscription and its REST
+	//! `/wallet/refresh/all` can only join *future* rounds — an in-flight
+	//! Attempt has already been consumed by the daemon's listener before
+	//! the REST handler enters `InteractivePending` (see
+	//! `bark/src/round/mod.rs:280`). Reproducing the wake-up flow on the
+	//! daemon would require an explicit "join in-flight round" REST mode.
 
 	let ctx = TestContext::new("bark/bark_can_sign_up_to_round_during_signup_phase").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -196,7 +210,7 @@ async fn bark_can_sign_up_to_round_during_signup_phase() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
 	// Subscribe to logs before triggering
@@ -223,7 +237,7 @@ async fn bark_can_sign_up_to_round_during_signup_phase() {
 async fn delegated_maintenance_refresh() {
 	let ctx = TestContext::new("bark/delegated_maintenance_refresh").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board funds and confirm
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
@@ -301,7 +315,7 @@ async fn stepwise_round() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(1)).await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
 	// let vtxo almost expire
@@ -398,7 +412,7 @@ async fn multiple_round_participations_dont_race() {
 
 	let ctx = TestContext::new("bark/multiple_round_participations_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board some sats and wait for confirmation
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
@@ -459,7 +473,7 @@ async fn refresh_vtxos_and_participate_ongoing_rounds_dont_race() {
 
 	let ctx = TestContext::new("bark/refresh_vtxos_and_participate_ongoing_rounds_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board some sats and wait for confirmation
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
@@ -521,7 +535,7 @@ async fn participate_round_and_progress_pending_dont_race() {
 
 	let ctx = TestContext::new("bark/participate_round_and_progress_pending_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board some sats and wait for confirmation
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
@@ -600,7 +614,7 @@ async fn participate_round_and_event_stream_processing_dont_race() {
 
 	let ctx = TestContext::new("bark/participate_round_and_event_stream_processing_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	// Board some sats and wait for confirmation
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;

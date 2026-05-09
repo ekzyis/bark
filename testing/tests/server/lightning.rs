@@ -86,7 +86,7 @@ async fn server_settles_invoice_from_on_chain_htlc_preimage(
 
 	// bark_recv connects through the proxy so cooperative settlement is blocked.
 	// Skip claim retries; the proxy blocks every attempt, so we want the exit immediately.
-	let bark_recv = ctx.bark("bark-recv", &proxy.address).funded(btc(3)).cfg(|cfg| {
+	let bark_recv = ctx.bark_cli("bark-recv", &proxy.address).funded(btc(3)).cfg(|cfg| {
 		cfg.lightning_receive_claim_retries = 0;
 	}).create().await;
 	bark_recv.board(btc(2)).await;
@@ -167,7 +167,7 @@ async fn reject_revocation_on_successful_lightning_payment() {
 	let board_amount = btc(5);
 
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
-	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(onchain_amount).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &proxy.address).funded(onchain_amount).create().await;
 
 	bark_1.board(board_amount).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -207,7 +207,7 @@ async fn server_refuse_claim_invoice_not_settled() {
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", &proxy.address).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark", &proxy.address).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -235,7 +235,7 @@ async fn server_should_release_hold_invoice_when_subscription_is_canceled() {
 	ctx.fund_captaind(&srv, btc(10)).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark-1", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark-1", &srv).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -276,7 +276,7 @@ async fn server_generated_invoice_has_configured_expiry() {
 	ctx.fund_captaind(&srv, btc(10)).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark-1", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark-1", &srv).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -310,7 +310,7 @@ async fn server_claim_lightning_receive_is_idempotent(
 ) {
 	srv.wait_for_vtxopool(&ctx).await;
 
-	let bark = Arc::new(ctx.bark("bark-1", srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark-1", srv).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -352,7 +352,7 @@ async fn server_returned_htlc_recv_vtxos_identical(
 ) {
 	srv.wait_for_vtxopool(&ctx).await;
 
-	let bark = ctx.bark("bark-1", srv).funded(btc(3)).create().await;
+	let bark = ctx.bark_cli("bark-1", srv).funded(btc(3)).create().await;
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -444,7 +444,7 @@ async fn should_refuse_paying_invoice_not_matching_htlcs() {
 	let proxy = srv.start_proxy_no_mailbox(Proxy(dummy_invoice)).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &proxy.address).funded(btc(3)).create().await;
 	bark_1.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice = lightning.external.invoice(Some(btc(1)), "real invoice", "A real invoice").await;
@@ -482,7 +482,7 @@ async fn should_refuse_paying_invoice_whose_amount_is_higher_than_htlcs() {
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &proxy.address).funded(btc(3)).create().await;
 	bark_1.board(btc(0.5)).await;
 	bark_1.board(btc(0.6)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -504,7 +504,7 @@ async fn should_refuse_ln_pay_input_vtxo_that_is_being_exited() {
 
 	let srv = ctx.captaind("server").lightningd(&lightningd).create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(400_000)).await;
 	bark.board(sat(400_000)).await;
@@ -567,7 +567,7 @@ async fn should_allow_dust_lightning_receive_request() {
 
 	let srv = ctx.captaind("server").lightningd(&lightningd).create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -588,7 +588,7 @@ async fn should_refuse_over_max_vtxo_amount_lightning_receive_request() {
 		cfg.max_vtxo_amount = Some(sat(1_000_000));
 	}).create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -631,7 +631,7 @@ async fn server_can_use_multi_input_from_vtxo_pool() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark", &srv).funded(btc(3)).create().await);
 	let board_amount = btc(2);
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
@@ -675,7 +675,7 @@ async fn server_can_use_vtxo_pool_change_for_next_receive() {
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
 	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark", &srv).funded(btc(3)).create().await);
 	let board_amount = btc(2);
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
@@ -749,7 +749,7 @@ async fn initiate_lightning_payment_fails_without_register_vtxo_transactions() {
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
 
 	// Start a bark and create a VTXO
-	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(3)).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &proxy.address).funded(btc(3)).create().await;
 	bark_1.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice = lightning.external.invoice(Some(btc(1)), "test_payment", "A test payment").await;

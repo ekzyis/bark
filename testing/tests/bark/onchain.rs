@@ -3,6 +3,9 @@ use bitcoincore_rpc::RpcApi;
 
 use ark_testing::{btc, sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
+use ark_testing::wait::{
+	wait_for_boards_synced, wait_for_onchain_balance, wait_for_rounds_complete,
+};
 
 #[tokio::test]
 async fn bark_address_changes() {
@@ -27,8 +30,10 @@ async fn list_utxos() {
 
 	bark.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark.barkd()).await;
 	ctx.refresh_all(&srv, &[&bark]).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wait_for_rounds_complete(&ctx, bark.barkd()).await;
 
 	let addr = bark.get_onchain_address().await;
 	let (_, _offb) = tokio::join!(
@@ -37,9 +42,13 @@ async fn list_utxos() {
 	);
 	ctx.generate_blocks(2).await;
 
-	let utxos = bark.utxos().await;
-
+	// Wait for the daemon's onchain sync to register both the original board
+	// change UTXO (799_228) and the offboard output (200_000 - 938 = 199_062).
 	let offboard_fee = 938;
+	let expected_total = sat(799_228 + 200_000 - offboard_fee);
+	wait_for_onchain_balance(bark.barkd(), expected_total).await;
+
+	let utxos = bark.utxos().await;
 
 	assert_eq!(2, utxos.len());
 	// board change utxo
@@ -58,12 +67,14 @@ async fn onchain_send() {
 	sender.onchain_send(recipient.get_onchain_address().await, sat(200_000)).await;
 	ctx.generate_blocks(1).await;
 
+	wait_for_onchain_balance(recipient.barkd(), sat(200_000)).await;
 	let recipient_balance = recipient.onchain_balance().await;
 	assert_eq!(recipient_balance, sat(200_000));
 
 	sender.onchain_send(recipient.get_onchain_address().await, sat(300_000)).await;
 	ctx.generate_blocks(1).await;
 
+	wait_for_onchain_balance(recipient.barkd(), sat(500_000)).await;
 	let sender_balance = sender.onchain_balance().await;
 	let recipient_balance = recipient.onchain_balance().await;
 	assert_eq!(recipient_balance, sat(500_000));
@@ -95,6 +106,7 @@ async fn onchain_send_many() {
 	sender.onchain_send_many(addresses, amounts).await;
 	ctx.generate_blocks(1).await;
 
+	wait_for_onchain_balance(recipient.barkd(), sat(1_500_000)).await;
 	let utxos = recipient.utxos().await;
 	let client = ctx.bitcoind().sync_client();
 
@@ -120,9 +132,10 @@ async fn onchain_drain() {
 	sender.onchain_drain(recipient.get_onchain_address().await).await;
 	ctx.generate_blocks(1).await;
 
-	let sender_balance = sender.onchain_balance().await;
-	assert_eq!(sender_balance, Amount::ZERO);
-
+	wait_for_onchain_balance(recipient.barkd(), sat(999_443)).await;
 	let recipient_balance = recipient.onchain_balance().await;
 	assert_eq!(recipient_balance, sat(999_443));
+
+	let sender_balance = sender.onchain_balance().await;
+	assert_eq!(sender_balance, Amount::ZERO);
 }

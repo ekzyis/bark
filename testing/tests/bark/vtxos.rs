@@ -2,6 +2,7 @@ use bitcoin::Amount;
 
 use ark_testing::{btc, sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
+use ark_testing::wait::{wait_for_boards_synced, wait_for_rounds_complete, wait_for_vtxos_count};
 
 #[tokio::test]
 async fn list_vtxos() {
@@ -15,16 +16,21 @@ async fn list_vtxos() {
 	// refresh vtxo
 	bark1.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
+	wait_for_boards_synced(bark2.barkd()).await;
 
 	ctx.refresh_all(&srv, &[&bark1]).await;
+	wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	// board vtxo
 	bark1.board(sat(300_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	wait_for_vtxos_count(bark1.barkd(), 3).await;
 
 	let vtxos = bark1.vtxos().await;
 	assert_eq!(3, vtxos.len());
@@ -54,7 +60,10 @@ async fn compute_balance() {
 	// refresh vtxo
 	bark1.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
+	wait_for_boards_synced(bark2.barkd()).await;
 	ctx.refresh_all(&srv, &[&bark1]).await;
+	wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	// board vtxo
@@ -62,6 +71,7 @@ async fn compute_balance() {
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	wait_for_vtxos_count(bark1.barkd(), 3).await;
 
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	let balance = bark1.spendable_balance().await;
@@ -86,20 +96,26 @@ async fn bark_balance_shows_pending_board_sats_until_deeply_confirmed() {
 	assert_eq!(bark1.pending_board_balance().await, board_amount);
 	assert_eq!(bark1.spendable_balance().await, Amount::ZERO);
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 	assert_eq!(bark1.pending_board_balance().await, Amount::ZERO);
 	assert_eq!(bark1.spendable_balance().await, board_amount);
 }
 
+// Stays on `BarkCli`: `drop_vtxos` is a CLI dev command with no
+// equivalent REST endpoint.
 #[tokio::test]
 async fn drop_vtxos() {
 	let ctx = TestContext::new("bark/drop_vtxos").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 
 	// refresh vtxo
 	bark1.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	ctx.refresh_all(&srv, &[&bark1]).await;
+	tokio::join!(
+		srv.trigger_round(),
+		bark1.refresh_all(),
+	);
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	bark1.drop_vtxos().await;

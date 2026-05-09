@@ -1,11 +1,10 @@
 use std::time::Duration;
 
 use ark_testing::{btc, sat, TestContext};
-use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::util::FutureExt;
 use server_log::RoundFinished;
 
-use super::helpers::{wait_for_boards_synced, wait_for_onchain_balance, wait_for_rounds_complete};
+use ark_testing::wait::wait_for_rounds_complete;
 
 /// Verify that the daemon's round-event loop automatically schedules a
 /// maintenance refresh for VTXOs approaching expiry. Triggers a round on
@@ -16,12 +15,7 @@ async fn maintenance_refresh_auto_barkd() {
 	let ctx = TestContext::new("barkd/maintenance_refresh_auto_barkd").await;
 
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).funded(sat(100_000)).create().await;
-
-	wait_for_onchain_balance(&barkd, sat(100_000)).await;
-	barkd.board_all().await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	wait_for_boards_synced(&barkd).await;
+	let barkd = ctx.barkd("barkd1", &srv).boarded(sat(100_000)).create().await;
 
 	let vtxos_before = barkd.vtxos(None).await;
 	assert_eq!(vtxos_before.len(), 1, "should have one vtxo after boarding");

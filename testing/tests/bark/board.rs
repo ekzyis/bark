@@ -14,6 +14,7 @@ use ark_testing::{btc, require_bark_version, sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::ToAltString;
+use ark_testing::wait::wait_for_boards_synced;
 
 #[tokio::test]
 async fn board_bark() {
@@ -29,6 +30,7 @@ async fn board_bark() {
 	assert!(matches!(vtxo.state, VtxoStateInfo::Locked { .. }));
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	assert_eq!(sat(BOARD_AMOUNT), bark1.spendable_balance().await);
 
@@ -52,6 +54,7 @@ async fn board_twice_bark() {
 	assert!(vtxos.iter().all(|v| matches!(v.state, VtxoStateInfo::Locked { .. })));
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	assert_eq!(sat(BOARD_AMOUNT) * 2, bark1.spendable_balance().await);
 
@@ -75,6 +78,7 @@ async fn board_all_bark() {
 	assert!(matches!(vtxo.state, VtxoStateInfo::Locked { .. }));
 
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	// Check that we emptied our onchain balance
 	assert_eq!(bark1.onchain_balance().await, Amount::ZERO);
@@ -161,6 +165,7 @@ async fn bark_recover_unregistered_board() {
 	assert_eq!(bark.vtxos().await.len(), 1);
 
 	ctx.generate_blocks(12).await;
+	wait_for_boards_synced(bark.barkd()).await;
 	// The board registration will succeed during maintenance her and the pending board balance should be 0.
 	assert_eq!(bark.pending_board_balance().await, Amount::ZERO);
 }
@@ -209,7 +214,7 @@ async fn board_tx_rejects_wrong_expiry_height() {
 
 	let ctx = TestContext::new("bark/board_tx_rejects_wrong_expiry_height").await;
 	let srv = ctx.captaind("server").create().await;
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(100_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(100_000)).create().await;
 
 	let wallet = bark1.client().await;
 	let mut onchain = bark1.onchain_wallet().await;
@@ -282,7 +287,7 @@ async fn board_tx_full_flow() {
 	const BOARD_AMOUNT: u64 = 90_000;
 	let ctx = TestContext::new("bark/board_tx_full_flow").await;
 	let srv = ctx.captaind("server").create().await;
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(100_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(100_000)).create().await;
 
 	let wallet = bark1.client().await;
 	let mut onchain = bark1.onchain_wallet().await;

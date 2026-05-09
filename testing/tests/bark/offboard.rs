@@ -6,6 +6,7 @@ use bark_json::movements::{MovementDestination, PaymentMethod};
 use ark_testing::{btc, sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::util::ToAltString;
+use ark_testing::wait::{wait_for_boards_synced, wait_for_rounds_complete, wait_for_vtxos_count};
 
 #[tokio::test]
 async fn offboard_all() {
@@ -17,13 +18,18 @@ async fn offboard_all() {
 	bark1.board(sat(200_000)).await;
 	bark2.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
+	wait_for_boards_synced(bark2.barkd()).await;
 
 	ctx.refresh_all(&srv, &[&bark1]).await;
+	wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	wait_for_vtxos_count(bark1.barkd(), 3).await;
 
 	let address = ctx.bitcoind().get_new_address();
 
@@ -69,15 +75,20 @@ async fn offboard_vtxos() {
 	// refresh vtxo
 	bark1.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
+	wait_for_boards_synced(bark2.barkd()).await;
 	ctx.refresh_all(&srv, &[&bark1]).await;
+	wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
 
 	// board vtxo
 	bark1.board(sat(300_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	wait_for_vtxos_count(bark1.barkd(), 3).await;
 
 	let vtxos = bark1.vtxos().await;
 	assert_eq!(3, vtxos.len(), "vtxos: {:?}", vtxos);
@@ -166,6 +177,7 @@ async fn bark_send_onchain_too_much() {
 	let board_amount = sat(800_000);
 	bark1.board(board_amount).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	let addr = bark2.get_onchain_address().await;
 

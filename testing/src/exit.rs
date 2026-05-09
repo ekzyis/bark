@@ -7,7 +7,7 @@ use log::warn;
 
 use bark_json::exit::error::ExitError;
 
-use crate::{Bark, TestContext};
+use crate::{BarkLike, TestContext};
 
 /// Progresses a bark's exits until all exit transactions have been confirmed
 /// on-chain, i.e. until every exit is in the [ExitState::AwaitingDelta] state.
@@ -16,7 +16,7 @@ use crate::{Bark, TestContext};
 /// are confirmed and does NOT advance to the user's claimable height.  This is
 /// useful for tests that need to observe watchman behaviour in the window between
 /// "exit tx confirmed" and "user can claim".
-pub async fn progress_exit_until_awaiting_delta(ctx: &TestContext, bark: &Bark) {
+pub async fn progress_exit_until_awaiting_delta(ctx: &TestContext, bark: &dyn BarkLike) {
 	let mut previous = None;
 	let mut attempts = 0;
 	while attempts < 30 {
@@ -91,7 +91,7 @@ fn check_exit_requires_confirmations(exit: &ExitProgressStatus) -> bool {
 	}
 }
 
-pub async fn complete_exit(ctx: &TestContext, bark: &Bark) {
+pub async fn complete_exit(ctx: &TestContext, bark: &dyn BarkLike) {
 	let mut flip = false;
 	let mut previous = None;
 	let mut attempts = 0;

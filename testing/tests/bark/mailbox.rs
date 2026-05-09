@@ -19,64 +19,89 @@ async fn reject_arkoor_with_bad_signature() {
 	#[derive(Clone)]
 	struct InvalidSigProxy;
 
+	fn tamper(msg: protos::mailbox_server::MailboxMessage) -> protos::mailbox_server::MailboxMessage {
+		use protos::mailbox_server::{mailbox_message, ArkoorMessage};
+		let Some(message) = msg.message.as_ref() else { return msg };
+		let mut vtxo = match message {
+			Message::Arkoor(m) => Vtxo::deserialize(&m.vtxos[0]).unwrap(),
+			_ => return msg,
+		};
+		vtxo.invalidate_final_sig();
+		let arkoor = ArkoorMessage { vtxos: vec![vtxo.serialize()] };
+		protos::mailbox_server::MailboxMessage {
+			message: Some(mailbox_message::Message::Arkoor(arkoor)),
+			checkpoint: msg.checkpoint,
+		}
+	}
+
 	#[async_trait::async_trait]
 	impl captaind::proxy::MailboxRpcProxy for InvalidSigProxy {
+		// Daemon-backed bark uses `subscribe_mailbox` (streaming). CLI uses
+		// `read_mailbox` (one-shot). Tamper both so the test works either
+		// way.
 		async fn read_mailbox(
 			&self, upstream: &mut MailboxClient, req: protos::mailbox_server::MailboxRequest,
 		) -> Result<protos::mailbox_server::MailboxMessages, tonic::Status> {
-			use protos::mailbox_server::{mailbox_message, ArkoorMessage};
-
 			let response = upstream.read_mailbox(req).await?.into_inner();
-			let message = response.messages[0].message.as_ref().unwrap();
-			let mut vtxo = match message {
-				Message::Arkoor(message) => {
-					Vtxo::deserialize(&message.vtxos[0]).unwrap()
-				},
-				_ => panic!("unexpected message type"),
-			};
-			vtxo.invalidate_final_sig();
-			let message = ArkoorMessage { vtxos: vec![vtxo.serialize()] };
+			let messages = response.messages.into_iter().map(tamper).collect();
+			Ok(protos::mailbox_server::MailboxMessages { messages, have_more: response.have_more })
+		}
 
-			Ok(protos::mailbox_server::MailboxMessages {
-				messages: vec![protos::mailbox_server::MailboxMessage {
-					message: Some(mailbox_message::Message::Arkoor(message)),
-					checkpoint: 0,
-				}],
-				have_more: false,
-			})
+		async fn subscribe_mailbox(
+			&self, upstream: &mut MailboxClient, req: protos::mailbox_server::MailboxRequest,
+		) -> Result<Box<dyn futures::Stream<Item = Result<protos::mailbox_server::MailboxMessage, tonic::Status>> + Unpin + Send + 'static>, tonic::Status> {
+			use futures::StreamExt;
+			let stream = upstream.subscribe_mailbox(req).await?.into_inner();
+			Ok(Box::new(stream.map(|res| res.map(tamper))))
 		}
 	}
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	// Daemon-backed: the wrapper exposes `command_log_file()` as the
+	// daemon's `<datadir>/debug.log`, which captures the same `bark::*`
+	// log lines the CLI's `commands.log` would.
 	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
 
-	// refresh vtxo
+	// board and wait for the daemon to register the spendable vtxo
 	bark1.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark1.barkd()).await;
 
 	// create a proxy to return an arkoor with invalid signatures
 	let proxy = srv.start_proxy_with_mailbox((), InvalidSigProxy).await;
 
-	// create a third wallet to receive the invalid arkoor
+	// create a second wallet behind the proxy to receive the (tampered) arkoor
 	let bark2 = ctx.bark("bark2".to_string(), &proxy.address).create().await;
 	let bark2_addr = bark2.address().await;
 
 	// Send arkoor package to mailbox
 	bark1.send_oor(bark2_addr, sat(10_000)).await;
 
-	// we should drop invalid arkoors
+	// The daemon's autonomous mailbox sync will pull the message and reject
+	// the tampered VTXO. Poll the daemon's log file for the rejection
+	// message — the line lands once the read+verify cycle has run, which is
+	// also our signal that the daemon got far enough to attempt the claim.
+	let log_path = bark2.command_log_file();
+	let deadline = std::time::Instant::now() + Duration::from_secs(15);
+	let mut saw_rejection = false;
+	while std::time::Instant::now() < deadline {
+		if let Ok(file) = std::fs::File::open(&log_path) {
+			if io::BufReader::new(file).lines().any(|line| {
+				let line = line.unwrap_or_default();
+				line.contains("Received invalid arkoor VTXO") &&
+					line.contains("error verifying one of the genesis transitions \
+						(idx=2/3 type=arkoor): invalid signature")
+			}) {
+				saw_rejection = true;
+				break;
+			}
+		}
+		tokio::time::sleep(Duration::from_millis(250)).await;
+	}
+	assert!(saw_rejection, "expected daemon to log the invalid-arkoor rejection");
+
+	// And no VTXO should have been ingested.
 	assert_eq!(bark2.vtxos().await.len(), 0);
-
-	// check that we saw a log
-	tokio::time::sleep(Duration::from_millis(250)).await;
-
-
-	assert!(io::BufReader::new(std::fs::File::open(bark2.command_log_file()).unwrap()).lines().any(|line| {
-		let line = line.unwrap();
-		line.contains("Received invalid arkoor VTXO") &&
-		line.contains("error verifying one of the genesis transitions \
-			(idx=2/3 type=arkoor): invalid signature")
-	}));
 }
 
 #[tokio::test]
@@ -86,12 +111,12 @@ async fn accept_mailbox() {
 	let ctx = TestContext::new("bark/accept_mailbox").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
-	let bark = ctx.bark("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
 
 	let _board = bark.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	let bark2 = ctx.bark("bark2", &srv).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
 	bark.send_oor(bark2.address().await, sat(100_000)).await;
 
 	bark2.maintain().await;
@@ -110,7 +135,7 @@ async fn accept_mailbox() {
 	let err = bark.try_import_vtxos(&[&vtxo_hex]).await.unwrap_err();
 	assert!(err.to_string().contains("signable clause") || err.to_string().contains("not owned"), "expected ownership error, got: {}", err);
 
-	let bark3 = ctx.bark("bark3", &srv).create().await;
+	let bark3 = ctx.bark_cli("bark3", &srv).create().await;
 	bark.send_oor(bark3.address().await, sat(50_000)).await;
 	bark.send_oor(bark3.address().await, sat(60_000)).await;
 
@@ -132,7 +157,7 @@ async fn accept_mailbox() {
 	assert_eq!(imported.len(), 2, "should have imported 2 VTXOs");
 	assert_eq!(bark3.vtxos().await.len(), 2, "bark3 should have 2 VTXOs after bulk import");
 
-	let bark4 = ctx.bark("bark4", &srv).create().await;
+	let bark4 = ctx.bark_cli("bark4", &srv).create().await;
 	bark.send_oor(bark4.address().await, sat(40_000)).await;
 	bark4.maintain().await;
 	assert_eq!(bark4.vtxos().await.len(), 1, "bark4 should have 1 VTXO");
@@ -191,8 +216,8 @@ async fn recovery_mailbox_receives_vtxo_ids() {
 	let ctx = TestContext::new("bark/recovery_mailbox_receives_vtxo_ids").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
 
 	let mut mb_rpc = srv.get_mailbox_public_rpc().await;
 
@@ -244,7 +269,7 @@ async fn recovery_mailbox_lightning_send_change() {
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
 
 	// Start a bark and board
-	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(btc(3)).create().await;
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let mut mb_rpc = srv.get_mailbox_public_rpc().await;
@@ -286,7 +311,7 @@ async fn recovery_mailbox_lightning_send_revoke() {
 	srv.wait_for_vtxopool(&ctx).await;
 
 	// Start a bark and board
-	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(btc(3)).create().await;
 	bark.board(btc(2)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 	bark.sync().await;
@@ -331,7 +356,7 @@ async fn recovery_mailbox_lightning_receive() {
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
 
 	// Start a bark and board to be able to receive lightning
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark", &srv).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let mut mb_rpc = srv.get_mailbox_public_rpc().await;

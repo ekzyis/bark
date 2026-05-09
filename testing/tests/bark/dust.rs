@@ -1,6 +1,7 @@
 use bitcoin_ext::P2TR_DUST_SAT;
 
 use ark_testing::{btc, sat, TestContext};
+use ark_testing::wait::{wait_for_boards_synced, wait_for_vtxos_count};
 
 #[tokio::test]
 async fn bark_allows_sending_dust_arkoor_but_errors_on_dust_refresh() {
@@ -11,9 +12,11 @@ async fn bark_allows_sending_dust_arkoor_but_errors_on_dust_refresh() {
 
 	let board_amount = sat(800_000);
 	bark1.board_and_confirm_and_register(&ctx, board_amount).await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	let dust_amount = sat(P2TR_DUST_SAT - 1);
 	bark1.try_send_oor(&bark2.address().await, dust_amount, true).await.unwrap();
+	wait_for_vtxos_count(bark2.barkd(), 1).await;
 
 	let err = bark2.try_refresh_all_no_retry().await.unwrap_err();
 	let err_str = format!("{err:?}");

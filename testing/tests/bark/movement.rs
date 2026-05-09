@@ -14,6 +14,10 @@ use bitcoin_ext::TaprootSpendInfoExt;
 
 use ark_testing::{btc, require_bark_version, sat, signed_sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
+use ark_testing::wait::{
+	wait_for_boards_synced, wait_for_history_count, wait_for_rounds_complete,
+	wait_for_vtxos_count,
+};
 use ark_testing::util::FutureExt;
 
 fn assert_vec_unsorted_equal(mut a: Vec<VtxoId>, mut b: Vec<VtxoId>) {
@@ -33,12 +37,13 @@ async fn arkoor_send_receive() {
 	bark1.board(sat(100_000)).await;
 	bark1.board(sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark1.sync().await;
+	wait_for_boards_synced(bark1.barkd()).await;
 
 	// Send funds using three VTXOs.
 	let bark1_vtxos_pre_pay = bark1.vtxo_ids().await;
 	let bark2_addr = bark2.address().await;
 	bark1.send_oor(&bark2_addr, sat(230_000)).await;
+	wait_for_vtxos_count(bark2.barkd(), 3).await;
 	let bark1_vtxos_post_pay = bark1.vtxo_ids().await;
 	let bark2_vtxos = bark2.vtxo_ids().await;
 
@@ -357,7 +362,7 @@ async fn movement_offboard() {
 	bark.board(sat(100_000)).await;
 	bark.board(sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark.sync().await;
+	wait_for_boards_synced(bark.barkd()).await;
 
 	let vtxos = bark.vtxos().await;
 	assert_eq!(vtxos.len(), 3);
@@ -410,12 +415,14 @@ async fn round_refresh() {
 	bark.board(sat(100_000)).await;
 	bark.board(sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark.sync().await;
+	wait_for_boards_synced(bark.barkd()).await;
 
 	let vtxos_pre_refresh = bark.vtxo_ids().await;
 	assert_eq!(vtxos_pre_refresh.len(), 3);
 	ctx.refresh_all(&srv, &[&bark]).await;
+	wait_for_rounds_complete(&ctx, bark.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wait_for_history_count(bark.barkd(), 4).await;
 	let vtxos_post_refresh = bark.vtxo_ids().await;
 
 	let movement = bark.history().await.last().cloned().unwrap();
@@ -450,6 +457,7 @@ async fn movement_send_onchain() {
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board_and_confirm_and_register(&ctx, sat(100_000)).await;
+	wait_for_boards_synced(bark.barkd()).await;
 
 	// 1 consumed VTXO and 1 change VTXO
 	let vtxos_pre_send = bark.vtxo_ids().await;
@@ -457,7 +465,7 @@ async fn movement_send_onchain() {
 	let amount = sat(50_000);
 	let offboard = bark.send_onchain(&addr, amount).await;
 	ctx.generate_blocks(2).await;
-	bark.maintain().await;
+	wait_for_history_count(bark.barkd(), 2).await;
 	let vtxos_post_send = bark.vtxo_ids().await;
 
 	let offboard_fee = sat(938);
@@ -514,8 +522,9 @@ async fn list_movements() {
 	bark2.board(sat(800_000)).await;
 	bark1.board(sat(300_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark1.sync().await;
-	bark2.sync().await;
+	wait_for_boards_synced(bark1.barkd()).await;
+	wait_for_boards_synced(bark2.barkd()).await;
+	wait_for_history_count(bark1.barkd(), 1).await;
 	let movements = bark1.history().await;
 	assert_eq!(movements.len(), 1);
 	assert_eq!(movements.last().unwrap().input_vtxos.len(), 0);
@@ -526,6 +535,8 @@ async fn list_movements() {
 
 	// oor change
 	bark1.send_oor(&bark2.address().await, sat(150_000)).await;
+	wait_for_vtxos_count(bark2.barkd(), 2).await;
+	wait_for_history_count(bark1.barkd(), 2).await;
 	let movements = bark1.history().await;
 	assert_eq!(movements.len(), 2);
 	assert_eq!(movements.last().unwrap().effective_balance, signed_sat(-150_000));
@@ -536,7 +547,9 @@ async fn list_movements() {
 
 	// refresh vtxos - trigger round manually
 	ctx.refresh_all(&srv, &[&bark1]).await;
+	wait_for_rounds_complete(&ctx, bark1.barkd()).await;
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wait_for_history_count(bark1.barkd(), 3).await;
 
 	let movements = bark1.history().await;
 	assert_eq!(movements.len(), 3);
@@ -549,6 +562,7 @@ async fn list_movements() {
 
 	// oor vtxo
 	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+	wait_for_history_count(bark1.barkd(), 4).await;
 	let movements = bark1.history().await;
 
 	assert_eq!(movements.len(), 4);

@@ -41,7 +41,7 @@ const COMMAND_LOG_FILE: &str = "commands.log";
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
-pub struct Bark {
+pub struct BarkCli {
 	name: String,
 	datadir: PathBuf,
 	config: Config,
@@ -51,7 +51,7 @@ pub struct Bark {
 	command_log: Mutex<fs::File>,
 }
 
-impl Bark {
+impl BarkCli {
 	fn cmd() -> TokioCommand {
 		let e = env::var(BARK_EXEC).expect("BARK_EXEC env not set");
 		let exec = resolve_path(e).expect("failed to resolve BARK_EXEC");
@@ -80,14 +80,14 @@ impl Bark {
 		version.to_string()
 	}
 
-	/// Creates Bark client with an optional bitcoind daemon.
+	/// Creates BarkCli client with an optional bitcoind daemon.
 	pub async fn new(
 		name: impl AsRef<str>,
 		datadir: impl AsRef<Path>,
 		network: BarkNetwork,
 		config: Config,
 		bitcoind: Option<Arc<Bitcoind>>,
-	) -> Bark {
+	) -> BarkCli {
 		Self::try_new(name, datadir, network, config, bitcoind).await.unwrap()
 	}
 
@@ -97,7 +97,7 @@ impl Bark {
 		network: BarkNetwork,
 		config: Config,
 		bitcoind: Option<Arc<Bitcoind>>,
-	) -> anyhow::Result<Bark> {
+	) -> anyhow::Result<BarkCli> {
 		Self::try_new_with_create_opts(name, datadir, network, config, bitcoind, None, None, false).await
 	}
 
@@ -110,7 +110,7 @@ impl Bark {
 		mnemonic: Option<String>,
 		birthday: Option<BlockHeight>,
 		force: bool,
-	) -> anyhow::Result<Bark> {
+	) -> anyhow::Result<BarkCli> {
 		let datadir = datadir.as_ref().to_path_buf();
 
 		if datadir.exists() {
@@ -161,7 +161,7 @@ impl Bark {
 			bail!("Failed to create {}: stderr: {}; stdout: {}", name.as_ref(), stderr, stdout);
 		}
 
-		Ok(Bark {
+		Ok(BarkCli {
 			bitcoind,
 			config: config,
 			name: name.as_ref().to_string(),
@@ -541,7 +541,7 @@ impl Bark {
 
 		// In 0.1.0-beta.8 and before the command was `lightning pay <invoice>`.
 		// Since 0.1.0-beta.9 and onwards it is `lightning pay invoice <invoice>`.
-		let version = crate::util::BarkVersion::parse(&Bark::version().await);
+		let version = crate::util::BarkVersion::parse(&BarkCli::version().await);
 		let cutoff = crate::util::BarkVersion::parse("0.1.0-beta.8");
 		let mut args = if version > cutoff {
 			vec!["lightning", "pay", "invoice", &destination, "--verbose"]
@@ -666,7 +666,7 @@ impl Bark {
 	{
 		// In 0.1.0-beta.8 and before the command was `lightning status <filter>`.
 		// Since 0.1.0-beta.9 and onwards it is `lightning receive status <filter>`.
-		let version = crate::util::BarkVersion::parse(&Bark::version().await);
+		let version = crate::util::BarkVersion::parse(&BarkCli::version().await);
 		let cutoff = crate::util::BarkVersion::parse("0.1.0-beta.8");
 		let filter = filter.to_string();
 		let args: Vec<&str> = if version > cutoff {
@@ -875,7 +875,7 @@ impl Bark {
 	{
 		let args: Vec<String> = args.into_iter().map(|x| x.as_ref().to_string()).collect();
 
-		let mut command = Bark::cmd();
+		let mut command = BarkCli::cmd();
 
 		if let Ok(nb) = env::var(BARK_TOKIO_WORKER_THREADS) {
 			command.env("TOKIO_WORKER_THREADS", nb);
@@ -1003,7 +1003,7 @@ impl Bark {
 	///
 	/// Copies the entire data directory so the clone has an identical wallet
 	/// state (same keys, vtxos, exit entries, etc.).
-	pub async fn full_clone(&self, new_name: &str) -> Bark {
+	pub async fn full_clone(&self, new_name: &str) -> BarkCli {
 		let datadir = {
 			let mut buf = self.datadir.clone();
 			assert!(buf.pop());
@@ -1020,7 +1020,7 @@ impl Bark {
 		let bitcoind = self.bitcoind.clone().expect("can only clone bark with bitcoind");
 		let cfg = self.config.clone();
 
-		Bark {
+		BarkCli {
 			bitcoind: Some(bitcoind),
 			config: cfg,
 			name: new_name.to_string(),
