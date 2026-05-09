@@ -10,3 +10,27 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [profile.ci-merge-train]
 slow-timeout = { period = "60s", terminate-after = 5 }
 retries = 3
+
+# Resource-heavy integration tests. Each spawns several daemons (barkd /
+# captaind / watchmand + bitcoind + sqlite) and/or drives exits across many
+# blocks. In isolation they finish well under a minute, but under default
+# scheduling they pile up at the tail of a full run and trip the slow-timeout
+# kill. `threads-required` weights each against nextest's thread pool so fewer
+# heavy tests run concurrently.
+#
+# NB: the test() predicate matches the `module::test` path only; the binary is
+# matched separately via binary(...). A `binary::module::test` string silently
+# matches nothing.
+[[profile.default.overrides]]
+filter = 'test(=exit::exit_round)'
+threads-required = 8
+
+[[profile.default.overrides]]
+filter = 'test(=exit::double_exit_call)'
+threads-required = 4
+
+# These pass in isolation in <35s but got starved at the tail of a full
+# `just int` run and hit the 180s kill.
+[[profile.default.overrides]]
+filter = 'test(=onchain_wallet::list_utxos) + test(=watchman::watchman_sweeps_arkoor_vtxos_sender_exit) + test(=watchman::watchman_sweeps_round_leftovers_after_exits)'
+threads-required = 4
