@@ -40,6 +40,35 @@ pub type HealthClient = tonic_health::pb::health_client::HealthClient<tonic::tra
 pub const CAPTAIND_CONFIG_FILE: &str = "config.toml";
 pub const HUMAN_READABLE_LOGFILE: &str = "stdout.hr.log";
 
+/// Retry a tonic gRPC `connect` for ~2 seconds, masking transient
+/// connection refusals after the daemon's `is_ready` probe has passed.
+async fn connect_with_retry<T, F, Fut, E>(name: &str, mut f: F) -> T
+where
+	F: FnMut() -> Fut,
+	Fut: std::future::Future<Output = Result<T, E>>,
+	E: std::fmt::Debug,
+{
+	const ATTEMPTS: usize = 10;
+	const BACKOFF: Duration = Duration::from_millis(200);
+
+	let mut last_err: Option<E> = None;
+	for attempt in 0..ATTEMPTS {
+		match f().await {
+			Ok(client) => return client,
+			Err(e) => {
+				last_err = Some(e);
+				if attempt + 1 < ATTEMPTS {
+					tokio::time::sleep(BACKOFF).await;
+				}
+			}
+		}
+	}
+	panic!(
+		"can't connect {} after {} attempts: {:?}",
+		name, ATTEMPTS, last_err.unwrap(),
+	);
+}
+
 
 pub trait SlogHandler: Send + Sync + 'static {
 	/// Process a log line. Return true when you're done.
@@ -189,11 +218,13 @@ impl Captaind {
 	}
 
 	pub async fn get_public_rpc(&self) -> ArkClient {
-		ArkClient::connect(self.ark_url()).await.expect("can't connect server public rpc")
+		let url = self.ark_url();
+		connect_with_retry("server public rpc", || ArkClient::connect(url.clone())).await
 	}
 
 	pub async fn get_mailbox_public_rpc(&self) -> MailboxClient {
-		MailboxClient::connect(self.ark_url()).await.expect("can't connect server public rpc")
+		let url = self.ark_url();
+		connect_with_retry("server mailbox public rpc", || MailboxClient::connect(url.clone())).await
 	}
 
 	pub async fn start_proxy_no_mailbox(&self, proxy: impl ArkRpcProxy) -> ArkRpcProxyServer {
@@ -209,19 +240,23 @@ impl Captaind {
 	}
 
 	pub async fn get_wallet_rpc(&self) -> WalletAdminClient {
-		WalletAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server wallet rpc")
+		let url = self.inner.admin_url();
+		connect_with_retry("server wallet rpc", || WalletAdminClient::connect(url.clone())).await
 	}
 
 	pub async fn get_round_rpc(&self) -> RoundAdminClient {
-		RoundAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server wallet rpc")
+		let url = self.inner.admin_url();
+		connect_with_retry("server round rpc", || RoundAdminClient::connect(url.clone())).await
 	}
 
 	pub async fn get_sweep_rpc(&self) -> SweepAdminClient {
-		SweepAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server wallet rpc")
+		let url = self.inner.admin_url();
+		connect_with_retry("server sweep rpc", || SweepAdminClient::connect(url.clone())).await
 	}
 
 	pub async fn get_ban_rpc(&self) -> BanAdminClient {
-		BanAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server ban rpc")
+		let url = self.inner.admin_url();
+		connect_with_retry("server ban rpc", || BanAdminClient::connect(url.clone())).await
 	}
 
 	pub async fn ban_vtxo(&self, vtxo_id: ark::VtxoId, ban_blocks: u32) {
@@ -409,9 +444,9 @@ impl DaemonHelper for CaptaindHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		let public_port = portpicker::pick_unused_port().expect("No ports free");
-		let admin_port = portpicker::pick_unused_port().expect("No ports free");
-		let integration_port = portpicker::pick_unused_port().expect("No ports free");
+		let public_port = crate::port::reserve_port();
+		let admin_port = crate::port::reserve_port();
+		let integration_port = crate::port::reserve_port();
 
 		let public_address = format!("0.0.0.0:{}", public_port);
 		let admin_address = format!("127.0.0.1:{}", admin_port);

@@ -309,9 +309,9 @@ impl DaemonHelper for LightningDHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		let grpc_port = portpicker::pick_unused_port().expect("No ports free");
-		let hold_port = portpicker::pick_unused_port().expect("No ports free");
-		let port = portpicker::pick_unused_port().expect("No ports free");
+		let grpc_port = crate::port::reserve_port();
+		let hold_port = crate::port::reserve_port();
+		let port = crate::port::reserve_port();
 
 		trace!("Reserved grpc_port={}, hold_port={} and port={}", grpc_port, hold_port, port);
 		let mut state = self.state.lock().await;

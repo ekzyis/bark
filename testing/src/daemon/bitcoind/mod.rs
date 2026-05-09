@@ -350,9 +350,9 @@ impl DaemonHelper for BitcoindHelper {
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
 		let mut state = self.state.lock();
-		state.rpc_port = Some(portpicker::pick_unused_port().expect("A port is free"));
-		state.p2p_port = Some(portpicker::pick_unused_port().expect("A port is free"));
-		state.zmq_port = Some(portpicker::pick_unused_port().expect("A port is free"));
+		state.rpc_port = Some(crate::port::reserve_port());
+		state.p2p_port = Some(crate::port::reserve_port());
+		state.zmq_port = Some(crate::port::reserve_port());
 
 		Ok(())
 	}

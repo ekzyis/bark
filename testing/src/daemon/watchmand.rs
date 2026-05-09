@@ -226,7 +226,7 @@ impl DaemonHelper for WatchmandHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		let admin_port = portpicker::pick_unused_port().expect("No ports free");
+		let admin_port = crate::port::reserve_port();
 		let admin_address = format!("127.0.0.1:{}", admin_port);
 		trace!("admin rpc address: {}", admin_address.to_string());
 		self.cfg.lock().admin_address = Some(SocketAddr::from_str(admin_address.as_str())?);
