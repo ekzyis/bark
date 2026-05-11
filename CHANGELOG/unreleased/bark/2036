@@ -1,0 +1,8 @@
+- Validate VTXO policy block heights and deltas at config parse time
+  `vtxo_exit_margin` and `htlc_recv_claim_delta` are now bounded such that
+  values that would cause invalid relative or absolute locktimes are rejected
+  when loading the bark config rather than panicking later.
+  [#2036](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2036)
+  - **BREAKING:** `Config::vtxo_exit_margin` and `Config::htlc_recv_claim_delta`
+    are now `ark::vtxo::policy::PolicyBlockDelta` instead of `BlockDelta`.
+    Construct values with `PolicyBlockDelta::new(n)?` or `n.try_into()?`.

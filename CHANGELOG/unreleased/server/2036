@@ -1,0 +1,24 @@
+- Validate VTXO policy block heights and deltas at config parse time
+  Server config fields that feed into VTXO policy locktimes are now bounded
+  such that values that would produce invalid relative or absolute locktimes
+  are rejected when loading captaind's config rather than panicking later.
+  Redundant re-validations at `ark_info()`, `BoardBuilder`, `SignedTreeBuilder`,
+  and `VtxoTreeSpec` call sites collapse to plain field reads.
+
+  Internal state that holds round / HTLC expiry heights is now typed as
+  `PolicyBlockHeight` end-to-end: `StoredRound::expiry_height`,
+  `SigningVtxoTree::expiry_height`, the `Server::cosign_board` and
+  `Server::cosign_vtxo_tree` signatures, and the gRPC ingress in
+  `request_board_cosign` validate to `PolicyBlockHeight` at the boundary
+  rather than deep inside business logic.
+
+  [#2036](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2036)
+  - **BREAKING:** `Config::vtxo_lifetime`, `Config::vtxo_exit_delta`,
+    `Config::htlc_expiry_delta`, `Config::htlc_send_expiry_delta`,
+    `Config::max_user_invoice_cltv_delta`, and
+    `vtxopool::Config::vtxo_lifetime` are now
+    `ark::vtxo::policy::PolicyBlockDelta` instead of `BlockDelta`.
+    Construct values with `PolicyBlockDelta::new(n)?` or `n.try_into()?`.
+  - **BREAKING:** `Server::cosign_board` and `Server::cosign_vtxo_tree` now
+    take `expiry_height: PolicyBlockHeight` instead of `BlockHeight`.
+  - **BREAKING:** `StoredRound::expiry_height` is now `PolicyBlockHeight`.
