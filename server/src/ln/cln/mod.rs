@@ -44,6 +44,7 @@ use tonic::transport::{Channel, Uri};
 use tracing::{debug, error, info, trace, warn};
 use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::mailbox::MailboxIdentifier;
+use ark::vtxo::policy::PolicyBlockDelta;
 use cln_rpc::node_client::NodeClient;
 
 use crate::Server;
@@ -729,7 +730,7 @@ struct ClnManagerProcess {
 	mailbox_manager: Arc<crate::mailbox_manager::MailboxManager>,
 	settler: Arc<HtlcSettler>,
 
-	htlc_expiry_delta: BlockDelta,
+	htlc_expiry_delta: PolicyBlockDelta,
 }
 
 impl ClnManagerProcess {
@@ -1026,7 +1027,7 @@ impl ClnManagerProcess {
 
 		// NB: we don't want lightning payment to take more time than the htlc-send expiry
 		let max_cltv_expiry_delta = htlc_send_expiry_height
-			.checked_sub(tip + self.htlc_expiry_delta as BlockHeight)
+			.checked_sub(tip + self.htlc_expiry_delta.to_raw() as BlockHeight)
 			.context("HTLC expiry height is too soon to perform a lightning payment")?;
 
 		// Call pay over GRPC

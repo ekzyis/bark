@@ -13,7 +13,7 @@ use ark::arkoor::ArkoorDestination;
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, Preimage};
 use ark::util::IteratorExt;
-use bitcoin_ext::BlockHeight;
+use ark::vtxo::policy::PolicyBlockHeight;
 
 use crate::{Wallet, WalletVtxo};
 use crate::lightning::lnaddr_invoice;
@@ -350,8 +350,8 @@ impl Wallet {
 		let min_vtxo_expiry = payment.htlc_vtxos.iter()
 			.map(|v| v.vtxo.expiry_height())
 			.min().context("no HTLC VTXOs for expiry check")?;
-		let expired = tip > policy.htlc_expiry
-			|| tip > min_vtxo_expiry.saturating_sub(self.config().vtxo_refresh_expiry_threshold);
+		let expired = tip > policy.htlc_expiry.to_raw()
+			|| min_vtxo_expiry.blocks_until(tip) < self.config().vtxo_refresh_expiry_threshold;
 
 		let should_revoke = match response {
 			Ok(Some(PaymentStatus::Success(status))) => {
@@ -391,7 +391,7 @@ impl Wallet {
 				// if one of the htlc is about to expire, we exit all of them.
 				// Maybe we want a different behavior here, but we have to decide whether
 				// htlc vtxos revocation is a all or nothing process.
-				if tip > min_vtxo_expiry.saturating_sub(self.config().vtxo_refresh_expiry_threshold) {
+				if min_vtxo_expiry.blocks_until(tip) < self.config().vtxo_refresh_expiry_threshold {
 					warn!("HTLC VTXOs for payment {} are near VTXO expiry, marking to exit", payment_hash);
 
 					let vtxos = payment.htlc_vtxos
@@ -631,7 +631,9 @@ impl Wallet {
 			input_ids.push(input.id());
 		}
 
-		let expiry = tip + ark_info.htlc_send_expiry_delta as BlockHeight;
+		let expiry = PolicyBlockHeight::from_chain_tip_plus(
+			tip, ark_info.htlc_send_expiry_delta,
+		).context("htlc-send expiry exceeds policy bounds")?;
 		let policy = VtxoPolicy::new_server_htlc_send(
 			change_keypair.public_key(), invoice.payment_hash(), expiry,
 		);

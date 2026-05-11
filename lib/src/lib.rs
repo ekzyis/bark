@@ -40,7 +40,7 @@ use std::time::Duration;
 use bitcoin::{Amount, FeeRate, Network};
 use bitcoin::secp256k1::{self, PublicKey};
 
-use bitcoin_ext::BlockDelta;
+use crate::vtxo::policy::PolicyBlockDelta;
 
 use crate::fees::FeeSchedule;
 
@@ -62,20 +62,20 @@ pub struct ArkInfo {
 	/// Number of nonces per round
 	pub nb_round_nonces: usize,
 	/// Delta between exit confirmation and coins becoming spendable
-	pub vtxo_exit_delta: BlockDelta,
+	pub vtxo_exit_delta: PolicyBlockDelta,
 	/// Expiration delta of the VTXO
-	pub vtxo_expiry_delta: BlockDelta,
+	pub vtxo_expiry_delta: PolicyBlockDelta,
 	/// The number of blocks after which an HTLC-send VTXO expires once granted.
-	pub htlc_send_expiry_delta: BlockDelta,
+	pub htlc_send_expiry_delta: PolicyBlockDelta,
 	/// The number of blocks to keep between Lightning and Ark HTLCs expiries
-	pub htlc_expiry_delta: BlockDelta,
+	pub htlc_expiry_delta: PolicyBlockDelta,
 	/// Maximum amount of a VTXO
 	pub max_vtxo_amount: Option<Amount>,
 	/// The number of confirmations required to register a board vtxo
 	pub required_board_confirmations: usize,
 	/// Maximum CLTV delta server will allow clients to request an
 	/// invoice generation with.
-	pub max_user_invoice_cltv_delta: u16,
+	pub max_user_invoice_cltv_delta: PolicyBlockDelta,
 	/// Minimum amount for a board the server will cosign
 	pub min_board_amount: Amount,
 
@@ -137,17 +137,18 @@ impl AsRef<VtxoRequest> for SignedVtxoRequest {
 }
 
 pub mod scripts {
-	use bitcoin::{opcodes, ScriptBuf, TapSighash, TapTweakHash, Transaction};
+	use bitcoin::{opcodes, ScriptBuf, Sequence, TapSighash, TapTweakHash, Transaction};
 	use bitcoin::hashes::{sha256, ripemd160, Hash};
 	use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 
-	use bitcoin_ext::{BlockDelta, BlockHeight, TAPROOT_KEYSPEND_WEIGHT};
+	use bitcoin_ext::{BlockDelta, TAPROOT_KEYSPEND_WEIGHT};
 
 	use crate::musig;
+	use crate::vtxo::policy::PolicyBlockHeight;
 
 	/// Create a tapscript that is a checksig and a relative timelock.
 	pub fn delayed_sign(delay_blocks: BlockDelta, pubkey: XOnlyPublicKey) -> ScriptBuf {
-		let csv = bitcoin::Sequence::from_height(delay_blocks);
+		let csv = Sequence::from_height(delay_blocks);
 		bitcoin::Script::builder()
 			.push_int(csv.to_consensus_u32() as i64)
 			.push_opcode(opcodes::all::OP_CSV)
@@ -158,8 +159,8 @@ pub mod scripts {
 	}
 
 	/// Create a tapscript that is a checksig and an absolute timelock.
-	pub fn timelock_sign(timelock_height: BlockHeight, pubkey: XOnlyPublicKey) -> ScriptBuf {
-		let lt = bitcoin::absolute::LockTime::from_height(timelock_height).unwrap();
+	pub fn timelock_sign(timelock_height: PolicyBlockHeight, pubkey: XOnlyPublicKey) -> ScriptBuf {
+		let lt = timelock_height.to_lock_time();
 		bitcoin::Script::builder()
 			.push_int(lt.to_consensus_u32() as i64)
 			.push_opcode(opcodes::all::OP_CLTV)
@@ -172,11 +173,11 @@ pub mod scripts {
 	/// Create a tapscript
 	pub fn delay_timelock_sign(
 		delay_blocks: BlockDelta,
-		timelock_height: BlockHeight,
+		timelock_height: PolicyBlockHeight,
 		pubkey: XOnlyPublicKey,
 	) -> ScriptBuf {
-		let csv = bitcoin::Sequence::from_height(delay_blocks);
-		let lt = bitcoin::absolute::LockTime::from_height(timelock_height).unwrap();
+		let csv = Sequence::from_height(delay_blocks);
+		let lt = timelock_height.to_lock_time();
 		bitcoin::Script::builder()
 			.push_int(lt.to_consensus_u32().try_into().unwrap())
 			.push_opcode(opcodes::all::OP_CLTV)
@@ -212,7 +213,7 @@ pub mod scripts {
 		pubkey: XOnlyPublicKey,
 	) -> ScriptBuf {
 		let hash_160 = ripemd160::Hash::hash(&hash[..]);
-		let csv = bitcoin::Sequence::from_height(delay_blocks);
+		let csv = Sequence::from_height(delay_blocks);
 
 		bitcoin::Script::builder()
 			.push_int(csv.to_consensus_u32().try_into().unwrap())

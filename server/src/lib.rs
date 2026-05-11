@@ -63,6 +63,7 @@ use ark::musig::{self, PublicNonce};
 use ark::rounds::{RoundEvent, RoundId};
 use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, UnlockPreimage};
 use ark::tree::signed::builder::{SignedTreeBuilder, SignedTreeCosignResponse};
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin_ext::{BlockHeight, BlockRef, TxStatus, P2TR_DUST};
 use bitcoin_ext::bdk::WalletExt;
 use bitcoind_async_client::Client as BitcoindClient;
@@ -683,9 +684,10 @@ impl Server {
 		if expiry_height < tip.height {
 			bail!("VTXO already expired: {} (tip = {})", expiry_height, tip.height);
 		}
-		const LIFETIME_BUFFER: u16 = 3;
+		const LIFETIME_BUFFER: BlockHeight = 3;
 		let requested_lifetime = expiry_height - tip.height;
-		if requested_lifetime as u16 > self.config.vtxo_lifetime + LIFETIME_BUFFER {
+		let max_lifetime = self.config.vtxo_lifetime.to_raw() as BlockHeight + LIFETIME_BUFFER;
+		if requested_lifetime > max_lifetime {
 			bail!("requested VTXO lifetime {} is too high (server VTXO lifetime is {})",
 				requested_lifetime, self.config.vtxo_lifetime,
 			);
@@ -693,7 +695,8 @@ impl Server {
 
 		let builder = BoardBuilder::new_for_cosign(
 			user_pubkey,
-			expiry_height,
+			PolicyBlockHeight::new(expiry_height)
+				.map_err(|e| anyhow!("vtxo expiry exceeds policy bounds: {e}"))?,
 			self.server_pubkey,
 			self.config.vtxo_exit_delta,
 			amount,
@@ -935,7 +938,8 @@ impl Server {
 			vtxos,
 			cosign_pubkey,
 			unlock_preimage,
-			expiry_height,
+			PolicyBlockHeight::new(expiry_height)
+				.map_err(|e| anyhow!("vtxo expiry exceeds policy bounds: {e}"))?,
 			self.server_key.leak_ref().public_key(),
 			server_cosign_pubkey,
 			self.config.vtxo_exit_delta,

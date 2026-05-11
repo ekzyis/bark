@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ark::vtxo::policy::PolicyBlockDelta;
 use ark::fees::{
 	BoardFees, FeeSchedule, LightningReceiveFees, LightningSendFees, OffboardFees, PpmFeeRate,
 	RefreshFees,
@@ -326,8 +327,8 @@ impl TestContext {
 		server::config::Config {
 			data_dir: data_dir.clone(),
 			network: Network::Regtest,
-			vtxo_lifetime: 432,
-			vtxo_exit_delta: 12,
+			vtxo_lifetime: PolicyBlockDelta::new_const(432),
+			vtxo_exit_delta: PolicyBlockDelta::new_const(12),
 			round_interval: Duration::from_secs(3600),
 			round_submit_time: Duration::from_millis(5000),
 			// this one can be long cuz in most tests all users are ready and we don't wait
@@ -362,7 +363,7 @@ impl TestContext {
 					VtxoTarget { count: 3, amount: btc(1) },
 				],
 				vtxo_target_issue_threshold: 50,
-				vtxo_lifetime: 432,
+				vtxo_lifetime: PolicyBlockDelta::new_const(432),
 				vtxo_pre_expiry: 12,
 				max_vtxo_arkoor_depth: 3,
 				issue_interval: Duration::from_secs(3),
@@ -400,9 +401,9 @@ impl TestContext {
 			htlc_settlement_poll_interval: Duration::from_secs(5),
 			track_all_base_delay: Duration::from_secs(1),
 			max_track_all_delay: Duration::from_secs(60),
-			htlc_expiry_delta: 6,
-			htlc_send_expiry_delta: 258,
-			max_user_invoice_cltv_delta: 58,
+			htlc_expiry_delta: PolicyBlockDelta::new_const(6),
+			htlc_send_expiry_delta: PolicyBlockDelta::new_const(258),
+			max_user_invoice_cltv_delta: PolicyBlockDelta::new_const(58),
 			invoice_expiry: Duration::from_secs(10 * 60),
 			receive_htlc_forward_timeout: Duration::from_secs(30),
 			min_board_amount: Amount::from_sat(20_000),
@@ -521,8 +522,8 @@ impl TestContext {
 			socks5_proxy: None,
 
 			vtxo_refresh_expiry_threshold: 24,
-			vtxo_exit_margin: 12,
-			htlc_recv_claim_delta: 18,
+			vtxo_exit_margin: PolicyBlockDelta::new_const(12),
+			htlc_recv_claim_delta: PolicyBlockDelta::new_const(18),
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(5)),
 			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,

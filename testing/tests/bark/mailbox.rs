@@ -140,7 +140,7 @@ async fn accept_mailbox() {
 	bark4.drop_vtxos().await;
 	assert_eq!(bark4.vtxos().await.len(), 0, "bark4 should have 0 VTXOs after drop");
 
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32 + 10).await;
+	ctx.generate_blocks(srv.config().vtxo_lifetime.to_raw() as u32 + 10).await;
 
 	let err = bark4.try_import_vtxos(&[&expired_vtxo_hex]).await.unwrap_err();
 	assert!(err.to_string().contains("expired"), "expected expiry error, got: {}", err);

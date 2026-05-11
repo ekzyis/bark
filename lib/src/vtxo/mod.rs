@@ -59,7 +59,9 @@ pub(crate) mod genesis;
 mod validation;
 
 pub use self::validation::VtxoValidationError;
-pub use self::policy::{Policy, VtxoPolicy, VtxoPolicyKind, ServerVtxoPolicy};
+pub use self::policy::{
+	Policy, PolicyBlockDelta, PolicyBlockHeight, ServerVtxoPolicy, VtxoPolicy, VtxoPolicyKind,
+};
 pub(crate) use self::genesis::{GenesisItem, GenesisTransition};
 
 pub use self::policy::{
@@ -87,7 +89,7 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 use bitcoin::taproot::TapTweakHash;
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, TxOutExt};
+use bitcoin_ext::{fee, BlockDelta, TxOutExt};
 
 use crate::vtxo::policy::HarkForfeitVtxoPolicy;
 use crate::scripts;
@@ -386,10 +388,10 @@ pub struct Full {
 pub struct Vtxo<G = Full, P = VtxoPolicy> {
 	pub(crate) policy: P,
 	pub(crate) amount: Amount,
-	pub(crate) expiry_height: BlockHeight,
+	pub(crate) expiry_height: PolicyBlockHeight,
 
 	pub(crate) server_pubkey: PublicKey,
-	pub(crate) exit_delta: BlockDelta,
+	pub(crate) exit_delta: PolicyBlockDelta,
 
 	pub(crate) anchor_point: OutPoint,
 	/// The genesis is generic and can be either present or not
@@ -442,7 +444,7 @@ impl<G, P: Policy> Vtxo<G, P> {
 	}
 
 	/// The expiry height of the [Vtxo].
-	pub fn expiry_height(&self) -> BlockHeight {
+	pub fn expiry_height(&self) -> PolicyBlockHeight {
 		self.expiry_height
 	}
 
@@ -452,7 +454,7 @@ impl<G, P: Policy> Vtxo<G, P> {
 	}
 
 	/// The relative timelock block delta used for exits.
-	pub fn exit_delta(&self) -> BlockDelta {
+	pub fn exit_delta(&self) -> PolicyBlockDelta {
 		self.exit_delta
 	}
 
@@ -506,9 +508,9 @@ impl<P: Policy> Vtxo<Bare, P> {
 		point: OutPoint,
 		policy: P,
 		amount: Amount,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 		anchor_point: OutPoint,
 	) -> Self {
 		Vtxo { point, policy, amount, expiry_height, server_pubkey, exit_delta, anchor_point, genesis: Bare }
@@ -820,7 +822,7 @@ impl ProtocolEncoding for VtxoPolicy {
 				w.emit_u8(VTXO_POLICY_SERVER_HTLC_SEND)?;
 				user_pubkey.encode(w)?;
 				payment_hash.to_sha256_hash().encode(w)?;
-				w.emit_u32(*htlc_expiry)?;
+				w.emit_u32(htlc_expiry.to_raw())?;
 			},
 			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
 				user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta,
@@ -828,8 +830,8 @@ impl ProtocolEncoding for VtxoPolicy {
 				w.emit_u8(VTXO_POLICY_SERVER_HTLC_RECV)?;
 				user_pubkey.encode(w)?;
 				payment_hash.to_sha256_hash().encode(w)?;
-				w.emit_u32(*htlc_expiry)?;
-				w.emit_u16(*htlc_expiry_delta)?;
+				w.emit_u32(htlc_expiry.to_raw())?;
+				w.emit_u16(htlc_expiry_delta.to_raw())?;
 			},
 		}
 		Ok(())
@@ -856,15 +858,22 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 		VTXO_POLICY_SERVER_HTLC_SEND => {
 			let user_pubkey = PublicKey::decode(r)?;
 			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
-			let htlc_expiry = r.read_u32()?;
-			Ok(VtxoPolicy::ServerHtlcSend(ServerHtlcSendVtxoPolicy { user_pubkey, payment_hash, htlc_expiry }))
+			let htlc_expiry = PolicyBlockHeight::new(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry height"))?;
+			Ok(VtxoPolicy::ServerHtlcSend(ServerHtlcSendVtxoPolicy {
+				user_pubkey, payment_hash, htlc_expiry,
+			}))
 		},
 		VTXO_POLICY_SERVER_HTLC_RECV => {
 			let user_pubkey = PublicKey::decode(r)?;
 			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
-			let htlc_expiry = r.read_u32()?;
-			let htlc_expiry_delta = r.read_u16()?;
-			Ok(VtxoPolicy::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
+			let htlc_expiry = PolicyBlockHeight::new(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry height"))?;
+			let htlc_expiry_delta = PolicyBlockDelta::new(r.read_u16()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid HTLC expiry delta"))?;
+			Ok(VtxoPolicy::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy {
+				user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta,
+			}))
 		},
 
 		// IMPORTANT:
@@ -1092,9 +1101,9 @@ impl<G: VtxoVersionedEncoding, P: Policy + ProtocolEncoding> ProtocolEncoding fo
 		let version = VTXO_ENCODING_VERSION;
 		w.emit_u16(version)?;
 		w.emit_u64(self.amount.to_sat())?;
-		w.emit_u32(self.expiry_height)?;
+		w.emit_u32(self.expiry_height.to_raw())?;
 		self.server_pubkey.encode(w)?;
-		w.emit_u16(self.exit_delta)?;
+		w.emit_u16(self.exit_delta.to_raw())?;
 		self.anchor_point.encode(w)?;
 
 		self.genesis.encode(w, version)?;
@@ -1113,17 +1122,11 @@ impl<G: VtxoVersionedEncoding, P: Policy + ProtocolEncoding> ProtocolEncoding fo
 		}
 
 		let amount = Amount::from_sat(r.read_u64()?);
-		let expiry_height = r.read_u32()?;
-		// Values >= 500_000_000 (LOCK_TIME_THRESHOLD) are interpreted as
-		// unix timestamps by consensus, not block heights.
-		if LockTime::from_height(expiry_height).is_err() {
-			return Err(ProtocolDecodingError::invalid(format_args!(
-				"expiry_height {expiry_height} is not a valid block height \
-				(must be below consensus LOCK_TIME_THRESHOLD)"
-			)));
-		}
+		let expiry_height = PolicyBlockHeight::new(r.read_u32()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "expiry_height"))?;
 		let server_pubkey = PublicKey::decode(r)?;
-		let exit_delta = r.read_u16()?;
+		let exit_delta = PolicyBlockDelta::new(r.read_u16()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "exit_delta"))?;
 		let anchor_point = OutPoint::decode(r)?;
 
 		let genesis = VtxoVersionedEncoding::decode(r, version)?;
@@ -1261,9 +1264,9 @@ mod test {
 		let vtxo: Vtxo<Full> = Vtxo {
 			policy: VtxoPolicy::new_pubkey(DUMMY_USER_KEY.public_key()),
 			amount: Amount::from_sat(10_000),
-			expiry_height: 101_010,
+			expiry_height: PolicyBlockHeight::new_const(101_010),
 			server_pubkey: DUMMY_SERVER_KEY.public_key(),
-			exit_delta: 2016,
+			exit_delta: PolicyBlockDelta::new_const(2016),
 			anchor_point: OutPoint::new(Txid::from_slice(&[1u8; 32]).unwrap(), 1),
 			genesis: Full {
 				items: (0..257).map(|_| {
@@ -1393,6 +1396,123 @@ mod test {
 				signature: None,
 			});
 			encoding_roundtrip(&transition);
+		}
+	}
+
+	/// Regression tests: the [VtxoPolicy] decoder must reject out-of-range
+	/// absolute heights and relative deltas instead of producing values that
+	/// would later panic in script construction.
+	mod decode_overflow {
+		use super::*;
+		use crate::encode::ProtocolEncoding;
+		use crate::vtxo::policy::{MAX_BLOCK_DELTA, MAX_BLOCK_HEIGHT};
+
+		const ZERO_HASH: [u8; 32] = [0u8; 32];
+
+		fn server_htlc_send_bytes(htlc_expiry: u32) -> Vec<u8> {
+			let pubkey = DUMMY_USER_KEY.public_key().serialize();
+			let mut bytes = Vec::with_capacity(1 + 33 + 32 + 4);
+			bytes.push(super::VTXO_POLICY_SERVER_HTLC_SEND);
+			bytes.extend_from_slice(&pubkey);
+			bytes.extend_from_slice(&ZERO_HASH);
+			bytes.extend_from_slice(&htlc_expiry.to_le_bytes());
+			bytes
+		}
+
+		fn server_htlc_recv_bytes(htlc_expiry: u32, htlc_expiry_delta: u16) -> Vec<u8> {
+			let pubkey = DUMMY_USER_KEY.public_key().serialize();
+			let mut bytes = Vec::with_capacity(1 + 33 + 32 + 4 + 2);
+			bytes.push(super::VTXO_POLICY_SERVER_HTLC_RECV);
+			bytes.extend_from_slice(&pubkey);
+			bytes.extend_from_slice(&ZERO_HASH);
+			bytes.extend_from_slice(&htlc_expiry.to_le_bytes());
+			bytes.extend_from_slice(&htlc_expiry_delta.to_le_bytes());
+			bytes
+		}
+
+		#[test]
+		fn server_htlc_send_rejects_huge_expiry() {
+			// htlc_expiry = u32::MAX would have panicked LockTime::from_height
+			let bytes = server_htlc_send_bytes(u32::MAX);
+			assert!(VtxoPolicy::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn server_htlc_send_rejects_locktime_threshold() {
+			let bytes = server_htlc_send_bytes(bitcoin::absolute::LOCK_TIME_THRESHOLD);
+			assert!(VtxoPolicy::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn server_htlc_recv_rejects_huge_delta() {
+			// htlc_expiry_delta = u16::MAX would have overflowed in
+			// htlc_expiry_delta + exit_delta inside user_reveals_preimage_clause.
+			let bytes = server_htlc_recv_bytes(0, u16::MAX);
+			assert!(VtxoPolicy::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn server_htlc_recv_accepts_valid() {
+			let bytes = server_htlc_recv_bytes(MAX_BLOCK_HEIGHT, MAX_BLOCK_DELTA);
+			VtxoPolicy::deserialize(&bytes).expect("max-valid values decode");
+		}
+
+		// Wire layout of Vtxo<G, P>: u16 version, u64 amount, u32 expiry_height,
+		// 33-byte server_pubkey, u16 exit_delta, ... . All little-endian.
+		const EXPIRY_HEIGHT_OFFSET: usize = 2 + 8;
+		const EXIT_DELTA_OFFSET: usize = 2 + 8 + 4 + 33;
+
+		fn patched_vtxo_bytes<F: FnOnce(&mut Vec<u8>)>(patch: F) -> Vec<u8> {
+			let mut bytes = VTXO_VECTORS.board_vtxo.serialize();
+			patch(&mut bytes);
+			bytes
+		}
+
+		#[test]
+		fn outer_vtxo_rejects_huge_expiry_height() {
+			let bytes = patched_vtxo_bytes(|b| {
+				b[EXPIRY_HEIGHT_OFFSET..EXPIRY_HEIGHT_OFFSET + 4]
+					.copy_from_slice(&u32::MAX.to_le_bytes());
+			});
+			assert!(Vtxo::<Full>::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn outer_vtxo_rejects_expiry_height_one_over_max() {
+			let bytes = patched_vtxo_bytes(|b| {
+				b[EXPIRY_HEIGHT_OFFSET..EXPIRY_HEIGHT_OFFSET + 4]
+					.copy_from_slice(&(MAX_BLOCK_HEIGHT + 1).to_le_bytes());
+			});
+			assert!(Vtxo::<Full>::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn outer_vtxo_rejects_huge_exit_delta() {
+			let bytes = patched_vtxo_bytes(|b| {
+				b[EXIT_DELTA_OFFSET..EXIT_DELTA_OFFSET + 2]
+					.copy_from_slice(&u16::MAX.to_le_bytes());
+			});
+			assert!(Vtxo::<Full>::deserialize(&bytes).is_err());
+		}
+
+		#[test]
+		fn outer_vtxo_rejects_exit_delta_one_over_max() {
+			let bytes = patched_vtxo_bytes(|b| {
+				b[EXIT_DELTA_OFFSET..EXIT_DELTA_OFFSET + 2]
+					.copy_from_slice(&(MAX_BLOCK_DELTA + 1).to_le_bytes());
+			});
+			assert!(Vtxo::<Full>::deserialize(&bytes).is_err());
+		}
+
+		// ServerHtlcSendVtxoPolicy::user_claim_after_expiry_clause multiplies
+		// exit_delta by 2. The outer Vtxo decoder must reject an over-large
+		// exit_delta before it ever reaches the policy clauses.
+		#[test]
+		fn outer_vtxo_with_server_htlc_send_rejects_huge_exit_delta() {
+			let mut bytes = VTXO_VECTORS.arkoor_htlc_out_vtxo.serialize();
+			bytes[EXIT_DELTA_OFFSET..EXIT_DELTA_OFFSET + 2]
+				.copy_from_slice(&(MAX_BLOCK_DELTA + 1).to_le_bytes());
+			assert!(Vtxo::<Full>::deserialize(&bytes).is_err());
 		}
 	}
 }

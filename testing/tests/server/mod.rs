@@ -31,6 +31,7 @@ use ark::rounds::{Challenge, RoundAttemptAttestation, RoundSeq};
 use ark::tree::signed::builder::SignedTreeBuilder;
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use ark::vtxo::Full;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bark::Wallet;
 use bark_json::primitives::WalletVtxoInfo;
 use server::secret::Secret;
@@ -392,7 +393,7 @@ async fn restart_funded_server() {
 async fn restart_custom_cfg_server() {
 	let ctx = TestContext::new("server/restart_custom_cfg_server").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
-		cfg.vtxo_exit_delta = 24;
+		cfg.vtxo_exit_delta = 24u16.try_into().unwrap();
 	}).create_unregistered().await;
 	srv.stop().await.unwrap();
 	srv.start().await.unwrap();
@@ -1015,7 +1016,7 @@ async fn run_two_captainds() {
 async fn captaind_config_change(){
 	let ctx = TestContext::new("server/captaind_config_change").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
-		cfg.vtxo_exit_delta = 12;
+		cfg.vtxo_exit_delta = 12u16.try_into().unwrap();
 	}).create_unregistered().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 	let bark1 = ctx.bark("bark1", &srv).create().await;
@@ -1031,7 +1032,7 @@ async fn captaind_config_change(){
 
 	srv.stop().await.unwrap();
 
-	srv.config_mut().vtxo_exit_delta = 24;
+	srv.config_mut().vtxo_exit_delta = 24u16.try_into().unwrap();
 	srv.config_mut().round_interval = Duration::from_secs(3600);
 
 	srv.start().await.unwrap();
@@ -1045,7 +1046,7 @@ async fn captaind_config_change(){
 	let vtxos2 = bark2.vtxos().await;
 	assert_eq!(vtxos1[0].exit_delta, 12);
 	assert_eq!(vtxos2[0].exit_delta, 12);
-	assert_eq!(srv.config().vtxo_exit_delta, 24);
+	assert_eq!(srv.config().vtxo_exit_delta, 24u16.try_into().unwrap());
 
 	// transactions still work
 
@@ -1089,7 +1090,7 @@ async fn test_cosign_vtxo_tree() {
 	let ctx = TestContext::new("server/test_cosign_vtxo_tree").await;
 	let srv = ctx.new_server_with_cfg("server", None, |_| { }).await;
 
-	let expiry = 100_000;
+	let expiry = PolicyBlockHeight::new_const(100_000);
 	let exit_delta = srv.ark_info().vtxo_exit_delta;
 
 	let vtxo_key = Keypair::from_str("b44d09e86c02df6b57b6e92ac1c63b72c8781d5ed90d6f42073e4f47945d9e0d").unwrap();
@@ -1122,8 +1123,8 @@ async fn test_cosign_vtxo_tree() {
 	let user_pub_nonces = builder.user_pub_nonces().to_vec();
 
 	let cosign = srv.cosign_vtxo_tree(
-		vtxos.iter().cloned(), user_cosign_pubkey, unlock_preimge, server_cosign_pubkey, expiry,
-		utxo, user_pub_nonces,
+		vtxos.iter().cloned(), user_cosign_pubkey, unlock_preimge, server_cosign_pubkey,
+		expiry.to_raw(), utxo, user_pub_nonces,
 	).await.unwrap();
 
 	builder.verify_cosign_response(&cosign).unwrap();
@@ -1539,14 +1540,15 @@ async fn test_register_board() {
 	// Get server info and calculate expiry height
 	let ark_info = srv.ark_info().await;
 	let current_height = ctx.generate_blocks(1).await;
-	let expiry_height = current_height + ark_info.vtxo_expiry_delta as u32;
+	let expiry_height = current_height + ark_info.vtxo_expiry_delta.to_raw() as u32;
+	let typed_expiry_height = PolicyBlockHeight::new(expiry_height).unwrap();
 
 	// Create a board builder to get the funding script
 	let board_amount = sat(100_000);
 	let board_fee = Amount::ZERO;
 	let board_builder = ark::board::BoardBuilder::new(
 		client_cosign_keypair.public_key(),
-		expiry_height,
+		typed_expiry_height,
 		ark_info.server_pubkey,
 		ark_info.vtxo_exit_delta,
 	);
@@ -1628,7 +1630,7 @@ async fn test_register_board() {
 	let cosign_keypair = Keypair::new(&*SECP, &mut thread_rng());
 	let board_builder = ark::board::BoardBuilder::new(
 		cosign_keypair.public_key(),
-		expiry_height,
+		typed_expiry_height,
 		fake_server_keypair.public_key(),
 		ark_info.vtxo_exit_delta,
 	);
@@ -1649,7 +1651,7 @@ async fn test_register_board() {
 	// Do the server cosigning ourselves with the fake server keypair
 	let server_builder = ark::board::BoardBuilder::new_for_cosign(
 		cosign_keypair.public_key(),
-		expiry_height,
+		typed_expiry_height,
 		fake_server_keypair.public_key(),
 		ark_info.vtxo_exit_delta,
 		board_amount,

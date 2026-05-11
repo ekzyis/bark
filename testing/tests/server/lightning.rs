@@ -90,7 +90,7 @@ lightning_test!(server_settles_invoice_from_on_chain_htlc_preimage, |cfg| {
 	// while the exit is driven to completion on-chain.
 	cfg.receive_htlc_forward_timeout = Duration::from_secs(5 * 60);
 	// To make sure we don't sweep the vtxo before user can broadcast preimage
-	cfg.vtxopool.vtxo_lifetime = 2048;
+	cfg.vtxopool.vtxo_lifetime = 2048u16.try_into().unwrap();
 });
 
 #[tokio::test]

@@ -58,7 +58,7 @@ async fn watchman_sweeps_boards() {
 	let ctx = TestContext::new("server/watchman_sweeps_boards").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 		cfg.vtxopool.vtxo_targets = vec![];
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
@@ -78,7 +78,7 @@ async fn watchman_sweeps_boards() {
 
 	// expire only the board, not the refresh
 	let tip = ctx.generate_blocks(
-		srv.config().vtxo_lifetime as u32 - 2 * BOARD_CONFIRMATIONS + 2,
+		srv.config().vtxo_lifetime.to_raw() as u32 - 2 * BOARD_CONFIRMATIONS + 2,
 	).await;
 	wm.wait_for_sync_height(tip as u32).await;
 
@@ -97,7 +97,7 @@ async fn watchman_sweeps_round_vtxos() {
 	let ctx = TestContext::new("server/watchman_sweeps_round_vtxos").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 		cfg.vtxopool.vtxo_targets = vec![];
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
@@ -141,7 +141,7 @@ async fn watchman_sweeps_arkoor_vtxos_sender_exit() {
 	let ctx = TestContext::new("server/watchman_sweeps_arkoor_vtxos_sender_exit").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
 	let wm = ctx.watchmand("watchman").cfg(|cfg| {
@@ -185,7 +185,7 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	let ctx = TestContext::new("server/watchman_sweeps_arkoor_vtxos_receiver_exit").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
 	let wm = ctx.watchmand("watchman").cfg(|cfg| {
@@ -230,8 +230,8 @@ async fn watchman_sweeps_lightning_vtxos() {
 	let ln = ctx.new_lightning_setup("ln").await;
 	let srv = ctx.captaind("server").lightningd(&ln.internal).funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
-		cfg.vtxopool.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
+		cfg.vtxopool.vtxo_lifetime = 144u16.try_into().unwrap();
 		cfg.vtxopool.vtxo_targets = vec![
 			VtxoTarget { count: 10, amount: sat(10_000) },
 		];
@@ -282,7 +282,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	let ctx = TestContext::new("server/watchman_sweeps_round_leftovers_after_exits").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 		cfg.vtxopool.vtxo_targets = vec![];
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
@@ -366,14 +366,14 @@ async fn watchman_sweeps_vtxopool_with_exit() {
 	let ln = ctx.new_lightning_setup("ln").await;
 	let srv = ctx.captaind("server").funded(btc(10)).lightningd(&ln.internal).cfg(|cfg| {
 		cfg.watchman = OptionalService::Disabled;
-		cfg.vtxo_lifetime = 144;
+		cfg.vtxo_lifetime = 144u16.try_into().unwrap();
 		cfg.vtxopool.vtxo_targets = vec![
 			// total: 300_099_000
 			VtxoTarget { count: 9, amount: sat(1_000) },
 			VtxoTarget { count: 9, amount: sat(10_000) },
 			VtxoTarget { count: 3, amount: btc(1) },
 		];
-		cfg.vtxopool.vtxo_lifetime = 144;
+		cfg.vtxopool.vtxo_lifetime = 144u16.try_into().unwrap();
 	}).create().await;
 	let failures = WatchmanFailureCollector::default();
 	let wm = ctx.watchmand("watchman").cfg(|cfg| {
@@ -556,7 +556,7 @@ async fn watchman_sweeps_exit_after_oor_then_forfeit() {
 	// now let's expire the vtxo and claim the checkpoint
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 	let tip = ctx.generate_blocks(
-		srv.config().vtxo_lifetime as u32 - 2 * ROUND_CONFIRMATIONS + 3,
+		srv.config().vtxo_lifetime.to_raw() as u32 - 2 * ROUND_CONFIRMATIONS + 3,
 	).await;
 	wm.wait_for_sync_height(tip).await;
 	wm.trigger_sweep().await;

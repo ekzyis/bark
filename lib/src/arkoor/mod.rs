@@ -1609,7 +1609,7 @@ mod test {
 
 	use crate::SECP;
 	use crate::test_util::dummy::DummyTestVtxoSpec;
-	use crate::vtxo::VtxoId;
+	use crate::vtxo::{PolicyBlockDelta, PolicyBlockHeight, VtxoId};
 
 	/// Verify that all signed internal vtxos pass validation.
 	fn verify_signed_internal_vtxos(
@@ -1699,8 +1699,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1773,8 +1773,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1869,8 +1869,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -1943,8 +1943,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2036,8 +2036,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2125,8 +2125,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(100_330),
 			fee: Amount::from_sat(330),
-			expiry_height: 1000,
-			exit_delta : 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2176,8 +2176,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(200),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2267,8 +2267,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(500),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2357,8 +2357,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2398,8 +2398,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(400),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2439,8 +2439,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2486,8 +2486,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2538,8 +2538,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(600),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();
@@ -2584,8 +2584,8 @@ mod test {
 		let (funding_tx, alice_vtxo) = DummyTestVtxoSpec {
 			amount: Amount::from_sat(1000),
 			fee: Amount::ZERO,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair.clone(),
 			server_keypair: server_keypair.clone()
 		}.build();

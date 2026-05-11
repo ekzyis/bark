@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use bitcoin::{FeeRate, Network};
 
-use bitcoin_ext::{BlockDelta, BlockHeight};
+use bitcoin_ext::BlockHeight;
+
+use ark::vtxo::policy::PolicyBlockDelta;
 
 
 /// Networks bark can be used on
@@ -114,12 +116,12 @@ pub struct Config {
 	/// safely exit the vtxos.
 	///
 	/// Default value: 12
-	pub vtxo_exit_margin: BlockDelta,
+	pub vtxo_exit_margin: PolicyBlockDelta,
 
 	/// The number of blocks to claim a HTLC-recv VTXO.
 	///
 	/// Default value: 18
-	pub htlc_recv_claim_delta: BlockDelta,
+	pub htlc_recv_claim_delta: PolicyBlockDelta,
 
 	/// Optional SOCKS5 proxy URL for network traffic.
 	///
@@ -185,8 +187,8 @@ impl Config {
 			#[cfg(feature = "socks5-proxy")]
 			socks5_proxy: None,
 			vtxo_refresh_expiry_threshold: 144,
-			vtxo_exit_margin: 12,
-			htlc_recv_claim_delta: 18,
+			vtxo_exit_margin: PolicyBlockDelta::new_const(12),
+			htlc_recv_claim_delta: PolicyBlockDelta::new_const(18),
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(2)),
 			round_tx_required_confirmations: 1,
 			offboard_required_confirmations: 2,

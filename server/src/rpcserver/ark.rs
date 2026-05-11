@@ -86,7 +86,7 @@ impl rpc::server::ArkService for Server {
 			Some(t) => Some(RoundId::from_str(&t).badarg("invalid last_round_txid")?),
 			None => None,
 		};
-		let lifetime = Duration::from_secs(10 * 60 * self.config.vtxo_lifetime as u64);
+		let lifetime = Duration::from_secs(10 * 60 * self.config.vtxo_lifetime.to_raw() as u64);
 		let ids = self.db.read(async |t| t.get_fresh_round_ids(txid, Some(lifetime)).await).await
 			.context("db error")?;
 

@@ -224,7 +224,7 @@ impl FilterVtxos for VtxoFilter<'_> {
 		}
 
 		if let Some(height) = self.expires_before {
-			if (vtxo.expiry_height()) < height {
+			if vtxo.expiry_height() < height {
 				return Ok(true);
 			}
 		}
@@ -409,10 +409,11 @@ impl<'a> RefreshStrategy<'a> {
 
 		// Check if the VTXO's expiry height is within the refresh threshold.
 		let threshold = self.wallet.config().vtxo_refresh_expiry_threshold;
-		if self.tip > vtxo.expiry_height() {
+		let expiry = vtxo.expiry_height();
+		if expiry < self.tip {
 			warn!("VTXO {} is expired, must be refreshed", vtxo.id());
 			return Ok(true)
-		} else if self.tip > vtxo.expiry_height().saturating_sub(threshold) {
+		} else if expiry.blocks_until(self.tip) < threshold {
 			debug!("VTXO {} is about to expire soon, must be refreshed", vtxo.id());
 			return Ok(true);
 		}
@@ -442,7 +443,7 @@ impl<'a> RefreshStrategy<'a> {
 		// Check if the VTXO's expiry height is within the refresh threshold.
 		let soft_threshold = self.wallet.config().vtxo_refresh_expiry_threshold
 			+ SOFT_REFRESH_EXPIRY_THRESHOLD as u32;
-		if self.tip > vtxo.expiry_height().saturating_sub(soft_threshold) {
+		if vtxo.expiry_height().blocks_until(self.tip) < soft_threshold {
 			warn!("VTXO {} is about to expire, should be refreshed on next opportunity",
 				vtxo.id(),
 			);

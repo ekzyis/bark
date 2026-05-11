@@ -3,7 +3,6 @@ pub mod cln;
 pub mod settler;
 
 
-use std::cmp;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -24,6 +23,7 @@ use ark::fees::{validate_and_subtract_fee, VtxoFeeInfo};
 use ark::integration::TokenStatus;
 use ark::lightning::{Bolt12Invoice, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::util::IteratorExt;
+use ark::vtxo::policy::PolicyBlockHeight;
 use server_rpc::protos::{self, InputVtxo, lightning_payment_status};
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
 use server_rpc::TryFromBytes;
@@ -75,8 +75,10 @@ impl Server {
 
 		// Verify that the proposed expiry makes sense for us
 		let tip = self.sync_manager.chain_tip().height;
-		let expiry = tip + self.config.htlc_send_expiry_delta as BlockHeight;
-		if requested_policy.htlc_expiry < expiry - 1 {
+		let expiry = PolicyBlockHeight::from_chain_tip_plus(
+			tip, self.config.htlc_send_expiry_delta,
+		).context("chain tip plus htlc_send_expiry_delta exceeds policy bounds")?;
+		if requested_policy.htlc_expiry < expiry.to_raw() - 1 {
 			return badarg!(
 				"requested expiry is too low. our tip is {tip}. \
 				sync your node and try again",
@@ -109,7 +111,7 @@ impl Server {
 			vtxo.check_spendable_for_oor(chain_tip, *spending_txid)?;
 		}
 
-		slog!(LightningPayHtlcsRequested, payment_hash, expiry);
+		slog!(LightningPayHtlcsRequested, payment_hash, expiry: expiry.to_raw());
 
 		let builder = self.cosign_oor_with_builder(builder).await?;
 		Ok(builder.cosign_response())
@@ -156,14 +158,14 @@ impl Server {
 		}
 
 		let mut htlc_vtxo_sum = Amount::ZERO;
-		let mut min_expiry_height = BlockHeight::MAX;
+		let mut min_expiry_height = PolicyBlockHeight::MAX;
 		for htlc_vtxo in &vtxos {
 			let htlc = htlc_vtxo.policy().as_server_htlc_send()
 				.context("vtxo provided is not an outgoing htlc vtxo")?;
 			if htlc.payment_hash != invoice_payment_hash {
 				return badarg!("htlc payment hash doesn't match invoice");
 			}
-			min_expiry_height = cmp::min(min_expiry_height, htlc.htlc_expiry);
+			min_expiry_height = min_expiry_height.min(htlc.htlc_expiry);
 			htlc_vtxo_sum += htlc_vtxo.amount();
 		}
 
@@ -199,17 +201,19 @@ impl Server {
 		};
 
 		// Spawn a task that performs the payment, keep the difference between the payment amount
-		// and the VTXO sum as a fee.
+		// and the VTXO sum as a fee. CLN integration speaks raw BlockHeight so we
+		// extract the typed value here.
+		let min_expiry_raw = min_expiry_height.to_raw();
 		self.cln.pay_invoice(
 			&invoice,
 			payment_amount,
 			max_routing_fee,
-			min_expiry_height,
+			min_expiry_raw,
 			mailbox_id,
 		).await?;
 
 		slog!(LightningPaymentInitiated, invoice_payment_hash, amount: payment_amount, fee,
-			min_expiry: min_expiry_height,
+			min_expiry: min_expiry_raw,
 		);
 		Ok(())
 	}
@@ -297,7 +301,7 @@ impl Server {
 						error!("This lightning payment has completed, but no preimage found. Accepting revocation");
 					}
 				},
-				_ if tip > input_policy.htlc_expiry => {
+				_ if tip > input_policy.htlc_expiry.to_raw() => {
 					// Check one last time to see if it completed
 					let res = self.cln.get_payment_status(invoice_payment_hash, false).await;
 					if let Ok(PaymentStatus::Success(preimage)) = res {
@@ -345,7 +349,7 @@ impl Server {
 			return badarg!("Cannot create invoice for 0 sats (this would create an explicit 0 sat invoice, not an any-amount invoice)");
 		}
 
-		if min_cltv_delta > self.config.max_user_invoice_cltv_delta {
+		if min_cltv_delta > self.config.max_user_invoice_cltv_delta.to_raw() {
 			bail!("Requested min HTLC CLTV delta is greater than max HTLC recv CLTV delta: requested: {}, max: {}",
 				min_cltv_delta, self.config.max_user_invoice_cltv_delta,
 			);
@@ -394,7 +398,7 @@ impl Server {
 
 		// NB: we had user's requested cltv delta with the delta configured
 		// between last lightning htlc and htlc-recv vtxo one
-		let ln_cltv_delta = min_cltv_delta + self.config.htlc_expiry_delta;
+		let ln_cltv_delta = min_cltv_delta + self.config.htlc_expiry_delta.to_raw();
 
 		let invoice = self.cln.generate_invoice(
 			payment_hash, amount, ln_cltv_delta, description, mailbox_id,
@@ -526,7 +530,7 @@ impl Server {
 			// If the difference is lower than the configured delta, we refuse the request.
 			let expiry = match sub.lowest_incoming_htlc_expiry {
 				Some(lowest_incoming_htlc_expiry) => {
-					let max_htlc_recv_expiry = lowest_incoming_htlc_expiry + self.config.htlc_expiry_delta as BlockHeight;
+					let max_htlc_recv_expiry = lowest_incoming_htlc_expiry + self.config.htlc_expiry_delta.to_raw() as BlockHeight;
 					if htlc_recv_expiry > max_htlc_recv_expiry {
 						return badarg!("Requested HTLC recv expiry is too high. Requested {}. Max {}",
 							htlc_recv_expiry,
@@ -545,7 +549,11 @@ impl Server {
 			let dest = ArkoorDestination {
 				total_amount: htlc_amount,
 				policy: VtxoPolicy::new_server_htlc_recv(
-					user_pubkey, payment_hash, expiry, self.config.htlc_expiry_delta,
+					user_pubkey,
+					payment_hash,
+					PolicyBlockHeight::new(expiry)
+						.context("htlc-recv expiry exceeds policy bounds")?,
+					self.config.htlc_expiry_delta,
 				),
 			};
 			self.vtxopool.send_arkoor(self, dest).await.context("vtxopool error")?

@@ -4,6 +4,7 @@ use bitcoin::Txid;
 
 use ark::{ServerVtxo, ServerVtxoPolicy, VtxoId, VtxoPolicy};
 use ark::lightning::PaymentHash;
+use ark::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use bitcoind_async_client::Client as BitcoindClient;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use server_log::slog;
@@ -24,8 +25,8 @@ struct ActionParams<T = ()> {
 	chain_tip_height: BlockHeight,
 	//TODO(stevenroose) why option
 	progress_grace_period: Option<BlockDelta>,
-	expiry_height: BlockHeight,
-	exit_delta: BlockDelta,
+	expiry_height: PolicyBlockHeight,
+	exit_delta: PolicyBlockDelta,
 	confirmed_at: BlockHeight,
 	/// Policy-specific extra database
 	///
@@ -58,15 +59,15 @@ struct PubkeyExtra {
 struct HtlcSendExtra {
 	/// The next transaction in the chain, if any.
 	next_tx: Option<ProgressSpec>,
-	htlc_expiry: BlockHeight,
+	htlc_expiry: PolicyBlockHeight,
 	has_preimage: bool,
 }
 
 struct HtlcRecvExtra {
 	/// The next transaction in the chain, if any.
 	next_tx: Option<ProgressSpec>,
-	htlc_expiry: BlockHeight,
-	htlc_expiry_delta: BlockDelta,
+	htlc_expiry: PolicyBlockHeight,
+	htlc_expiry_delta: PolicyBlockDelta,
 }
 
 /// Check if we can continue to the next tx in the chain from these params
@@ -102,7 +103,7 @@ fn try_progress<T>(
 /// We do this so that we can mark connectors with the time they can
 /// be swept.
 fn decide_server_owned(params: &ActionParams) -> Action {
-	if params.chain_tip_height >= params.expiry_height {
+	if params.chain_tip_height >= params.expiry_height.to_raw() {
 		Action::Claim { deadline: None }
 	} else {
 		Action::Wait
@@ -113,7 +114,7 @@ fn decide_server_owned(params: &ActionParams) -> Action {
 ///
 /// Claim if expired, otherwise wait
 fn decide_action_expiry(params: &ActionParams) -> Action {
-	if params.chain_tip_height >= params.expiry_height {
+	if params.chain_tip_height >= params.expiry_height.to_raw() {
 		Action::Claim { deadline: None }
 	} else {
 		Action::Wait
@@ -124,7 +125,10 @@ fn decide_action_expiry(params: &ActionParams) -> Action {
 ///
 /// Always claim
 fn decide_action_hark_forfeit(params: &ActionParams) -> Action {
-	Action::Claim { deadline: Some(params.confirmed_at + BlockHeight::from(params.exit_delta)) }
+	let deadline = PolicyBlockHeight::from_chain_tip_plus(params.confirmed_at, params.exit_delta)
+		.expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA")
+		.to_raw();
+	Action::Claim { deadline: Some(deadline) }
 }
 
 /// Determine action for Pubkey policy.
@@ -135,7 +139,9 @@ fn decide_action_hark_forfeit(params: &ActionParams) -> Action {
 /// the key (e.g. an unspent pool vtxo whose parent tx hit the chain via a
 /// sibling exit), claim after the exit delta.
 fn decide_action_pubkey(params: &ActionParams<PubkeyExtra>) -> Action {
-	let after_exit_delta = params.confirmed_at + BlockHeight::from(params.exit_delta);
+	let after_exit_delta = PolicyBlockHeight::from_chain_tip_plus(
+		params.confirmed_at, params.exit_delta,
+	).expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA");
 
 	// Check next_tx before server_knows_key. We drop the input key when
 	// arkooring out a pool vtxo, but rows arkoored before that fix
@@ -147,13 +153,11 @@ fn decide_action_pubkey(params: &ActionParams<PubkeyExtra>) -> Action {
 		return try_progress(
 			params,
 			params.policy_extras.next_tx,
-			after_exit_delta,
+			after_exit_delta.to_raw(),
 		).unwrap_or(Action::Wait);
 	}
 
-	if params.policy_extras.server_knows_key
-		&& params.chain_tip_height >= after_exit_delta
-	{
+	if params.policy_extras.server_knows_key && params.chain_tip_height >= after_exit_delta.to_raw() {
 		return Action::Claim { deadline: None };
 	}
 
@@ -167,18 +171,19 @@ fn decide_action_pubkey(params: &ActionParams<PubkeyExtra>) -> Action {
 ///
 /// Deadline is `min(htlc_expiry, confirmed_at + 2*exit_delta)`.
 fn decide_action_server_htlc_send(params: &ActionParams<HtlcSendExtra>) -> Action {
-	let deadline = std::cmp::min(
-		params.policy_extras.htlc_expiry,
-		params.confirmed_at + BlockHeight::from(2 * params.exit_delta),
-	);
+	let from_exit = PolicyBlockHeight::from_chain_tip_plus_blocks(
+		params.confirmed_at, params.exit_delta.raw_double(),
+	).expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA");
+	let deadline = params.policy_extras.htlc_expiry.min(from_exit).to_raw();
 
 	if let Some(action) = try_progress(params, params.policy_extras.next_tx, deadline) {
 		return action;
 	}
 
 	if params.policy_extras.has_preimage {
-		let claim_height = params.confirmed_at + BlockHeight::from(params.exit_delta);
-		if params.chain_tip_height >= claim_height {
+		let claim_height = PolicyBlockHeight::from_chain_tip_plus(params.confirmed_at, params.exit_delta)
+			.expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA");
+		if params.chain_tip_height >= claim_height.to_raw() {
 			return Action::Claim { deadline: Some(deadline) };
 		}
 	}
@@ -193,19 +198,21 @@ fn decide_action_server_htlc_send(params: &ActionParams<HtlcSendExtra>) -> Actio
 ///
 /// Deadline is `confirmed_at + htlc_expiry_delta + exit_delta`.
 fn decide_action_server_htlc_recv(params: &ActionParams<HtlcRecvExtra>) -> Action {
-	let deadline = (params.confirmed_at + BlockHeight::from(params.exit_delta))
-		// htlc expiry delta comes from user input
-		.saturating_add(BlockHeight::from(params.policy_extras.htlc_expiry_delta));
+	let deadline = PolicyBlockHeight::from_chain_tip_plus_blocks(
+		params.confirmed_at,
+		params.exit_delta.raw_add(params.policy_extras.htlc_expiry_delta),
+	).expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA")
+		.to_raw();
 
 	if let Some(action) = try_progress(params, params.policy_extras.next_tx, deadline) {
 		return action;
 	}
 
-	let claim_height = std::cmp::max(
-		params.policy_extras.htlc_expiry,
-		params.confirmed_at + BlockHeight::from(params.exit_delta),
-	);
-	if params.chain_tip_height >= claim_height {
+	let after_exit_delta = PolicyBlockHeight::from_chain_tip_plus(
+		params.confirmed_at, params.exit_delta,
+	).expect("confirmed chain tip stays within MAX_BLOCK_HEIGHT - 4*MAX_BLOCK_DELTA");
+	let claim_height = params.policy_extras.htlc_expiry.max(after_exit_delta);
+	if params.chain_tip_height >= claim_height.to_raw() {
 		return Action::Claim { deadline: Some(deadline) };
 	}
 
@@ -397,8 +404,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 105,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: None,
@@ -417,8 +424,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -437,8 +444,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: None,
@@ -456,8 +463,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: false }),
@@ -475,8 +482,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 243,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: None,
@@ -496,8 +503,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 244,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: None,
@@ -520,8 +527,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 244,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -541,8 +548,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 300,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: false }),
@@ -562,8 +569,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 900,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -584,8 +591,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 500,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -605,8 +612,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 105,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -626,8 +633,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 100,
 			progress_grace_period: None,
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -646,8 +653,8 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: PubkeyExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
@@ -667,12 +674,12 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 105,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcSendExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
-				htlc_expiry: 500,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
 				has_preimage: false,
 			},
 		};
@@ -688,12 +695,12 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcSendExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
-				htlc_expiry: 500,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
 				has_preimage: false,
 			},
 		};
@@ -709,12 +716,12 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 243,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcSendExtra {
 				next_tx: None,
-				htlc_expiry: 500,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
 				has_preimage: true,
 			},
 		};
@@ -730,12 +737,12 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 244,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcSendExtra {
 				next_tx: None,
-				htlc_expiry: 500,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
 				has_preimage: true,
 			},
 		};
@@ -751,12 +758,12 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 300,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcSendExtra {
 				next_tx: None,
-				htlc_expiry: 500,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
 				has_preimage: false,
 			},
 		};
@@ -771,13 +778,13 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 105,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcRecvExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
-				htlc_expiry: 500,
-				htlc_expiry_delta: 40,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
+				htlc_expiry_delta: PolicyBlockDelta::new_const(40),
 			},
 		};
 		assert_eq!(decide_action_server_htlc_recv(&params), Action::Wait);
@@ -792,13 +799,13 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 106,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcRecvExtra {
 				next_tx: Some(ProgressSpec { next_txid: txid, is_signed: true }),
-				htlc_expiry: 500,
-				htlc_expiry_delta: 40,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
+				htlc_expiry_delta: PolicyBlockDelta::new_const(40),
 			},
 		};
 		// deadline = confirmed_at + htlc_expiry_delta + exit_delta = 100 + 40 + 144 = 284
@@ -816,13 +823,13 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 499,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcRecvExtra {
 				next_tx: None,
-				htlc_expiry: 500,
-				htlc_expiry_delta: 40,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
+				htlc_expiry_delta: PolicyBlockDelta::new_const(40),
 			},
 		};
 		// claim_height = max(500, 100 + 144) = max(500, 244) = 500
@@ -837,13 +844,13 @@ mod tests {
 			vtxo_id: test_vtxo_id(),
 			chain_tip_height: 500,
 			progress_grace_period: Some(6),
-			expiry_height: 1000,
-			exit_delta: 144,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(144),
 			confirmed_at: 100,
 			policy_extras: HtlcRecvExtra {
 				next_tx: None,
-				htlc_expiry: 500,
-				htlc_expiry_delta: 40,
+				htlc_expiry: PolicyBlockHeight::new_const(500),
+				htlc_expiry_delta: PolicyBlockDelta::new_const(40),
 			},
 		};
 		// claim_height = max(500, 244) = 500, chain_tip >= claim_height

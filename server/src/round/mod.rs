@@ -32,6 +32,7 @@ use ark::rounds::{
 use ark::tree::signed::{
 	CachedSignedVtxoTree, UnlockHash, UnlockPreimage, UnsignedVtxoTree, VtxoLeafSpec, VtxoTreeSpec,
 };
+use ark::vtxo::policy::PolicyBlockHeight;
 use server_log::{LogMsg, RoundVtxoCreated};
 
 use crate::database::rounds::{StoredRoundOutput, StoredRoundParticipation};
@@ -730,10 +731,14 @@ impl CollectingPayments {
 	)]
 	async fn progress(mut self, srv: &Server) -> Result<SigningVtxoTree, RoundError> {
 		let tip = srv.chain_tip().height;
-		let expiry_height = tip + srv.config.vtxo_lifetime as BlockHeight;
+		let expiry_height = PolicyBlockHeight::from_chain_tip_plus(
+			tip, srv.config.vtxo_lifetime,
+		).ok_or_else(|| RoundError::Recoverable(
+			anyhow::anyhow!("expiry exceeds policy bounds for tip {tip}"),
+		))?;
 
 		let current_span = tracing::Span::current();
-		current_span.record("expiry_height", expiry_height);
+		current_span.record("expiry_height", expiry_height.to_raw());
 		current_span.record("block_height", tip);
 
 		let round_step = self.next_step(RoundStep::ConstructVtxoTree);
@@ -850,7 +855,7 @@ impl CollectingPayments {
 
 		server_rslog!(ConstructingRoundVtxoTree, round_step,
 			tip_block_height: tip,
-			vtxo_expiry_block_height: expiry_height,
+			vtxo_expiry_block_height: expiry_height.to_raw(),
 		);
 		telemetry::set_round_step_duration(round_step);
 
@@ -879,7 +884,7 @@ impl CollectingPayments {
 
 		Ok(SigningVtxoTree {
 			round_data: self.round_data,
-			expiry_height,
+			expiry_height: expiry_height.to_raw(),
 			cosign_key: self.cosign_key,
 			cosign_sec_nonces,
 			cosign_pub_nonces,

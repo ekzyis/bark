@@ -19,11 +19,12 @@ use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::{schnorr, Keypair, PublicKey};
 use bitcoin::sighash::{Prevouts, SighashCache};
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, KeypairExt, TxOutExt, P2TR_DUST};
+use bitcoin_ext::{fee, KeypairExt, TxOutExt, P2TR_DUST};
 
 use crate::{musig, ServerVtxo, ServerVtxoPolicy, Vtxo, VtxoId, SECP};
 use crate::connectors::construct_multi_connector_tx;
 use crate::vtxo::{Bare, Full};
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 
 
 /// The output index of the offboard output in the offboard tx
@@ -32,7 +33,7 @@ pub const OFFBOARD_TX_OFFBOARD_VOUT: usize = 0;
 pub const OFFBOARD_TX_CONNECTOR_VOUT: usize = 1;
 
 /// Additional number of blocks after the input VTXO expiry we wait to sweep connectors
-const CONNECTOR_EXPIRY_DELTA: BlockDelta = 144;
+const CONNECTOR_EXPIRY_DELTA: PolicyBlockDelta = PolicyBlockDelta::new_const(144);
 
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -372,8 +373,9 @@ fn construct_connector_vtxo_single<G>(
 		policy: ServerVtxoPolicy::ServerOwned,
 		amount: P2TR_DUST,
 		server_pubkey: input.server_pubkey,
-		expiry_height: input.expiry_height + CONNECTOR_EXPIRY_DELTA as u32,
-		exit_delta: 0,
+		expiry_height: input.expiry_height.checked_add(CONNECTOR_EXPIRY_DELTA)
+			.expect("connector expiry stays within policy bounds"),
+		exit_delta: PolicyBlockDelta::ZERO,
 		genesis: Bare,
 	}
 }
@@ -384,7 +386,7 @@ fn construct_connector_vtxo_single<G>(
 /// tx that creates a connector for each input.
 fn construct_connector_vtxo_fanout_root(
 	offboard_txid: Txid,
-	max_expiry_height: BlockHeight,
+	max_expiry_height: PolicyBlockHeight,
 	server_pubkey: PublicKey,
 	nb_vtxos: usize,
 ) -> ServerVtxo<Bare> {
@@ -396,8 +398,9 @@ fn construct_connector_vtxo_fanout_root(
 		policy: ServerVtxoPolicy::ServerOwned,
 		amount: P2TR_DUST * nb_vtxos as u64,
 		server_pubkey: server_pubkey,
-		expiry_height: max_expiry_height + CONNECTOR_EXPIRY_DELTA as u32,
-		exit_delta: 0,
+		expiry_height: max_expiry_height.checked_add(CONNECTOR_EXPIRY_DELTA)
+			.expect("connector expiry stays within policy bounds"),
+		exit_delta: PolicyBlockDelta::ZERO,
 		genesis: Bare,
 	}
 }
@@ -417,8 +420,9 @@ fn construct_connector_vtxo_fanout_leaf<G>(
 		policy: ServerVtxoPolicy::ServerOwned,
 		amount: P2TR_DUST,
 		server_pubkey: input.server_pubkey,
-		expiry_height: input.expiry_height + CONNECTOR_EXPIRY_DELTA as u32,
-		exit_delta: 0,
+		expiry_height: input.expiry_height.checked_add(CONNECTOR_EXPIRY_DELTA)
+			.expect("connector expiry stays within policy bounds"),
+		exit_delta: PolicyBlockDelta::ZERO,
 		genesis: Bare,
 	}
 }

@@ -22,6 +22,7 @@ use ark::offboard::OffboardRequest;
 use ark::rounds::{Challenge, RoundId};
 use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, VtxoTreeSpec};
 use ark::vtxo::{Bare, Full, VtxoRef};
+use ark::vtxo::policy::PolicyBlockDelta;
 
 use crate::protos;
 
@@ -29,11 +30,17 @@ use crate::protos;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("rpc conversion error: {msg}")]
 pub struct ConvertError {
-	pub msg: &'static str,
+	pub msg: String,
 }
 
 impl From<&'static str> for ConvertError {
 	fn from(msg: &'static str) -> ConvertError {
+		ConvertError { msg: msg.into() }
+	}
+}
+
+impl From<String> for ConvertError {
+	fn from(msg: String) -> ConvertError {
 		ConvertError { msg }
 	}
 }
@@ -145,13 +152,13 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			mailbox_pubkey: v.mailbox_pubkey.serialize().to_vec(),
 			round_interval_secs: v.round_interval.as_secs() as u32,
 			nb_round_nonces: v.nb_round_nonces as u32,
-			vtxo_exit_delta: v.vtxo_exit_delta as u32,
-			vtxo_expiry_delta: v.vtxo_expiry_delta as u32,
-			htlc_send_expiry_delta: v.htlc_send_expiry_delta as u32,
-			htlc_expiry_delta: v.htlc_expiry_delta as u32,
+			vtxo_exit_delta: v.vtxo_exit_delta.to_raw() as u32,
+			vtxo_expiry_delta: v.vtxo_expiry_delta.to_raw() as u32,
+			htlc_send_expiry_delta: v.htlc_send_expiry_delta.to_raw() as u32,
+			htlc_expiry_delta: v.htlc_expiry_delta.to_raw() as u32,
 			max_vtxo_amount: v.max_vtxo_amount.map(|v| v.to_sat()),
 			required_board_confirmations: v.required_board_confirmations as u32,
-			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta as u32,
+			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.to_raw() as u32,
 			min_board_amount: v.min_board_amount.to_sat(),
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
@@ -164,6 +171,14 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 	type Error = ConvertError;
 	fn try_from(v: protos::ArkInfo) -> Result<Self, Self::Error> {
+		// Convert a `u32` policy delta from the wire to `PolicyBlockDelta`,
+		// validating that it stays within policy bounds.
+		let policy_delta = |raw: u32, name: &'static str| -> Result<PolicyBlockDelta, ConvertError> {
+			let v: u16 = raw.try_into()
+				.map_err(|_| ConvertError::from(format!("{name}: {raw} exceeds u16")))?;
+			PolicyBlockDelta::new(v)
+				.map_err(|e| ConvertError::from(format!("{name}: {e}")))
+		};
 		Ok(ark::ArkInfo {
 			network: v.network.parse().map_err(|_| "invalid network")?,
 			server_pubkey: PublicKey::from_slice(&v.server_pubkey)
@@ -172,18 +187,15 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 				.map_err(|_| "invalid mailbox pubkey")?,
 			round_interval: Duration::from_secs(v.round_interval_secs as u64),
 			nb_round_nonces: v.nb_round_nonces as usize,
-			vtxo_exit_delta: v.vtxo_exit_delta.try_into()
-				.map_err(|_| "invalid vtxo exit delta")?,
-			vtxo_expiry_delta: v.vtxo_expiry_delta.try_into()
-				.map_err(|_| "invalid vtxo expiry delta")?,
-			htlc_send_expiry_delta: v.htlc_send_expiry_delta.try_into()
-				.map_err(|_| "invalid htlc send expiry delta")?,
-			htlc_expiry_delta: v.htlc_expiry_delta.try_into()
-				.map_err(|_| "invalid htlc expiry delta")?,
+			vtxo_exit_delta: policy_delta(v.vtxo_exit_delta, "invalid vtxo exit delta")?,
+			vtxo_expiry_delta: policy_delta(v.vtxo_expiry_delta, "invalid vtxo expiry delta")?,
+			htlc_send_expiry_delta: policy_delta(v.htlc_send_expiry_delta, "invalid htlc send expiry delta")?,
+			htlc_expiry_delta: policy_delta(v.htlc_expiry_delta, "invalid htlc expiry delta")?,
 			max_vtxo_amount: v.max_vtxo_amount.map(|v| Amount::from_sat(v)),
 			required_board_confirmations: v.required_board_confirmations as usize,
-			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.try_into()
-				.map_err(|_| "invalid max user invoice cltv delta")?,
+			max_user_invoice_cltv_delta: policy_delta(
+				v.max_user_invoice_cltv_delta, "invalid max user invoice cltv delta",
+			)?,
 			min_board_amount: Amount::from_sat(v.min_board_amount),
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
@@ -764,5 +776,56 @@ mod test {
 		assert_eq!(preimage, Preimage::from_slice(&b).unwrap());
 		assert_eq!(preimage, Preimage::from_slice(&preimage.to_vec()).unwrap());
 		assert_eq!(preimage, Preimage::from_bytes(&preimage.to_vec()).unwrap());
+	}
+
+	/// Baseline proto with valid network and pubkeys, so TryFrom proceeds far
+	/// enough to exercise the delta validators. Fields after the deltas may be
+	/// invalid, the tests here only assert delta-rejection short-circuits.
+	fn baseline_ark_info_proto() -> protos::ArkInfo {
+		let pk = PublicKey::from_str(
+			"02dfa52f6690299d2d6a08323083e290597b56fee125063e5f4e2957731639c42c",
+		).unwrap();
+		protos::ArkInfo {
+			network: "regtest".into(),
+			server_pubkey: pk.serialize().to_vec(),
+			mailbox_pubkey: pk.serialize().to_vec(),
+			round_interval_secs: 60,
+			nb_round_nonces: 1,
+			vtxo_exit_delta: 12,
+			vtxo_expiry_delta: 100,
+			htlc_send_expiry_delta: 100,
+			htlc_expiry_delta: 6,
+			max_vtxo_amount: None,
+			required_board_confirmations: 1,
+			max_user_invoice_cltv_delta: 50,
+			min_board_amount: 0,
+			ln_receive_anti_dos_required: false,
+			offboard_feerate_sat_vkb: 1000,
+			fees: None,
+			max_vtxo_exit_depth: 5,
+		}
+	}
+
+	#[test]
+	fn ark_info_rejects_oversized_vtxo_exit_delta() {
+		let mut proto = baseline_ark_info_proto();
+		proto.vtxo_exit_delta = ark::vtxo::policy::MAX_BLOCK_DELTA as u32 + 1;
+		assert!(ark::ArkInfo::try_from(proto).is_err());
+	}
+
+	#[test]
+	fn ark_info_rejects_oversized_max_user_invoice_cltv_delta() {
+		let mut proto = baseline_ark_info_proto();
+		proto.max_user_invoice_cltv_delta = ark::vtxo::policy::MAX_BLOCK_DELTA as u32 + 1;
+		assert!(ark::ArkInfo::try_from(proto).is_err());
+	}
+
+	#[test]
+	fn ark_info_rejects_u32_max_delta() {
+		// Pre-MR a u32 value above u16::MAX would have failed try_into; verify
+		// the new validator still rejects values that exceed the policy bound.
+		let mut proto = baseline_ark_info_proto();
+		proto.htlc_expiry_delta = u32::MAX;
+		assert!(ark::ArkInfo::try_from(proto).is_err());
 	}
 }
