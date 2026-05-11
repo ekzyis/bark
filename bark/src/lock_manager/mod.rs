@@ -134,7 +134,7 @@ pub mod web_locks;
 ///
 /// Trait objects are returned from [`LockManager`] methods so callers do
 /// not need to spell the backend's concrete guard type.
-pub trait LockGuard: Send + std::fmt::Debug {}
+pub trait LockGuard: Send + Sync + std::fmt::Debug {}
 
 /// Acquire and release named locks.
 ///
