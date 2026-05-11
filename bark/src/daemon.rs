@@ -139,6 +139,25 @@ impl DaemonProcess {
 		}
 	}
 
+	/// Run lightning sync process
+	/// - Try to claim all pending lightning receives
+	/// - Sync pending lightning sends (retry revocation, exit near expiry)
+	///
+	/// The mailbox notification path covers the happy case where the server
+	/// pushes a `LightningSendFinishedMessage`. This polling is the fallback
+	/// for scenarios where the server never emits that notification — e.g.
+	/// the server refuses revocation, leaving an HTLC VTXO stranded until
+	/// its on-chain expiry approaches and an exit must be triggered.
+	async fn run_lightning_sync(&self) {
+		if let Err(e) = self.wallet.try_claim_all_lightning_receives(false).await {
+			warn!("An error occured while checking and claiming pending lightning receives: {e:#}");
+		}
+
+		if let Err(e) = self.wallet.sync_pending_lightning_send_vtxos().await {
+			warn!("An error occured while syncing pending lightning sends: {e:#}");
+		}
+	}
+
 	/// Update cached fee rates from the chain source
 	async fn run_fee_rate_update(&self) {
 		if let Err(e) = self.wallet.chain().update_fee_rates(self.wallet.config().fallback_fee_rate).await {
@@ -282,6 +301,7 @@ impl DaemonProcess {
 						self.run_fee_rate_update().await;
 						self.run_boards_sync().await;
 						self.run_offboards_sync().await;
+						self.run_lightning_sync().await;
 					}
 					self.run_onchain_sync().await;
 					self.run_rounds_sync().await;
