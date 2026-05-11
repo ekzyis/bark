@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
 use bark::{BarkNetwork, Config};
-use bark::lock_manager::shared_memory::SharedMemoryLockManager;
+use bark::lock_manager::fcntl::FcntlLockManager;
 use bark::persist::BarkPersister;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bark::persist::adaptor::filestore::FileStorageAdaptor;
@@ -223,7 +223,7 @@ impl Bark {
 			Arc::new(SqliteClient::open(self.datadir.join(DB_FILE))?)
 		};
 
-		let lock_manager = Box::new(SharedMemoryLockManager::new());
+		let lock_manager = Box::new(FcntlLockManager::new(self.datadir.join("locks"))?);
 		Ok(bark::Wallet::open(&mnemonic, db, config, lock_manager).await?)
 	}
 

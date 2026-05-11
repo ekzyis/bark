@@ -27,6 +27,8 @@
 //! |--------------------------------------------------------------------|:-----:|:-----:|:---:|:-------:|:-------:|:------------:|
 //! | [`SharedMemoryLockManager`](shared_memory::SharedMemoryLockManager) |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |      ✓       |
 //! | [`MemoryLockManager`](memory::MemoryLockManager)                   |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |      ✓       |
+//! | [`FcntlLockManager`](fcntl::FcntlLockManager)                      |   ✓   |   ✓   |  ✓  |    ✓    |         |              |
+//! | [`FileLockManager`](file_lock::FileLockManager)                    |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |              |
 //! | [`FlockPidLockManager`](pid_flock::FlockPidLockManager)            |   ✓   |   ✓   |     |    ✓    |    ✓    |              |
 //! | [`FcntlPidLockManager`](pid_fcntl::FcntlPidLockManager)            |   ✓   |   ✓   |  ✓  |    ✓    |         |              |
 //! | [`WebLockManager`](web_locks::WebLockManager)                      |       |       |     |         |         |      ✓       |
@@ -40,12 +42,14 @@
 //! |------------------|:------------------:|:---------------:|:----------------:|:-------------------------:|:-------------------:|
 //! | `SharedMemory`   |         ✓          |        ✓        |                  |                           |                     |
 //! | `Memory`         |         ✓          |     per-instance|                  |                           |                     |
+//! | `Fcntl`          |         ✓          |        ✓        |        ✓         |  ✓ (POSIX-compliant NFS)  |                     |
+//! | `FileLock`       |         ✓          |        ✓        |        ✓         |           ⚠               |                     |
 //! | `FlockPidLock`   |         ✓          |        ✓        |    refuses 2nd   |           ⚠               |                     |
 //! | `FcntlPidLock`   |         ✓          |        ✓        |    refuses 2nd   |  ✓ (POSIX-compliant NFS)  |                     |
 //! | `WebLocks`       |         ✓          |    (n/a)        |     (n/a)        |           (n/a)           |          ✓          |
 //!
-//! ⚠ `FlockPidLock` uses `flock(2)` on Unix, whose behavior over networked
-//! filesystems is implementation-defined; use `FcntlPidLock` there.
+//! ⚠ `FileLock` uses `flock(2)` on Unix, whose behavior over networked
+//! filesystems is implementation-defined; use `Fcntl` there.
 //!
 //! # Picking a backend
 //!
@@ -60,7 +64,8 @@
 //!   map, so two callers cannot accidentally end up with disjoint lock
 //!   universes. Use [`MemoryLockManager`](memory::MemoryLockManager)
 //!   directly only when you specifically want a private, per-instance
-//!   keyspace.
+//!   keyspace (e.g. composing it inside another backend, like
+//!   [`FcntlLockManager`](fcntl::FcntlLockManager) does).
 //! - **Single-process-per-datadir CLIs / daemons** — pick a `PidLock`
 //!   variant: [`FlockPidLockManager`](pid_flock::FlockPidLockManager)
 //!   on Linux/macOS/Android/Windows desktops, or
@@ -68,6 +73,15 @@
 //!   datadir may live on networked storage. One OS-level lock on
 //!   `<datadir>/LOCK` guarantees single-process exclusivity; per-key
 //!   locking is in-memory.
+//! - **Multi-process on the same host, fine-grained per-key locking** —
+//!   use the file-based per-key backends:
+//!   [`FcntlLockManager`](fcntl::FcntlLockManager) on Unix (and the
+//!   only safe choice on networked filesystems), or
+//!   [`FileLockManager`](file_lock::FileLockManager) on Windows.
+//! - **Windows** — only the flock-family is available
+//!   ([`FileLockManager`](file_lock::FileLockManager) or
+//!   [`FlockPidLockManager`](pid_flock::FlockPidLockManager)); `fcntl`
+//!   doesn't exist on Windows.
 //! - **Web (wasm32)** — only [`WebLockManager`](web_locks::WebLockManager)
 //!   (which delegates to `navigator.locks`) is available. Prevents
 //!   concurrent access across same-origin tabs in the same browser;
@@ -123,6 +137,10 @@ pub enum PidLockError {
 pub mod memory;
 pub mod shared_memory;
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub mod fcntl;
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+pub mod file_lock;
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 pub mod pid_flock;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -191,7 +209,6 @@ pub trait LockManager: Send + Sync + std::fmt::Debug {
 ///
 /// `bark.lightning.send.42` and `01abcdef.round.7` pass;
 /// `..`, `_abc`, `abc-`, `a/b` do not.
-#[allow(dead_code)]
 pub(crate) fn validate_key(key: &str) -> anyhow::Result<()> {
 	if key.is_empty() {
 		bail!("lock key must not be empty");
@@ -220,7 +237,6 @@ pub(crate) fn validate_key(key: &str) -> anyhow::Result<()> {
 }
 
 /// Map a (dir, key) pair to the on-disk lock-file path: `<dir>/<key>.lock`.
-#[allow(dead_code)]
 pub(crate) fn lock_path(dir: &Path, key: &str) -> PathBuf {
 	dir.join(format!("{}.lock", key))
 }
@@ -291,7 +307,6 @@ mod test {
 
 	const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-	#[allow(dead_code)]
 	fn tmp_dir() -> PathBuf {
 		let dir = std::env::temp_dir()
 			.join(format!("bark-lockmgr-{}", std::process::id()))
@@ -326,6 +341,26 @@ mod test {
 			dir: None,
 		});
 
+		#[cfg(all(unix, not(target_arch = "wasm32")))]
+		{
+			let dir = tmp_dir();
+			v.push(TestBackend {
+				name: "Fcntl",
+				mgr: Arc::new(fcntl::FcntlLockManager::new(dir.clone()).unwrap()),
+				dir: Some(dir),
+			});
+		}
+
+		#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+		{
+			let dir = tmp_dir();
+			v.push(TestBackend {
+				name: "FileLock",
+				mgr: Arc::new(file_lock::FileLockManager::new(dir.clone()).unwrap()),
+				dir: Some(dir),
+			});
+		}
+
 		#[cfg(target_arch = "wasm32")]
 		{
 			v.push(TestBackend {
@@ -353,6 +388,9 @@ mod test {
 
 	#[tokio::test]
 	async fn try_lock_returns_none_when_held() {
+		// Same-manager contention works for every backend; for `Fcntl`
+		// it's the in-process MemoryLockManager that catches the second
+		// caller (POSIX fcntl alone wouldn't).
 		for tb in managers() {
 			let g = tb.mgr.lock("k", TEST_TIMEOUT).await.unwrap();
 			let busy = tb.mgr.try_lock("k").await.unwrap();
@@ -483,6 +521,10 @@ mod test {
 		// If a backend is dropped from `managers()`, this assertion goes red.
 		let names: Vec<_> = managers().iter().map(|tb| tb.name).collect();
 		assert!(names.contains(&"Memory"), "missing Memory: {:?}", names);
+		#[cfg(all(unix, not(target_arch = "wasm32")))]
+		assert!(names.contains(&"Fcntl"), "missing Fcntl: {:?}", names);
+		#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+		assert!(names.contains(&"FileLock"), "missing FileLock: {:?}", names);
 		#[cfg(target_arch = "wasm32")]
 		assert!(names.contains(&"Web"), "missing Web: {:?}", names);
 	}
