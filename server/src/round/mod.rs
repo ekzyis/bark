@@ -884,7 +884,7 @@ impl CollectingPayments {
 
 		Ok(SigningVtxoTree {
 			round_data: self.round_data,
-			expiry_height: expiry_height.to_raw(),
+			expiry_height,
 			cosign_key: self.cosign_key,
 			cosign_sec_nonces,
 			cosign_pub_nonces,
@@ -921,7 +921,7 @@ enum ProcessHarkParticipationError {
 
 pub struct SigningVtxoTree {
 	round_data: RoundData,
-	expiry_height: BlockHeight,
+	expiry_height: PolicyBlockHeight,
 
 	cosign_key: Keypair,
 	cosign_sec_nonces: Vec<SecretNonce>,
@@ -1189,7 +1189,7 @@ async fn persist_round(
 
 	server_rslog!(RoundFinished, round_step,
 		txid: state.round_txid,
-		vtxo_expiry_block_height: state.expiry_height,
+		vtxo_expiry_block_height: state.expiry_height.to_raw(),
 		nb_input_vtxos: state.all_inputs.len(),
 	);
 

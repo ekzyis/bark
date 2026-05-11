@@ -658,7 +658,7 @@ impl Server {
 		&self,
 		amount: Amount,
 		user_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		utxo: OutPoint,
 		user_pub_nonce: PublicNonce,
 	) -> anyhow::Result<ark::board::BoardCosignResponse> {
@@ -685,7 +685,7 @@ impl Server {
 			bail!("VTXO already expired: {} (tip = {})", expiry_height, tip.height);
 		}
 		const LIFETIME_BUFFER: BlockHeight = 3;
-		let requested_lifetime = expiry_height - tip.height;
+		let requested_lifetime = expiry_height.to_raw() - tip.height;
 		let max_lifetime = self.config.vtxo_lifetime.to_raw() as BlockHeight + LIFETIME_BUFFER;
 		if requested_lifetime > max_lifetime {
 			bail!("requested VTXO lifetime {} is too high (server VTXO lifetime is {})",
@@ -695,8 +695,7 @@ impl Server {
 
 		let builder = BoardBuilder::new_for_cosign(
 			user_pubkey,
-			PolicyBlockHeight::new(expiry_height)
-				.map_err(|e| anyhow!("vtxo expiry exceeds policy bounds: {e}"))?,
+			expiry_height,
 			self.server_pubkey,
 			self.config.vtxo_exit_delta,
 			amount,
@@ -926,7 +925,7 @@ impl Server {
 		cosign_pubkey: PublicKey,
 		unlock_preimage: UnlockPreimage,
 		server_cosign_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		utxo: OutPoint,
 		pub_nonces: Vec<musig::PublicNonce>,
 	) -> anyhow::Result<SignedTreeCosignResponse> {
@@ -938,8 +937,7 @@ impl Server {
 			vtxos,
 			cosign_pubkey,
 			unlock_preimage,
-			PolicyBlockHeight::new(expiry_height)
-				.map_err(|e| anyhow!("vtxo expiry exceeds policy bounds: {e}"))?,
+			expiry_height,
 			self.server_key.leak_ref().public_key(),
 			server_cosign_pubkey,
 			self.config.vtxo_exit_delta,

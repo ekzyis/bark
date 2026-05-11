@@ -495,7 +495,7 @@ impl Process {
 			cosign_key.public_key(),
 			unlock_preimage,
 			server_cosign_key.public_key(),
-			expiry.to_raw(),
+			expiry,
 			utxo,
 			builder.user_pub_nonces().to_vec(),
 		).await.context("server error cosigning vtxo tree")?;

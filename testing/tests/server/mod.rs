@@ -1124,7 +1124,7 @@ async fn test_cosign_vtxo_tree() {
 
 	let cosign = srv.cosign_vtxo_tree(
 		vtxos.iter().cloned(), user_cosign_pubkey, unlock_preimge, server_cosign_pubkey,
-		expiry.to_raw(), utxo, user_pub_nonces,
+		expiry, utxo, user_pub_nonces,
 	).await.unwrap();
 
 	builder.verify_cosign_response(&cosign).unwrap();
