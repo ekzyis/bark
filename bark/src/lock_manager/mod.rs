@@ -13,6 +13,8 @@
 //!
 //! - A wallet that only ever runs in a single process? An in-memory
 //!   manager is enough.
+//! - A wallet on disk that another process might also open? You need a
+//!   cross-process file-based manager.
 //! - A wallet running in the browser, possibly opened in multiple tabs?
 //!   You need the Web Locks backend.
 //!
@@ -21,22 +23,29 @@
 //!
 //! # Platform support
 //!
-//! | Backend                                                          | Linux | macOS | iOS | Android | Windows | Web (wasm32) |
-//! |------------------------------------------------------------------|:-----:|:-----:|:---:|:-------:|:-------:|:------------:|
+//! | Backend                                                            | Linux | macOS | iOS | Android | Windows | Web (wasm32) |
+//! |--------------------------------------------------------------------|:-----:|:-----:|:---:|:-------:|:-------:|:------------:|
 //! | [`SharedMemoryLockManager`](shared_memory::SharedMemoryLockManager) |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |      ✓       |
-//! | [`MemoryLockManager`](memory::MemoryLockManager)                 |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |      ✓       |
-//! | [`WebLockManager`](web_locks::WebLockManager)                    |       |       |     |         |         |      ✓       |
+//! | [`MemoryLockManager`](memory::MemoryLockManager)                   |   ✓   |   ✓   |  ✓  |    ✓    |    ✓    |      ✓       |
+//! | [`FlockPidLockManager`](pid_flock::FlockPidLockManager)            |   ✓   |   ✓   |     |    ✓    |    ✓    |              |
+//! | [`FcntlPidLockManager`](pid_fcntl::FcntlPidLockManager)            |   ✓   |   ✓   |  ✓  |    ✓    |         |              |
+//! | [`WebLockManager`](web_locks::WebLockManager)                      |       |       |     |         |         |      ✓       |
 //!
 //! # Safety scope
 //!
 //! Each backend prevents concurrent access by callers under a different
 //! scope. Pick the one that matches the threat you actually have:
 //!
-//! | Backend          | Same async runtime | Same OS process | Across processes | Across browser tabs |
-//! |------------------|:------------------:|:---------------:|:----------------:|:-------------------:|
-//! | `SharedMemory`   |         ✓          |        ✓        |                  |                     |
-//! | `Memory`         |         ✓          |     per-instance|                  |                     |
-//! | `WebLocks`       |         ✓          |    (n/a)        |     (n/a)        |          ✓          |
+//! | Backend          | Same async runtime | Same OS process | Across processes | Across machines (NFS/SMB) | Across browser tabs |
+//! |------------------|:------------------:|:---------------:|:----------------:|:-------------------------:|:-------------------:|
+//! | `SharedMemory`   |         ✓          |        ✓        |                  |                           |                     |
+//! | `Memory`         |         ✓          |     per-instance|                  |                           |                     |
+//! | `FlockPidLock`   |         ✓          |        ✓        |    refuses 2nd   |           ⚠               |                     |
+//! | `FcntlPidLock`   |         ✓          |        ✓        |    refuses 2nd   |  ✓ (POSIX-compliant NFS)  |                     |
+//! | `WebLocks`       |         ✓          |    (n/a)        |     (n/a)        |           (n/a)           |          ✓          |
+//!
+//! ⚠ `FlockPidLock` uses `flock(2)` on Unix, whose behavior over networked
+//! filesystems is implementation-defined; use `FcntlPidLock` there.
 //!
 //! # Picking a backend
 //!
@@ -47,6 +56,13 @@
 //!   universes. Use [`MemoryLockManager`](memory::MemoryLockManager)
 //!   directly only when you specifically want a private, per-instance
 //!   keyspace.
+//! - **Single-process-per-datadir CLIs / daemons** — pick a `PidLock`
+//!   variant: [`FlockPidLockManager`](pid_flock::FlockPidLockManager)
+//!   on Linux/macOS/Android/Windows desktops, or
+//!   [`FcntlPidLockManager`](pid_fcntl::FcntlPidLockManager) when the
+//!   datadir may live on networked storage. One OS-level lock on
+//!   `<datadir>/LOCK` guarantees single-process exclusivity; per-key
+//!   locking is in-memory.
 //! - **Web (wasm32)** — only [`WebLockManager`](web_locks::WebLockManager)
 //!   (which delegates to `navigator.locks`) is available. Prevents
 //!   concurrent access across same-origin tabs in the same browser;
@@ -68,9 +84,44 @@ use anyhow::bail;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Errors from constructing a pid-lock-based [`LockManager`]
+/// ([`pid_flock::FlockPidLockManager`] or [`pid_fcntl::FcntlPidLockManager`]).
+///
+/// Pattern-match on this when you want to surface "another process is
+/// already using this datadir" differently from setup-failure cases.
+#[derive(thiserror::Error, Debug)]
+pub enum PidLockError {
+	/// Another instance — same process or otherwise — already holds
+	/// the pid lock for this datadir. The `pid` is the value that
+	/// instance wrote into the LOCK file (best-effort; may be absent
+	/// or stale).
+	#[error("another process is already using datadir {datadir}{}",
+		match pid {
+			Some(p) => format!(" (holder PID: {})", p),
+			None => String::new(),
+		})]
+	AlreadyHeld {
+		datadir: PathBuf,
+		pid: Option<u32>,
+	},
+
+	/// Anything else that went wrong setting up the datadir or
+	/// opening the lock file (filesystem permission, ENOENT, etc.).
+	#[error("failed to set up datadir {datadir}")]
+	SetupFailed {
+		datadir: PathBuf,
+		#[source]
+		source: anyhow::Error,
+	},
+}
+
 pub mod memory;
 pub mod shared_memory;
 
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+pub mod pid_flock;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub mod pid_fcntl;
 #[cfg(target_arch = "wasm32")]
 pub mod web_locks;
 
@@ -135,6 +186,7 @@ pub trait LockManager: Send + Sync + std::fmt::Debug {
 ///
 /// `bark.lightning.send.42` and `01abcdef.round.7` pass;
 /// `..`, `_abc`, `abc-`, `a/b` do not.
+#[allow(dead_code)]
 pub(crate) fn validate_key(key: &str) -> anyhow::Result<()> {
 	if key.is_empty() {
 		bail!("lock key must not be empty");
@@ -163,6 +215,7 @@ pub(crate) fn validate_key(key: &str) -> anyhow::Result<()> {
 }
 
 /// Map a (dir, key) pair to the on-disk lock-file path: `<dir>/<key>.lock`.
+#[allow(dead_code)]
 pub(crate) fn lock_path(dir: &Path, key: &str) -> PathBuf {
 	dir.join(format!("{}.lock", key))
 }
@@ -179,6 +232,7 @@ mod test {
 
 	const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+	#[allow(dead_code)]
 	fn tmp_dir() -> PathBuf {
 		let dir = std::env::temp_dir()
 			.join(format!("bark-lockmgr-{}", std::process::id()))
@@ -215,7 +269,6 @@ mod test {
 
 		#[cfg(target_arch = "wasm32")]
 		{
-			let _ = tmp_dir;
 			v.push(TestBackend {
 				name: "Web",
 				mgr: Arc::new(web_locks::WebLockManager::new()),
