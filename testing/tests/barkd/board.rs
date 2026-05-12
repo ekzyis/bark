@@ -176,7 +176,7 @@ async fn board_tx_rejects_wrong_funding_address() {
 
 	let ctx = TestContext::new("bark/board_tx_rejects_wrong_funding_address").await;
 	let srv = ctx.captaind("server").create().await;
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(100_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(100_000)).create().await;
 
 	let wallet = bark1.client().await;
 	let (keypair, _) = wallet.derive_store_next_keypair().await.unwrap();
@@ -247,7 +247,7 @@ async fn board_tx_rejects_dust_amount() {
 	let srv = ctx.captaind("server").cfg(|cfg| {
 		cfg.min_board_amount = Amount::ZERO;
 	}).create().await;
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(100_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(100_000)).create().await;
 
 	let wallet = bark1.client().await;
 	let (keypair, _) = wallet.derive_store_next_keypair().await.unwrap();

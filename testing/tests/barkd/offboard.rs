@@ -6,7 +6,10 @@ use bark_json::movements::{MovementDestination, PaymentMethod};
 use ark_testing::{btc, sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::util::ToAltString;
-use ark_testing::wait::{wait_for_boards_synced, wait_for_rounds_complete, wait_for_vtxos_count};
+use ark_testing::wait::{
+	wait_for_boards_synced, wait_for_onchain_balance, wait_for_rounds_complete,
+	wait_for_vtxos_count,
+};
 
 #[tokio::test]
 async fn offboard_all() {
@@ -163,6 +166,7 @@ async fn bark_send_onchain() {
 
 	// We check that provided address received the coins
 	ctx.generate_blocks(1).await;
+	wait_for_onchain_balance(bark2.barkd(), sat(300_000)).await;
 	assert_eq!(bark2.onchain_balance().await, sat(300_000));
 	assert_eq!(bark2.inround_balance().await, sat(0));
 }
