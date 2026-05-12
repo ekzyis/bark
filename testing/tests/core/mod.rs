@@ -9,6 +9,8 @@
 //! process locking, and chain setup utilities.
 
 mod bitcoind;
+mod key_lock;
 mod lightning;
+mod lock_helpers;
 mod pid_lock;
 mod wallet_ext;
