@@ -81,8 +81,8 @@ impl VtxoInserts {
 		self.vtxo_ids.push(vtxo.id().to_string());
 		self.vtxo_txids.push(vtxo.point().txid.to_string());
 		self.data.push(vtxo.serialize());
-		self.expiry.push(vtxo.expiry_height() as i32);
-		self.exit_deltas.push(vtxo.exit_delta() as i32);
+		self.expiry.push(vtxo.expiry_height().to_raw() as i32);
+		self.exit_deltas.push(vtxo.exit_delta().to_raw() as i32);
 		self.policy_types.push(vtxo.policy_type().to_string());
 		self.policies.push(vtxo.policy().serialize());
 		self.server_pubkeys.push(vtxo.server_pubkey().to_string());
@@ -97,8 +97,8 @@ impl VtxoInserts {
 		self.vtxo_txids.push(vtxo.point().txid.to_string());
 		// Bare vtxos don't carry genesis data, store empty bytes.
 		self.data.push(Vec::new());
-		self.expiry.push(vtxo.expiry_height() as i32);
-		self.exit_deltas.push(vtxo.exit_delta() as i32);
+		self.expiry.push(vtxo.expiry_height().to_raw() as i32);
+		self.exit_deltas.push(vtxo.exit_delta().to_raw() as i32);
 		self.policy_types.push(vtxo.policy_type().to_string());
 		self.policies.push(vtxo.policy().serialize());
 		self.server_pubkeys.push(vtxo.server_pubkey().to_string());

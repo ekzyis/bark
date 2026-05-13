@@ -91,13 +91,13 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			mailbox_pubkey: v.mailbox_pubkey,
 			round_interval: v.round_interval,
 			nb_round_nonces: v.nb_round_nonces,
-			vtxo_exit_delta: v.vtxo_exit_delta,
-			vtxo_expiry_delta: v.vtxo_expiry_delta,
-			htlc_send_expiry_delta: v.htlc_send_expiry_delta,
-			htlc_expiry_delta: v.htlc_expiry_delta,
+			vtxo_exit_delta: v.vtxo_exit_delta.to_raw(),
+			vtxo_expiry_delta: v.vtxo_expiry_delta.to_raw(),
+			htlc_send_expiry_delta: v.htlc_send_expiry_delta.to_raw(),
+			htlc_expiry_delta: v.htlc_expiry_delta.to_raw(),
 			max_vtxo_amount: v.max_vtxo_amount,
 			required_board_confirmations: v.required_board_confirmations,
-			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta,
+			max_user_invoice_cltv_delta: v.max_user_invoice_cltv_delta.to_raw(),
 			min_board_amount: v.min_board_amount,
 			offboard_feerate_sat_per_kvb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
@@ -441,6 +441,7 @@ pub enum LightningMovement {
 
 #[cfg(test)]
 mod test {
+	use ark::vtxo::policy::PolicyBlockDelta;
 	use bitcoin::FeeRate;
 	use super::*;
 
@@ -488,13 +489,18 @@ mod test {
 				mailbox_pubkey: j.mailbox_pubkey,
 				round_interval: j.round_interval,
 				nb_round_nonces: j.nb_round_nonces,
-				vtxo_exit_delta: j.vtxo_exit_delta,
-				vtxo_expiry_delta: j.vtxo_expiry_delta,
-				htlc_send_expiry_delta: j.htlc_send_expiry_delta,
-				htlc_expiry_delta: j.htlc_expiry_delta,
+				vtxo_exit_delta: PolicyBlockDelta::new(j.vtxo_exit_delta)
+					.expect("vtxo_exit_delta from JSON within policy bounds"),
+				vtxo_expiry_delta: PolicyBlockDelta::new(j.vtxo_expiry_delta)
+					.expect("vtxo_expiry_delta from JSON within policy bounds"),
+				htlc_send_expiry_delta: PolicyBlockDelta::new(j.htlc_send_expiry_delta)
+					.expect("htlc_send_expiry_delta from JSON within policy bounds"),
+				htlc_expiry_delta: PolicyBlockDelta::new(j.htlc_expiry_delta)
+					.expect("htlc_expiry_delta from JSON within policy bounds"),
 				max_vtxo_amount: j.max_vtxo_amount,
 				required_board_confirmations: j.required_board_confirmations,
-				max_user_invoice_cltv_delta: j.max_user_invoice_cltv_delta,
+				max_user_invoice_cltv_delta: PolicyBlockDelta::new(j.max_user_invoice_cltv_delta)
+					.expect("max_user_invoice_cltv_delta from JSON within policy bounds"),
 				min_board_amount: j.min_board_amount,
 				offboard_feerate: FeeRate::from_sat_per_kwu(j.offboard_feerate_sat_per_kvb / 4),
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,

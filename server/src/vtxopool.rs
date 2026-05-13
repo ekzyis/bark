@@ -17,6 +17,7 @@ use ark::vtxo::Full;
 use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use ark::tree::signed::builder::SignedTreeBuilder;
+use ark::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
 use crate::database::vtxopool::PoolVtxo;
@@ -64,7 +65,7 @@ pub struct Config {
 	/// below what percentage of the target should we issue more vtxos
 	pub vtxo_target_issue_threshold: u8,
 	/// number of blocks for the vtxo lifetime
-	pub vtxo_lifetime: BlockDelta,
+	pub vtxo_lifetime: PolicyBlockDelta,
 	/// number of blocks before their expiry to discard vtxos
 	pub vtxo_pre_expiry: BlockDelta,
 	/// maximum arkoor depth to keep change until
@@ -80,7 +81,7 @@ impl Default for Config {
 		Self {
 			vtxo_targets: Vec::new(),
 			vtxo_target_issue_threshold: 80,
-			vtxo_lifetime: 144 * 3,
+			vtxo_lifetime: PolicyBlockDelta::new_const(144 * 3),
 			vtxo_pre_expiry: 144,
 			max_vtxo_arkoor_depth: 3,
 			issue_interval: Duration::from_secs(60),
@@ -94,7 +95,7 @@ impl Config {
 	/// We take double the created VTXO lifetime.
 	fn vtxo_key_lifetime(&self) -> Duration {
 		// take double as a buffer
-		Duration::from_secs(60 * 10 * self.vtxo_lifetime as u64 * 2)
+		Duration::from_secs(60 * 10 * self.vtxo_lifetime.to_raw() as u64 * 2)
 	}
 }
 
@@ -119,7 +120,7 @@ impl Data {
 	/// Shorthand to insert a series of vtxos at once
 	pub fn insert_vtxos(&mut self, vtxos: &[PoolVtxo]) {
 		for v in vtxos {
-			self.insert(v.id(), v.expiry_height(), v.amount());
+			self.insert(v.id(), v.expiry_height().to_raw(), v.amount());
 		}
 	}
 
@@ -129,7 +130,7 @@ impl Data {
 
 		let mut ret = Data { pool: BTreeMap::new(), bucket_amounts };
 		while let Some(v) = stream.try_next().await? {
-			ret.insert(v.id(), v.expiry_height(), v.amount());
+			ret.insert(v.id(), v.expiry_height().to_raw(), v.amount());
 		}
 
 		telemetry::set_vtxo_pool_metrics(&ret.pool, &ret.bucket_amounts);
@@ -444,7 +445,9 @@ impl Process {
 			(requests, leaf_keys)
 		};
 
-		let expiry = self.srv.chain_tip().height + self.config.vtxo_lifetime as BlockHeight;
+		let expiry = PolicyBlockHeight::from_chain_tip_plus(
+			self.srv.chain_tip().height, self.config.vtxo_lifetime,
+		).context("vtxo expiry exceeds policy bounds")?;
 
 		let cosign_key = Keypair::new(&*SECP, &mut rand::thread_rng());
 		let server_cosign_key = self.srv.generate_ephemeral_cosign_key(

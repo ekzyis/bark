@@ -7,10 +7,9 @@ use bitcoin::Amount;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin::OutPoint;
 
-use bitcoin_ext::BlockHeight;
 use crate::encode::{ProtocolEncoding, ProtocolDecodingError};
 use crate::vtxo::{Full, Vtxo};
-use crate::vtxo::policy::ServerVtxoPolicy;
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight, ServerVtxoPolicy};
 
 type ServerVtxoFull = Vtxo<Full, ServerVtxoPolicy>;
 
@@ -20,9 +19,9 @@ type ServerVtxoFull = Vtxo<Full, ServerVtxoPolicy>;
 pub struct RawVtxo {
 	pub policy: ServerVtxoPolicy,
 	pub amount: Amount,
-	pub expiry_height: BlockHeight,
+	pub expiry_height: PolicyBlockHeight,
 	pub server_pubkey: PublicKey,
-	pub exit_delta: u16,
+	pub exit_delta: PolicyBlockDelta,
 	pub anchor_point: OutPoint,
 	pub genesis: Full,
 	pub point: OutPoint,

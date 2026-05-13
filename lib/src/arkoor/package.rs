@@ -484,6 +484,7 @@ mod test {
 
 	use super::*;
 	use crate::test_util::dummy::DummyTestVtxoSpec;
+	use crate::vtxo::{PolicyBlockDelta, PolicyBlockHeight};
 	use crate::PublicKey;
 
 	fn server_keypair() -> Keypair {
@@ -511,8 +512,8 @@ mod test {
 		DummyTestVtxoSpec {
 			amount: amt + P2TR_DUST,
 			fee: P2TR_DUST,
-			expiry_height: 1000,
-			exit_delta: 128,
+			expiry_height: PolicyBlockHeight::new_const(1000),
+			exit_delta: PolicyBlockDelta::new_const(128),
 			user_keypair: alice_keypair(),
 			server_keypair: server_keypair()
 		}.build()

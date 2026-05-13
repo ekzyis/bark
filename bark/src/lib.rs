@@ -1822,7 +1822,7 @@ impl Wallet {
 	pub async fn get_first_expiring_vtxo_blockheight(
 		&self,
 	) -> anyhow::Result<Option<BlockHeight>> {
-		Ok(self.spendable_vtxos().await?.iter().map(|v| v.expiry_height()).min())
+		Ok(self.spendable_vtxos().await?.iter().map(|v| v.expiry_height().to_raw()).min())
 	}
 
 	/// Returns the next block height at which we have a VTXO that we

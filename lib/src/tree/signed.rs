@@ -11,8 +11,9 @@ use bitcoin::secp256k1::{schnorr, Keypair, PublicKey, XOnlyPublicKey};
 use bitcoin::sighash::{self, SighashCache, TapSighash, TapSighashType};
 use secp256k1_musig::musig::{AggregatedNonce, PartialSignature, PublicNonce, SecretNonce};
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt, TransactionExt, TxOutExt};
+use bitcoin_ext::{fee, TaprootSpendInfoExt, TransactionExt, TxOutExt};
 
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use crate::{musig, scripts, ServerVtxoPolicy, Vtxo, VtxoId, VtxoPolicy, VtxoRequest, SECP};
 use crate::encode::{
 	LengthPrefixedVector, OversizedVectorError, ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt
@@ -32,7 +33,7 @@ pub type UnlockPreimage = [u8; 32];
 pub const NODE_SPEND_WEIGHT: Weight = Weight::from_wu(140);
 
 /// The expiry clause hidden in the node taproot as only script.
-pub fn expiry_clause(server_pubkey: PublicKey, expiry_height: BlockHeight) -> ScriptBuf {
+pub fn expiry_clause(server_pubkey: PublicKey, expiry_height: PolicyBlockHeight) -> ScriptBuf {
 	let pk = server_pubkey.x_only_public_key().0;
 	scripts::timelock_sign(expiry_height, pk)
 }
@@ -53,7 +54,7 @@ pub fn unlock_clause(pubkey: XOnlyPublicKey, unlock_hash: UnlockHash) -> ScriptB
 pub fn leaf_cosign_taproot(
 	user_pubkey: PublicKey,
 	server_pubkey: PublicKey,
-	expiry_height: BlockHeight,
+	expiry_height: PolicyBlockHeight,
 	unlock_hash: UnlockHash,
 ) -> taproot::TaprootSpendInfo {
 	let agg_pk = musig::combine_keys([user_pubkey, server_pubkey])
@@ -68,7 +69,7 @@ pub fn leaf_cosign_taproot(
 pub fn cosign_taproot(
 	agg_pk: XOnlyPublicKey,
 	server_pubkey: PublicKey,
-	expiry_height: BlockHeight,
+	expiry_height: PolicyBlockHeight
 ) -> taproot::TaprootSpendInfo {
 	taproot::TaprootBuilder::new()
 		.add_leaf(0, expiry_clause(server_pubkey, expiry_height)).unwrap()
@@ -117,9 +118,9 @@ impl ProtocolEncoding for VtxoLeafSpec {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VtxoTreeSpec {
 	pub vtxos: Vec<VtxoLeafSpec>,
-	pub expiry_height: BlockHeight,
+	pub expiry_height: PolicyBlockHeight,
 	pub server_pubkey: PublicKey,
-	pub exit_delta: BlockDelta,
+	pub exit_delta: PolicyBlockDelta,
 	pub global_cosign_pubkeys: Vec<PublicKey>,
 }
 
@@ -138,8 +139,8 @@ impl VtxoTreeSpec {
 	pub fn new(
 		vtxos: Vec<VtxoLeafSpec>,
 		server_pubkey: PublicKey,
-		expiry_height: BlockHeight,
-		exit_delta: BlockDelta,
+		expiry_height: PolicyBlockHeight,
+		exit_delta: PolicyBlockDelta,
 		global_cosign_pubkeys: Vec<PublicKey>,
 	) -> VtxoTreeSpec {
 		assert_ne!(vtxos.len(), 0);
@@ -1212,11 +1213,11 @@ pub mod builder {
 	use bitcoin::{Amount, OutPoint, ScriptBuf, TxOut};
 	use bitcoin::hashes::{sha256, Hash};
 	use bitcoin::secp256k1::{Keypair, PublicKey};
-	use bitcoin_ext::{BlockDelta, BlockHeight};
 
-	use crate::tree::signed::{UnlockHash, UnlockPreimage, VtxoLeafSpec};
 	use crate::{musig, VtxoRequest};
 	use crate::error::IncorrectSigningKeyError;
+	use crate::tree::signed::{UnlockHash, UnlockPreimage, VtxoLeafSpec};
+	use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 
 	use super::{CosignSignatureError, SignedVtxoTreeSpec, UnsignedVtxoTree, VtxoTreeSpec};
 
@@ -1284,9 +1285,9 @@ pub mod builder {
 	///
 	/// For more information, see the module documentation.
 	pub struct SignedTreeBuilder<S: state::BuilderState> {
-		pub expiry_height: BlockHeight,
+		pub expiry_height: PolicyBlockHeight,
 		pub server_pubkey: PublicKey,
-		pub exit_delta: BlockDelta,
+		pub exit_delta: PolicyBlockDelta,
 		/// The cosign pubkey used to cosign all nodes in the tree
 		pub cosign_pubkey: PublicKey,
 		/// The unlock hash used to unlock all VTXOs in the tree
@@ -1347,10 +1348,10 @@ pub mod builder {
 			vtxos: impl IntoIterator<Item = VtxoRequest>,
 			cosign_pubkey: PublicKey,
 			unlock_hash: UnlockHash,
-			expiry_height: BlockHeight,
+			expiry_height: PolicyBlockHeight,
 			server_pubkey: PublicKey,
 			server_cosign_pubkey: PublicKey,
-			exit_delta: BlockDelta,
+			exit_delta: PolicyBlockDelta,
 		) -> Result<VtxoTreeSpec, SignedTreeBuilderError> {
 			let reqs = vtxos.into_iter()
 				.map(|vtxo| VtxoLeafSpec {
@@ -1378,10 +1379,10 @@ pub mod builder {
 			vtxos: impl IntoIterator<Item = VtxoRequest>,
 			cosign_pubkey: PublicKey,
 			unlock_preimage: UnlockPreimage,
-			expiry_height: BlockHeight,
+			expiry_height: PolicyBlockHeight,
 			server_pubkey: PublicKey,
 			server_cosign_pubkey: PublicKey,
-			exit_delta: BlockDelta,
+			exit_delta: PolicyBlockDelta,
 		) -> Result<SignedTreeBuilder<state::Preparing>, SignedTreeBuilderError> {
 			let tree = Self::construct_tree_spec(
 				vtxos,
@@ -1467,10 +1468,10 @@ pub mod builder {
 			vtxos: impl IntoIterator<Item = VtxoRequest>,
 			cosign_pubkey: PublicKey,
 			unlock_preimage: UnlockPreimage,
-			expiry_height: BlockHeight,
+			expiry_height: PolicyBlockHeight,
 			server_pubkey: PublicKey,
 			server_cosign_pubkey: PublicKey,
-			exit_delta: BlockDelta,
+			exit_delta: PolicyBlockDelta,
 			utxo: OutPoint,
 			user_pub_nonces: Vec<musig::PublicNonce>,
 		) -> Result<SignedTreeBuilder<state::ServerCanCosign>, SignedTreeBuilderError> {
@@ -1587,9 +1588,9 @@ const VTXO_TREE_SPEC_VERSION: u8 = 0x02;
 impl ProtocolEncoding for VtxoTreeSpec {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		w.emit_u8(VTXO_TREE_SPEC_VERSION)?;
-		w.emit_u32(self.expiry_height)?;
+		w.emit_u32(self.expiry_height.to_raw())?;
 		self.server_pubkey.encode(w)?;
-		w.emit_u16(self.exit_delta)?;
+		w.emit_u16(self.exit_delta.to_raw())?;
 		LengthPrefixedVector::new(&self.global_cosign_pubkeys).encode(w)?;
 		LengthPrefixedVector::new(&self.vtxos).encode(w)?;
 		Ok(())
@@ -1604,9 +1605,11 @@ impl ProtocolEncoding for VtxoTreeSpec {
 			)));
 		}
 
-		let expiry_height = r.read_u32()?;
+		let expiry_height = PolicyBlockHeight::new(r.read_u32()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid VTXO expiry height"))?;
 		let server_pubkey = PublicKey::decode(r)?;
-		let exit_delta = r.read_u16()?;
+		let exit_delta = PolicyBlockDelta::new(r.read_u16()?)
+			.map_err(|e| ProtocolDecodingError::invalid_err(e, "invalid VTXO exit delta"))?;
 		let global_cosign_pubkeys = LengthPrefixedVector::decode(r)?.into_inner();
 		let vtxos = LengthPrefixedVector::decode(r)?.into_inner();
 		if vtxos.is_empty() {
@@ -1748,8 +1751,8 @@ mod test {
 		let spec = VtxoTreeSpec::new(
 			reqs.iter().map(|r| r.to_vtxo()).collect(),
 			server_key.public_key(),
-			101_000,
-			2016,
+			101_000.try_into().unwrap(),
+			2016.try_into().unwrap(),
 			vec![server_cosign_key.public_key()],
 		);
 		assert_eq!(spec.nb_leaves(), nb_leaves);
@@ -1801,8 +1804,8 @@ mod test {
 
 	#[test]
 	fn test_tree_builder() {
-		let expiry = 100_000;
-		let exit_delta = 24;
+		let expiry = 100_000.try_into().unwrap();
+		let exit_delta = PolicyBlockDelta::new_const(24);
 
 		let vtxo_key = Keypair::from_str("985247fb0ef008f8043b6be28add87710d42d482433ef287235bfe041ee6cc11").unwrap();
 		let policy = VtxoPolicy::new_pubkey(vtxo_key.public_key());
@@ -1958,7 +1961,12 @@ mod test {
 			cosign_pubkey: Some(pk2),
 			unlock_hash: hash,
 		};
-		let spec = VtxoTreeSpec::new(vec![leaf], pk1, 100_000, 2016, vec![]);
+		let spec = VtxoTreeSpec::new(
+			vec![leaf], pk1,
+			PolicyBlockHeight::new_const(100_000),
+			PolicyBlockDelta::new_const(2016),
+			vec![],
+		);
 		encoding_roundtrip(&spec);
 
 		// Empty the vtxos and verify decode rejects it.

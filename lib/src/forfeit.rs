@@ -29,7 +29,7 @@ pub fn hark_forfeit_claim_taproot<G>(
 		.x_only_public_key().0;
 	debug_assert_eq!(agg_pk, vtxo.output_taproot().internal_key());
 	taproot::TaprootBuilder::new()
-		.add_leaf(1, exit_clause(vtxo.user_pubkey(), vtxo.exit_delta())).unwrap()
+		.add_leaf(1, exit_clause(vtxo.user_pubkey(), vtxo.exit_delta().to_raw())).unwrap()
 		.add_leaf(1, unlock_clause(vtxo.server_pubkey().x_only_public_key().0, unlock_hash)).unwrap()
 		.finalize(&SECP, agg_pk).unwrap()
 }

@@ -146,7 +146,11 @@ async fn exit_start() {
 		destination: PaymentMethod::Bitcoin({
 			let v = vtxos.first().unwrap();
 			let exit_spk = VtxoPolicy::new_pubkey(v.user_pubkey)
-				.taproot(v.server_pubkey, v.exit_delta, v.expiry_height)
+				.taproot(
+					v.server_pubkey,
+					v.exit_delta.try_into().unwrap(),
+					v.expiry_height.try_into().unwrap(),
+				)
 				.script_pubkey();
 			Address::from_script(&exit_spk, Params::REGTEST).unwrap().to_string()
 		}),

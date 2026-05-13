@@ -51,7 +51,7 @@ impl<'t> Tx<'t> {
 				&funding_txid.to_string(),
 				&serialize(&unsigned_funding_tx),
 				&signed_tree.spec.serialize(),
-				&(signed_tree.spec.spec.expiry_height as i32)
+				&(signed_tree.spec.spec.expiry_height.to_raw() as i32)
 			]
 		).await?;
 		let round_id = row.get::<_, i64>("id");

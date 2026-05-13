@@ -27,6 +27,7 @@ use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmount, PaymentHash,
 use ark::tree::signed::{LeafVtxoCosignRequest, UnlockHash, UnlockPreimage};
 use ark::rounds::RoundId;
 use ark::vtxo::Full;
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use server_rpc::{self as rpc, protos, TryFromBytes};
 use crate::database::rounds::StoredRoundOutput;
@@ -97,7 +98,7 @@ impl rpc::server::ArkService for Server {
 			Some(t) => Some(RoundId::from_str(&t).badarg("invalid last_round_txid")?),
 			None => None,
 		};
-		let lifetime = Duration::from_secs(10 * 60 * self.config.vtxo_lifetime as u64);
+		let lifetime = Duration::from_secs(10 * 60 * self.config.vtxo_lifetime.to_raw() as u64);
 		let ids = self.db.read(async |t| t.get_fresh_round_ids(txid, Some(lifetime)).await).await
 			.context("db error")?;
 
@@ -162,7 +163,8 @@ impl rpc::server::ArkService for Server {
 
 		let amount = Amount::from_sat(req.amount);
 		let user_pubkey = PublicKey::from_bytes(&req.user_pubkey)?;
-		let expiry_height = req.expiry_height;
+		let expiry_height = PolicyBlockHeight::new(req.expiry_height)
+			.map_err(|e| tonic::Status::invalid_argument(format!("expiry_height: {e}")))?;
 		let utxo = OutPoint::from_bytes(&req.utxo)?;
 		let pub_nonce = musig::PublicNonce::from_bytes(&req.pub_nonce)?;
 

@@ -1,0 +1,53 @@
+- Validate VTXO policy block heights and deltas at decode and construction time
+  New `PolicyBlockHeight` and `PolicyBlockDelta` newtypes encode the bounds
+  required for VTXO policy values to produce valid absolute and relative
+  locktimes. Server-supplied policy values are now range-checked when decoding
+  `VtxoPolicy`, `Vtxo`, and `VtxoTreeSpec` from the wire. Previously a
+  malicious server could panic the client with `htlc_expiry` values at or
+  above `LOCK_TIME_THRESHOLD`, or trigger `u16` arithmetic overflow with
+  large `htlc_expiry_delta` or `exit_delta` values.
+
+  The arithmetic API around the newtypes is type-safe end to end: callers
+  compose typed values via `checked_add`, `from_chain_tip_plus`,
+  `from_chain_tip_plus_blocks`, `raw_add`, `raw_double`, and `blocks_until`,
+  and only extract the raw `u32` / `u16` at wire-format boundaries via
+  `to_raw`. The bounds are proved with two `const _: () = assert!` lines
+  that anchor every infallible operation on the types.
+
+  [#2036](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2036)
+  - **BREAKING:** `expiry_height` and `exit_delta` parameters and fields are
+    now `PolicyBlockHeight` / `PolicyBlockDelta` on `Vtxo::new`, `BoardBuilder`
+    (fields and `new`/`new_for_cosign`), `VtxoTreeSpec` (fields and `new`),
+    `SignedTreeBuilder` (fields and `new`/`new_for_cosign`/`construct_tree_spec`),
+    and `compute_exit_data`.
+  - **BREAKING:** `scripts::timelock_sign` and `scripts::delay_timelock_sign`
+    take `PolicyBlockHeight` instead of `BlockHeight`.
+  - **BREAKING:** `tree::signed::expiry_clause`, `cosign_taproot`, and
+    `leaf_cosign_taproot` take `PolicyBlockHeight` instead of `BlockHeight`.
+  - **BREAKING:** `ServerHtlcSendVtxoPolicy::htlc_expiry`,
+    `ServerHtlcRecvVtxoPolicy::htlc_expiry`, and
+    `ServerHtlcRecvVtxoPolicy::htlc_expiry_delta` are now policy newtypes.
+  - **BREAKING:** `ArkInfo::vtxo_exit_delta`, `vtxo_expiry_delta`,
+    `htlc_send_expiry_delta`, `htlc_expiry_delta`, and
+    `max_user_invoice_cltv_delta` are now `PolicyBlockDelta` instead of
+    `BlockDelta` / `u16`.
+  - **BREAKING:** `Vtxo::expiry_height` returns `PolicyBlockHeight` and
+    `Vtxo::exit_delta` returns `PolicyBlockDelta`.
+  - **BREAKING:** `to_block_height` / `to_block_delta` are unified under a
+    single `to_raw()` escape per type. The intermediate helpers
+    `PolicyBlockHeight::checked_add_blocks`, `checked_add_delta`,
+    `PolicyBlockDelta::add_block_delta`, `to_relative_locktime_sequence` are
+    removed; use `checked_add(PolicyBlockDelta)`, `from_chain_tip_plus_blocks`,
+    `raw_add`, `raw_double`, `to_sequence` instead.
+  - **BREAKING:** The `MAX_BLOCK_DELTA_MULTIPLIER` constant is removed; the
+    `4` is inlined in two `const _: () = assert!` lines next to
+    `MAX_BLOCK_DELTA` and `MAX_BLOCK_HEIGHT`.
+  - Added `PolicyBlockHeight::MAX` and `PolicyBlockDelta::MAX` (identity for
+    min-reductions and a self-documenting saturation point).
+  - Added `PartialOrd<BlockHeight>` / `PartialEq<BlockHeight>` for
+    `PolicyBlockHeight` so chain-tip comparisons stay typed.
+  - Added `PolicyBlockHeight::new_const` and `PolicyBlockDelta::new_const`,
+    `pub const fn` constructors that panic at compile time when the input
+    is a constant exceeding the policy bound. Use them for hard-coded
+    configuration defaults and test literals to skip the runtime
+    `Result`-based `new()`.

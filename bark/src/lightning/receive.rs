@@ -12,7 +12,8 @@ use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::attestations::{LightningReceiveAttestation};
 use ark::fees::validate_and_subtract_fee;
 use ark::lightning::{Bolt11InvoiceExt, PaymentHash, Preimage};
-use bitcoin_ext::{BlockDelta, BlockHeight};
+use ark::vtxo::policy::PolicyBlockDelta;
+use bitcoin_ext::BlockHeight;
 use server_rpc::protos;
 use server_rpc::protos::prepare_lightning_receive_claim_request::LightningReceiveAntiDos;
 
@@ -24,7 +25,7 @@ use crate::persist::models::LightningReceive;
 
 /// Leniency delta to allow claim when blocks were mined between htlc
 /// receive and claim preparation
-const LIGHTNING_PREPARE_CLAIM_DELTA: BlockDelta = 2;
+const LIGHTNING_PREPARE_CLAIM_DELTA: PolicyBlockDelta = PolicyBlockDelta::new_const(2);
 
 impl Wallet {
 	/// Fetches all pending lightning receives ordered from newest to oldest.
@@ -71,11 +72,12 @@ impl Wallet {
 		// - vtxo exit delta + htlc expiry delta (to give him time to exit the vtxo before htlc expires)
 		// - vtxo exit margin (to give him time to exit the vtxo before htlc expires)
 		// - htlc recv claim delta (to give him time to claim the htlc before it expires)
-		let requested_min_cltv_delta = ark_info.vtxo_exit_delta +
-			ark_info.htlc_expiry_delta +
-			config.vtxo_exit_margin +
-			config.htlc_recv_claim_delta +
-			LIGHTNING_PREPARE_CLAIM_DELTA;
+		let requested_min_cltv_delta = ark_info.vtxo_exit_delta
+			.checked_add(ark_info.htlc_expiry_delta)
+			.and_then(|d| d.checked_add(config.vtxo_exit_margin))
+			.and_then(|d| d.checked_add(config.htlc_recv_claim_delta))
+			.and_then(|d| d.checked_add(LIGHTNING_PREPARE_CLAIM_DELTA))
+			.context("requested CLTV delta overflows policy bound")?;
 
 		if requested_min_cltv_delta > ark_info.max_user_invoice_cltv_delta {
 			bail!("HTLC CLTV delta ({}) is greater than Server's max HTLC recv CLTV delta: {}",
@@ -95,7 +97,7 @@ impl Wallet {
 		let req = protos::StartLightningReceiveRequest {
 			payment_hash: payment_hash.to_vec(),
 			amount_sat: amount.to_sat(),
-			min_cltv_delta: requested_min_cltv_delta as u32,
+			min_cltv_delta: requested_min_cltv_delta.to_raw() as u32,
 			mailbox_id: Some(mailbox_id.to_vec()),
 			description,
 		};
@@ -110,7 +112,7 @@ impl Wallet {
 			payment_hash,
 			preimage,
 			&invoice,
-			requested_min_cltv_delta,
+			requested_min_cltv_delta.to_raw(),
 		).await?;
 
 		Ok(invoice)

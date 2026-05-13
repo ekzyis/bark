@@ -19,9 +19,10 @@ use bitcoin::{Amount, OutPoint, ScriptBuf, TapSighash, Transaction, TxOut, Txid}
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Keypair, PublicKey};
 
-use bitcoin_ext::{BlockDelta, BlockHeight, TaprootSpendInfoExt};
+use bitcoin_ext::TaprootSpendInfoExt;
 
 use crate::error::IncorrectSigningKeyError;
+use crate::vtxo::policy::{PolicyBlockDelta, PolicyBlockHeight};
 use crate::{musig, scripts, SECP};
 use crate::tree::signed::cosign_taproot;
 use crate::vtxo::{self, Full, Vtxo, VtxoId, VtxoPolicy, ServerVtxo, ServerVtxoPolicy, GenesisItem, GenesisTransition};
@@ -44,8 +45,8 @@ struct ExitData {
 fn compute_exit_data(
 	user_pubkey: PublicKey,
 	server_pubkey: PublicKey,
-	expiry_height: BlockHeight,
-	exit_delta: BlockDelta,
+	expiry_height: PolicyBlockHeight,
+	exit_delta: PolicyBlockDelta,
 	amount: Amount,
 	fee: Amount,
 	utxo: OutPoint,
@@ -174,9 +175,9 @@ pub mod state {
 #[derive(Debug)]
 pub struct BoardBuilder<S: BuilderState> {
 	pub user_pubkey: PublicKey,
-	pub expiry_height: BlockHeight,
+	pub expiry_height: PolicyBlockHeight,
 	pub server_pubkey: PublicKey,
-	pub exit_delta: BlockDelta,
+	pub exit_delta: PolicyBlockDelta,
 
 	amount: Option<Amount>,
 	fee: Option<Amount>,
@@ -222,9 +223,9 @@ impl BoardBuilder<state::Preparing> {
 	/// See module-level documentation for an overview of the board flow.
 	pub fn new(
 		user_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 	) -> BoardBuilder<state::Preparing> {
 		BoardBuilder {
 			user_pubkey, expiry_height, server_pubkey, exit_delta,
@@ -444,9 +445,9 @@ impl BoardBuilder<state::ServerCanCosign> {
 	/// by the user.
 	pub fn new_for_cosign(
 		user_pubkey: PublicKey,
-		expiry_height: BlockHeight,
+		expiry_height: PolicyBlockHeight,
 		server_pubkey: PublicKey,
-		exit_delta: BlockDelta,
+		exit_delta: PolicyBlockDelta,
 		amount: Amount,
 		fee: Amount,
 		utxo: OutPoint,
@@ -583,11 +584,8 @@ pub struct BoardFundingTxValidationError(String);
 #[cfg(test)]
 mod test {
 	use std::str::FromStr;
-
 	use bitcoin::{absolute, transaction, Amount};
-
 	use crate::test_util::encoding_roundtrip;
-
 	use super::*;
 
 	#[test]
@@ -601,9 +599,9 @@ mod test {
 		// user
 		let amount = Amount::from_btc(1.5).unwrap();
 		let fee = Amount::from_btc(0.1).unwrap();
-		let expiry = 100_000;
+		let expiry = 100_000.try_into().unwrap();
 		let server_pubkey = server_key.public_key();
-		let exit_delta = 24;
+		let exit_delta = PolicyBlockDelta::new_const(24);
 		let builder = BoardBuilder::new(
 			user_key.public_key(), expiry, server_pubkey, exit_delta,
 		);
@@ -644,9 +642,9 @@ mod test {
 
 		let amount = Amount::from_btc(1.5).unwrap();
 		let fee = Amount::from_btc(0.1).unwrap();
-		let expiry = 100_000;
+		let expiry = 100_000.try_into().unwrap();
 		let server_pubkey = server_key.public_key();
-		let exit_delta = 24;
+		let exit_delta = PolicyBlockDelta::new_const(24);
 
 		let builder = BoardBuilder::new(
 			user_key.public_key(), expiry, server_pubkey, exit_delta,
@@ -764,9 +762,9 @@ mod test {
 		fn new_builder_with_funding_details(amount: Amount, fee: Amount) -> Result<BoardBuilder<state::CanGenerateNonces>, BoardFundingError> {
 			let user_key = Keypair::from_str("5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a").unwrap();
 			let server_key = Keypair::from_str("1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426").unwrap();
-			let expiry = 100_000;
+			let expiry = 100_000.try_into().unwrap();
 			let server_pubkey = server_key.public_key();
-			let exit_delta = 24;
+			let exit_delta = PolicyBlockDelta::new_const(24);
 			let builder = BoardBuilder::new(
 				user_key.public_key(), expiry, server_pubkey, exit_delta,
 			);

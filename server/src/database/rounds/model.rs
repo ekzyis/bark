@@ -10,6 +10,7 @@ use ark::{ProtocolEncoding, VtxoId, VtxoRequest};
 use ark::mailbox::MailboxIdentifier;
 use ark::rounds::{RoundId, RoundSeq};
 use ark::tree::signed::{SignedVtxoTreeSpec, UnlockHash, UnlockPreimage};
+use ark::vtxo::policy::PolicyBlockHeight;
 use bitcoin_ext::BlockHeight;
 
 use crate::secret::Secret;
@@ -56,7 +57,7 @@ pub struct StoredRound {
 	pub funding_txid: RoundId,
 	pub funding_tx: Transaction,
 	pub signed_tree: SignedVtxoTreeSpec,
-	pub expiry_height: BlockHeight,
+	pub expiry_height: PolicyBlockHeight,
 	pub swept_at: Option<DateTime<Local>>,
 	pub created_at: DateTime<Local>,
 }
@@ -75,7 +76,8 @@ impl TryFrom<Row> for StoredRound {
 			funding_tx,
 			seq: RoundSeq::new(row.get::<_, i64>("seq") as u64),
 			signed_tree: SignedVtxoTreeSpec::deserialize(row.get("signed_tree"))?,
-			expiry_height: row.get::<_, i32>("expiry") as BlockHeight,
+			expiry_height: PolicyBlockHeight::new(row.get::<_, i32>("expiry") as BlockHeight)
+				.map_err(|e| anyhow::anyhow!("stored round expiry exceeds policy bounds: {e}"))?,
 			swept_at: row.get("swept_at"),
 			created_at: row.get("created_at"),
 		})
