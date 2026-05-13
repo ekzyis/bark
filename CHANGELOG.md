@@ -6,6 +6,64 @@ https://docs.second.tech/changelog/changelog/
 
 Below is a more detailed summary for each version.
 
+# v0.1.5
+
+- `ark-lib`
+    - Add `LnSendFinished` mailbox type
+      New mailbox message type for lightning send completion notifications.
+      [#1889](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1889)
+
+- `bark`
+    - Split board flow into `board_funding_address` + `board_tx`
+      Allows external wallets to build and sign the funding transaction themselves,
+      then complete the board via `board_tx` with a pre-signed PSBT. The PSBT is
+      validated to ensure it pays to the correct funding address and meets the
+      minimum board amount.
+      [#1766](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1766)
+    - Handle lightning send finished mailbox notifications
+      Bark now processes server notifications when a lightning send payment
+      completes, allowing prompt handling of success or failure without polling.
+      [#1889](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1889)
+    - Fetch offboard fee rate from dedicated endpoint
+      Bark now calls `GetOffboardFeeRate` directly instead of re-fetching the
+      entire `ArkInfo` on a TTL to get the current mempool fee rate.
+      [#2029](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2029)
+    - Reconnect mailbox and round-event streams gracefully on idle timeout
+      Streaming connections killed by a proxy idle timeout are now silently
+      reconnected instead of treated as server failures. This prevents the
+      daemon from unnecessarily marking the server as disconnected or giving
+      up on the mailbox stream after prolonged idle periods.
+      [#2040](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2040)
+    - Add a `LockManager` to prevent race-conditions.
+      [#2042](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2042)
+      - **BREAKING:** `Wallet::create`, `Wallet::open`,
+        `Wallet::create_with_onchain`, `Wallet::open_with_onchain`, and
+        `Wallet::open_with_daemon` gain a `lock_manager: Box<dyn LockManager>`
+        parameter.
+      - **BREAKING:** the `pid-lock` Cargo feature is gone; bark-cli now takes
+        its datadir lock via `lock_manager::platform_default`.
+
+- `bip321`
+    - Add `bip321` crate for BIP 321 bitcoin payment URI parsing and serialization
+      Implements the `bitcoin:` URI scheme for encoding payment instructions in
+      clickable links and QR codes. Supports the standard payment parameters
+      (`lightning`, `lno`, `sp`, `pay`, `bc`/`tb`) as well as a pluggable
+      `ExtensionHandler` trait for custom or wallet-specific parameters. Handles
+      `req-` prefixed required parameters per the spec, rejecting URIs whose
+      mandatory extensions are unrecognised.
+      [#1921](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1921)
+
+- `server`
+    - Add lightning send finished mailbox notification
+      The server now notifies bark clients via the mailbox when a lightning
+      send payment completes (success or failure), allowing clients to
+      promptly process the result without polling.
+      [#1889](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/1889)
+    - Add `GetOffboardFeeRate` RPC endpoint
+      The offboard fee rate is now available via a dedicated endpoint so clients
+      can fetch it without re-requesting all of `ArkInfo`. The field in `ArkInfo`
+      is marked deprecated but still populated for older clients.
+      [#2029](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2029)
 
 # v0.1.4
 
