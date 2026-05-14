@@ -16,12 +16,13 @@ use ark::vtxo::{Full, VtxoRef};
 use bitcoin_ext::BlockDelta;
 
 use crate::{VtxoId, WalletProperties};
+use crate::action::arkoor_send::ArkoorSendState;
 use crate::exit::{ExitState, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::persist::{RoundStateId, StoredRoundState};
 use crate::persist::models::{
-	LightningReceive, LightningSend, PendingBoard, SerdeRoundState, StoredExit, Unlocked,
-	PendingOffboard,
+	LightningReceive, LightningSend, PendingBoard, SerdeRoundState, StoredArkoorSendAction,
+	StoredExit, Unlocked, PendingOffboard,
 };
 use crate::persist::sqlite::convert::{row_to_movement, row_to_wallet_vtxo, rows_to_wallet_vtxos};
 use crate::round::RoundState;
@@ -1101,6 +1102,158 @@ pub fn get_exit_child_tx(
 		Ok(result) => Ok(Some(result)),
 		Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
 		Err(e) => Err(format_err!("Unable to deserialize child tx for exit {}: {}", exit_txid, e)),
+	}
+}
+
+pub fn create_arkoor_send_action(
+	tx: &Transaction,
+	movement_id: MovementId,
+	destination: &str,
+	amount: Amount,
+	input_vtxo_ids: &[VtxoId],
+	initial_state: &ArkoorSendState,
+) -> anyhow::Result<()> {
+	let state_payload = serde_json::to_string(initial_state)
+		.context("failed to serialize arkoor send action state")?;
+	let input_vtxo_ids_json = serde_json::to_string(input_vtxo_ids)
+		.context("failed to serialize input vtxo ids")?;
+
+	let mut statement = tx.prepare("
+		INSERT INTO bark_arkoor_send_action (
+			movement_id, state_kind, state_payload,
+			destination, amount_sat, input_vtxo_ids
+		)
+		VALUES (
+			:movement_id, :state_kind, :state_payload,
+			:destination, :amount_sat, :input_vtxo_ids
+		);"
+	)?;
+
+	statement.execute(named_params! {
+		":movement_id": movement_id.0,
+		":state_kind": initial_state.kind(),
+		":state_payload": state_payload,
+		":destination": destination,
+		":amount_sat": amount.to_sat(),
+		":input_vtxo_ids": input_vtxo_ids_json,
+	})?;
+	Ok(())
+}
+
+pub fn advance_arkoor_send_action_state(
+	tx: &Transaction,
+	movement_id: MovementId,
+	expected_from_kind: &str,
+	new_state: &ArkoorSendState,
+) -> anyhow::Result<()> {
+	let state_payload = serde_json::to_string(new_state)
+		.context("failed to serialize arkoor send action state")?;
+
+	let mut statement = tx.prepare("
+		UPDATE bark_arkoor_send_action
+		SET state_kind = :new_kind,
+			state_payload = :state_payload,
+			updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
+		WHERE movement_id = :movement_id AND state_kind = :expected_kind;"
+	)?;
+
+	let nb_updated = statement.execute(named_params! {
+		":movement_id": movement_id.0,
+		":new_kind": new_state.kind(),
+		":state_payload": state_payload,
+		":expected_kind": expected_from_kind,
+	})?;
+
+	match nb_updated {
+		0 => bail!(
+			"failed to advance arkoor send action {} from {:?}: action missing or already past that state",
+			movement_id, expected_from_kind,
+		),
+		1 => Ok(()),
+		n => bail!("Corrupted database: updated {n} arkoor_send_action rows for movement_id {movement_id}"),
+	}
+}
+
+fn row_to_arkoor_send_action(row: &Row<'_>) -> anyhow::Result<StoredArkoorSendAction> {
+	let movement_id = MovementId::new(row.get::<_, u32>("movement_id")?);
+	let state_payload = row.get::<_, String>("state_payload")?;
+	let state: ArkoorSendState = serde_json::from_str(&state_payload)
+		.context("failed to deserialize arkoor send action state")?;
+	let destination = row.get::<_, String>("destination")?;
+	let amount = Amount::from_sat(u64::try_from(row.get::<_, i64>("amount_sat")?)?);
+	let input_vtxo_ids_json = row.get::<_, String>("input_vtxo_ids")?;
+	let input_vtxo_ids: Vec<VtxoId> = serde_json::from_str(&input_vtxo_ids_json)
+		.context("failed to deserialize input vtxo ids")?;
+	let created_at = row.get::<_, DateTime<chrono::Utc>>("created_at")?
+		.with_timezone(&chrono::Local);
+	let updated_at = row.get::<_, DateTime<chrono::Utc>>("updated_at")?
+		.with_timezone(&chrono::Local);
+
+	Ok(StoredArkoorSendAction {
+		movement_id,
+		state,
+		destination,
+		amount,
+		input_vtxo_ids,
+		created_at,
+		updated_at,
+	})
+}
+
+pub fn get_arkoor_send_action_by_movement_id(
+	conn: &Connection,
+	movement_id: MovementId,
+) -> anyhow::Result<Option<StoredArkoorSendAction>> {
+	let q = "SELECT movement_id, state_kind, state_payload, destination, amount_sat,
+		input_vtxo_ids, created_at, updated_at
+		FROM bark_arkoor_send_action
+		WHERE movement_id = :movement_id;";
+	let mut statement = conn.prepare(q)?;
+	let mut rows = statement.query(named_params! { ":movement_id": movement_id.0 })?;
+	if let Some(row) = rows.next()? {
+		Ok(Some(row_to_arkoor_send_action(row)?))
+	} else {
+		Ok(None)
+	}
+}
+
+pub fn get_pending_arkoor_send_actions(
+	conn: &Connection,
+) -> anyhow::Result<Vec<StoredArkoorSendAction>> {
+	let q = "SELECT movement_id, state_kind, state_payload, destination, amount_sat,
+		input_vtxo_ids, created_at, updated_at
+		FROM bark_arkoor_send_action
+		WHERE state_kind NOT IN ('completed', 'failed');";
+	let mut statement = conn.prepare(q)?;
+	let mut rows = statement.query([])?;
+	let mut out = Vec::new();
+	while let Some(row) = rows.next()? {
+		out.push(row_to_arkoor_send_action(row)?);
+	}
+	Ok(out)
+}
+
+pub fn find_pending_arkoor_send_action_for(
+	conn: &Connection,
+	destination: &str,
+	amount: Amount,
+) -> anyhow::Result<Option<StoredArkoorSendAction>> {
+	let q = "SELECT movement_id, state_kind, state_payload, destination, amount_sat,
+		input_vtxo_ids, created_at, updated_at
+		FROM bark_arkoor_send_action
+		WHERE destination = :destination
+			AND amount_sat = :amount_sat
+			AND state_kind NOT IN ('completed', 'failed')
+		LIMIT 1;";
+	let mut statement = conn.prepare(q)?;
+	let mut rows = statement.query(named_params! {
+		":destination": destination,
+		":amount_sat": amount.to_sat(),
+	})?;
+	if let Some(row) = rows.next()? {
+		Ok(Some(row_to_arkoor_send_action(row)?))
+	} else {
+		Ok(None)
 	}
 }
 

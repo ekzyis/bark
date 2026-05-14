@@ -29,11 +29,13 @@ use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
 
 use crate::WalletProperties;
+use crate::action::arkoor_send::{ArkoorSendDelivered, ArkoorSendState};
 use crate::exit::ExitTxOrigin;
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::persist::{BarkPersister, RoundStateId, StoredRoundState, Unlocked};
 use crate::persist::models::{
-	LightningReceive, LightningSend, PendingBoard, PendingOffboard, StoredExit,
+	LightningReceive, LightningSend, PendingBoard, PendingOffboard, StoredArkoorSendAction,
+	StoredExit,
 };
 use crate::round::RoundState;
 use crate::vtxo::{VtxoState, VtxoStateKind, WalletVtxo};
@@ -447,6 +449,132 @@ impl BarkPersister for SqliteClient {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
 		query::remove_pending_offboard(&tx, movement_id)?;
+		tx.commit()?;
+		Ok(())
+	}
+
+	async fn create_arkoor_send_action(
+		&self,
+		movement_id: MovementId,
+		destination: &str,
+		amount: Amount,
+		input_vtxo_ids: &[VtxoId],
+		initial_state: &ArkoorSendState,
+	) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+		for vtxo_id in input_vtxo_ids {
+			query::update_vtxo_state_checked(
+				&*tx,
+				*vtxo_id,
+				VtxoState::Locked { movement_id: Some(movement_id) },
+				&[VtxoStateKind::Spendable],
+			)?;
+		}
+		query::create_arkoor_send_action(
+			&tx, movement_id, destination, amount, input_vtxo_ids, initial_state,
+		)?;
+		tx.commit()?;
+		Ok(())
+	}
+
+	async fn advance_arkoor_send_action_state(
+		&self,
+		movement_id: MovementId,
+		expected_from_kind: &str,
+		new_state: &ArkoorSendState,
+	) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+		query::advance_arkoor_send_action_state(&tx, movement_id, expected_from_kind, new_state)?;
+		tx.commit()?;
+		Ok(())
+	}
+
+	async fn get_arkoor_send_action_by_movement_id(
+		&self,
+		movement_id: MovementId,
+	) -> anyhow::Result<Option<StoredArkoorSendAction>> {
+		let conn = self.connect()?;
+		query::get_arkoor_send_action_by_movement_id(&conn, movement_id)
+	}
+
+	async fn get_pending_arkoor_send_actions(
+		&self,
+	) -> anyhow::Result<Vec<StoredArkoorSendAction>> {
+		let conn = self.connect()?;
+		query::get_pending_arkoor_send_actions(&conn)
+	}
+
+	async fn find_pending_arkoor_send_action_for(
+		&self,
+		destination: &str,
+		amount: Amount,
+	) -> anyhow::Result<Option<StoredArkoorSendAction>> {
+		let conn = self.connect()?;
+		query::find_pending_arkoor_send_action_for(&conn, destination, amount)
+	}
+
+	async fn complete_arkoor_send_action(
+		&self,
+		movement_id: MovementId,
+		delivered: &ArkoorSendDelivered,
+	) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+
+		for vtxo_id in &delivered.input_vtxo_ids {
+			query::update_vtxo_state_checked(
+				&*tx,
+				*vtxo_id,
+				VtxoState::Spent,
+				&[VtxoStateKind::Locked],
+			)?;
+		}
+
+		for change in &delivered.change_vtxos {
+			query::store_vtxo_with_initial_state(&tx, change, &VtxoState::Spendable)?;
+		}
+
+		let completed = ArkoorSendState::Completed(
+			crate::action::arkoor_send::ArkoorSendCompleted {
+				created_vtxos: delivered.created_vtxos.clone(),
+			}
+		);
+		query::advance_arkoor_send_action_state(
+			&tx,
+			movement_id,
+			crate::action::arkoor_send::state_kind::DELIVERED,
+			&completed,
+		)?;
+		tx.commit()?;
+		Ok(())
+	}
+
+	async fn fail_arkoor_send_action(
+		&self,
+		movement_id: MovementId,
+		reason: &str,
+	) -> anyhow::Result<()> {
+		let mut conn = self.connect()?;
+		let tx = conn.transaction()?;
+
+		let action = query::get_arkoor_send_action_by_movement_id(&*tx, movement_id)?
+			.with_context(|| format!("arkoor send action {} not found", movement_id))?;
+
+		for vtxo_id in &action.input_vtxo_ids {
+			query::update_vtxo_state_checked(
+				&*tx,
+				*vtxo_id,
+				VtxoState::Spendable,
+				&[VtxoStateKind::Locked],
+			)?;
+		}
+
+		let failed = ArkoorSendState::Failed { reason: reason.to_string() };
+		query::advance_arkoor_send_action_state(
+			&tx, movement_id, action.state.kind(), &failed,
+		)?;
 		tx.commit()?;
 		Ok(())
 	}

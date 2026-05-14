@@ -305,6 +305,7 @@ pub extern crate lnurl as lnurllib;
 #[macro_use] extern crate async_trait;
 #[macro_use] extern crate serde;
 
+pub mod action;
 pub mod chain;
 pub mod exit;
 pub mod movement;
@@ -1167,7 +1168,7 @@ impl Wallet {
 			.context("Failed to connect to Ark server")
 	}
 
-	async fn require_server(&self) -> anyhow::Result<(ServerConnection, ArkInfo)> {
+	pub(crate) async fn require_server(&self) -> anyhow::Result<(ServerConnection, ArkInfo)> {
 		// Connect lazily if not yet connected. `get_or_try_init` ensures
 		// concurrent callers on a cold cell all await the same in-flight
 		// connect future instead of each opening a fresh gRPC channel.
@@ -1881,7 +1882,7 @@ impl Wallet {
 	/// VTXOs are selected soonest-expiring-first.
 	///
 	/// Returns an error if amount cannot be reached.
-	async fn select_vtxos_to_cover(
+	pub(crate) async fn select_vtxos_to_cover(
 		&self,
 		amount: Amount,
 	) -> anyhow::Result<Vec<WalletVtxo>> {
