@@ -5,6 +5,7 @@
 
 mod access_token;
 mod arkoor;
+mod arkoor_send_action;
 mod base;
 mod payment_request;
 mod board;
