@@ -1,18 +1,16 @@
 use anyhow::Context;
 use bitcoin::{Amount, NetworkKind};
 use bitcoin::hex::DisplayHex;
-use log::{info, warn, error};
+use log::info;
 
-use ark::{VtxoPolicy, ProtocolEncoding};
+use ark::VtxoPolicy;
 use ark::arkoor::ArkoorDestination;
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::vtxo::{Full, Vtxo, VtxoId};
 use server_rpc::protos;
 
-use crate::subsystem::Subsystem;
-use crate::{ArkoorMovement, VtxoDelivery, MovementUpdate, Wallet, WalletVtxo};
-use crate::movement::MovementDestination;
-use crate::movement::manager::OnDropStatus;
+use crate::action::arkoor_send::{ArkoorSendAction, ARKOOR_SEND_LOCK_TIMEOUT};
+use crate::{VtxoDelivery, Wallet, WalletVtxo};
 
 /// The result of creating an arkoor transaction
 pub struct ArkoorCreateResult {
@@ -167,84 +165,39 @@ impl Wallet {
 	/// Note that a change [Vtxo] may be created as a result of this call. With each payment these
 	/// will become more uneconomical to unilaterally exit, so you should eventually refresh them
 	/// with [Wallet::refresh_vtxos] or periodically call [Wallet::maintenance_refresh].
+	///
+	/// The send is driven through an [`ArkoorSendAction`] state machine: progress is checkpointed
+	/// to the database after every step, so a process crash leaves the action resumable rather
+	/// than losing inputs. A pending action with the same `(destination, amount)` is auto-resumed
+	/// in preference to starting a fresh one. Concurrent sends on the same wallet serialise on a
+	/// named lock; see [`Wallet::resume_pending_arkoor_sends`] to mop up actions with different
+	/// destinations left pending by a previous crash.
 	pub async fn send_arkoor_payment(
 		&self,
 		destination: &ark::Address,
 		amount: Amount,
 	) -> anyhow::Result<Vec<Vtxo<Full>>> {
-		let (mut srv, _) = self.require_server().await?;
-
 		self.validate_arkoor_address(&destination).await
 			.context("address validation failed")?;
 
-		let negative_amount = -amount.to_signed().context("Amount out-of-range")?;
+		let lock_key = ArkoorSendAction::lock_key(self.fingerprint());
+		let guard = self.lock_manager.lock(&lock_key, ARKOOR_SEND_LOCK_TIMEOUT).await
+			.context("timed out acquiring arkoor.send lock")?;
 
-		let dest = ArkoorDestination { total_amount: amount, policy: destination.policy().clone() };
-		let inputs = self.select_vtxos_to_cover(dest.total_amount).await?;
-		let arkoor = self.create_checkpointed_arkoor_with_vtxos(dest.clone(), inputs.into_iter())
-			.await.context("failed to create arkoor transaction")?;
-
-		// Register destination and change after cosign so the server
-		// gets signed_tx rows for the shared checkpoint and both leaves:
-		// the watchman needs the checkpoint signed to rebroadcast on
-		// exit, and a later guarded spend (offboard, lightning pay) of
-		// either leaf needs the full chain signed. Failure is logged
-		// and swallowed: the receiver also re-registers on receive, and
-		// later spends will retry registration if the server still
-		// needs it.
-		let to_register = arkoor.created.iter()
-			.chain(arkoor.change.iter())
-			.collect::<Vec<_>>();
-		if let Err(e) = self.register_vtxo_transactions_with_server(&to_register).await {
-			warn!("Failed to register arkoor output vtxo transactions with server: {:#}", e);
-		}
-
-		let mut movement = self.movements.new_guarded_movement_with_update(
-			Subsystem::ARKOOR,
-			ArkoorMovement::Send.to_string(),
-			OnDropStatus::Failed,
-			MovementUpdate::new()
-				.intended_and_effective_balance(negative_amount)
-				.consumed_vtxos(&arkoor.inputs)
-				.sent_to([MovementDestination::ark(destination.clone(), amount)])
-		).await?;
-
-		let mut delivered = false;
-		for delivery in destination.delivery() {
-			match delivery {
-				VtxoDelivery::ServerMailbox { blinded_id } => {
-					let req = protos::mailbox_server::PostArkoorMessageRequest {
-						blinded_id: blinded_id.to_vec(),
-						vtxos: arkoor.created.iter().map(|v| v.serialize().to_vec()).collect(),
-					};
-
-					if let Err(e) = srv.mailbox_client.post_arkoor_message(req).await {
-						error!("Failed to post the vtxos to the destination's mailbox: '{:#}'", e);
-						//NB we will continue to at least not lose our own change
-					} else {
-						delivered = true;
-					}
-				},
-				VtxoDelivery::Unknown { delivery_type, data } => {
-					error!("Unknown delivery type {} for arkoor payment: {}", delivery_type, data.as_hex());
-				},
-				_ => {
-					error!("Unsupported delivery type for arkoor payment: {:?}", delivery);
-				}
+		let movement_id = match self.db
+			.find_pending_arkoor_send_action_for(&destination.to_string(), amount).await?
+		{
+			Some(pending) => {
+				info!("Resuming pending arkoor send action {} for matching destination/amount",
+					pending.movement_id);
+				pending.movement_id
 			}
-		}
-		self.mark_vtxos_as_spent(&arkoor.inputs).await?;
-		if !arkoor.change.is_empty() {
-			self.store_spendable_vtxos(&arkoor.change).await?;
-			movement.apply_update(MovementUpdate::new().produced_vtxos(arkoor.change)).await?;
-		}
+			None => {
+				let inputs = self.select_vtxos_to_cover(amount).await?;
+				ArkoorSendAction::create(self, destination, amount, inputs).await?
+			}
+		};
 
-		if delivered {
-			movement.success().await?;
-		} else {
-			bail!("Failed to deliver arkoor vtxos to any destination");
-		}
-
-		Ok(arkoor.created)
+		ArkoorSendAction::run_with_guard(self, movement_id, guard.as_ref()).await
 	}
 }
