@@ -529,6 +529,7 @@ impl TestContext {
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
 			daemon_sync_interval_secs: 3,
 			daemon_manual_sync: false,
+			vtxo_key_gap_limit: 200,
 		}
 	}
 

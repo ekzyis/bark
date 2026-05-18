@@ -36,6 +36,11 @@ struct UndoRoundUpdate {
 	round_id: i64,
 }
 
+struct VtxoDataUpdate {
+	vtxo_id: VtxoId,
+	data: Vec<u8>,
+}
+
 // -- Internal types --
 
 /// Pre-built column arrays for a batched VTXO INSERT using UNNEST.
@@ -143,6 +148,7 @@ struct VtxoUpdates {
 	round_unspends: Vec<UndoRoundUpdate>,
 	claims: Vec<VtxoId>,
 	registrations: Vec<VtxoId>,
+	data_updates: Vec<VtxoDataUpdate>,
 }
 
 impl VtxoUpdates {
@@ -155,6 +161,7 @@ impl VtxoUpdates {
 			round_unspends: Vec::new(),
 			claims: Vec::new(),
 			registrations: Vec::new(),
+			data_updates: Vec::new(),
 		}
 	}
 
@@ -398,6 +405,24 @@ impl VtxoTreeUpdate {
 		self
 	}
 
+	/// Update the serialized vtxo data for existing vtxos.
+	///
+	/// Used to backfill cosign signatures after the server signs an arkoor
+	/// or lightning revocation, so that `get_vtxo` returns fully-signed
+	/// vtxos suitable for wallet recovery.
+	pub fn update_vtxo_data(
+		mut self,
+		vtxos: impl IntoIterator<Item = ServerVtxo<Full>>,
+	) -> Self {
+		for vtxo in vtxos {
+			self.vtxo_updates.data_updates.push(VtxoDataUpdate {
+				vtxo_id: vtxo.id(),
+				data: vtxo.serialize(),
+			});
+		}
+		self
+	}
+
 	/// Transition unregistered vtxos to spendable. Called from
 	/// `register_vtxo_transactions` after the signed tx chain is uploaded.
 	///
@@ -517,6 +542,7 @@ async fn apply_vtxo_updates(
 	do_undo_round_updates(tx, &vu.round_unspends).await?;
 	do_claim_updates(tx, &vu.claims).await?;
 	do_register_updates(tx, &vu.registrations).await?;
+	do_vtxo_data_updates(tx, &vu.data_updates).await?;
 	Ok(())
 }
 
@@ -713,6 +739,24 @@ async fn do_register_updates(
 		UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
 		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'unregistered'
 	", &[&ids]).await.context("failed to mark VTXOs as registered")?;
+	Ok(())
+}
+
+/// Update the serialized vtxo data (the `vtxo` bytea column) for existing
+/// vtxos. Used to backfill cosign signatures so that `get_vtxo` returns
+/// fully-signed vtxos.
+async fn do_vtxo_data_updates(
+	tx: &tokio_postgres::Transaction<'_>,
+	updates: &[VtxoDataUpdate],
+) -> anyhow::Result<()> {
+	if updates.is_empty() { return Ok(()) }
+	let ids: Vec<String> = updates.iter().map(|u| u.vtxo_id.to_string()).collect();
+	let data: Vec<Vec<u8>> = updates.iter().map(|u| u.data.clone()).collect();
+	tx.execute("
+		UPDATE vtxo SET vtxo = u.data, updated_at = NOW()
+		FROM UNNEST($1::text[], $2::bytea[]) AS u(vtxo_id, data)
+		WHERE vtxo.vtxo_id = u.vtxo_id
+	", &[&ids, &data]).await.context("failed to update VTXO data")?;
 	Ok(())
 }
 

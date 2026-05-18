@@ -54,7 +54,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::{info, trace, warn};
 
-use ark::{Vtxo, VtxoId, VtxoRequest};
+use ark::{ServerVtxo, Vtxo, VtxoId, VtxoRequest};
 use ark::vtxo::{Full, VtxoRef};
 use ark::board::BoardBuilder;
 use ark::fees::validate_and_subtract_fee;
@@ -800,6 +800,7 @@ impl Server {
 		let mut signed_txs: Vec<Transaction> = Vec::new();
 		let mut seen_txids: HashSet<Txid> = HashSet::new();
 		let mut registered_ids: Vec<VtxoId> = Vec::new();
+		let mut registered_vtxos: Vec<ServerVtxo<Full>> = Vec::new();
 		for vtxo in vtxos {
 			let vtxo = vtxo.as_ref();
 			let vtxo_id = vtxo.id();
@@ -842,13 +843,19 @@ impl Server {
 			}
 
 			registered_ids.push(vtxo_id);
+			registered_vtxos.push(vtxo.clone().into());
 		}
 
-		// Upsert the signed chain and flip the vtxos from `unregistered`
-		// to `spendable` in a single tx. Any vtxo already in another state
-		// (e.g. spendable from a round output, or spent) is left alone.
+		// Upsert the signed chain, update the vtxo data with fully-signed
+		// versions, and flip the vtxos from `unregistered` to `spendable`
+		// in a single tx. Any vtxo already in another state (e.g. spendable
+		// from a round output, or spent) is left alone.
+		//
+		// The vtxo data update ensures get_vtxo returns fully-signed vtxos
+		// so they can be imported during wallet recovery from seed.
 		let update = VtxoTreeUpdate::new()
 			.upsert_signed_tx(signed_txs)
+			.update_vtxo_data(registered_vtxos)
 			.mark_vtxos_registered(registered_ids);
 		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
 		Ok(())
