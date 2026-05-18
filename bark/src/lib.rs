@@ -1415,6 +1415,10 @@ impl Wallet {
 		info!("Starting wallet maintenance in interactive mode");
 		self.sync().await;
 
+		let arkoor_resume = self.resume_pending_arkoor_sends().await;
+		if let Err(e) = arkoor_resume.as_ref() {
+			warn!("Error resuming pending arkoor sends: {:#}", e);
+		}
 		let rounds = self.progress_pending_rounds(None).await;
 		if let Err(e) = rounds.as_ref() {
 			warn!("Error progressing pending rounds: {:#}", e);
@@ -1423,8 +1427,12 @@ impl Wallet {
 		if let Err(e) = refresh.as_ref() {
 			warn!("Error refreshing VTXOs: {:#}", e);
 		}
-		if rounds.is_err() || refresh.is_err() {
-			bail!("Maintenance encountered errors.\nprogress_rounds: {:#?}\nrefresh: {:#?}", rounds, refresh);
+		if arkoor_resume.is_err() || rounds.is_err() || refresh.is_err() {
+			bail!(
+				"Maintenance encountered errors.\n\
+				arkoor_resume: {:#?}\nprogress_rounds: {:#?}\nrefresh: {:#?}",
+				arkoor_resume, rounds, refresh,
+			);
 		}
 		Ok(())
 	}
@@ -1437,6 +1445,10 @@ impl Wallet {
 	pub async fn maintenance_delegated(&self) -> anyhow::Result<()> {
 		info!("Starting wallet maintenance in delegated mode");
 		self.sync().await;
+		let arkoor_resume = self.resume_pending_arkoor_sends().await;
+		if let Err(e) = arkoor_resume.as_ref() {
+			warn!("Error resuming pending arkoor sends: {:#}", e);
+		}
 		let rounds = self.progress_pending_rounds(None).await;
 		if let Err(e) = rounds.as_ref() {
 			warn!("Error progressing pending rounds: {:#}", e);
@@ -1445,8 +1457,12 @@ impl Wallet {
 		if let Err(e) = refresh.as_ref() {
 			warn!("Error refreshing VTXOs: {:#}", e);
 		}
-		if rounds.is_err() || refresh.is_err() {
-			bail!("Delegated maintenance encountered errors.\nprogress_rounds: {:#?}\nrefresh: {:#?}", rounds, refresh);
+		if arkoor_resume.is_err() || rounds.is_err() || refresh.is_err() {
+			bail!(
+				"Delegated maintenance encountered errors.\n\
+				arkoor_resume: {:#?}\nprogress_rounds: {:#?}\nrefresh: {:#?}",
+				arkoor_resume, rounds, refresh,
+			);
 		}
 		Ok(())
 	}
