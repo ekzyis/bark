@@ -1,6 +1,7 @@
 use anyhow::Context;
 use bitcoin::{Amount, NetworkKind};
 use bitcoin::hex::DisplayHex;
+use bitcoin::secp256k1::Keypair;
 use log::info;
 
 use ark::VtxoPolicy;
@@ -33,6 +34,71 @@ pub enum ArkoorAddressError {
 	UnknownDeliveryMechanism(String),
 	#[error("Other error: {0}")]
 	Other(String),
+}
+
+/// Outcome classification for [Wallet::create_checkpointed_arkoor_with_vtxos].
+///
+/// The cosign helper has three failure shapes the caller cares about:
+///
+/// - `ServerRejected`: the server returned a structured rejection (bad
+///   request, vtxo gone, etc.). Same request will never succeed; the
+///   caller should fail the action and unlock inputs.
+/// - `Transient`: transport, deadline, or server-internal error. The
+///   server may or may not have committed the OOR-spend under the
+///   request's `spending_txid`; the caller MUST leave the action
+///   resumable so a retry with the same change keypair lands on the
+///   server's per-spending-txid idempotency check
+///   (`check_spendable_for_oor`) instead of getting rejected as a
+///   conflicting double-spend.
+/// - `LocalFatal`: deterministic client-side failure (parse, arithmetic,
+///   malformed server response). Retry won't help; fail the action.
+#[derive(Debug, thiserror::Error)]
+pub enum CosignError {
+	#[error("server rejected cosign request")]
+	ServerRejected(#[source] anyhow::Error),
+	#[error("transient cosign failure (retry safe)")]
+	Transient(#[source] anyhow::Error),
+	#[error("local fatal cosign failure")]
+	LocalFatal(#[source] anyhow::Error),
+}
+
+impl CosignError {
+	/// Classify a [tonic::Status] returned by the server.
+	///
+	/// The Ark server only emits a small set of codes (see
+	/// `server/src/rpcserver/mod.rs::ToStatus`): `InvalidArgument` and
+	/// `NotFound` for structured rejections, `Internal` as a catch-all
+	/// for anything that bubbled up as a non-classified `anyhow::Error`.
+	/// `Internal` is genuinely ambiguous (could be a server bug, could
+	/// be a transient DB hiccup) so we treat it as transient: failing
+	/// an action while the server may still hold its inputs OOR-spent
+	/// is worse than retrying.
+	fn from_status(status: tonic::Status, ctx: &'static str) -> Self {
+		let code = status.code();
+		let err = anyhow::Error::from(status).context(ctx);
+		match code {
+			tonic::Code::InvalidArgument | tonic::Code::NotFound => {
+				CosignError::ServerRejected(err)
+			}
+			_ => CosignError::Transient(err),
+		}
+	}
+
+	/// Classify an [anyhow::Error] from a helper that has already wrapped
+	/// a [tonic::Status]. Walks the error chain for a Status; if none is
+	/// found, treats as transient (we don't know what failed, so prefer
+	/// safety).
+	fn from_anyhow(err: anyhow::Error) -> Self {
+		if let Some(status) = err.chain().find_map(|c| c.downcast_ref::<tonic::Status>()) {
+			match status.code() {
+				tonic::Code::InvalidArgument | tonic::Code::NotFound => {
+					return CosignError::ServerRejected(err);
+				}
+				_ => return CosignError::Transient(err),
+			}
+		}
+		CosignError::Transient(err)
+	}
 }
 
 impl Wallet {
@@ -81,13 +147,29 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Build, cosign and split an arkoor package using a caller-provided
+	/// change keypair.
+	///
+	/// The caller owns the change keypair lifecycle (derive + store).
+	/// Reusing the same change keypair on a retry keeps the implied
+	/// `spending_txid` stable, so the server's `check_spendable_for_oor`
+	/// idempotency check accepts the retry rather than rejecting it as
+	/// a conflicting double-spend. The retry's wire bytes are NOT
+	/// identical (MuSig user nonces are freshly randomised per call),
+	/// but the server re-signs with fresh randomness and produces an
+	/// equally-valid cosign for the same output vtxo IDs.
+	///
+	/// Returns [CosignError] so the caller can distinguish transient
+	/// failures (action should stay resumable) from server-attested
+	/// rejections (action should be failed and inputs unlocked).
 	pub(crate) async fn create_checkpointed_arkoor_with_vtxos(
 		&self,
 		arkoor_dest: ArkoorDestination,
 		inputs: impl IntoIterator<Item = WalletVtxo>,
-	) -> anyhow::Result<ArkoorCreateResult> {
-		// Find vtxos to cover
-		let (mut srv, _) = self.require_server().await?;
+		change_keypair: Keypair,
+	) -> Result<ArkoorCreateResult, CosignError> {
+		let (mut srv, _) = self.require_server().await
+			.map_err(CosignError::from_anyhow)?;
 		let (input_ids, inputs) = inputs.into_iter()
 			.map(|v| (v.id(), v))
 			.collect::<(Vec<_>, Vec<_>)>();
@@ -99,20 +181,21 @@ impl Wallet {
 		// virtual_transaction (see register_board) until a
 		// register_vtxo_transactions call backfills them.
 		self.register_vtxo_transactions_with_server(&inputs).await
-			.context("failed to register arkoor input vtxo transactions with server")?;
+			.context("failed to register arkoor input vtxo transactions with server")
+			.map_err(CosignError::from_anyhow)?;
 
-		// Peek at a potential change keypair without storing it yet.
-		// We'll only store it if change is actually created.
-		let (change_keypair, change_key_index) = self.peek_next_keypair().await?;
 		let change_pubkey = change_keypair.public_key();
-
 		if arkoor_dest.policy.user_pubkey() == change_pubkey {
-			bail!("Cannot create arkoor to same address as change");
+			return Err(CosignError::LocalFatal(
+				anyhow!("Cannot create arkoor to same address as change"),
+			));
 		}
 
 		let mut user_keypairs = vec![];
 		for vtxo in &inputs {
-			user_keypairs.push(self.get_vtxo_key(vtxo).await?);
+			let kp = self.get_vtxo_key(vtxo).await
+				.map_err(CosignError::LocalFatal)?;
+			user_keypairs.push(kp);
 		}
 
 		let builder = ArkoorPackageBuilder::new_single_output_with_checkpoints(
@@ -120,34 +203,36 @@ impl Wallet {
 			arkoor_dest.clone(),
 			VtxoPolicy::new_pubkey(change_pubkey),
 		)
-			.context("Failed to construct arkoor package")?
+			.context("Failed to construct arkoor package")
+			.map_err(CosignError::LocalFatal)?
 			.generate_user_nonces(&user_keypairs)
-			.context("invalid nb of keypairs")?;
+			.context("invalid nb of keypairs")
+			.map_err(CosignError::LocalFatal)?;
 
 		let cosign_request = protos::ArkoorPackageCosignRequest::from(
 			builder.cosign_request(),
 		);
 
-		let response = srv.client.request_arkoor_cosign(cosign_request).await
-			.context("server failed to cosign arkoor")?
-			.into_inner();
+		let response = match srv.client.request_arkoor_cosign(cosign_request).await {
+			Ok(resp) => resp.into_inner(),
+			Err(status) => {
+				return Err(CosignError::from_status(status, "server failed to cosign arkoor"));
+			}
+		};
 
 		let cosign_responses = ArkoorPackageCosignResponse::try_from(response)
-			.context("Failed to parse cosign response from server")?;
+			.context("Failed to parse cosign response from server")
+			.map_err(CosignError::LocalFatal)?;
 
 		let vtxos = builder
 			.user_cosign(&user_keypairs, cosign_responses)
-			.context("Failed to cosign vtxos")?
+			.context("Failed to cosign vtxos")
+			.map_err(CosignError::LocalFatal)?
 			.build_signed_vtxos();
 
 		// divide between change and destination
 		let (dest, change) = vtxos.into_iter()
 			.partition::<Vec<_>, _>(|v| *v.policy() == arkoor_dest.policy);
-
-		if !change.is_empty() {
-			// Change was created, so now store the keypair
-			self.db.store_vtxo_key(change_key_index, change_pubkey).await?;
-		}
 
 		Ok(ArkoorCreateResult {
 			inputs: input_ids,

@@ -21,6 +21,7 @@ use ark::arkoor::ArkoorDestination;
 use ark::vtxo::{Full, Vtxo, VtxoId};
 use server_rpc::protos;
 
+use crate::arkoor::CosignError;
 use crate::lock_manager::LockGuard;
 use crate::movement::{MovementDestination, MovementId, MovementStatus};
 use crate::movement::update::MovementUpdate;
@@ -90,6 +91,11 @@ pub struct ArkoorSendInitiated {
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount,
 	pub input_vtxo_ids: Vec<VtxoId>,
+	/// VTXO-key derivation index reserved for the change pubkey at action
+	/// creation. Persisted so a retry of `step_cosign` re-derives the same
+	/// change keypair and produces a byte-identical cosign request, hitting
+	/// the server's per-spending-txid idempotency check.
+	pub change_key_index: u32,
 }
 
 /// Payload of [`ArkoorSendState::Cosigned`].
@@ -161,42 +167,34 @@ impl ArkoorSendAction {
 		let negative_amount = -amount.to_signed().context("amount out-of-range")?;
 		let input_vtxo_ids: Vec<VtxoId> = inputs.iter().map(|v| v.id()).collect();
 
-		// Create the movement with the same shape the existing send used:
-		// subsystem ARKOOR, kind "send", balance + consumed + sent_to.
-		// We deliberately do not take a `MovementGuard`: the action's own
-		// `state_kind = 'failed'` row is the durable failure marker, and the
-		// runner's `step_*` handlers update movement status explicitly.
-		let movement = wallet.movements.new_finished_movement(
+		// Reserve a change keypair before we touch the server. Storing the
+		// pubkey here (rather than after a successful cosign) means a retry
+		// of `step_cosign` derives the same keypair via `peek_keypair`, so
+		// the second cosign request is byte-identical to the first and the
+		// server returns its cached response instead of rejecting it as a
+		// conflicting double-spend.
+		let (change_keypair, change_key_index) = wallet.peek_next_keypair().await
+			.context("failed to derive change keypair for arkoor send")?;
+		if destination.policy().user_pubkey() == change_keypair.public_key() {
+			bail!("Cannot create arkoor to same address as change");
+		}
+		wallet.db.store_vtxo_key(change_key_index, change_keypair.public_key()).await
+			.context("failed to store arkoor send change keypair")?;
+
+		let movement_id = wallet.movements.new_movement_with_update(
 			Subsystem::ARKOOR,
 			ArkoorMovement::Send.to_string(),
-			MovementStatus::Pending,
 			MovementUpdate::new()
 				.intended_and_effective_balance(negative_amount)
 				.consumed_vtxos(&input_vtxo_ids)
 				.sent_to([MovementDestination::ark(destination.clone(), amount)])
-		).await;
-		// `new_finished_movement` rejects Pending; fall back to the
-		// unguarded path that does support Pending.
-		let movement_id = match movement {
-			Ok(id) => id,
-			Err(_) => {
-				let id = wallet.movements.new_movement(
-					Subsystem::ARKOOR,
-					ArkoorMovement::Send.to_string(),
-				).await?;
-				wallet.movements.update_movement(id, MovementUpdate::new()
-					.intended_and_effective_balance(negative_amount)
-					.consumed_vtxos(&input_vtxo_ids)
-					.sent_to([MovementDestination::ark(destination.clone(), amount)])
-				).await?;
-				id
-			}
-		};
+		).await?;
 
 		let initial = ArkoorSendState::Initiated(ArkoorSendInitiated {
 			destination: destination.to_string(),
 			amount,
 			input_vtxo_ids: input_vtxo_ids.clone(),
+			change_key_index,
 		});
 
 		wallet.db.create_arkoor_send_action(
@@ -283,16 +281,37 @@ impl ArkoorSendAction {
 			policy: destination.policy().clone(),
 		};
 
+		// Re-derive the change keypair from the index we stored at create
+		// time. `peek_keypair` errors if the index was never persisted, which
+		// would mean the action row exists but its prerequisite key store
+		// did not, i.e. the action is unresumable and must be failed.
+		let change_keypair = wallet.peek_keypair(initiated.change_key_index).await
+			.with_context(|| format!(
+				"arkoor send action {}: stored change_key_index {} not in keystore",
+				movement_id, initiated.change_key_index,
+			))?;
+
 		let arkoor = match wallet.create_checkpointed_arkoor_with_vtxos(
-			arkoor_dest, inputs.into_iter(),
+			arkoor_dest, inputs.into_iter(), change_keypair,
 		).await {
 			Ok(result) => result,
-			Err(e) => {
-				// Server rejected cosign (or similar fatal). Unlock the
+			Err(CosignError::Transient(e)) => {
+				// Server state is unknown: the OOR-spend may already be
+				// committed under our spending_txid, or the request may
+				// never have arrived. Leaving the action at Initiated
+				// lets the next caller (maintenance or user) retry with
+				// the same change keypair so the server's
+				// per-spending-txid idempotency check accepts it.
+				return Err(e.context("arkoor cosign transient failure; action remains resumable"));
+			}
+			Err(rejected @ (CosignError::ServerRejected(_) | CosignError::LocalFatal(_))) => {
+				// Same request will never succeed: server-attested
+				// rejection or deterministic local failure. Unlock
 				// inputs and mark the action Failed.
-				let reason = format!("cosign failed: {:#}", e);
+				let reason = format!("cosign failed: {:#}", rejected);
 				wallet.db.fail_arkoor_send_action(movement_id, &reason).await?;
-				return Err(e.context("arkoor cosign failed; action marked failed"));
+				return Err(anyhow::Error::from(rejected)
+					.context("arkoor cosign rejected; action marked failed"));
 			}
 		};
 
@@ -464,6 +483,7 @@ mod test {
 			destination: "ark1example".to_string(),
 			amount: Amount::from_sat(1000),
 			input_vtxo_ids: vec![],
+			change_key_index: 0,
 		});
 		assert_eq!(initiated.kind(), state_kind::INITIATED);
 		assert!(!initiated.is_terminal());
