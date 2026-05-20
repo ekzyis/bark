@@ -84,6 +84,39 @@ pub async fn wait_for_rounds_complete(ctx: &TestContext, barkd: &Barkd) {
 	}
 }
 
+/// Wait for all in-progress exits to reach the OnchainConflict terminal state.
+///
+/// Polls the exit status endpoint, letting the daemon's background
+/// `run_exits()` detect the foreign spend and transition exits.
+pub async fn wait_for_exits_onchain_conflict(ctx: &TestContext, barkd: &Barkd) {
+	let timeout = Duration::from_secs(120);
+	let poll_interval = Duration::from_secs(3);
+	let start = std::time::Instant::now();
+
+	loop {
+		ctx.generate_blocks(1).await;
+
+		let statuses = barkd.get_all_exit_status(None, None).await;
+		let all_onchain_conflict = !statuses.is_empty() && statuses.iter().all(|s|
+			matches!(s.state, ExitState::OnchainConflict(_))
+		);
+		if all_onchain_conflict {
+			return;
+		}
+
+		if start.elapsed() > timeout {
+			panic!(
+				"exit auto-progress did not reach OnchainConflict within {:?} — \
+				 Current states: {:?}",
+				timeout,
+				statuses.iter().map(|s| &s.state).collect::<Vec<_>>(),
+			);
+		}
+
+		tokio::time::sleep(poll_interval).await;
+	}
+}
+
 /// Wait for all in-progress exits to reach the Claimable (or Claimed) state.
 ///
 /// Generates blocks and polls the exit status endpoint, letting the daemon's
