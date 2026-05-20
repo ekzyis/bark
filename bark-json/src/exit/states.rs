@@ -185,3 +185,11 @@ pub struct ExitClaimedState {
 	pub txid: Txid,
 	pub block: BlockRef,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitOnchainConflictState {
+	pub tip_height: BlockHeight,
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub exit_txid: Txid,
+}

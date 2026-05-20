@@ -138,6 +138,13 @@ pub struct ExitClaimedState {
 	pub block: BlockRef,
 }
 
+/// Terminal state: a foreign tx spent an exit input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExitOnchainConflictState {
+	pub tip_height: BlockHeight,
+	pub exit_txid: Txid,
+}
+
 impl Into<ExitState> for ExitStartState {
 	fn into(self) -> ExitState {
 		ExitState::Start(self)
@@ -171,5 +178,11 @@ impl Into<ExitState> for ExitClaimInProgressState {
 impl Into<ExitState> for ExitClaimedState {
 	fn into(self) -> ExitState {
 		ExitState::Claimed(self)
+	}
+}
+
+impl Into<ExitState> for ExitOnchainConflictState {
+	fn into(self) -> ExitState {
+		ExitState::OnchainConflict(self)
 	}
 }

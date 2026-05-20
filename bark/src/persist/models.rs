@@ -509,6 +509,8 @@ mod test {
 		serde_json::from_str::<ExitState>(serialised).unwrap();
 		let serialised = r#"{"type":"claimed","tip_height":134,"txid":"599347c35870bd36f7acb22b81f9ffa8b911d9b5e94834858aebd3ec09339f4c","block": "122:3cdd30fc942301a74666c481beb82050ccd182050aee3c92d2197e8cad427b8f"}"#;
 		serde_json::from_str::<ExitState>(serialised).unwrap();
+		let serialised = r#"{"type":"onchain-conflict","tip_height":134,"exit_txid":"9fd34b8c556dd9954bda80ba2cf3474a372702ebc31a366639483e78417c6812"}"#;
+		serde_json::from_str::<ExitState>(serialised).unwrap();
 
 		// Exit child tx origins
 		let serialized = r#"{"type":"wallet","confirmed_in":null}"#;

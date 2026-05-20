@@ -7,7 +7,7 @@ pub use self::package::{ExitTransactionPackage, TransactionInfo, ChildTransactio
 pub use self::error::ExitError;
 pub use self::states::{
 	ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
-	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState,
+	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitOnchainConflictState,
 };
 
 use ark::VtxoId;
@@ -26,6 +26,7 @@ pub enum ExitState {
 	Claimable(ExitClaimableState),
 	ClaimInProgress(ExitClaimInProgressState),
 	Claimed(ExitClaimedState),
+	OnchainConflict(ExitOnchainConflictState),
 }
 
 impl ExitState {
@@ -96,6 +97,29 @@ impl ExitState {
 			txid,
 			block,
 		})
+	}
+
+	pub fn new_onchain_conflict(
+		tip: BlockHeight,
+		exit_txid: Txid,
+	) -> Self {
+		ExitState::OnchainConflict(ExitOnchainConflictState {
+			tip_height: tip,
+			exit_txid,
+		})
+	}
+
+	/// Whether the exit has reached a terminal state (no further progress possible).
+	pub fn is_terminal(&self) -> bool {
+		match self {
+			ExitState::Start(_) => false,
+			ExitState::Processing(_) => false,
+			ExitState::AwaitingDelta(_) => false,
+			ExitState::Claimable(_) => false,
+			ExitState::ClaimInProgress(_) => false,
+			ExitState::Claimed(_) => true,
+			ExitState::OnchainConflict(_) => true,
+		}
 	}
 
 	pub fn is_pending(&self) -> bool {

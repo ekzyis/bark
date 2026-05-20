@@ -4,7 +4,7 @@ use log::{debug, error, info, trace, warn};
 use bitcoin_ext::{BlockDelta, P2TR_DUST, TxStatus};
 use crate::exit::models::{
 	ExitError, ExitAwaitingDeltaState, ExitProcessingState, ExitClaimInProgressState, ExitClaimableState,
-	ExitClaimedState, ExitState, ExitStartState, ExitTx, ExitTxOrigin, ExitTxStatus,
+	ExitClaimedState, ExitOnchainConflictState, ExitState, ExitStartState, ExitTx, ExitTxOrigin, ExitTxStatus,
 };
 use crate::exit::progress::{ExitProgressError, ExitStateProgress, ProgressContext};
 use crate::exit::progress::util::{count_broadcast, count_confirmed, estimate_exit_cost};
@@ -25,6 +25,7 @@ impl ExitStateProgress for ExitState {
 			ExitState::Claimable(s) => s.progress(ctx, onchain).await,
 			ExitState::ClaimInProgress(s) => s.progress(ctx, onchain).await,
 			ExitState::Claimed(s) => s.progress(ctx, onchain).await,
+			ExitState::OnchainConflict(s) => s.progress(ctx, onchain).await,
 		}
 	}
 }
@@ -425,6 +426,21 @@ impl ExitStateProgress for ExitClaimedState {
 		_onchain: &mut dyn ExitUnilaterally,
 	) -> anyhow::Result<ExitState, ExitProgressError> {
 		trace!("Exit for VTXO {} is spent!", ctx.vtxo.id());
+		Ok(self.into())
+	}
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+impl ExitStateProgress for ExitOnchainConflictState {
+	async fn progress(
+		self,
+		ctx: &mut ProgressContext<'_>,
+		_onchain: &mut dyn ExitUnilaterally,
+	) -> anyhow::Result<ExitState, ExitProgressError> {
+		trace!("Exit for VTXO {} has an onchain conflict at exit tx {}",
+			ctx.vtxo.id(), self.exit_txid,
+		);
 		Ok(self.into())
 	}
 }

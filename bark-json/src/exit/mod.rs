@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 
 use crate::exit::states::{
 	ExitAwaitingDeltaState, ExitProcessingState, ExitClaimInProgressState, ExitClaimableState,
-	ExitClaimedState, ExitStartState, ExitTx
+	ExitClaimedState, ExitOnchainConflictState, ExitStartState, ExitTx,
 };
 
 /// A utility type to wrap ExitState children so they can be easily serialized. This also helps with
@@ -22,6 +22,7 @@ pub enum ExitState {
 	Claimable(ExitClaimableState),
 	ClaimInProgress(ExitClaimInProgressState),
 	Claimed(ExitClaimedState),
+	OnchainConflict(ExitOnchainConflictState),
 }
 
 impl From<bark::exit::ExitState> for ExitState {
@@ -53,6 +54,10 @@ impl From<bark::exit::ExitState> for ExitState {
 				tip_height: s.tip_height,
 				txid: s.txid,
 				block: s.block.into(),
+			}),
+			bark::exit::ExitState::OnchainConflict(s) => ExitState::OnchainConflict(ExitOnchainConflictState {
+				tip_height: s.tip_height,
+				exit_txid: s.exit_txid,
 			}),
 		}
 	}
