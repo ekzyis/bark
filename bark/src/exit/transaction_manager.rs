@@ -130,8 +130,10 @@ impl ExitTransactionManager {
 							match self.broadcast_package(&*package.read().await).await {
 								Ok(_) => continue,
 								Err(ExitError::ExitPackageBroadcastFailure { error, .. }) => {
-									// We can just swallow these errors instead of stopping the
-									// entire syncing process
+									// Rebroadcast failed (e.g. parent foreign-spent).
+									// Surface the chain reality so callers don't trust a
+									// stale Mempool cache entry.
+									self.status.insert(txid, TxStatus::NotFound);
 									error!("{}", error);
 								},
 								Err(e) => {
