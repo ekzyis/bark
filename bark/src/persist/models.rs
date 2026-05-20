@@ -25,6 +25,7 @@ use ark::rounds::RoundSeq;
 use bitcoin_ext::BlockDelta;
 
 use crate::WalletVtxo;
+use crate::action::arkoor_send::ArkoorSendState;
 use crate::exit::{ExitState, ExitTxOrigin, ExitVtxo};
 use crate::movement::MovementId;
 use crate::lock_manager::LockGuard;
@@ -157,6 +158,31 @@ pub struct PendingOffboard {
 	pub destination: String,
 	/// When this pending offboard was created.
 	pub created_at: chrono::DateTime<chrono::Local>,
+}
+
+/// Persisted representation of an arkoor (ark-send) action.
+///
+/// The action is created when the wallet starts an arkoor send and lives
+/// until the send reaches a terminal state. Its [`ArkoorSendState`] is
+/// advanced via compare-and-swap so resume after a crash always observes a
+/// well-defined checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredArkoorSendAction {
+	/// The [MovementId] this action is bound to.
+	pub movement_id: MovementId,
+	/// Current state in the linear state machine.
+	pub state: ArkoorSendState,
+	/// Destination [`ark::Address`] in its canonical string form. Stored as
+	/// a string so we can index by destination cheaply and so we don't need
+	/// a serde adapter for [`ark::Address`].
+	pub destination: String,
+	/// The amount being sent.
+	#[serde(with = "bitcoin::amount::serde::as_sat")]
+	pub amount: Amount,
+	/// The input VTXOs locked by this action at creation time.
+	pub input_vtxo_ids: Vec<VtxoId>,
+	pub created_at: chrono::DateTime<chrono::Local>,
+	pub updated_at: chrono::DateTime<chrono::Local>,
 }
 
 /// Persisted representation of a lightning send.

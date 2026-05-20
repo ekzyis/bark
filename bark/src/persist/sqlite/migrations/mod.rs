@@ -26,6 +26,7 @@ mod m0025_fees;
 mod m0026_pending_offboard;
 mod m0027_split_destination;
 mod m0028_mailbox_pubkey;
+mod m0029_arkoor_send_action;
 
 use anyhow::Context;
 use log::debug;
@@ -59,6 +60,7 @@ use m0025_fees::Migration0025;
 use m0026_pending_offboard::Migration0026;
 use m0027_split_destination::Migration0027;
 use m0028_mailbox_pubkey::Migration0028;
+use m0029_arkoor_send_action::Migration0029;
 
 pub struct MigrationContext {}
 
@@ -104,6 +106,7 @@ impl MigrationContext {
 		self.try_migration(conn, &Migration0026{})?;
 		self.try_migration(conn, &Migration0027{})?;
 		self.try_migration(conn, &Migration0028{})?;
+		self.try_migration(conn, &Migration0029{})?;
 
 		Ok(())
 	}
@@ -258,7 +261,7 @@ mod test {
 
 		// Perform the migrations and confirm it took effect
 		migs.do_all_migrations(&mut conn).unwrap();
-		assert_current_version(&conn, 28).unwrap();
+		assert_current_version(&conn, 29).unwrap();
 
 		assert!(table_exists(&conn, "bark_vtxo").unwrap());
 		assert!(table_exists(&conn, "bark_vtxo_state").unwrap());
@@ -275,6 +278,7 @@ mod test {
 		assert!(table_exists(&conn, "bark_lightning_send").unwrap());
 		assert!(table_exists(&conn, "bark_mailbox_checkpoint").unwrap());
 		assert!(table_exists(&conn, "bark_pending_offboard").unwrap());
+		assert!(table_exists(&conn, "bark_arkoor_send_action").unwrap());
 
 		// The migration can be run multiple times
 		migs.do_all_migrations(&mut conn).unwrap();

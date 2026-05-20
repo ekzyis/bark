@@ -207,3 +207,16 @@ CREATE INDEX movements_sent_to_idx
 				ON bark_movements_sent_to (destination_type, destination_value);
 CREATE INDEX movements_received_on_idx
 				ON bark_movements_received_on (destination_type, destination_value);
+CREATE TABLE bark_arkoor_send_action (
+				movement_id INTEGER PRIMARY KEY,
+				state_kind TEXT NOT NULL,
+				state_payload TEXT NOT NULL,
+				destination TEXT NOT NULL,
+				amount_sat INTEGER NOT NULL,
+				input_vtxo_ids TEXT NOT NULL,
+				created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+				updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+				FOREIGN KEY (movement_id) REFERENCES bark_movements(id)
+			);
+CREATE INDEX bark_arkoor_send_action_state_kind_idx
+				ON bark_arkoor_send_action(state_kind);

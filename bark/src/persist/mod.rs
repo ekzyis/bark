@@ -69,6 +69,15 @@ use crate::vtxo::{VtxoState, VtxoStateKind, WalletVtxo};
 /// - If your backend is not thread-safe, prefer a short-lived connection per call or use
 ///   an internal pool with checked-out connections per operation.
 /// - Return precise errors so callers can surface actionable diagnostics.
+// TODO: arkoor send action persister surface. Add trait methods + in-memory
+// adaptor wiring covering: create_arkoor_send_action (insert row with Initiated
+// state, atomic with vtxo lock-to-action), advance_arkoor_send_action_state
+// (CAS on prior state_kind), complete_arkoor_send_action / fail_arkoor_send_action
+// (terminal transitions atomic with vtxo Spent or Spendable releases),
+// get_arkoor_send_action_by_movement_id, get_pending_arkoor_send_actions (for
+// maintenance-driven resume), find_pending_arkoor_send_action_for
+// (destination + amount dedupe). SQLite backend already implements these.
+
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait BarkPersister: Send + Sync + 'static {

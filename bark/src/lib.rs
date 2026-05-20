@@ -305,6 +305,7 @@ pub extern crate lnurl as lnurllib;
 #[macro_use] extern crate async_trait;
 #[macro_use] extern crate serde;
 
+pub mod action;
 pub mod chain;
 pub mod exit;
 pub mod movement;
@@ -366,7 +367,6 @@ use crate::exit::Exit;
 use crate::lock_manager::LockManager;
 use crate::movement::{Movement, PaymentMethod};
 use crate::movement::manager::MovementManager;
-use crate::movement::update::MovementUpdate;
 use crate::notification::NotificationDispatch;
 use crate::onchain::{ExitUnilaterally, PreparePsbt, SignPsbt, Utxo};
 use crate::onchain::DaemonizableOnchainWallet;
@@ -1167,7 +1167,7 @@ impl Wallet {
 			.context("Failed to connect to Ark server")
 	}
 
-	async fn require_server(&self) -> anyhow::Result<(ServerConnection, ArkInfo)> {
+	pub(crate) async fn require_server(&self) -> anyhow::Result<(ServerConnection, ArkInfo)> {
 		// Connect lazily if not yet connected. `get_or_try_init` ensures
 		// concurrent callers on a cold cell all await the same in-flight
 		// connect future instead of each opening a fresh gRPC channel.
@@ -1415,6 +1415,10 @@ impl Wallet {
 		info!("Starting wallet maintenance in interactive mode");
 		self.sync().await;
 
+		let arkoor_resume = self.resume_pending_arkoor_sends().await;
+		if let Err(e) = arkoor_resume.as_ref() {
+			warn!("Error resuming pending arkoor sends: {:#}", e);
+		}
 		let rounds = self.progress_pending_rounds(None).await;
 		if let Err(e) = rounds.as_ref() {
 			warn!("Error progressing pending rounds: {:#}", e);
@@ -1423,8 +1427,12 @@ impl Wallet {
 		if let Err(e) = refresh.as_ref() {
 			warn!("Error refreshing VTXOs: {:#}", e);
 		}
-		if rounds.is_err() || refresh.is_err() {
-			bail!("Maintenance encountered errors.\nprogress_rounds: {:#?}\nrefresh: {:#?}", rounds, refresh);
+		if arkoor_resume.is_err() || rounds.is_err() || refresh.is_err() {
+			bail!(
+				"Maintenance encountered errors.\n\
+				arkoor_resume: {:#?}\nprogress_rounds: {:#?}\nrefresh: {:#?}",
+				arkoor_resume, rounds, refresh,
+			);
 		}
 		Ok(())
 	}
@@ -1437,6 +1445,10 @@ impl Wallet {
 	pub async fn maintenance_delegated(&self) -> anyhow::Result<()> {
 		info!("Starting wallet maintenance in delegated mode");
 		self.sync().await;
+		let arkoor_resume = self.resume_pending_arkoor_sends().await;
+		if let Err(e) = arkoor_resume.as_ref() {
+			warn!("Error resuming pending arkoor sends: {:#}", e);
+		}
 		let rounds = self.progress_pending_rounds(None).await;
 		if let Err(e) = rounds.as_ref() {
 			warn!("Error progressing pending rounds: {:#}", e);
@@ -1445,8 +1457,12 @@ impl Wallet {
 		if let Err(e) = refresh.as_ref() {
 			warn!("Error refreshing VTXOs: {:#}", e);
 		}
-		if rounds.is_err() || refresh.is_err() {
-			bail!("Delegated maintenance encountered errors.\nprogress_rounds: {:#?}\nrefresh: {:#?}", rounds, refresh);
+		if arkoor_resume.is_err() || rounds.is_err() || refresh.is_err() {
+			bail!(
+				"Delegated maintenance encountered errors.\n\
+				arkoor_resume: {:#?}\nprogress_rounds: {:#?}\nrefresh: {:#?}",
+				arkoor_resume, rounds, refresh,
+			);
 		}
 		Ok(())
 	}
@@ -1881,7 +1897,7 @@ impl Wallet {
 	/// VTXOs are selected soonest-expiring-first.
 	///
 	/// Returns an error if amount cannot be reached.
-	async fn select_vtxos_to_cover(
+	pub(crate) async fn select_vtxos_to_cover(
 		&self,
 		amount: Amount,
 	) -> anyhow::Result<Vec<WalletVtxo>> {
