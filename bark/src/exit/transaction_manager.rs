@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use bitcoin::{Network, Transaction, Txid};
@@ -20,6 +20,7 @@ pub struct ExitTransactionManager {
 	packages: Vec<Arc<RwLock<ExitTransactionPackage>>>,
 	index: HashMap<Txid, Weak<RwLock<ExitTransactionPackage>>>,
 	status: HashMap<Txid, TxStatus>,
+	pending_conflicts: HashSet<Txid>,
 }
 
 impl ExitTransactionManager {
@@ -33,6 +34,7 @@ impl ExitTransactionManager {
 			packages: Vec::new(),
 			index: HashMap::new(),
 			status: HashMap::new(),
+			pending_conflicts: HashSet::new(),
 		})
 	}
 
@@ -246,20 +248,40 @@ impl ExitTransactionManager {
 				TxStatus::NotFound
 			},
 			Some(child) => {
-				self.chain_source.broadcast_package(&[
-						&package.exit.tx, &child.info.tx
-					]).await
-					.map_err(|e| ExitError::ExitPackageBroadcastFailure {
-						txid: package.exit.txid,
-						error: e.to_string(),
-					})?;
-
-				info!("Successfully broadcast exit package: {}", package.exit.txid);
-				TxStatus::Mempool
+				match self.chain_source.broadcast_package(&[
+					&package.exit.tx, &child.info.tx,
+				]).await {
+					Ok(_) => {
+						info!("Successfully broadcast exit package: {}", package.exit.txid);
+						TxStatus::Mempool
+					},
+					Err(e) => {
+						let msg = e.to_string();
+						if is_spent_input_error(&msg) {
+							error!("Exit tx {} rejected by chain backend (input spent): {}",
+								package.exit.txid, msg,
+							);
+							self.pending_conflicts.insert(package.exit.txid);
+							self.status.insert(package.exit.txid, TxStatus::NotFound);
+							return Ok(TxStatus::NotFound);
+						}
+						return Err(ExitError::ExitPackageBroadcastFailure {
+							txid: package.exit.txid,
+							error: msg,
+						});
+					},
+				}
 			}
 		};
 		self.status.insert(package.exit.txid, status);
 		Ok(status)
+	}
+
+	/// Returns `true` if `txid` was flagged for foreign-spend conflict and
+	/// removes the flag. Callers (the exit state machine) use this to drive
+	/// the transition to `ExitState::OnchainConflict`.
+	pub fn take_pending_conflict(&mut self, txid: Txid) -> bool {
+		self.pending_conflicts.remove(&txid)
 	}
 
 	async fn tip(&self) -> anyhow::Result<BlockHeight, ExitError> {
@@ -439,5 +461,34 @@ impl ExitTransactionManager {
 		} else {
 			Ok(TxStatus::NotFound)
 		}
+	}
+}
+
+/// Does string matching in the Bitcoin rejection for txs error.
+fn is_spent_input_error(error: &str) -> bool {
+	error.contains("bad-txns-inputs-missingorspent") || error.contains("missing-inputs")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::is_spent_input_error;
+
+	#[test]
+	fn detects_bitcoind_missingorspent() {
+		let msg = "msg: 'transaction failed', errors: [\"tx abc: bad-txns-inputs-missingorspent\"]";
+		assert!(is_spent_input_error(msg));
+	}
+
+	#[test]
+	fn detects_missing_inputs() {
+		let msg = "msg: 'transaction failed', errors: [\"tx abc: missing-inputs\"]";
+		assert!(is_spent_input_error(msg));
+	}
+
+	#[test]
+	fn ignores_unrelated_errors() {
+		assert!(!is_spent_input_error("msg: 'rpc timeout', errors: []"));
+		assert!(!is_spent_input_error("min relay fee not met"));
+		assert!(!is_spent_input_error("connection refused"));
 	}
 }

@@ -78,6 +78,17 @@ impl ExitStateProgress for ExitProcessingState {
 		let tip = ctx.tip_height().await?;
 		let mut transactions = self.transactions.clone();
 
+		// Drain any conflicts recorded by tx_manager.broadcast_package when the
+		// chain backend rejected a broadcast with `bad-txns-inputs-missingorspent`.
+		for exit_tx in transactions.iter() {
+			if ctx.tx_manager.take_pending_conflict(exit_tx.txid) {
+				error!("Exit tx {} cannot be broadcast: input was foreign-spent \
+					(detected via broadcast rejection).", exit_tx.txid,
+				);
+				return Ok(ExitState::new_onchain_conflict(tip, exit_tx.txid));
+			}
+		}
+
 		for i in 0..transactions.len() {
 			match progress_exit_tx(&transactions[i], ctx, onchain).await {
 				Ok(status) => transactions[i].status = status,
