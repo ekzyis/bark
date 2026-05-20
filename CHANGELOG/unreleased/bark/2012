@@ -1,0 +1,5 @@
+- Fix infinite retry loop when bark tried to exit a VTXO whose input has
+  already been spent on-chain. The chain backend's broadcast rejection
+  (`bad-txns-inputs-missingorspent`) now transitions the exit to a
+  terminal `OnchainConflict` state.
+  [#2012](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2012)
