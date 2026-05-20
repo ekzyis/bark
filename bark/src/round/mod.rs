@@ -1330,6 +1330,8 @@ impl Wallet {
 		let state = self.lock_wait_round_state(id).await?
 			.context("failed to lock fresh round state")?;
 
+		self.round_subscription_notify.notify_waiters();
+
 		Ok(state)
 	}
 
@@ -1399,6 +1401,9 @@ impl Wallet {
 		);
 
 		let id = self.db.store_round_state_lock_vtxos(&state).await?;
+
+		self.round_subscription_notify.notify_waiters();
+
 		Ok(StoredRoundState::new(id, state))
 	}
 
