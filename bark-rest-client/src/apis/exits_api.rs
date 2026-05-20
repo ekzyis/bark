@@ -279,7 +279,7 @@ pub async fn exit_start_vtxos(configuration: &configuration::Configuration, exit
     }
 }
 
-/// Returns the current state of every emergency exit in the wallet. Each entry includes which phase the exit is in (start, processing, awaiting-delta, claimable, claim-in-progress, or claimed), and optionally the full state transition history and the exit transaction packages with their CPFP children.
+/// Returns the current state of every emergency exit in the wallet. Each entry includes which phase the exit is in (start, processing, awaiting-delta, claimable, claim-in-progress, claimed, or onchain-conflict), and optionally the full state transition history and the exit transaction packages with their CPFP children.
 pub async fn get_all_exit_status(configuration: &configuration::Configuration, history: Option<bool>, transactions: Option<bool>) -> Result<Vec<models::ExitTransactionStatus>, Error<GetAllExitStatusError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_query_history = history;

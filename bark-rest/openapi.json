@@ -394,7 +394,7 @@
           "exits"
         ],
         "summary": "List all exit statuses",
-        "description": "Returns the current state of every emergency exit in the wallet. Each entry includes which phase the exit is in (start, processing, awaiting-delta, claimable, claim-in-progress, or claimed), and optionally the full state transition history and the exit transaction packages with their CPFP children.",
+        "description": "Returns the current state of every emergency exit in the wallet. Each entry includes which phase the exit is in (start, processing, awaiting-delta, claimable, claim-in-progress, claimed, or onchain-conflict), and optionally the full state transition history and the exit transaction packages with their CPFP children.",
         "operationId": "get_all_exit_status",
         "parameters": [
           {
@@ -3621,6 +3621,21 @@
           }
         ]
       },
+      "ExitOnchainConflictState": {
+        "type": "object",
+        "required": [
+          "tip_height",
+          "exit_txid"
+        ],
+        "properties": {
+          "exit_txid": {
+            "type": "string"
+          },
+          "tip_height": {
+            "$ref": "#/components/schemas/u32"
+          }
+        }
+      },
       "ExitProcessingState": {
         "type": "object",
         "required": [
@@ -3876,6 +3891,27 @@
                     "type": "string",
                     "enum": [
                       "claimed"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitOnchainConflictState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "onchain-conflict"
                     ]
                   }
                 }
