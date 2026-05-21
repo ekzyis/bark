@@ -768,6 +768,9 @@ pub struct Wallet {
 
 	/// A handle to the currently running daemon, if any.
 	daemon: parking_lot::Mutex<Option<DaemonHandle>>,
+
+	/// Wakes the daemon's round subscription when a new round is created.
+	round_subscription_notify: tokio::sync::Notify,
 }
 
 impl Wallet {
@@ -1093,6 +1096,7 @@ impl Wallet {
 			config, db, lock_manager, seed, exit, movements, notifications, server, chain,
 			inflight_lightning_payments: Mutex::new(HashSet::new()),
 			daemon: parking_lot::Mutex::new(None),
+			round_subscription_notify: tokio::sync::Notify::new(),
 		})
 	}
 
@@ -1133,6 +1137,11 @@ impl Wallet {
 	/// Returns the config used to create/load the bark [Wallet].
 	pub fn config(&self) -> &Config {
 		&self.config
+	}
+
+	/// Returns a future that completes when a new round is created.
+	pub(crate) fn round_subscription_notified(&self) -> tokio::sync::futures::Notified<'_> {
+		self.round_subscription_notify.notified()
 	}
 
 	/// Retrieves the [WalletProperties] of the current bark [Wallet].

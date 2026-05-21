@@ -1,10 +1,11 @@
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ark::rounds::RoundEvent;
 use futures::{FutureExt, StreamExt};
-use log::{info, trace, warn};
+use log::{info, warn};
 use tokio::sync::RwLock;
 #[cfg(not(feature = "wasm-web"))]
 use tokio::task::JoinHandle;
@@ -92,6 +93,9 @@ impl DaemonProcess {
 	/// Recursively resubscribe to mailbox message stream by waiting and
 	/// calling [Wallet::subscribe_store_mailbox_messages] again until
 	/// the daemon is shutdown.
+	///
+	/// The mailbox stream is always-on and sets `connected` to `false`
+	/// when it breaks, so other processes can back off.
 	async fn run_mailbox_messages_process(&self) {
 		loop {
 			let shutdown = self.shutdown.clone();
@@ -99,6 +103,7 @@ impl DaemonProcess {
 				let r = self.wallet.subscribe_process_mailbox_messages(None, shutdown).await;
 				if let Err(e) = r {
 					warn!("An error occurred while processing mailbox messages: {e:#}");
+					self.connected.store(false, Ordering::Relaxed);
 				}
 			}
 
@@ -150,6 +155,22 @@ impl DaemonProcess {
 		}
 	}
 
+	/// Perform library built-in maintenance refresh
+	async fn run_maintenance_refresh_process(&self) {
+		match self.wallet.maybe_schedule_maintenance_refresh().await {
+			Ok(Some(round_state_id)) => {
+				info!("Performing maintenance refresh in round {}",
+					round_state_id,
+				);
+				// Round participation is created, it will be picked up by the round events process
+			},
+			Ok(None) => {},
+			Err(e) => {
+				warn!("An error occured while scheduling maintenance refresh: {e:#}");
+			},
+		}
+	}
+
 	/// Progress any ongoing unilateral exits and sync the exit statuses
 	async fn run_exits(&self) {
 		if let Some(onchain) = &self.onchain {
@@ -165,77 +186,65 @@ impl DaemonProcess {
 		}
 	}
 
-	async fn handle_round_event(&self, event: &RoundEvent) -> anyhow::Result<()> {
-		// Do a refresh if you need to
-		match &event {
-			&RoundEvent::Attempt(attempt) => {
-				if attempt.attempt_seq == 0 {
-					match self.wallet.maybe_schedule_maintenance_refresh().await {
-						Ok(_) => {},
-						Err(err) => warn!("Failed to schedule maintenance refresh: {:?}", err),
-					}
-				};
-			},
-			_ => {},
-		};
+	/// Subscribe to round event stream and process each incoming event.
+	///
+	/// If there are no pending rounds, the subscription is skipped entirely
+	/// to avoid streaming potentially large round events for nothing.
+	async fn inner_process_pending_rounds(&self) -> anyhow::Result<()> {
+		'reconnect: loop {
+			let pending = self.wallet.pending_round_state_ids().await?;
+			if pending.is_empty() {
+				return Ok(());
+			}
 
-		self.wallet.progress_pending_rounds(Some(event)).await
-	}
+			let mut events = self.wallet.subscribe_round_events().await?;
+			let connected_at = std::time::Instant::now();
 
-	/// Subscribe to the round event stream and process events
-	/// until it closes or the daemon shuts down.
-	async fn process_round_event_stream(&self) -> anyhow::Result<()> {
-		let mut events = self.wallet.subscribe_round_events().await?;
-		self.connected.store(true, Ordering::Relaxed);
-
-		loop {
-			futures::select! {
-				res = events.next().fuse() => {
-					match res {
-						Some(Ok(event)) => {
-							if let Err(e) = self.handle_round_event(&event).await {
-								warn!("Error processing round event: {e:#}");
-							}
-						},
-						Some(Err(e)) => {
-							return Err(e.context("error on event stream"));
-						},
-						None => {
-							return Ok(());
-						},
-					}
-				},
-				_ = self.shutdown.cancelled().fuse() => {
-					info!("Shutdown signal received! Shutting round events stream...");
-					return Ok(());
-				},
+			loop {
+				futures::select! {
+					res = events.next().fuse() => {
+						match res {
+							Some(Ok(event)) => {
+								if matches!(&event, RoundEvent::Attempt(a) if a.attempt_seq == 0) {
+									self.run_maintenance_refresh_process().await;
+								}
+								self.wallet.progress_pending_rounds(Some(&event)).await?;
+							},
+							Some(Err(e)) => {
+								bail!("error on event stream: {e:#}");
+							},
+							None if connected_at.elapsed() >= crate::HEALTHY_STREAM_DURATION => {
+								info!("Round events stream closed after healthy session, reconnecting");
+								continue 'reconnect;
+							},
+							None => {
+								bail!("events stream broke");
+							},
+						}
+					},
+					_ = self.shutdown.cancelled().fuse() => {
+						info!("Shutdown signal received! Shutting inner round events process...");
+						return Ok(());
+					},
+				}
 			}
 		}
 	}
 
-	/// Keep the round events subscription alive for the
-	/// lifetime of the daemon, reconnecting as needed.
+	/// Recursively resubscribe to round event stream by waiting and
+	/// calling [Self::inner_process_pending_rounds] again until
+	/// the daemon is shutdown.
 	async fn run_round_events_process(&self) {
 		loop {
-			if self.shutdown.is_cancelled() {
-				info!("Shutdown signal received! Shutting round events process...");
-				break;
+			if self.connected.load(Ordering::Relaxed) {
+				if let Err(e) = self.inner_process_pending_rounds().await {
+					warn!("An error occured while processing pending rounds: {e:#}");
+				}
 			}
-
-			let started_at = std::time::Instant::now();
-			if let Err(e) = self.process_round_event_stream().await {
-				warn!("An error occured while processing pending rounds: {e:#}");
-			}
-
-			if started_at.elapsed() >= crate::HEALTHY_STREAM_DURATION {
-				trace!("Round events stream closed after healthy session, reconnecting");
-				continue;
-			}
-
-			self.connected.store(false, Ordering::Relaxed);
 
 			futures::select! {
 				_ = tokio::time::sleep(self.sync_interval()).fuse() => {},
+				_ = self.wallet.round_subscription_notified().fuse() => {},
 				_ = self.shutdown.cancelled().fuse() => {
 					info!("Shutdown signal received! Shutting round events process...");
 					break;
@@ -245,10 +254,6 @@ impl DaemonProcess {
 	}
 
 	/// Periodically try to reconnect when the server is not reachable.
-	///
-	/// When connected, the round-events stream drives the `connected`
-	/// flag — this process only kicks in to re-establish the initial
-	/// connection so the streams can take over again.
 	async fn run_server_connection_check_process(&self) {
 		loop {
 			futures::select! {
@@ -263,14 +268,15 @@ impl DaemonProcess {
 				continue;
 			}
 
-			let result = self.wallet.refresh_server().await;
-			let connected = result.is_ok();
-			if let Err(ref e) = result {
-				warn!("Ark server reconnect failed: {:#}", e);
-			} else {
-				info!("Ark server reconnected");
+			match self.wallet.refresh_server().await {
+				Ok(()) => {
+					info!("Ark server reconnected");
+					self.connected.store(true, Ordering::Relaxed);
+				},
+				Err(e) => {
+					warn!("Ark server reconnect failed: {e:#}");
+				},
 			}
-			self.connected.store(connected, Ordering::Relaxed);
 		}
 	}
 
@@ -284,6 +290,7 @@ impl DaemonProcess {
 						self.run_fee_rate_update().await;
 						self.run_boards_sync().await;
 						self.run_offboards_sync().await;
+						self.run_maintenance_refresh_process().await;
 					}
 					self.run_onchain_sync().await;
 					self.run_rounds_sync().await;
@@ -298,21 +305,21 @@ impl DaemonProcess {
 		}
 	}
 
-	/// Run processes that only need to be run once on startup
+	/// Try to establish the initial server connection and run a full
+	/// sync. Must be called before spawning the background processes.
 	async fn run_startup_tasks(&self) {
-		// Eagerly refresh the server connection before starting the other
-		// daemon tasks so they don't race the first connection check and
-		// skip their initial iteration with `connected = false` (which
-		// would delay mailbox subscription by `slow_interval`).
-		let result = self.wallet.refresh_server().await;
-		if let Err(ref e) = result {
-			warn!("Ark server refresh failed: {:#}", e);
-		}
-		let connected = self.wallet.server.initialized();
-		self.connected.store(connected, Ordering::Relaxed);
+		match self.wallet.refresh_server().await {
+			Ok(()) => {
+				info!("Ark server connected");
+				self.connected.store(true, Ordering::Relaxed);
 
-		if !self.wallet.config.daemon_manual_sync {
-			self.wallet.sync().await;
+				if !self.wallet.config.daemon_manual_sync {
+					self.wallet.sync().await;
+				}
+			},
+			Err(e) => {
+				warn!("Ark server connection failed: {e:#}");
+			},
 		}
 	}
 
