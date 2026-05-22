@@ -122,8 +122,8 @@ pub(crate) mod transaction_manager;
 pub use self::models::{
 	ExitTransactionPackage, TransactionInfo, ChildTransactionInfo, ExitError, ExitState,
 	ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
-	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitProgressStatus,
-	ExitTransactionStatus,
+	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitOnchainConflictState,
+	ExitProgressStatus, ExitTransactionStatus,
 };
 pub use self::vtxo::ExitVtxo;
 
@@ -284,7 +284,8 @@ impl Exit {
 	pub async fn all_claimable_at_height(&self) -> Option<BlockHeight> {
 		let mut highest_claimable_height = None;
 		for exit in &self.exit_vtxos {
-			if matches!(exit.state(), ExitState::Claimed(..)) {
+			// Terminal states (Claimed or OnchainConflict) don't contribute to the claimable height
+			if exit.state().is_terminal() {
 				continue;
 			}
 			match exit.state().claimable_height() {

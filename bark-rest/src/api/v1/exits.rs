@@ -109,8 +109,8 @@ pub async fn get_exit_status_by_vtxo_id(
 	),
 	description = "Returns the current state of every emergency exit in the wallet. Each \
 		entry includes which phase the exit is in (start, processing, awaiting-delta, \
-		claimable, claim-in-progress, or claimed), and optionally the full state \
-		transition history and the exit transaction packages with their CPFP children.",
+		claimable, claim-in-progress, claimed, or onchain-conflict), and optionally the full \
+		state transition history and the exit transaction packages with their CPFP children.",
 	tag = "exits"
 )]
 #[debug_handler]
