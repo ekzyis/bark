@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use ark::attestations::DelegatedRoundParticipationAttestation;
 use ark::attestations::OffboardRequestAttestation;
+use ark::attestations::VtxoStatusAttestation;
 use ark::rounds::RoundAttemptAttestation;
 use bitcoin::consensus::serialize;
 use bitcoin::Txid;
@@ -30,6 +31,7 @@ use ark::vtxo::Full;
 use ark::vtxo::policy::check_block_height;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use server_rpc::{self as rpc, protos, TryFromBytes};
+use crate::database::SpendState;
 use crate::database::rounds::StoredRoundOutput;
 use crate::round::DelegatedInput;
 use crate::round::SelfSignedInput;
@@ -147,6 +149,54 @@ impl rpc::server::ArkService for Server {
 		};
 
 		Ok(tonic::Response::new(response))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn get_vtxo_status(
+		&self,
+		req: tonic::Request<protos::GetVtxoStatusRequest>,
+	) -> Result<tonic::Response<protos::GetVtxoStatusResponse>, tonic::Status> {
+		let req = req.into_inner();
+
+		let id = VtxoId::from_bytes(req.vtxo_id)?;
+		let attestation = VtxoStatusAttestation::from_bytes(&req.attestation)?;
+
+		let vtxo_state = self.db.read(async |t| t.get_server_vtxo_by_id(id).await).await
+			.to_status()?;
+
+		let spend_state = vtxo_state.spend_state;
+		let user_vtxo = match vtxo_state.vtxo.try_into_user_vtxo() {
+			Ok(v) => v,
+			Err(_) => {
+				macros::not_found!([id], "VTXO not found");
+			},
+		};
+
+		attestation.verify(&user_vtxo)
+			.badarg("invalid VTXO status attestation")?;
+
+		let spend_state = match spend_state {
+			SpendState::Spendable => protos::VtxoSpendState::Spendable,
+			// The client controls the preimage and can claim the htlc-recv,
+			// so it's effectively spendable from their POV.
+			SpendState::HtlcRecvUnclaimed => protos::VtxoSpendState::Spendable,
+			SpendState::Spent => protos::VtxoSpendState::Spent,
+			SpendState::Unclaimed => protos::VtxoSpendState::Unclaimed,
+			SpendState::Unregistered => protos::VtxoSpendState::Unregistered,
+			// These states only apply to server-owned VTXOs which a user
+			// cannot prove ownership of, so they should never reach this
+			// endpoint. Treat them as not found defensively.
+			SpendState::Pool
+			| SpendState::RoundForfeit
+			| SpendState::OffboardForfeit
+			| SpendState::OffboardConnector => {
+				macros::not_found!([id], "VTXO not found");
+			},
+		};
+
+		Ok(tonic::Response::new(protos::GetVtxoStatusResponse {
+			spend_state: spend_state as i32,
+		}))
 	}
 
 	// boarding
