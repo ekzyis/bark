@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ark::VtxoId;
-use ark::lightning::{Invoice, PaymentHash};
+use ark::lightning::{Invoice, PaymentHash, Preimage};
 use ark::vtxo::VtxoPolicyKind;
 use ark_testing::context::LightningPaymentSetup;
 use bark::lightning_invoice::Bolt11Invoice;
@@ -19,6 +19,7 @@ use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::FutureExt;
 use bitcoin_ext::P2TR_DUST_SAT;
+use bitcoin_ext::rpc::BitcoinRpcExt;
 use server_rpc::protos::{self, lightning_payment_status};
 
 /// All the send test can be checked on only inter-lightning topolgy, receive test will be run on both topologies so Ark-to-Ark is not covered twice.
@@ -852,6 +853,1084 @@ async fn bark_sends_on_lightning_after_receiving_from_lightning(
 }
 
 lightning_test!(bark_sends_on_lightning_after_receiving_from_lightning);
+
+/// Receive a Lightning VTXO, push past its expiry without triggering a
+/// refresh round, then immediately try to pay an outgoing Lightning invoice.
+/// The expected behaviour is that the payment still goes through — the
+/// daemon must handle the expired receive VTXO on its own rather than
+/// relying on a prior maintenance refresh having been driven from outside.
+#[tokio::test]
+async fn bark_can_pay_ln_with_expired_receive_vtxo() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new("lightningd/bark_can_pay_ln_with_expired_receive_vtxo").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	// Onchain funds aren't spent in this test; the Lightning-received VTXO
+	// is what backs the outgoing payment below.
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(1)).create().await);
+
+	// External lightningd pays our invoice; the receive lands as a single
+	// Ark VTXO that we'll later let expire.
+	let receive_amount = btc(1);
+	let invoice_info = bark.bolt11_invoice(receive_amount).await;
+	tokio::join!(
+		lightning.external.pay_bolt11(invoice_info.invoice.clone()),
+		bark.lightning_receive(&invoice_info.invoice).wait_millis(30_000),
+	);
+
+	let vtxos_before = bark.vtxos().await;
+	let recv_vtxo = vtxos_before.iter()
+		.find(|v| v.amount == receive_amount)
+		.expect("lightning-received VTXO should exist");
+	let recv_vtxo_id = recv_vtxo.id;
+	let expiry_height = recv_vtxo.expiry_height;
+
+	// Push past the VTXO's expiry. Crucially, we do NOT call
+	// `srv.trigger_round()` or otherwise drive a refresh — the daemon must
+	// handle paying out of an already-expired receive VTXO with no external
+	// help.
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	ctx.generate_blocks(expiry_height.saturating_sub(tip) + 1).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+
+	// Sanity-check: the same VTXO is still the only spendable one — no
+	// background refresh has substituted it.
+	let vtxos_after_expiry = bark.vtxos().await;
+	assert!(
+		vtxos_after_expiry.iter().any(|v| v.id == recv_vtxo_id),
+		"the receive VTXO should still be present before any refresh",
+	);
+
+	// Capture the chain tip just before the pay so we can prove the receive
+	// VTXO's expiry_height is in the past at the moment the wallet selects
+	// it as an input.
+	let tip_at_pay = ctx.bitcoind().sync_client().tip().unwrap().height;
+	assert!(
+		tip_at_pay > expiry_height,
+		"tip {} should be past receive VTXO expiry {} before pay",
+		tip_at_pay, expiry_height,
+	);
+
+	// Pay an outgoing invoice straight out of the expired receive VTXO;
+	// this should succeed.
+	let pay_amount = sat(500_000);
+	let invoice = lightning.external
+		.invoice(Some(pay_amount), "expired_vtxo_pay", "A test payment").await;
+	bark.pay_lightning_wait(invoice, None).await;
+
+	// The lightning_send movement records which VTXOs were consumed. Assert
+	// the expired receive VTXO is in there — that proves the wallet paid
+	// directly from the expired VTXO without an intermediate refresh.
+	let lightning_send_mvt = bark.history().await.into_iter()
+		.find(|m| m.subsystem.name == "bark.lightning_send")
+		.expect("lightning_send movement should exist");
+	assert!(
+		lightning_send_mvt.input_vtxos.contains(&recv_vtxo_id),
+		"lightning_send should consume the expired receive VTXO {} (got inputs {:?})",
+		recv_vtxo_id, lightning_send_mvt.input_vtxos,
+	);
+
+	assert_eq!(
+		bark.spendable_balance().await, receive_amount - pay_amount,
+		"spendable balance should reflect the outgoing payment",
+	);
+	let vtxos = bark.vtxos().await;
+	assert!(
+		!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
+		"should not be any locked vtxo left",
+	);
+}
+
+/// =============================================================
+/// Expired-VTXO exploration suite
+///
+/// Exercises the lightning-pay auto-exit path. The relevant code is in
+/// `bark/src/lightning/pay.rs` — when a lightning pay returns
+/// failed/pending/error and revocation also fails, an exit is started for
+/// the HTLC VTXOs if the chain tip is within `vtxo_refresh_expiry_threshold`
+/// of their expiry. These tests exercise the surrounding conditions to
+/// surface whether/where expired VTXOs cause that path to fire.
+/// =============================================================
+
+/// **No route + source VTXO close to (but inside) expiry.**
+///
+/// Lightning pay fails because no channel exists. Revocation runs on a
+/// source VTXO that is within `vtxo_refresh_expiry_threshold` (24 blocks)
+/// of its `expiry_height`. The server's revocation handler does not reject
+/// near-expiry inputs, so the wallet should walk away with change +
+/// revocation VTXOs and **no auto-exit**.
+///
+/// Negative control: if this test passes, the auto-exit at
+/// `bark/src/lightning/pay.rs:384` can only fire when something else makes
+/// revocation fail.
+#[tokio::test]
+async fn bark_pay_near_expiry_vtxo_no_route_revokes_no_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/bark_pay_near_expiry_vtxo_no_route_revokes_no_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Push the source into the refresh-threshold window: tip ends 10 blocks
+	// before expiry, which is well inside `vtxo_refresh_expiry_threshold=24`.
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let target_tip = source_vtxo.expiry_height - 10;
+	assert!(target_tip > tip, "test precondition: chain must have room to advance");
+	ctx.generate_blocks(target_tip - tip).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height.saturating_sub(post_push_tip);
+	assert!(
+		remaining > 0 && remaining < refresh_threshold,
+		"source VTXO should be inside the refresh threshold (got {} remaining, threshold {})",
+		remaining, refresh_threshold,
+	);
+
+	// Pay — no channel, so the CLN payment will fail; bark should revoke.
+	let invoice_amount = btc(1);
+	let invoice = lightning.external
+		.invoice(Some(invoice_amount), "no_route_near_expiry", "x").await;
+	bark.pay_lightning_wait(invoice, None).await;
+
+	let exits = bark.list_exits().await;
+	assert_eq!(exits.len(), 0, "no auto-exit expected when revocation succeeds, got: {:?}", exits);
+	let vtxos = bark.vtxos().await;
+	assert_eq!(
+		vtxos.len(), 2,
+		"expected change + revocation VTXOs after no-route pay, got: {:?}", vtxos,
+	);
+	assert!(
+		!vtxos.iter().any(|v| v.id == source_vtxo.id),
+		"source VTXO should have been spent",
+	);
+	assert!(
+		!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
+		"no VTXO should remain locked",
+	);
+
+	// Strong proof that revocation (not exit) was the path taken: the
+	// lightning_send movement must be Failed with the source as input,
+	// output VTXOs produced, and no exited_vtxos.
+	let send_mvt = bark.history().await.into_iter()
+		.find(|m| m.subsystem.name == "bark.lightning_send")
+		.expect("lightning_send movement should exist");
+	assert_eq!(send_mvt.status, MovementStatus::Failed);
+	assert!(send_mvt.input_vtxos.contains(&source_vtxo.id),
+		"source VTXO must appear as the lightning_send input");
+	assert!(!send_mvt.output_vtxos.is_empty(),
+		"revocation must produce a spendable output VTXO");
+	assert!(send_mvt.exited_vtxos.is_empty(),
+		"exited_vtxos must be empty — this is the revocation branch, not the exit branch");
+}
+
+/// **No route + source VTXO already past its expiry.**
+///
+/// Same flow as the previous test but `tip > source.expiry_height` before
+/// the pay. CLN reports `Failed` (no route), so the server-side revocation
+/// handler accepts the request regardless of expiry. The wallet ends with
+/// change + revocation VTXOs and no exit — proves revocation still works
+/// against an on-chain-expired source.
+#[tokio::test]
+async fn bark_pay_expired_vtxo_no_route_revokes_no_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/bark_pay_expired_vtxo_no_route_revokes_no_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Push past expiry by a small margin so we're firmly in the
+	// auto-exit-eligible window of `bark/src/lightning/pay.rs:377`.
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	ctx.generate_blocks(source_vtxo.expiry_height.saturating_sub(tip) + 5).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	assert!(
+		post_push_tip > source_vtxo.expiry_height,
+		"source VTXO should be past expiry (tip {} vs expiry {})",
+		post_push_tip, source_vtxo.expiry_height,
+	);
+
+	// CLN reports Failed (no route). With status=Failed, the server allows
+	// revocation regardless of expiry, so we expect revocation to succeed:
+	// pay returns Ok, change + revocation VTXOs in the wallet, no exit.
+	let invoice_amount = btc(1);
+	let invoice = lightning.external
+		.invoice(Some(invoice_amount), "no_route_expired", "x").await;
+	bark.pay_lightning_wait(invoice, None).await;
+
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 0,
+		"no auto-exit expected when revocation succeeds on Failed status",
+	);
+
+	let vtxos = bark.vtxos().await;
+	assert_eq!(
+		vtxos.len(), 2,
+		"expected change + revocation VTXOs, got {:?}", vtxos,
+	);
+	assert!(
+		!vtxos.iter().any(|v| v.id == source_vtxo.id),
+		"source VTXO should have been spent by the pay attempt",
+	);
+
+	// Strong proof that the revocation path ran: the lightning_send
+	// movement must be `Failed` with the source VTXO as input and a
+	// revocation VTXO produced as output (NOT in exited_vtxos).
+	let send_mvt = bark.history().await.into_iter()
+		.find(|m| m.subsystem.name == "bark.lightning_send")
+		.expect("lightning_send movement should exist");
+	assert_eq!(send_mvt.status, MovementStatus::Failed,
+		"lightning_send must be Failed after no-route revocation");
+	assert!(send_mvt.input_vtxos.contains(&source_vtxo.id),
+		"source VTXO must be the input to the failed send");
+	assert!(!send_mvt.output_vtxos.is_empty(),
+		"revocation must produce at least one spendable output VTXO");
+	assert!(send_mvt.exited_vtxos.is_empty(),
+		"no VTXOs should be exited — revocation path, not exit path");
+}
+
+/// **Server-side: vtxopool can hand out near-pre-expiry VTXOs.**
+///
+/// The vtxopool's `prune_expiring` runs on the `issue_interval` timer
+/// (`vtxopool.issue_interval`, default 3s in tests). Between ticks the
+/// in-memory pool may still contain buckets that are inside
+/// `vtxo_pre_expiry`. This test sets `issue_interval` very long so the
+/// pool cannot refresh, drives the chain to where pool VTXOs are near
+/// expiry, then receives lightning and inspects the expiry inherited by
+/// the receive VTXO.
+///
+/// If the received VTXO comes back with `expiry_height - tip <
+/// vtxo_refresh_expiry_threshold`, the user is forced into an immediate
+/// refresh on their next round event — and any failed lightning send
+/// from that VTXO will sit in the auto-exit-eligible window.
+#[tokio::test]
+async fn lightning_receive_with_stale_vtxopool() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new("lightningd/lightning_receive_with_stale_vtxopool").await;
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	// Pool's `run()` ticks on `vtxopool.issue_interval`; the first tick is
+	// immediate so we can stretch the interval without starving the initial
+	// issuance, BUT the first tick happens before `.funded()` runs and the
+	// wallet has no UTXOs yet — that attempt fails. The next tick must
+	// still be soon enough for `wait_for_vtxopool` to return inside the
+	// nextest slow-timeout. 15s threads that needle: funding completes in
+	// ~5s, the second tick at 15s sees the funded wallet and succeeds, then
+	// the next tick (at 30s after issuance) gives us ~15s of headroom to
+	// push blocks + receive without the pool pruning the near-expiry
+	// buckets out from under us.
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10))
+		.cfg(|cfg| {
+			cfg.vtxopool.issue_interval = Duration::from_secs(15);
+		})
+		.create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let vtxo_lifetime = srv.config().vtxopool.vtxo_lifetime;
+	let vtxo_pre_expiry = srv.config().vtxopool.vtxo_pre_expiry;
+	// Pool VTXOs were funded around the current tip; assume their expiry is
+	// roughly `current_tip + vtxo_lifetime`. Push to `vtxo_lifetime - (vtxo_pre_expiry - 1)`
+	// blocks so we end up just inside the pre-expiry window.
+	let blocks = vtxo_lifetime as u32 - vtxo_pre_expiry as u32 + 1;
+	ctx.generate_blocks(blocks).await;
+
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(1)).create().await);
+
+	// Receive — pool serves whatever VTXOs are still in-memory.
+	let receive_amount = btc(1);
+	let invoice_info = bark.bolt11_invoice(receive_amount).await;
+	tokio::join!(
+		lightning.external.pay_bolt11(invoice_info.invoice.clone()),
+		bark.lightning_receive(&invoice_info.invoice).wait_millis(60_000),
+	);
+
+	let vtxos = bark.vtxos().await;
+	let recv_vtxo = vtxos.iter().find(|v| v.amount == receive_amount)
+		.expect("lightning-received VTXO should exist");
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining: i64 = recv_vtxo.expiry_height as i64 - tip as i64;
+
+	println!(
+		"stale-vtxopool receive: tip={} recv_expiry={} remaining={} \
+		 vtxo_pre_expiry={} refresh_threshold={}",
+		tip, recv_vtxo.expiry_height, remaining, vtxo_pre_expiry,
+		bark.config().vtxo_refresh_expiry_threshold,
+	);
+
+	// Hard assertions:
+	// (1) the receive landed (not past on-chain expiry), and
+	// (2) the received VTXO IS inside `vtxo_refresh_expiry_threshold`. This
+	//     is the bug — a fresh receive whose remaining lifetime is below the
+	//     wallet's "must refresh" threshold. If the vtxopool is fixed to
+	//     prune at `tip + vtxo_pre_expiry + refresh_threshold` (or some
+	//     wider margin), this assertion fails and we learn the fix took
+	//     effect.
+	assert!(
+		remaining >= 0,
+		"server should not hand out an already-expired VTXO (remaining {})",
+		remaining,
+	);
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold as i64;
+	assert!(
+		remaining < refresh_threshold,
+		"received VTXO has {} blocks remaining, which is at or beyond the \
+		 wallet's refresh threshold of {}. This test exists to prove the \
+		 vtxopool can serve near-expiry VTXOs — if the assertion fails the \
+		 vtxopool's pruning policy may have been widened to honor \
+		 `refresh_threshold`, in which case retire this test.",
+		remaining, refresh_threshold,
+	);
+}
+
+/// **Server cosigns an HTLC arkoor whose `policy.htlc_expiry` outlives
+/// its own `expiry_height`.**
+///
+/// `bark/src/lightning/pay.rs:610` sets `policy.htlc_expiry = tip +
+/// htlc_send_expiry_delta`. The new arkoor inherits its `expiry_height`
+/// from the source. The server's `request_lightning_pay_htlc_cosign`
+/// (`server/src/ln/mod.rs:78`) only validates a *lower* bound on
+/// `htlc_expiry`; there's no upper bound vs the source's `expiry_height`.
+///
+/// To observe the cosigned HTLC we use a HOLD invoice so the payment
+/// stays Pending and the HTLC VTXO is not consumed before we can read
+/// its policy. Hard-asserts the inversion: `policy.htlc_expiry > expiry_height`.
+#[tokio::test]
+async fn server_cosigns_htlc_with_expiry_exceeding_source() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/server_cosigns_htlc_with_expiry_exceeding_source",
+	).await;
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Push the chain so source remaining lifetime is strictly less than
+	// htlc_send_expiry_delta. The new HTLC's policy.htlc_expiry must then
+	// be larger than source.expiry_height.
+	let htlc_delta = srv.config().htlc_send_expiry_delta as u32;
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let half_delta = htlc_delta / 2;
+	let target_tip = source_vtxo.expiry_height.saturating_sub(half_delta);
+	assert!(target_tip > tip, "test precondition: chain must have room to advance");
+	ctx.generate_blocks(target_tip - tip).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let source_remaining = source_vtxo.expiry_height.saturating_sub(post_push_tip);
+	assert!(
+		source_remaining > 0 && source_remaining < htlc_delta,
+		"source should have {} blocks remaining (< htlc_send_expiry_delta={})",
+		source_remaining, htlc_delta,
+	);
+
+	// Use a HOLD invoice so the HTLC stays in the wallet — otherwise a
+	// fast LN settlement would consume it before we read its policy.
+	let preimage = Preimage::from(rand::random::<[u8; 32]>());
+	let payment_hash = preimage.compute_payment_hash();
+	let payment_hash_bytes: [u8; 32] = payment_hash.into();
+	let bolt11 = lightning.external
+		.hold_invoice(payment_hash_bytes, btc(0.5)).await;
+
+	bark.try_pay_lightning(bolt11, None, false).await
+		.expect("server cosigned HTLC even though policy.htlc_expiry > source.expiry_height");
+
+	// The HTLC VTXO is now in the wallet. Hard-assert the inversion.
+	let vtxos = bark.vtxos().await;
+	let htlc_vtxo = vtxos.iter().find(|v|
+		v.policy_type == VtxoPolicyKind::ServerHtlcSend
+	).cloned().expect("HTLC VTXO should be in the wallet while HOLD invoice is pending");
+
+	let raw = bark.raw_vtxo(htlc_vtxo.id).await;
+	let htlc_policy = raw.policy().as_server_htlc_send()
+		.expect("HTLC VTXO's policy must be ServerHtlcSend");
+
+	assert_eq!(
+		htlc_vtxo.expiry_height, source_vtxo.expiry_height,
+		"HTLC VTXO inherits expiry_height from its source",
+	);
+	assert!(
+		htlc_policy.htlc_expiry > htlc_vtxo.expiry_height,
+		"policy.htlc_expiry ({}) is NOT greater than VTXO.expiry_height ({}). \
+		 The server should be rejecting this cosign — if the assertion fails, \
+		 the upper-bound check has been added.",
+		htlc_policy.htlc_expiry, htlc_vtxo.expiry_height,
+	);
+	println!(
+		"htlc-expiry-overflow: policy.htlc_expiry={} > vtxo.expiry_height={} \
+		 (source_remaining_at_init={}, htlc_send_expiry_delta={})",
+		htlc_policy.htlc_expiry, htlc_vtxo.expiry_height, source_remaining, htlc_delta,
+	);
+
+	// Cancel the hold invoice so the daemon can revoke cleanly (cleanup).
+	lightning.external.cancel_hold_invoice(payment_hash_bytes).await;
+}
+
+/// =============================================================
+/// Revocation-failure exploration suite
+///
+/// `bark/src/lightning/pay.rs:81-158` calls `process_lightning_revocation`,
+/// which can fail at several points:
+///
+///   - `request_lightning_pay_htlc_revocation` RPC error (network, server
+///     restart, timeout).
+///   - Server returns a badarg from `server/src/ln/mod.rs:288-313`:
+///       * "invoice has already been paid" (settled race)
+///       * "This lightning payment has completed" (status=Succeeded)
+///       * "This lightning payment is not eligible for revocation yet"
+///         (status in Requested/Submitted AND tip ≤ htlc_expiry) — the
+///         primary case this suite exercises: a slow LN payment leaves the
+///         server stuck in a non-final status while the user's source VTXO
+///         drifts into the refresh window.
+///       * `validate_cosign_request` rejection (exit depth, etc.).
+///   - Bad response parsing / user_cosign mismatch.
+///   - DB write errors.
+///
+/// When any of these fails AND `tip > min_vtxo_expiry - vtxo_refresh_expiry_threshold`,
+/// `bark/src/lightning/pay.rs:384` calls `start_exit_for_vtxos` for the HTLC
+/// VTXOs — this is the auto-exit. These tests force each failure type and
+/// check whether the auto-exit fires.
+/// =============================================================
+
+/// **Server returns "not eligible for revocation yet" + source near expiry
+/// → auto-exit fires.**
+///
+/// The server thinks the LN payment may still complete
+/// (status=Submitted, tip ≤ htlc_expiry), but the bark wallet has already
+/// decided the source VTXO is too close to expiry to wait. The wallet asks
+/// for revocation; server says no; the auto-exit at
+/// `bark/src/lightning/pay.rs:384` fires.
+#[tokio::test]
+async fn revoke_not_eligible_near_expiry_triggers_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/revoke_not_eligible_near_expiry_triggers_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	/// Returns the same badarg string the server would produce when an LN
+	/// payment is in a non-final state and tip ≤ htlc_expiry
+	/// (`server/src/ln/mod.rs:312`).
+	#[derive(Clone)]
+	struct NotEligibleRevokeProxy;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for NotEligibleRevokeProxy {
+		async fn request_lightning_pay_htlc_revocation(
+			&self,
+			_upstream: &mut ArkClient,
+			_req: protos::ArkoorPackageCosignRequest,
+		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+			Err(tonic::Status::invalid_argument(
+				"This lightning payment is not eligible for revocation yet",
+			))
+		}
+	}
+
+	let proxy = srv.start_proxy_no_mailbox(NotEligibleRevokeProxy).await;
+	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Push the source into the auto-exit window (tip > expiry - refresh_threshold).
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let target_tip = source_vtxo.expiry_height - 10;
+	ctx.generate_blocks(target_tip.saturating_sub(tip)).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height.saturating_sub(post_push_tip);
+	assert!(
+		remaining > 0 && remaining < refresh_threshold,
+		"source must be inside refresh threshold (remaining {}, threshold {})",
+		remaining, refresh_threshold,
+	);
+
+	// Initiate pay. CLN reports Failed (no route) → daemon's background
+	// `sync_pending_lightning_send_vtxos` calls revocation → proxy returns
+	// badarg → auto-exit fires → finish_lightning_send clears the pending
+	// record so `wait_for_pending_lightning_send_cleared` unblocks.
+	let invoice = lightning.external
+		.invoice(Some(btc(1)), "not_eligible_near_expiry", "x").await;
+	let res = bark.try_pay_lightning(invoice, None, true).await;
+	println!("pay result: {:?}", res.as_ref().map(|_| "Ok").map_err(|e| format!("{:#}", e)));
+
+	ark_testing::wait::wait_for_exit_count(bark.barkd(), 1).await;
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 1,
+		"expected one auto-exit from the failed revocation",
+	);
+	println!("auto-exit triggered: state={:?}", exits[0].state);
+}
+
+/// **Server returns "not eligible for revocation yet" + source has plenty of
+/// lifetime → no auto-exit, pay just fails.**
+///
+/// The boundary control for the previous test. The auto-exit branch at
+/// `bark/src/lightning/pay.rs:377` is gated by
+/// `tip > min_vtxo_expiry - vtxo_refresh_expiry_threshold`. With a fresh
+/// source the gate is closed; the bark wallet surfaces the revoke error to
+/// the caller but doesn't escalate to an exit.
+#[tokio::test]
+async fn revoke_not_eligible_fresh_source_no_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/revoke_not_eligible_fresh_source_no_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	// Counting proxy: returns "not eligible" badarg AND increments a counter
+	// each time bark calls revocation. The test waits for the counter to
+	// reach ≥ 2 before asserting no exit — that proves the daemon actually
+	// tried (and was repeatedly refused) rather than being silently stuck.
+	#[derive(Clone)]
+	struct CountingNotEligibleProxy {
+		revoke_attempts: Arc<AtomicUsize>,
+	}
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for CountingNotEligibleProxy {
+		async fn request_lightning_pay_htlc_revocation(
+			&self,
+			_upstream: &mut ArkClient,
+			_req: protos::ArkoorPackageCosignRequest,
+		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+			self.revoke_attempts.fetch_add(1, Ordering::Relaxed);
+			Err(tonic::Status::invalid_argument(
+				"This lightning payment is not eligible for revocation yet",
+			))
+		}
+	}
+
+	let revoke_attempts = Arc::new(AtomicUsize::new(0));
+	let proxy = srv.start_proxy_no_mailbox(
+		CountingNotEligibleProxy { revoke_attempts: revoke_attempts.clone() },
+	).await;
+	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+
+	// No block-pushing — source still has ~ vtxo_lifetime blocks of life,
+	// well outside refresh_threshold.
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height - tip;
+	assert!(
+		remaining > refresh_threshold + 100,
+		"source must be far from expiry for this control (remaining {}, threshold {})",
+		remaining, refresh_threshold,
+	);
+
+	let invoice = lightning.external
+		.invoice(Some(btc(1)), "not_eligible_fresh", "x").await;
+	let _ = bark.try_pay_lightning(invoice, None, false).await;
+
+	// Wait until the daemon has actually attempted revocation at least
+	// twice. Without this, a fixed sleep could let the test pass for the
+	// wrong reason (daemon hung, no ticks fired) — `exits=0` and `HTLC
+	// stuck` would still hold trivially.
+	wait_for_at_least(&revoke_attempts, 2, Duration::from_secs(30)).await;
+
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 0,
+		"no auto-exit should fire for a fresh source even when revocation keeps failing; got {:?}",
+		exits,
+	);
+
+	// And the HTLC VTXO should still be sitting in pending state since the
+	// daemon couldn't revoke it.
+	let vtxos = bark.vtxos().await;
+	let has_htlc = vtxos.iter().any(|v| v.policy_type == VtxoPolicyKind::ServerHtlcSend);
+	let pending = bark.offchain_balance().await.pending_lightning_send;
+	assert!(
+		has_htlc && pending > btc(0),
+		"expected the HTLC VTXO to remain stuck (has_htlc={}, pending={}) — \
+		 if it cleared, revocation somehow succeeded against the proxy",
+		has_htlc, pending,
+	);
+	println!(
+		"fresh-source outcome: revoke_attempts={} exits={} has_htlc_vtxo={} pending_lightning_send={}",
+		revoke_attempts.load(Ordering::Relaxed),
+		exits.len(), has_htlc, pending,
+	);
+}
+
+/// **Revocation RPC returns Unavailable + source near expiry → auto-exit.**
+///
+/// Distinct from a badarg: the bark wallet sees a transport error rather
+/// than a server-side rejection. The auto-exit branch only checks
+/// `process_lightning_revocation` returned `Err`, so any error class lands
+/// in the same path — this test covers the transport-error variant.
+/// =============================================================
+/// HOLD-invoice exploration suite
+///
+/// The proxy-based tests above force the server's `not eligible for
+/// revocation yet` reply directly. These three tests reach the same
+/// downstream path *without a proxy* by using a real BOLT-11 HODL invoice
+/// on the external lightningd: the receiver holds the HTLC, so CLN keeps
+/// the payment in `Pending`, the server stores the attempt as `Submitted`,
+/// and bark's `expired` predicate decides when (or whether) to call
+/// revocation.
+///
+/// The three tests vary only in the source VTXO's position relative to its
+/// `expiry_height`:
+///   1. fresh (lots of remaining lifetime)
+///   2. near-expiry (within `vtxo_refresh_expiry_threshold`)
+///   3. past `expiry_height`
+/// =============================================================
+
+/// **Pay HOLD invoice with a fresh source VTXO — no auto-exit.**
+///
+/// Source has its full original lifetime, so bark's
+/// `expired = tip > min_vtxo_expiry - refresh_threshold` evaluates false.
+/// The wallet sees `Pending`, computes `should_revoke = expired = false`,
+/// and does NOT call revocation. The HTLC VTXO stays locked while the
+/// receiver holds the invoice — exactly what users would expect.
+#[tokio::test]
+async fn pay_hold_invoice_with_fresh_source_no_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new("lightningd/pay_hold_invoice_with_fresh_source_no_exit").await;
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Counting proxy: forwards everything but counts check_lightning_payment
+	// (daemon liveness) and request_lightning_pay_htlc_revocation (the
+	// behaviour we're asserting NOT happens). With a fresh source the
+	// daemon's `expired` predicate is false, so it must NOT call revocation
+	// — counter must stay at 0.
+	#[derive(Clone)]
+	struct CountingPassthroughProxy {
+		checks: Arc<AtomicUsize>,
+		revokes: Arc<AtomicUsize>,
+	}
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for CountingPassthroughProxy {
+		async fn check_lightning_payment(
+			&self,
+			upstream: &mut ArkClient,
+			req: protos::CheckLightningPaymentRequest,
+		) -> Result<protos::LightningPaymentStatus, tonic::Status> {
+			self.checks.fetch_add(1, Ordering::Relaxed);
+			Ok(upstream.check_lightning_payment(req).await?.into_inner())
+		}
+		async fn request_lightning_pay_htlc_revocation(
+			&self,
+			upstream: &mut ArkClient,
+			req: protos::ArkoorPackageCosignRequest,
+		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+			self.revokes.fetch_add(1, Ordering::Relaxed);
+			Ok(upstream.request_lightning_pay_htlc_revocation(req).await?.into_inner())
+		}
+	}
+
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let checks = Arc::new(AtomicUsize::new(0));
+	let revokes = Arc::new(AtomicUsize::new(0));
+	let proxy = srv.start_proxy_no_mailbox(
+		CountingPassthroughProxy { checks: checks.clone(), revokes: revokes.clone() },
+	).await;
+	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Sanity-check the source is well outside the refresh window.
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height - tip;
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+	assert!(
+		remaining > refresh_threshold + 100,
+		"source must be far from expiry (remaining {}, threshold {})",
+		remaining, refresh_threshold,
+	);
+
+	// Create a HODL invoice on the external lightningd.
+	let preimage = Preimage::from(rand::random::<[u8; 32]>());
+	let payment_hash = preimage.compute_payment_hash();
+	let payment_hash_bytes: [u8; 32] = payment_hash.into();
+	let bolt11 = lightning.external.hold_invoice(payment_hash_bytes, btc(1)).await;
+
+	// Initiate the pay with wait=false: the HOLD invoice will keep the
+	// payment Pending indefinitely, so wait=true would just panic the
+	// pay_lightning_wait helper after 15s.
+	let _ = bark.try_pay_lightning(bolt11, None, false).await;
+
+	// Wait until the daemon has polled the payment status at least twice
+	// (deterministic proof of liveness). Then assert that despite those
+	// polls, ZERO revocation attempts were made — confirming the daemon
+	// correctly computed `expired=false` and skipped revocation.
+	wait_for_at_least(&checks, 2, Duration::from_secs(30)).await;
+
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 0,
+		"no auto-exit should fire with a fresh source while HOLD invoice is pending; got {:?}",
+		exits,
+	);
+	assert_eq!(
+		revokes.load(Ordering::Relaxed), 0,
+		"with a fresh source the daemon must NOT attempt revocation while HOLD invoice is pending; \
+		 got {} revoke attempts after {} status checks",
+		revokes.load(Ordering::Relaxed), checks.load(Ordering::Relaxed),
+	);
+
+	let vtxos = bark.vtxos().await;
+	let has_htlc = vtxos.iter().any(|v| v.policy_type == VtxoPolicyKind::ServerHtlcSend);
+	let pending = bark.offchain_balance().await.pending_lightning_send;
+	assert!(
+		has_htlc && pending > btc(0),
+		"HTLC VTXO should remain pending (has_htlc={}, pending={})",
+		has_htlc, pending,
+	);
+	println!(
+		"fresh-source-hold: checks={} revokes=0 exits=0 has_htlc=true pending={} source_remaining={}",
+		checks.load(Ordering::Relaxed), pending, remaining,
+	);
+
+	// Release the held HTLC so CLN reports Failed and the daemon can
+	// revoke cleanly on the next tick (cleanup, not part of the assertion).
+	lightning.external.cancel_hold_invoice(payment_hash_bytes).await;
+}
+
+/// **Pay HOLD invoice with a near-expiry source VTXO — auto-exit fires.**
+///
+/// Reaches the auto-exit path *without* a proxy. Source's
+/// `expiry_height - tip < vtxo_refresh_expiry_threshold`, so bark's
+/// `expired` predicate evaluates true the moment status is Pending.
+/// The wallet asks the real server for revocation, which refuses with
+/// "not eligible for revocation yet" because the stored attempt is
+/// `Submitted` and `tip ≤ htlc_expiry`. Bark's auto-exit branch at
+/// `bark/src/lightning/pay.rs:384` then fires.
+#[tokio::test]
+async fn pay_hold_invoice_with_near_expiry_source_triggers_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/pay_hold_invoice_with_near_expiry_source_triggers_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Position source 10 blocks from expiry. Push blocks in chunks so the
+	// daemon's onchain sync + round-events stream stay alive — pushing 400+
+	// blocks at once destabilises the gRPC stream and `run_lightning_sync`
+	// can get skipped for many seconds, masking whether the auto-exit fired.
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+	let target_tip = source_vtxo.expiry_height - 10;
+	push_blocks_chunked(&ctx, &bark, target_tip, 20).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height.saturating_sub(post_push_tip);
+	assert!(
+		remaining > 0 && remaining < refresh_threshold,
+		"source must be inside refresh threshold (remaining {}, threshold {})",
+		remaining, refresh_threshold,
+	);
+
+	let preimage = Preimage::from(rand::random::<[u8; 32]>());
+	let payment_hash = preimage.compute_payment_hash();
+	let payment_hash_bytes: [u8; 32] = payment_hash.into();
+	let bolt11 = lightning.external.hold_invoice(payment_hash_bytes, btc(1)).await;
+
+	// Snapshot the HTLC VTXO ID before initiating so we can later prove
+	// that THAT specific VTXO was exited (not some unrelated VTXO from
+	// another auto-exit path).
+	let _ = bark.try_pay_lightning(bolt11, None, false).await;
+	let htlc_id = bark.vtxos().await.into_iter()
+		.find(|v| v.policy_type == VtxoPolicyKind::ServerHtlcSend)
+		.expect("HTLC VTXO must exist immediately after initiating pay")
+		.id;
+
+	wait_for_exit_count_loose(&bark, 1, Duration::from_secs(90)).await;
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 1,
+		"a near-expiry source + stuck HOLD invoice should produce one auto-exit",
+	);
+	assert_eq!(
+		exits[0].vtxo_id, htlc_id,
+		"the auto-exit must be for the HTLC VTXO produced by THIS pay",
+	);
+
+	// Movement-level proof that the exit came from the lightning-pay
+	// revocation-failure branch at bark/src/lightning/pay.rs:384, not from
+	// some other auto-exit path.
+	let send_mvt = bark.history().await.into_iter()
+		.find(|m| m.subsystem.name == "bark.lightning_send")
+		.expect("lightning_send movement should exist");
+	assert_eq!(send_mvt.status, MovementStatus::Failed,
+		"lightning_send must be marked Failed by the auto-exit branch");
+	assert!(send_mvt.exited_vtxos.contains(&htlc_id),
+		"lightning_send.exited_vtxos must contain the HTLC VTXO — proves the \
+		 exit came from bark/src/lightning/pay.rs:384 (not a different path)");
+	assert!(send_mvt.output_vtxos.is_empty() || send_mvt.output_vtxos.iter().all(|id| *id != htlc_id),
+		"HTLC VTXO must be in exited_vtxos, not output_vtxos");
+
+	println!(
+		"near-expiry-hold: source_remaining={} auto-exit state={:?}",
+		remaining, exits[0].state,
+	);
+
+	lightning.external.cancel_hold_invoice(payment_hash_bytes).await;
+}
+
+/// **Pay HOLD invoice with a source VTXO already past `expiry_height` —
+/// auto-exit fires.**
+///
+/// Same shape as the near-expiry test but more extreme: tip is past the
+/// source's `expiry_height` at the time of pay. Bark's `expired`
+/// predicate is true; server's attempt is `Submitted` and
+/// `tip ≤ htlc_expiry` (still well within the 258-block HTLC delta), so
+/// the server still refuses revocation. Auto-exit fires.
+#[tokio::test]
+async fn pay_hold_invoice_with_expired_source_triggers_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/pay_hold_invoice_with_expired_source_triggers_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	// Push tip 5 blocks past source.expiry_height in chunks so the daemon's
+	// onchain sync + round-events stream stay alive (see comment on the
+	// near-expiry test).
+	push_blocks_chunked(&ctx, &bark, source_vtxo.expiry_height + 5, 20).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	assert!(
+		post_push_tip > source_vtxo.expiry_height,
+		"tip {} should be past source expiry {}",
+		post_push_tip, source_vtxo.expiry_height,
+	);
+
+	let preimage = Preimage::from(rand::random::<[u8; 32]>());
+	let payment_hash = preimage.compute_payment_hash();
+	let payment_hash_bytes: [u8; 32] = payment_hash.into();
+	let bolt11 = lightning.external.hold_invoice(payment_hash_bytes, btc(1)).await;
+
+	bark.try_pay_lightning(bolt11, None, false).await
+		.expect("initiating the pay should succeed even with expired source");
+
+	// Snapshot the HTLC VTXO ID so we can prove it was the exited one.
+	let htlc_id = bark.vtxos().await.into_iter()
+		.find(|v| v.policy_type == VtxoPolicyKind::ServerHtlcSend)
+		.expect("HTLC VTXO must exist immediately after initiating pay")
+		.id;
+
+	wait_for_exit_count_loose(&bark, 1, Duration::from_secs(90)).await;
+	let exits = bark.list_exits().await;
+	assert_eq!(
+		exits.len(), 1,
+		"an already-expired source + stuck HOLD invoice should produce one auto-exit",
+	);
+	assert_eq!(
+		exits[0].vtxo_id, htlc_id,
+		"the auto-exit must be for the HTLC VTXO produced by THIS pay, \
+		 not some unrelated VTXO from another auto-exit path",
+	);
+
+	let send_mvt = bark.history().await.into_iter()
+		.find(|m| m.subsystem.name == "bark.lightning_send")
+		.expect("lightning_send movement should exist");
+	assert_eq!(send_mvt.status, MovementStatus::Failed,
+		"lightning_send must be marked Failed by the auto-exit branch");
+	assert!(send_mvt.exited_vtxos.contains(&htlc_id),
+		"lightning_send.exited_vtxos must contain the HTLC VTXO — proves the \
+		 exit came from bark/src/lightning/pay.rs:384");
+
+	println!(
+		"expired-source-hold: source_expiry={} tip={} auto-exit state={:?}",
+		source_vtxo.expiry_height, post_push_tip, exits[0].state,
+	);
+
+	lightning.external.cancel_hold_invoice(payment_hash_bytes).await;
+}
+
+/// Wait until an `AtomicUsize` reaches at least `target`. Used to wait for
+/// the daemon to have produced a deterministic, observable side-effect
+/// (e.g. proxy received N RPC calls) before asserting a negative outcome.
+async fn wait_for_at_least(
+	counter: &Arc<AtomicUsize>, target: usize, timeout: Duration,
+) {
+	let poll = Duration::from_millis(250);
+	let start = std::time::Instant::now();
+	loop {
+		if counter.load(Ordering::Relaxed) >= target {
+			return;
+		}
+		if start.elapsed() > timeout {
+			panic!(
+				"counter did not reach {} within {:?} (current: {})",
+				target, timeout, counter.load(Ordering::Relaxed),
+			);
+		}
+		tokio::time::sleep(poll).await;
+	}
+}
+
+/// Push the chain to `target_tip` in chunks no larger than `chunk_size`,
+/// waiting for the daemon to sync each chunk. This avoids the destabilising
+/// effect of dumping 400+ blocks at once, which can knock the round-events
+/// gRPC stream offline and skip `run_lightning_sync` ticks.
+async fn push_blocks_chunked(
+	ctx: &TestContext, bark: &ark_testing::Bark, target_tip: bitcoin_ext::BlockHeight,
+	chunk_size: u32,
+) {
+	use bitcoin_ext::rpc::BitcoinRpcExt;
+	loop {
+		let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+		if tip >= target_tip {
+			return;
+		}
+		let remaining = target_tip - tip;
+		let n = std::cmp::min(remaining, chunk_size);
+		ctx.generate_blocks(n).await;
+		ark_testing::wait::wait_for_chain_tip_synced(ctx, bark.barkd()).await;
+	}
+}
+
+/// Loose-timeout variant of `wait_for_exit_count`. The shared helper's 30s
+/// ceiling is too tight when these tests run alongside other resource-heavy
+/// integration tests — the daemon sync loop can take more than one full tick
+/// to land the auto-exit after the lightning send is initiated.
+async fn wait_for_exit_count_loose(
+	bark: &ark_testing::Bark, expected: usize, timeout: Duration,
+) {
+	let poll = Duration::from_millis(500);
+	let start = std::time::Instant::now();
+	loop {
+		let count = bark.list_exits().await.len();
+		if count == expected {
+			return;
+		}
+		if start.elapsed() > timeout {
+			panic!(
+				"exit count did not reach {} within {:?} (current: {})",
+				expected, timeout, count,
+			);
+		}
+		tokio::time::sleep(poll).await;
+	}
+}
+
+#[tokio::test]
+async fn revoke_rpc_unavailable_near_expiry_triggers_exit() {
+	require_bark_version!(> "0.2.0");
+	let ctx = TestContext::new(
+		"lightningd/revoke_rpc_unavailable_near_expiry_triggers_exit",
+	).await;
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal)
+		.funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	#[derive(Clone)]
+	struct UnavailableRevokeProxy;
+
+	#[async_trait::async_trait]
+	impl captaind::proxy::ArkRpcProxy for UnavailableRevokeProxy {
+		async fn request_lightning_pay_htlc_revocation(
+			&self,
+			_upstream: &mut ArkClient,
+			_req: protos::ArkoorPackageCosignRequest,
+		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
+			Err(tonic::Status::unavailable("server temporarily unavailable"))
+		}
+	}
+
+	let proxy = srv.start_proxy_no_mailbox(UnavailableRevokeProxy).await;
+	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
+	let board_amount = btc(2);
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	ark_testing::wait::wait_for_boards_synced(bark.barkd()).await;
+	let source_vtxo = bark.vtxos().await.into_iter().next().unwrap();
+
+	let refresh_threshold = bark.config().vtxo_refresh_expiry_threshold;
+	let tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let target_tip = source_vtxo.expiry_height - 10;
+	ctx.generate_blocks(target_tip.saturating_sub(tip)).await;
+	ark_testing::wait::wait_for_chain_tip_synced(&ctx, bark.barkd()).await;
+	let post_push_tip = ctx.bitcoind().sync_client().tip().unwrap().height;
+	let remaining = source_vtxo.expiry_height.saturating_sub(post_push_tip);
+	assert!(remaining > 0 && remaining < refresh_threshold);
+
+	let invoice = lightning.external
+		.invoice(Some(btc(1)), "unavailable_near_expiry", "x").await;
+	let _ = bark.try_pay_lightning(invoice, None, true).await;
+
+	ark_testing::wait::wait_for_exit_count(bark.barkd(), 1).await;
+	let exits = bark.list_exits().await;
+	assert_eq!(exits.len(), 1, "RPC error during revocation should also trigger the auto-exit");
+	println!("auto-exit triggered on RPC error: state={:?}", exits[0].state);
+}
 
 #[tokio::test]
 async fn server_allows_claim_receive_with_vtxo_proof() {
