@@ -1,6 +1,7 @@
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -41,6 +42,7 @@ use crate::util::resolve_path;
 pub type Barkd = Daemon<BarkdHelper>;
 
 const AUTH_TOKEN_FILE: &str = "auth_token";
+const MNEMONIC_FILE: &str = "mnemonic";
 
 /// Chain source configuration for barkd.
 pub enum BarkdChainSource {
@@ -127,20 +129,43 @@ impl Barkd {
 	/// The request omits `ark_server` and `chain_source` so that
 	/// `create_wallet` loads them from the file, mirroring the
 	/// `bark create` CLI pattern.
-	pub async fn create_wallet(&self) -> anyhow::Result<()> {
+	///
+	/// Pass `mnemonic` to seed the wallet from a specific BIP39 mnemonic
+	/// (used for recovery tests); otherwise barkd generates a fresh one.
+	/// Pass `birthday_height` to limit how far back the wallet syncs.
+	pub async fn create_wallet(
+		&self,
+		mnemonic: Option<bip39::Mnemonic>,
+		birthday_height: Option<u32>,
+	) -> anyhow::Result<()> {
 		let req = CreateWalletRequest {
 			ark_server: None,
 			ark_server_access_token: None,
 			chain_source: None,
-			mnemonic: None,
+			mnemonic: mnemonic.map(|m| m.to_string()),
 			network: BarkNetwork::Regtest,
-			birthday_height: None,
+			birthday_height,
 		};
 
 		let config = self.client_config();
 		wallet_api::create_wallet(&config, req).await
 			.context("failed to create barkd wallet")?;
 		Ok(())
+	}
+
+	pub fn datadir(&self) -> &Path {
+		&self.inner.datadir
+	}
+
+	/// Read the BIP39 mnemonic that barkd persisted to its datadir on
+	/// wallet creation. Used by recovery tests to spin up a second daemon
+	/// from the same seed.
+	pub async fn mnemonic(&self) -> bip39::Mnemonic {
+		let path = self.inner.datadir.join(MNEMONIC_FILE);
+		let s = tokio::fs::read_to_string(&path).await
+			.unwrap_or_else(|e| panic!("failed to read mnemonic at {}: {}", path.display(), e));
+		bip39::Mnemonic::from_str(s.trim())
+			.expect("barkd wrote an invalid mnemonic file")
 	}
 
 	/// Get a new on-chain receiving address from barkd.

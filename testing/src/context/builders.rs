@@ -151,6 +151,8 @@ pub struct BarkdBuilder<'a> {
 	mod_cfg: Option<Box<dyn FnOnce(&mut bark::Config)>>,
 	fund_amount: Option<Amount>,
 	board_amount: Option<Amount>,
+	mnemonic: Option<bip39::Mnemonic>,
+	birthday_height: Option<u32>,
 }
 
 impl<'a> BarkdBuilder<'a> {
@@ -166,6 +168,8 @@ impl<'a> BarkdBuilder<'a> {
 			mod_cfg: None,
 			fund_amount: None,
 			board_amount: None,
+			mnemonic: None,
+			birthday_height: None,
 		}
 	}
 
@@ -186,6 +190,22 @@ impl<'a> BarkdBuilder<'a> {
 	/// the resulting VTXO has been registered with the Ark server.
 	pub fn boarded(mut self, amount: Amount) -> Self {
 		self.board_amount = Some(amount);
+		self
+	}
+
+	/// Seed the wallet from a specific BIP39 mnemonic. Useful to recreate
+	/// a daemon from an existing seed (e.g. via [`Barkd::mnemonic`]) to
+	/// test wallet recovery. When unset, barkd generates a fresh one.
+	pub fn mnemonic(mut self, mnemonic: bip39::Mnemonic) -> Self {
+		self.mnemonic = Some(mnemonic);
+		self
+	}
+
+	/// Limit how far back the wallet syncs from. If a mnemonic is set
+	/// without a birthday, [`Self::create`] defaults this to 0 so the
+	/// recovered wallet scans from genesis.
+	pub fn birthday(mut self, height: u32) -> Self {
+		self.birthday_height = Some(height);
 		self
 	}
 
@@ -215,7 +235,17 @@ impl<'a> BarkdBuilder<'a> {
 			&self.name, datadir, self.srv.ark_url(), chain_source, bitcoind,
 		);
 		daemon.start().await.expect("failed to start barkd");
-		daemon.create_wallet().await.expect("failed to create barkd wallet");
+
+		// Recovering from a mnemonic without a birthday means we don't
+		// know how far back to scan; default to genesis so tests don't
+		// have to thread a value through.
+		let birthday_height = match (self.mnemonic.as_ref(), self.birthday_height) {
+			(Some(_), None) => Some(0),
+			(_, b) => b,
+		};
+		daemon.create_wallet(self.mnemonic, birthday_height).await
+			.expect("failed to create barkd wallet");
+
 
 		if let Some(amount) = self.board_amount {
 			self.ctx.fund_barkd(&daemon, amount).await;
