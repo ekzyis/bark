@@ -155,6 +155,28 @@ impl PersistedWallet {
 		Ok(())
 	}
 
+	/// Persist the staged changeset via the given transaction, without
+	/// clearing the BDK staging area.
+	///
+	/// Used by the [SyncManager] listener so that the wallet's checkpoint
+	/// advances in the same transaction as the SyncManager's `block_table`.
+	/// The caller must call [`clear_staged`](Self::clear_staged) after the
+	/// transaction commits; if the tx rolls back the staged data stays put
+	/// and will be re-persisted on the next sync attempt.
+	pub async fn persist_into(&self, tx: &database::Tx<'_>) -> anyhow::Result<()> {
+		if let Some(change) = self.wallet.staged() {
+			tx.store_changeset(self.kind, change).await
+				.context("error persisting wallet changes to db")?;
+		}
+		Ok(())
+	}
+
+	/// Drop the staged changeset. Call after [`persist_into`](Self::persist_into)
+	/// and only once the surrounding transaction has committed successfully.
+	pub fn clear_staged(&mut self) {
+		self.wallet.take_staged();
+	}
+
 	pub fn status(&mut self) -> server_rpc::WalletStatus {
 		// NB we decide not to persist the address reveal to make this call
 		// infallible even without database.

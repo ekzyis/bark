@@ -6,6 +6,7 @@ use anyhow::Context;
 use bitcoin_ext::bdk::{KEYCHAIN, WalletExt};
 use bitcoin_ext::BlockRef;
 
+use crate::database::Tx;
 use crate::sync::{ChainEventListener, BlockData, RawMempool};
 use crate::telemetry;
 use crate::utils::InstrumentedLock;
@@ -16,14 +17,17 @@ use crate::wallet::PersistedWallet;
 /// This allows wallets to receive block events from the [SyncManager] and stay
 /// in sync with the blockchain without needing to poll bitcoind independently.
 ///
-/// The implementation:
-/// - On new blocks: applies the block to the BDK wallet and persists changes
-/// - On reorgs: logs the event; BDK handles reorgs internally when subsequent
-///   blocks are applied that connect to a different chain
+/// Block delivery uses the three-phase commit defined by [ChainEventListener]:
+/// - `on_block_added`: apply the block to the BDK wallet in memory (stages
+///   pending changes inside BDK).
+/// - `persist_block`: write the staged changeset via the shared transaction.
+///   This runs in the same tx as `block_table`'s advance, so the wallet's
+///   persisted checkpoint and `block_table` can never drift apart.
+/// - `on_block_committed`: drop the staged changeset now that it's safely
+///   persisted.
 ///
-/// Note: Initial wallet sync (catchup from checkpoint to current tip) still uses
-/// BDK's Emitter. This listener is only used for ongoing sync after the wallet
-/// is caught up.
+/// On reorgs we rely on BDK to reconcile when subsequent blocks on the new
+/// chain are applied.
 #[async_trait]
 impl ChainEventListener for InstrumentedLock<PersistedWallet> {
 	#[tracing::instrument(skip_all, fields(wallet = self.name(), height = block.block_ref.height))]
@@ -50,10 +54,9 @@ impl ChainEventListener for InstrumentedLock<PersistedWallet> {
 				"failed applying block {} to {} wallet", height, wallet_name,
 			))?;
 
-		wallet.persist().await
-			.with_context(|| format!(
-				"failed persisting {} wallet after block {}", wallet_name, height,
-			))?;
+		// NB don't persist here. `persist_block` will run inside the same tx
+		// as the SyncManager's `store_block`, which guarantees the wallet's
+		// persisted checkpoint and `block_table` can never drift.
 
 		let new_height = wallet.latest_checkpoint().height();
 		slog!(WalletSyncComplete, wallet: wallet_name.into(), sync_time: started.elapsed(),
@@ -75,6 +78,21 @@ impl ChainEventListener for InstrumentedLock<PersistedWallet> {
 		telemetry::set_wallet_balance(wallet.kind, balance);
 
 		Ok(())
+	}
+
+	#[tracing::instrument(skip_all, fields(wallet = self.name(), height = block.block_ref.height))]
+	async fn persist_block(&self, block: &BlockData, tx: &Tx<'_>) -> anyhow::Result<()> {
+		let wallet = self.lock().await;
+		wallet.persist_into(tx).await.with_context(|| format!(
+			"failed persisting {} wallet at block {}",
+			wallet.kind.name(), block.block_ref.height,
+		))
+	}
+
+	#[tracing::instrument(skip_all, fields(wallet = self.name(), height = _block.block_ref.height))]
+	async fn on_block_committed(&self, _block: &BlockData) {
+		let mut wallet = self.lock().await;
+		wallet.clear_staged();
 	}
 
 	#[tracing::instrument(skip_all, fields(wallet = self.name(), height = _reorg_to.height))]
