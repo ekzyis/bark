@@ -5,5 +5,6 @@ mod helpers;
 mod lightning;
 mod notifications;
 mod onchain;
+mod recovery;
 mod rounds;
 mod vtxo;
