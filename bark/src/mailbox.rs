@@ -476,6 +476,111 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Read the recovery mailbox and try to import every vtxo it lists.
+	///
+	/// On board (and other flows that produce a recoverable vtxo) bark posts
+	/// the vtxo id to the server's recovery mailbox. When a wallet is
+	/// recreated from seed, this method rebuilds the spendable set: it reads
+	/// the recovery mailbox, fetches the full vtxo data for each id via
+	/// [`get_vtxo`], and calls [`Wallet::import_vtxo`] on each.
+	///
+	/// Per-vtxo errors are logged and swallowed: ids in the mailbox may
+	/// refer to vtxos that have since been spent (e.g. arkoor inputs), and
+	/// we want to import everything that still works.
+	pub async fn recover(&self) -> anyhow::Result<()> {
+		let (mut srv, _) = self.require_server().await?;
+
+		// 10 minutes covers the whole burst loop comfortably.
+		let expiry = chrono::Local::now() + std::time::Duration::from_secs(10 * 60);
+		let auth = MailboxAuthorization::new(&self.recovery_mailbox_keypair(), expiry);
+		let mailbox_id = self.recovery_mailbox_identifier();
+
+		let mut vtxo_ids = Vec::<VtxoId>::new();
+		let mut checkpoint: u64 = 0;
+		for _ in 0..MAX_MAILBOX_REQUEST_BURST {
+			let req = protos::mailbox_server::MailboxRequest {
+				unblinded_id: mailbox_id.serialize(),
+				authorization: Some(auth.serialize()),
+				checkpoint,
+			};
+
+			let resp = srv.mailbox_client.read_mailbox(req).await
+				.context("error reading recovery mailbox")?.into_inner();
+			debug!("Recovery mailbox returned {} messages", resp.messages.len());
+
+			for mailbox_msg in &resp.messages {
+				checkpoint = mailbox_msg.checkpoint.max(checkpoint);
+				if let Some(protos::mailbox_server::mailbox_message::Message::RecoveryVtxoIds(m))
+					= &mailbox_msg.message
+				{
+					for id_bytes in &m.vtxo_ids {
+						match VtxoId::from_slice(id_bytes) {
+							Ok(id) => vtxo_ids.push(id),
+							Err(e) => warn!("Invalid vtxo id in recovery mailbox: {}", e),
+						}
+					}
+				}
+			}
+
+			if !resp.have_more {
+				break;
+			}
+		}
+
+		if vtxo_ids.is_empty() {
+			debug!("Recovery mailbox is empty");
+			return Ok(());
+		}
+
+		info!("Attempting to recover {} vtxo(s) from the recovery mailbox", vtxo_ids.len());
+
+		for vtxo_id in &vtxo_ids {
+			let resp = match srv.client.get_vtxo(protos::GetVtxoRequest {
+				vtxo_id: vtxo_id.to_bytes().to_vec(),
+			}).await {
+				Ok(resp) => resp.into_inner(),
+				Err(e) if e.code() == tonic::Code::NotFound => {
+					debug!("Recovery: vtxo {} not found on server, skipping", vtxo_id);
+					continue;
+				},
+				Err(e) => {
+					warn!("Recovery: failed to fetch vtxo {}: {}", vtxo_id, e);
+					continue;
+				},
+			};
+
+			let vtxo = match Vtxo::<Full>::deserialize(&resp.vtxo) {
+				Ok(v) => v,
+				Err(e) => {
+					warn!("Recovery: failed to deserialize vtxo {}: {}", vtxo_id, e);
+					continue;
+				},
+			};
+
+			match self.import_vtxo(&vtxo).await {
+				Ok(()) => info!("Recovered vtxo {} via recovery mailbox", vtxo_id),
+				Err(e) => debug!("Recovery: skipping vtxo {} (likely spent): {:#}", vtxo_id, e),
+			}
+		}
+
+		Ok(())
+	}
+
+	pub async fn recover_vtxo_id(&self, vtxo_id: VtxoId) -> anyhow::Result<()> {
+		let (mut srv, _) = self.require_server().await.context("Failed to connect to server")?;
+
+		let request = protos::GetVtxoRequest { vtxo_id: vtxo_id.serialize() };
+		let mut response = srv.client.get_vtxo(request).await
+			.context("Failed to retrieve vtxo")?
+			.into_inner();
+
+		let vtxo = Vtxo::deserialize(&mut response.vtxo)
+			.context("Failed to parse vtxo")?;
+
+		self.import_vtxo(&vtxo);
+		Ok(())
+	}
+
 	/// Return the stored mailbox checkpoint — the tip position the wallet
 	/// has consumed up to. After a successful [`Self::sync_mailbox`], this value
 	/// reflects the server's latest advertised tip.

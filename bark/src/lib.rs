@@ -1010,6 +1010,17 @@ impl Wallet {
 		let wallet = Wallet::open(&mnemonic, db, config, lock_manager).await.context("failed to open wallet")?;
 		wallet.require_chainsource_version().await?;
 
+		// The caller has handed us a mnemonic — treat this as a recovery
+		// scenario and try to rediscover any vtxos owned by this seed via
+		// the server's recovery mailbox. Skipped when `force` is set since
+		// no server is available. For a freshly-generated mnemonic the
+		// recovery mailbox will simply be empty.
+		if !force {
+			if let Err(e) = wallet.recover().await {
+				warn!("Failed to recover vtxos from mailbox: {:#}", e);
+			}
+		}
+
 		Ok(wallet)
 	}
 
@@ -1323,6 +1334,40 @@ impl Wallet {
 		}
 
 		Ok(false)
+	}
+
+	/// Requests the full vtxo data from the server and adds it to the wallet
+	///
+	/// This is a cooperative method and we trust the server
+	/// to provide the vtxo. The client should avoid relying
+	/// on this function and keep a back-up of their vtxos.
+	pub async fn import_vtxo_id(&self, vtxo_id: VtxoId) -> anyhow::Result<()> {
+		let (mut srv, _) = self.require_server().await?;
+
+		if let Some(vtxo) = self.inner.db.get_wallet_vtxo(vtxo_id).await? {
+			return Ok(())
+		}
+
+		// Request the vtxo from the server
+		let request = protos::GetVtxoRequest { vtxo_id: vtxo_id.serialize() };
+		let mut response = srv.client.get_vtxo(request).await?.into_inner();
+		let vtxo = Vtxo::<Full, VtxoPolicy>::deserialize(&mut response.vtxo).context("Server provided unparseable vtxo")?;
+
+		// Get the pubkey of the vtxo
+		let user_pk = vtxo.policy().user_pubkey();
+		self.ensure_key_registered(&user_pk).await;
+		let keypair = self.lightning_send_state(hash)
+
+		if self.find_signable_clause(vtxo).await.is_none() {
+			bail!("VTXO {} is not owned by this wallet (no signable clause found)", vtxo.id());
+		}
+
+		// Request the status from the vtxo
+		// Note, we are in a trusted state and will just believe the server if they tell us a vtxo is spend
+		let attestation = ark::attestations::VtxoStatusAttestation::new(vtxo_id, )
+		let request = protos::GetVtxoStatusRequest { vtxo_id: vtxo_id.serialize()};
+
+		Ok(())
 	}
 
 	/// Manually import a VTXO into the wallet.

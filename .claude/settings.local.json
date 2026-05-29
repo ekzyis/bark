@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(just checks *)",
+      "Bash(echo \"---exit code $?---\")",
+      "Bash(curl -fsSL -o /tmp/rfc_7396/rfc7396.txt https://www.rfc-editor.org/rfc/rfc7396.txt)",
+      "Read(//tmp/rfc_7396/**)",
+      "Bash(curl -fsSL -o /tmp/rfc_7396/rfc7396.html https://www.rfc-editor.org/rfc/rfc7396.html)",
+      "Bash(curl -fsSL -o /tmp/rfc_7396/rfc7396_errata.html \"https://www.rfc-editor.org/errata_search.php?rfc=7396\")",
+      "Bash(git mv *)",
+      "Bash(git checkout *)",
+      "Bash(git push *)",
+      "Bash(just check *)",
+      "Bash(just int *)"
+    ]
+  }
+}
