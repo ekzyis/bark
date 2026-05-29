@@ -177,34 +177,60 @@ impl BlockIndex {
 	/// The `block` parameter is the fork point (last common ancestor) and will
 	/// become the new tip after this operation.
 	///
-	/// # Ordering
+	/// # Three-phase commit
 	///
-	/// Listeners are notified *before* the database is updated. This ensures we
-	/// don't commit to the new tip until all listeners have successfully processed
-	/// the reorg. If any listener fails, the database remains unchanged and the
-	/// same reorg will be retried on the next sync cycle.
+	/// 1. **Phase 1** — concurrently call [`ChainEventListener::on_reorg`] on
+	///    each listener for in-memory rollback. If any listener returns an
+	///    error, the call bails before touching the database.
+	/// 2. **Phase 2** — open a single transaction containing each listener's
+	///    [`ChainEventListener::persist_reorg`] followed by
+	///    [`remove_blocks_above`](Tx::remove_blocks_above). The listener's
+	///    persisted rollback and `block_table`'s prune commit together or
+	///    not at all.
+	/// 3. **Phase 3** — once the tx commits, sequentially call
+	///    [`ChainEventListener::on_reorg_committed`].
+	///
+	/// `sync_height` is moved to the fork point only after the database
+	/// transaction commits, so the in-memory watcher never points to a
+	/// rolled-back height that hasn't actually been persisted.
 	///
 	/// # Idempotency
 	///
-	/// Listeners must handle being called multiple times for the same reorg due to
-	/// retries. Orphaned blocks are not provided directly - listeners can look them
-	/// up by height if needed before the database is updated.
+	/// Listeners must handle being called multiple times for the same reorg
+	/// due to retries. Orphaned blocks are not provided directly — listeners
+	/// can look them up by height before the database is updated.
 	async fn org_out_blocks_above(&self, block: BlockRef) -> anyhow::Result<()> {
-		// We are only synced upto this height
-		self.update_sync_height(block);
-
+		// Phase 1: in-memory rollback, concurrent across listeners.
 		let results = join_all(self.listeners.iter().map(|listener| {
 			listener.on_reorg(block)
 		})).await;
-
-		// Raise the error if one of the ChainListeners failed
 		for result in results {
 			if result.is_err() {
 				bail!("Failed to process reorg: {:#?}", result)
 			}
 		}
 
-		self.db.write(async |t| t.remove_blocks_above(self.block_table, block.height).await).await?;
+		// Phase 2: persist listener rollback and prune block_table atomically.
+		let listeners = &self.listeners;
+		let block_table = self.block_table;
+		let block_for_tx = block;
+		self.db.write(async |t| -> anyhow::Result<()> {
+			for listener in listeners {
+				listener.persist_reorg(block_for_tx, t).await
+					.with_context(|| format!(
+						"failed to persist listener reorg to height {}", block_for_tx.height,
+					))?;
+			}
+			t.remove_blocks_above(block_table, block_for_tx.height).await?;
+			Ok(())
+		}).await?;
+
+		// Phase 3: notify listeners that the commit succeeded.
+		for listener in &self.listeners {
+			listener.on_reorg_committed(block).await;
+		}
+
+		self.update_sync_height(block);
 		Ok(())
 	}
 
@@ -213,34 +239,61 @@ impl BlockIndex {
 	/// Callers must ensure blocks are added sequentially in height order with
 	/// valid `prev_blockhash` links. This is enforced by [`Self::sync`].
 	///
-	/// # Ordering
+	/// # Three-phase commit
 	///
-	/// Listeners are notified *before* the block is stored in the database.
-	/// This ensures we don't commit to the new tip until all listeners have
-	/// successfully processed the block. If any listener fails, the database
-	/// remains unchanged and the same block will be retried on the next sync.
-	///
-	/// Listeners that need to persist data should use their own database
-	/// transactions.
+	/// 1. **Phase 1** — concurrently call [`ChainEventListener::on_block_added`]
+	///    on each listener. Listeners do their in-memory mutation here. If any
+	///    listener returns an error, the whole call bails before touching the
+	///    database, so the same block will be retried on the next sync.
+	/// 2. **Phase 2** — open a single database transaction, then sequentially
+	///    call [`ChainEventListener::persist_block`] on each listener followed
+	///    by [`store_block`](Tx::store_block). The listener's persisted state
+	///    and `block_table` advance together or not at all — they cannot drift.
+	/// 3. **Phase 3** — once the tx commits, sequentially call
+	///    [`ChainEventListener::on_block_committed`] so listeners can clear
+	///    any staged state. If the tx rolled back this phase is skipped, so
+	///    the staged state stays around for the retry.
 	///
 	/// # Idempotency
 	///
 	/// Listeners must handle receiving the same block multiple times due to
-	/// retries (listener failure or `store_block` failure).
+	/// retries (listener failure, `persist_block` failure, or commit failure).
 	async fn add_block(&self, block: BlockData) -> anyhow::Result<()> {
+		// Phase 1: in-memory mutation, concurrent across listeners.
 		let results = join_all(self.listeners.iter().map(|listener| {
 			listener.on_block_added(&block)
 		})).await;
-
-		// Raise the error if one of the ChainListeners failed
 		for result in results {
 			if result.is_err() {
 				bail!("Failed to process new block: {:#?}", result)
 			}
 		}
 
-		self.db.write(async |t| t.store_block(self.block_table, &block.block_ref).await).await?;
-		self.update_sync_height(block.block_ref);
+		// Phase 2: persist listener state and advance block_table atomically.
+		// Listeners run sequentially because they share the transaction.
+		let block_ref = block.block_ref;
+		let listeners = &self.listeners;
+		let block_table = self.block_table;
+		let block_ref_for_tx = block_ref;
+		let block_for_tx = &block;
+		self.db.write(async |t| -> anyhow::Result<()> {
+			for listener in listeners {
+				listener.persist_block(block_for_tx, t).await
+					.with_context(|| format!(
+						"failed to persist listener state for block {}", block_ref_for_tx.height,
+					))?;
+			}
+			t.store_block(block_table, &block_ref_for_tx).await?;
+			Ok(())
+		}).await?;
+
+		// Phase 3: notify listeners that the commit succeeded so they can
+		// drop their staged state. Skipped if the tx above rolled back.
+		for listener in &self.listeners {
+			listener.on_block_committed(&block).await;
+		}
+
+		self.update_sync_height(block_ref);
 		Ok(())
 	}
 
