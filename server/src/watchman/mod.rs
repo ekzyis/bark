@@ -237,7 +237,7 @@ impl Watchman {
 			let vtxos = self.db.read(async |t| t.get_vtxos_by_txid(txid).await).await?;
 			let nb_vtxos = vtxos.len();
 			for vtxo in vtxos {
-				frontier.register(vtxo, confirmed_height).await?;
+				self.db.write(async |t| frontier.register(t, vtxo, confirmed_height).await).await?;
 			}
 
 			slog!(WatchmanAddedFundingTx, txid, nb_vtxos);
