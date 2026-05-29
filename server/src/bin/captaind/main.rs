@@ -231,6 +231,11 @@ enum DataCommand {
 	/// Fix board expiry VTXOs with incorrect internal key
 	#[command()]
 	FixBoardExpiryPolicy,
+	/// The upgrade from 0.1.5 to 0.2.1 failed and the onchain wallet of
+	/// our watchman is lagging behind. We should run this once to ensure
+	/// it catches up again.
+	#[command()]
+	CatchupWalletChain,
 }
 
 #[derive(clap::Subcommand)]
@@ -365,6 +370,10 @@ async fn inner_main() -> anyhow::Result<()> {
 					let bitcoind = bcd::build_client(&cfg.bitcoind.url, cfg.bitcoind.auth())?;
 					let count = server::database::data_migrations::fix_board_expiry_policy::run(&db, &bitcoind).await?;
 					println!("Fixed {} board expiry vtxos", count);
+				}
+				DataCommand::CatchupWalletChain => {
+					info!("Running with config: {:#?}", cfg);
+					server::database::data_migrations::wallet_chain_catchup::run(&db, &cfg).await?;
 				}
 			}
 		}
