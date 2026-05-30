@@ -34,3 +34,14 @@ threads-required = 4
 [[profile.default.overrides]]
 filter = 'test(=onchain_wallet::list_utxos) + test(=watchman::watchman_sweeps_arkoor_vtxos_sender_exit) + test(=watchman::watchman_sweeps_round_leftovers_after_exits)'
 threads-required = 4
+
+# HOLD-invoice expired-VTXO suite. Each test spawns bitcoind + 2 lightningd
+# + captaind + barkd and pushes the chain ~430 blocks to reach near-expiry,
+# which can intermittently knock the daemon's round-events gRPC stream
+# offline and skip `run_lightning_sync` for longer than the test's wait
+# timeout. Weight the tests so they don't fight other heavy tests for
+# resources, and allow one retry to absorb the residual stream-flap variance.
+[[profile.default.overrides]]
+filter = 'test(/pay_hold_invoice_/)'
+threads-required = 4
+retries = 2

@@ -371,6 +371,44 @@ impl Lightningd {
 		self.inner.hold_details().await
 	}
 
+	pub async fn hold_client(&self) -> HoldClient<Channel> {
+		self.inner.try_hold_client().await.expect("failed to create hold client")
+	}
+
+	/// Create a HODL invoice on this node. The receiver holds the HTLC
+	/// without settling or cancelling, keeping the sender's view in
+	/// `Pending`/`Submitted` indefinitely. The returned BOLT-11 string can
+	/// be paid by another node; the call returns immediately after the
+	/// invoice is registered with the hold plugin.
+	pub async fn hold_invoice(
+		&self,
+		payment_hash: [u8; 32],
+		amount: Amount,
+	) -> String {
+		let mut client = self.hold_client().await;
+		client.invoice(cln_rpc::plugins::hold::InvoiceRequest {
+			payment_hash: payment_hash.to_vec(),
+			amount_msat: amount.to_msat(),
+			expiry: None,
+			min_final_cltv_expiry: None,
+			routing_hints: vec![],
+			description: Some(
+				cln_rpc::plugins::hold::invoice_request::Description::Memo(
+					"hold-invoice".to_string(),
+				),
+			),
+		}).await.expect("failed to create hold invoice").into_inner().bolt11
+	}
+
+	/// Cancel a HODL invoice by payment hash, releasing the held HTLC so
+	/// the sender's payment is marked failed.
+	pub async fn cancel_hold_invoice(&self, payment_hash: [u8; 32]) {
+		let mut client = self.hold_client().await;
+		client.cancel(cln_rpc::plugins::hold::CancelRequest {
+			payment_hash: payment_hash.to_vec(),
+		}).await.expect("failed to cancel hold invoice");
+	}
+
 	pub async fn port(&self) -> Option<u16> {
 		self.inner.state.lock().await.port
 	}
