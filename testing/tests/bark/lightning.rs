@@ -1900,3 +1900,57 @@ async fn bark_ln_send_with_expired_vtxo_does_not_force_exit() {
 	assert!(bark.list_exits().await.is_empty(),
 		"expired-input lightning send must not force an exit, got: {:?}", bark.list_exits().await);
 }
+
+/// A lightning send paid from an already-expired (but unswept) VTXO whose
+/// payment fails: the user must not lose money. The server still cosigns the
+/// revocation — eligibility keys on the payment-attempt status and the HTLC
+/// timelock, not the VTXO's own expiry (server/src/ln/mod.rs) — so the funds
+/// come back to the wallet as change + revocation VTXOs rather than being lost.
+///
+/// NB: those returned VTXOs inherit the expired height and must be exited
+/// promptly (the server can sweep expired VTXOs); that race is out of scope.
+#[tokio::test]
+async fn bark_ln_send_expired_vtxo_failed_payment_recovers_funds() {
+	require_bark_version!(== "DIRTY");
+
+	let ctx = TestContext::new("lightningd/ln_send_expired_vtxo_revocation").await;
+
+	// No channel: the payment cannot route, so it fails and the send revokes.
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	srv.wait_for_vtxopool(&ctx).await;
+
+	let board_amount = btc(2);
+	let bark = ctx.bark("bark", &srv).funded(btc(3)).cfg(|cfg| {
+		cfg.vtxo_refresh_expiry_threshold = 24;
+	}).create().await;
+	bark.board(board_amount).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// Drive the board VTXO just past its expiry height (server has not swept).
+	let vtxo = bark.vtxos().await.into_iter().next().expect("one board vtxo");
+	let tip = srv.bitcoind().get_block_count().await as u32;
+	ctx.generate_blocks(vtxo.expiry_height - tip + 2).await;
+	assert!(srv.bitcoind().get_block_count().await as u32 > vtxo.expiry_height,
+		"vtxo must be past its expiry height");
+
+	let invoice_amount = btc(0.5);
+	let invoice = lightning.external.invoice(Some(invoice_amount), "expired", "expired vtxo pay").await;
+
+	// Blocking pay: drives the real payment to failure and the real revocation
+	// to completion. Must not error.
+	bark.pay_lightning_wait(invoice, None).await;
+
+	// Funds recovered via revocation: a change VTXO and a revocation VTXO are
+	// back in the wallet, summing to the original board amount. No exit, no loss.
+	let vtxos = bark.vtxos().await;
+	assert!(vtxos.iter().any(|v| v.amount == board_amount - invoice_amount),
+		"expected change VTXO of {}, got: {:?}", board_amount - invoice_amount, vtxos);
+	assert!(vtxos.iter().any(|v| v.amount == invoice_amount),
+		"expected revocation VTXO of {}, got: {:?}", invoice_amount, vtxos);
+	assert!(bark.list_exits().await.is_empty(),
+		"funds should return via revocation, not a unilateral exit, got: {:?}", bark.list_exits().await);
+	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
+		"no VTXO should remain locked after revocation, got: {:?}", vtxos);
+}
