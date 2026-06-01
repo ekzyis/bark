@@ -665,6 +665,7 @@ struct WalletInner {
 ///     - [Wallet::sync_exits]: Updates the status of unilateral exits,
 ///     - [Wallet::sync_pending_lightning_send_vtxos]: Updates the status of pending lightning payments,
 ///     - [Wallet::try_claim_all_lightning_receives]: Wait for payment receipt of all open invoices, then claim them,
+///     - [Wallet::sync_pending_arkoor_receives]: Drives forward any received arkoor vtxos still being claimed,
 ///     - [Wallet::sync_pending_boards]: Registers boards which are available for use
 ///       in offchain payments
 ///
@@ -1689,6 +1690,11 @@ impl Wallet {
 			async {
 				if let Err(e) = self.try_claim_all_lightning_receives(false).await {
 					warn!("Error claiming pending lightning receives: {:#}", e);
+				}
+			},
+			async {
+				if let Err(e) = self.sync_pending_arkoor_receives().await {
+					warn!("Error syncing pending arkoor receives: {:#}", e);
 				}
 			},
 			async {
