@@ -2014,6 +2014,13 @@ CREATE UNIQUE INDEX sweep_txid_pending_uix ON public.sweep USING btree (txid) IN
 
 
 --
+-- Name: vtxo_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_amount_ix ON public.vtxo USING btree (amount) WHERE (onchain_dead_by_txid IS NULL);
+
+
+--
 -- Name: vtxo_created_at_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2035,6 +2042,27 @@ CREATE INDEX vtxo_onchain_dead_by_txid_ix ON public.vtxo USING btree (onchain_de
 
 
 --
+-- Name: vtxo_onchain_spent_kind_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_spent_kind_amount_ix ON public.vtxo USING btree (onchain_spent_kind) INCLUDE (amount) WHERE (onchain_spent_height IS NOT NULL);
+
+
+--
+-- Name: vtxo_onchain_spent_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_spent_txid_ix ON public.vtxo USING btree (onchain_spent_txid) WHERE (onchain_spent_txid IS NOT NULL);
+
+
+--
+-- Name: vtxo_oor_spent_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_oor_spent_txid_ix ON public.vtxo USING btree (oor_spent_txid) WHERE (oor_spent_txid IS NOT NULL);
+
+
+--
 -- Name: vtxo_pool_spent_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2049,6 +2077,13 @@ CREATE INDEX vtxo_pool_vtxo_id_ix ON public.vtxo_pool USING btree (vtxo_id);
 
 
 --
+-- Name: vtxo_spend_state_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_spend_state_amount_ix ON public.vtxo USING btree (spend_state) INCLUDE (amount);
+
+
+--
 -- Name: vtxo_spendable_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2060,6 +2095,13 @@ CREATE INDEX vtxo_spendable_ix ON public.vtxo USING btree (((oor_spent_txid IS N
 --
 
 CREATE INDEX vtxo_txid_ix ON public.vtxo USING btree (vtxo_txid);
+
+
+--
+-- Name: vtxo_unspent_expiry_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_unspent_expiry_ix ON public.vtxo USING btree (expiry) INCLUDE (amount) WHERE (onchain_dead_by_txid IS NULL);
 
 
 --

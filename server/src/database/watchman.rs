@@ -10,6 +10,26 @@ use tokio_stream::StreamExt;
 
 use crate::database::{OnchainSpentKind, Tx, NOARG};
 
+/// Aggregate vtxo metrics for telemetry.
+pub struct VtxoMetrics {
+	/// (kind, count, volume) per onchain_spent_kind on directly
+	/// on-chain-spent vtxos. `"pending"` is reported when the kind has
+	/// not yet been classified by the watchman.
+	pub by_onchain_spent_kind: Vec<(String, u64, u64)>,
+	/// Count and volume of forfeit descendants whose lineage was
+	/// killed by a Swept / Exited ancestor — rows with
+	/// onchain_dead_by_txid set but onchain_spent_txid NULL.
+	pub voided_count: u64,
+	pub voided_volume: u64,
+	/// Count and volume of vtxos that are still alive on-chain.
+	pub active_count: u64,
+	pub active_volume: u64,
+	/// (state_name, count, volume) per spend_state
+	pub by_state: Vec<(String, u64, u64)>,
+	pub expired_unspent_count: u64,
+	pub expired_unspent_volume: u64,
+}
+
 /// Above this many iterations a cascade loop emits an
 /// [OnchainSpendCascadeDeep] slog. Typical chains are 1-3 levels deep;
 /// reaching the threshold is a signal that a chain grew unexpectedly
@@ -218,6 +238,84 @@ impl<'t> Tx<'t> {
 				Ok(s.parse()?)
 			})
 			.collect()
+	}
+
+	/// Collect on-chain spend and vtxo metrics from the database.
+	pub async fn get_vtxo_metrics(
+		&self,
+		chain_tip: BlockHeight,
+	) -> anyhow::Result<VtxoMetrics> {
+		// On-chain spend volume/count by kind (directly-spent only).
+		let spent_rows = self.query("
+			SELECT COALESCE(onchain_spent_kind::TEXT, 'pending') AS kind,
+				COUNT(*) AS count,
+				COALESCE(SUM(amount)::bigint, 0::bigint) AS volume
+			FROM vtxo
+			WHERE onchain_spent_height IS NOT NULL
+			GROUP BY onchain_spent_kind
+		", &[]).await?;
+		let by_onchain_spent_kind = spent_rows.iter().map(|row| {
+			let kind: String = row.get("kind");
+			let count: i64 = row.get("count");
+			let volume: i64 = row.get("volume");
+			(kind, count as u64, volume as u64)
+		}).collect();
+
+		// Voided descendants — onchain_dead_by_txid set but no direct
+		// on-chain spend on this row.
+		let voided_row = self.query_one("
+			SELECT COUNT(*) AS count, COALESCE(SUM(amount)::bigint, 0::bigint) AS volume
+			FROM vtxo
+			WHERE onchain_dead_by_txid IS NOT NULL
+			AND onchain_spent_txid IS NULL
+		", &[]).await?;
+		let voided_count: i64 = voided_row.get("count");
+		let voided_volume: i64 = voided_row.get("volume");
+
+		// Active vtxos — alive on-chain (single predicate).
+		let active_row = self.query_one("
+			SELECT COUNT(*) AS count, COALESCE(SUM(amount)::bigint, 0::bigint) AS volume
+			FROM vtxo
+			WHERE onchain_dead_by_txid IS NULL
+		", &[]).await?;
+		let active_count: i64 = active_row.get("count");
+		let active_volume: i64 = active_row.get("volume");
+
+		// Volume by spend_state
+		let state_rows = self.query("
+			SELECT spend_state::TEXT AS state,
+				COUNT(*) AS count,
+				COALESCE(SUM(amount)::bigint, 0::bigint) AS volume
+			FROM vtxo
+			GROUP BY spend_state
+		", &[]).await?;
+		let by_state = state_rows.iter().map(|row| {
+			let state: String = row.get("state");
+			let count: i64 = row.get("count");
+			let volume: i64 = row.get("volume");
+			(state, count as u64, volume as u64)
+		}).collect();
+
+		// Expired but still alive on-chain.
+		let expired_row = self.query_one("
+			SELECT COUNT(*) AS count, COALESCE(SUM(amount)::bigint, 0::bigint) AS volume
+			FROM vtxo
+			WHERE expiry <= $1
+			AND onchain_dead_by_txid IS NULL
+		", &[&(chain_tip as i32)]).await?;
+		let expired_unspent_count: i64 = expired_row.get("count");
+		let expired_unspent_volume: i64 = expired_row.get("volume");
+
+		Ok(VtxoMetrics {
+			by_onchain_spent_kind,
+			voided_count: voided_count as u64,
+			voided_volume: voided_volume as u64,
+			active_count: active_count as u64,
+			active_volume: active_volume as u64,
+			by_state,
+			expired_unspent_count: expired_unspent_count as u64,
+			expired_unspent_volume: expired_unspent_volume as u64,
+		})
 	}
 
 	/// Get the current frontier: all vtxos that are in the frontier and not yet

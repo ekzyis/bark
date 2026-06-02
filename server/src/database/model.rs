@@ -47,6 +47,18 @@ pub enum SpendState {
 }
 
 impl SpendState {
+	pub const ALL: &'static [SpendState] = &[
+		SpendState::Spendable,
+		SpendState::Unclaimed,
+		SpendState::Spent,
+		SpendState::Pool,
+		SpendState::HtlcRecvUnclaimed,
+		SpendState::RoundForfeit,
+		SpendState::OffboardForfeit,
+		SpendState::OffboardConnector,
+		SpendState::Unregistered,
+	];
+
 	pub fn as_str(&self) -> &'static str {
 		match self {
 			SpendState::Spendable => "spendable",
@@ -101,6 +113,19 @@ pub enum OnchainSpentKind {
 }
 
 impl OnchainSpentKind {
+	pub const ALL: &'static [OnchainSpentKind] = &[
+		OnchainSpentKind::Continuation,
+		OnchainSpentKind::Swept,
+		OnchainSpentKind::Exited,
+	];
+
+	/// Sentinel label emitted for vtxos that are on-chain-spent but
+	/// whose kind hasn't been classified by the watchman yet. Not a
+	/// variant of [OnchainSpentKind] (the column is NULL); kept here
+	/// so the telemetry canonical list stays in sync with the SQL
+	/// COALESCE in `get_vtxo_metrics`.
+	pub const PENDING_LABEL: &'static str = "pending";
+
 	#[inline]
 	pub const fn as_str(self) -> &'static str {
 		match self {

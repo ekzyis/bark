@@ -28,6 +28,43 @@ CREATE INDEX vtxo_onchain_dead_by_txid_ix
 	ON vtxo (onchain_dead_by_txid)
 	WHERE onchain_dead_by_txid IS NOT NULL;
 
+-- Queries: set_onchain_spent_kind (WHERE onchain_spent_txid = $1),
+--   get_unresolved_onchain_spent_txids,
+--   register_vtxo_spend cascade lookups.
+CREATE INDEX vtxo_onchain_spent_txid_ix
+	ON vtxo (onchain_spent_txid)
+	WHERE onchain_spent_txid IS NOT NULL;
+
+-- Queries: get_vtxo_metrics expired unspent
+--   (WHERE expiry <= $1 AND onchain_dead_by_txid IS NULL → index-only scan with INCLUDE amount).
+CREATE INDEX vtxo_unspent_expiry_ix
+	ON vtxo (expiry) INCLUDE (amount)
+	WHERE onchain_dead_by_txid IS NULL;
+
+-- Queries: propagate_onchain_dead lock (WHERE oor_spent_txid = ANY(...)),
+--   propagate_onchain_dead cascade (parent.oor_spent_txid = ANY(...)),
+--   register_vtxo_spend cascade descendant lookup.
+CREATE INDEX vtxo_oor_spent_txid_ix
+	ON vtxo (oor_spent_txid)
+	WHERE oor_spent_txid IS NOT NULL;
+
+-- Queries: get_vtxo_metrics on-chain spend volume/count
+--   (WHERE onchain_spent_height IS NOT NULL GROUP BY onchain_spent_kind → index-only scan with INCLUDE amount).
+CREATE INDEX vtxo_onchain_spent_kind_amount_ix
+	ON vtxo (onchain_spent_kind) INCLUDE (amount)
+	WHERE onchain_spent_height IS NOT NULL;
+
+-- Queries: get_vtxo_metrics volume by spend_state
+--   (GROUP BY spend_state → index-only scan with INCLUDE amount).
+CREATE INDEX vtxo_spend_state_amount_ix
+	ON vtxo (spend_state) INCLUDE (amount);
+
+-- Queries: get_vtxo_metrics active vtxo totals
+--   (WHERE onchain_dead_by_txid IS NULL → index-only scan on amount).
+CREATE INDEX vtxo_amount_ix
+	ON vtxo (amount)
+	WHERE onchain_dead_by_txid IS NULL;
+
 -- Recreate the trigger to mirror onchain_dead_by_txid in vtxo_history.
 CREATE OR REPLACE FUNCTION vtxo_update_trigger()
   RETURNS TRIGGER AS $$

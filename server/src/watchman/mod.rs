@@ -203,6 +203,10 @@ impl Watchman {
 				warn!("Error resolving on-chain spent kinds: {:#}", e);
 			}
 
+			if let Err(e) = self.report_vtxo_metrics().await {
+				warn!("Error reporting vtxo metrics: {:#}", e);
+			}
+
 			timer.reset();
 		}
 	}
@@ -467,6 +471,14 @@ impl Watchman {
 				);
 			}
 		}
+		Ok(())
+	}
+
+	/// Collect and report vtxo metrics to telemetry.
+	async fn report_vtxo_metrics(&self) -> anyhow::Result<()> {
+		let chain_tip = self.sync_height().height;
+		let metrics = self.db.read(async |t| t.get_vtxo_metrics(chain_tip).await).await?;
+		crate::telemetry::set_vtxo_metrics(&metrics);
 		Ok(())
 	}
 
