@@ -249,6 +249,16 @@ impl<G, P: Policy> VtxoState<G, P> {
 				return badarg!("vtxo {} is banned until block {}", self.vtxo_id, until);
 			}
 		}
+		// Single predicate: the directly on-chain-spent vtxo and every
+		// forfeit descendant of a Swept / Exited ancestor both carry
+		// this marker. Continuation descendants stay NULL because the
+		// cascade is skipped for continuation roots.
+		if let Some(txid) = self.onchain_dead_by_txid {
+			return badarg!(
+				"vtxo {} is dead on-chain by tx {}",
+				self.vtxo_id, txid,
+			);
+		}
 		Ok(())
 	}
 
@@ -520,6 +530,14 @@ mod test {
 		assert!(v.check_spendable(100).is_err());
 		// At tip == 200 the ban has expired (not strictly greater).
 		assert!(v.check_spendable(200).is_ok());
+	}
+
+	#[test]
+	fn onchain_dead_is_not_spendable() {
+		let mut v = spendable();
+		v.onchain_dead_by_txid = Some(Txid::all_zeros());
+		let err = v.check_spendable(100).unwrap_err();
+		assert!(format!("{err}").contains("dead on-chain"), "got: {err}");
 	}
 
 	#[test]

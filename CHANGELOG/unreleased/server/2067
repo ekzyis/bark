@@ -1,0 +1,26 @@
+- Track on-chain spend status on individual VTXOs
+  Adds `onchain_dead_by_txid` and `onchain_spent_kind` columns to the
+  `vtxo` table to record when a VTXO's lineage has ended on-chain and
+  why. `onchain_dead_by_txid` is set on the directly on-chain-spent
+  vtxo (equal to its `onchain_spent_txid`) and cascaded to forfeit
+  descendants of a swept-or-exited ancestor; continuation descendants
+  stay alive on-chain and are left untouched. `onchain_spent_kind`
+  classifies the directly-spent vtxo as `continuation` (server
+  progressed it via an OOR tx; value stays in the protocol), `swept`
+  (server drained to its wallet), or `exited` (user unilateral exit).
+  Continuation is set inline in `register_vtxo_spend` when the
+  spending txid matches the vtxo's `oor_spent_txid`; the watchman
+  resolves Swept vs Exited asynchronously from the on-chain tx
+  outputs. Status cascades and propagates with row locking so that
+  concurrent spend / chain-extension paths serialise correctly.
+
+  `check_spendable` now rejects when `onchain_dead_by_txid` is set, so
+  the server refuses to authorise virtual spends of vtxos whose
+  on-chain lineage is already gone — independent of whether the
+  vtxo's own UTXO was directly spent or an ancestor's UTXO was.
+
+  Adds telemetry gauges for vtxo lifecycle visibility: on-chain spend
+  volume/count by kind, voided forfeit descendants, active (still
+  alive on-chain) vtxo totals, volume by spend state, and
+  expired-but-unspent vtxos awaiting server claim.
+  [#2067](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2067)
