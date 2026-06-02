@@ -54,7 +54,7 @@ use bitcoind_async_client::Client as BitcoindClient;
 use bitcoind_async_client::traits::Reader;
 
 use crate::bitcoind as bcd;
-use crate::database::{BlockTable, Db};
+use crate::database::{BlockTable, Db, OnchainSpentKind};
 use crate::fee_estimator::FeeEstimator;
 use crate::system::RuntimeManager;
 use crate::utils::InstrumentedLock;
@@ -197,6 +197,10 @@ impl Watchman {
 
 			if let Err(e) = self.process_all().await {
 				warn!("Error processing watchman: {:#}", e);
+			}
+
+			if let Err(e) = self.resolve_pending_onchain_spent_kinds().await {
+				warn!("Error resolving on-chain spent kinds: {:#}", e);
 			}
 
 			timer.reset();
@@ -421,6 +425,49 @@ impl Watchman {
 		}
 
 		SpendKind::Foreign
+	}
+
+	/// Resolve onchain_spent_kind for directly-spent vtxos that have an
+	/// onchain_spent_txid but no kind yet. Continuation is set inline in
+	/// `register_vtxo_spend`; this loop only handles the remaining
+	/// (Swept / Exited) classifications by fetching the on-chain tx:
+	///    if all non-anchor outputs go to drain_address -> server claim (Swept),
+	///    otherwise -> user exit (Exited).
+	async fn resolve_pending_onchain_spent_kinds(&self) -> anyhow::Result<()> {
+		let txids = self.db.read(async |t| t.get_unresolved_onchain_spent_txids().await).await?;
+		for txid in txids {
+			let kind = match self.bitcoind.get_raw_transaction_verbosity_zero(&txid).await {
+				Ok(tx) => {
+					// Assumes server claim txs are drain-only: every non-anchor,
+					// non-OP_RETURN output goes to drain_spk. If the server ever
+					// starts producing claim txs with change or other outputs,
+					// those would mis-classify here as Exited. Require at least
+					// one such output so a degenerate tx with only OP_RETURN /
+					// P2A outputs falls through to Exited rather than vacuously
+					// matching Swept on an empty iterator.
+					let mut filtered = tx.0.output.iter()
+						.filter(|o| !o.script_pubkey.is_op_return() && o.script_pubkey != *fee::P2A_SCRIPT)
+						.peekable();
+					let is_claim = filtered.peek().is_some()
+						&& filtered.all(|o| o.script_pubkey == self.drain_spk);
+					if is_claim { OnchainSpentKind::Swept } else { OnchainSpentKind::Exited }
+				},
+				Err(e) => {
+					warn!("Skipping on-chain spent kind resolution for txid {}: \
+						failed to fetch tx from bitcoind: {:#}", txid, e);
+					continue;
+				},
+			};
+			let count = self.db.write(async |t| t.set_onchain_spent_kind(txid, kind).await).await?;
+			if count > 0 {
+				slog!(OnchainSpentKindResolved,
+					onchain_spent_txid: txid,
+					onchain_spent_kind: kind.to_string(),
+					vtxo_count: count,
+				);
+			}
+		}
+		Ok(())
 	}
 
 	/// Remove mempool spends for vtxos not in the provided list.

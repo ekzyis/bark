@@ -55,6 +55,17 @@ CREATE TYPE public.mailbox_type AS ENUM (
 
 
 --
+-- Name: onchain_spent_kind; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.onchain_spent_kind AS ENUM (
+    'continuation',
+    'swept',
+    'exited'
+);
+
+
+--
 -- Name: spend_state; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -410,7 +421,7 @@ BEGIN
 		lightning_htlc_subscription_id, banned_until_height,
 		spend_state,
 		frontier_at, confirmed_height, onchain_spent_height, onchain_spent_txid,
-		onchain_dead_by_txid,
+		onchain_dead_by_txid, onchain_spent_kind,
 		created_at, updated_at
 	) VALUES (
 		OLD.id, OLD.vtxo_id, OLD.vtxo_txid, OLD.vtxo, OLD.expiry, OLD.exit_delta, OLD.policy_type, OLD.policy,
@@ -419,7 +430,7 @@ BEGIN
 		OLD.lightning_htlc_subscription_id, OLD.banned_until_height,
 		OLD.spend_state,
 		OLD.frontier_at, OLD.confirmed_height, OLD.onchain_spent_height, OLD.onchain_spent_txid,
-		OLD.onchain_dead_by_txid,
+		OLD.onchain_dead_by_txid, OLD.onchain_spent_kind::TEXT,
 		OLD.created_at, OLD.updated_at
 	);
 
@@ -1238,7 +1249,8 @@ CREATE TABLE public.vtxo (
     confirmed_height integer,
     onchain_spent_height integer,
     onchain_spent_txid text,
-    onchain_dead_by_txid text
+    onchain_dead_by_txid text,
+    onchain_spent_kind public.onchain_spent_kind
 );
 
 
@@ -1271,7 +1283,8 @@ CREATE TABLE public.vtxo_history (
     confirmed_height integer,
     onchain_spent_height integer,
     onchain_spent_txid text,
-    onchain_dead_by_txid text
+    onchain_dead_by_txid text,
+    onchain_spent_kind text
 );
 
 

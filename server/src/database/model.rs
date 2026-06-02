@@ -89,6 +89,47 @@ impl FromStr for SpendState {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnchainSpentKind {
+	/// The server progressed the vtxo via an OOR (forfeit) tx -
+	/// value stays in the protocol as a new vtxo.
+	Continuation,
+	/// The server claimed the on-chain output back to its drain address.
+	Swept,
+	/// The user unilaterally exited the on-chain output.
+	Exited,
+}
+
+impl OnchainSpentKind {
+	#[inline]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			OnchainSpentKind::Continuation => "continuation",
+			OnchainSpentKind::Swept => "swept",
+			OnchainSpentKind::Exited => "exited",
+		}
+	}
+}
+
+impl fmt::Display for OnchainSpentKind {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(self.as_str())
+	}
+}
+
+impl FromStr for OnchainSpentKind {
+	type Err = anyhow::Error;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		match s {
+			v if v == OnchainSpentKind::Continuation.as_str() => Ok(OnchainSpentKind::Continuation),
+			v if v == OnchainSpentKind::Swept.as_str() => Ok(OnchainSpentKind::Swept),
+			v if v == OnchainSpentKind::Exited.as_str() => Ok(OnchainSpentKind::Exited),
+			other => bail!("invalid onchain_spent_kind: {}", other),
+		}
+	}
+}
+
 #[derive(Debug)]
 pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	pub id: i64,
@@ -123,6 +164,12 @@ pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	/// this is set.
 	pub onchain_dead_by_txid: Option<Txid>,
 
+	/// Whether the on-chain spend was a server continuation (OOR
+	/// progress), a server sweep (drain), or a user exit. Set only on
+	/// the directly on-chain-spent vtxo. `None` while the watchman has
+	/// not yet classified a Swept / Exited spend.
+	pub onchain_spent_kind: Option<OnchainSpentKind>,
+
 	/// If this is a board vtxo, the time at which it was swept.
 	pub created_at: DateTime<Local>,
 	pub updated_at: DateTime<Local>,
@@ -142,6 +189,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
 					onchain_dead_by_txid: self.onchain_dead_by_txid,
+					onchain_spent_kind: self.onchain_spent_kind,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -157,6 +205,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
 					onchain_dead_by_txid: self.onchain_dead_by_txid,
+					onchain_spent_kind: self.onchain_spent_kind,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -225,6 +274,10 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Full, P> {
 				.get::<_, Option<&str>>("onchain_dead_by_txid")
 				.map(|txid| Txid::from_str(txid))
 				.transpose()?,
+			onchain_spent_kind: row
+				.get::<_, Option<&str>>("onchain_spent_kind")
+				.map(|s| OnchainSpentKind::from_str(s))
+				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -273,6 +326,10 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Bare, P> {
 			onchain_dead_by_txid: row
 				.get::<_, Option<&str>>("onchain_dead_by_txid")
 				.map(|txid| Txid::from_str(txid))
+				.transpose()?,
+			onchain_spent_kind: row
+				.get::<_, Option<&str>>("onchain_spent_kind")
+				.map(|s| OnchainSpentKind::from_str(s))
 				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
@@ -403,6 +460,7 @@ mod test {
 			banned_until_height: None,
 			spend_state: SpendState::Spendable,
 			onchain_dead_by_txid: None,
+			onchain_spent_kind: None,
 			created_at: Local::now(),
 			updated_at: Local::now(),
 		}

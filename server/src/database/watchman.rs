@@ -8,7 +8,7 @@ use ark::{ProtocolEncoding, ServerVtxo, VtxoId};
 use bitcoin_ext::BlockHeight;
 use tokio_stream::StreamExt;
 
-use crate::database::{Tx, NOARG};
+use crate::database::{OnchainSpentKind, Tx, NOARG};
 
 /// Above this many iterations a cascade loop emits an
 /// [OnchainSpendCascadeDeep] slog. Typical chains are 1-3 levels deep;
@@ -118,6 +118,10 @@ impl<'t> Tx<'t> {
 			SET onchain_spent_height = $2,
 				onchain_spent_txid = $3,
 				onchain_dead_by_txid = $3,
+				onchain_spent_kind = CASE WHEN oor_spent_txid = $3
+					THEN 'continuation'::onchain_spent_kind
+					ELSE NULL
+				END,
 				updated_at = NOW()
 			WHERE vtxo_id = $1 AND onchain_spent_height IS NULL
 			RETURNING (oor_spent_txid = $3) AS is_continuation
@@ -128,6 +132,11 @@ impl<'t> Tx<'t> {
 		).unwrap_or(false);
 
 		if is_continuation {
+			slog!(OnchainSpentKindResolved,
+				onchain_spent_txid: txid,
+				onchain_spent_kind: OnchainSpentKind::Continuation.to_string(),
+				vtxo_count: 1,
+			);
 			return Ok(());
 		}
 
@@ -168,6 +177,47 @@ impl<'t> Tx<'t> {
 		}
 
 		Ok(())
+	}
+
+	/// Set `onchain_spent_kind` on the directly-spent vtxo with this
+	/// `onchain_spent_txid`. Only rows with `onchain_spent_height IS
+	/// NOT NULL` are matched — `onchain_spent_kind` lives only on the
+	/// root of a cascade, never on cascade-marked descendants.
+	pub async fn set_onchain_spent_kind(
+		&self,
+		onchain_spent_txid: Txid,
+		kind: OnchainSpentKind,
+	) -> anyhow::Result<u64> {
+		let txid_str = onchain_spent_txid.to_string();
+		let kind_str = kind.to_string();
+
+		let stmt = self.prepare_typed("
+			UPDATE vtxo
+			SET onchain_spent_kind = $2::onchain_spent_kind, updated_at = NOW()
+			WHERE onchain_spent_txid = $1
+			AND onchain_spent_height IS NOT NULL
+			AND onchain_spent_kind IS NULL
+		", &[Type::TEXT, Type::TEXT]).await?;
+		Ok(self.execute(&stmt, &[&txid_str, &kind_str]).await?)
+	}
+
+	/// Get distinct `onchain_spent_txid`s on directly-spent vtxos whose
+	/// kind is still NULL. These are the spends the watchman needs to
+	/// classify as Swept vs Exited via bitcoind.
+	pub async fn get_unresolved_onchain_spent_txids(&self) -> anyhow::Result<Vec<Txid>> {
+		let rows = self.query("
+			SELECT DISTINCT onchain_spent_txid
+			FROM vtxo
+			WHERE onchain_spent_txid IS NOT NULL
+			AND onchain_spent_height IS NOT NULL
+			AND onchain_spent_kind IS NULL
+		", &[]).await?;
+		rows.iter()
+			.map(|r| {
+				let s: &str = r.get("onchain_spent_txid");
+				Ok(s.parse()?)
+			})
+			.collect()
 	}
 
 	/// Get the current frontier: all vtxos that are in the frontier and not yet
@@ -272,10 +322,13 @@ impl<'t> Tx<'t> {
 
 		// Clear the direct columns on the base set (the root also has
 		// onchain_dead_by_txid set; clearing it here together).
+		// onchain_spent_kind only lives on rows with
+		// onchain_spent_height IS NOT NULL, so it must clear with them.
 		self.execute("
 			UPDATE vtxo
 			SET onchain_spent_height = NULL,
 				onchain_spent_txid = NULL,
+				onchain_spent_kind = NULL,
 				onchain_dead_by_txid = NULL,
 				updated_at = NOW()
 			WHERE onchain_spent_height > $1

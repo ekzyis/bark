@@ -58,7 +58,8 @@ pub async fn list_banned_vtxos<T: GenericClient>(
 			server_pubkey, amount, anchor_point,
 			oor_spent_txid, spent_in_round, offboarded_in,
 			banned_until_height, spend_state::TEXT AS spend_state,
-			onchain_dead_by_txid, created_at, updated_at
+			onchain_dead_by_txid,
+			onchain_spent_kind::TEXT AS onchain_spent_kind, created_at, updated_at
 		FROM vtxo
 		WHERE banned_until_height IS NOT NULL AND banned_until_height > $1
 	", &[Type::INT4]).await?;

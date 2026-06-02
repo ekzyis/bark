@@ -10,8 +10,17 @@
 -- oor_spent_txid, only the directly-spent row is dead; its forfeit
 -- descendants are alive on the newly confirmed tx.
 
+-- Classify the on-chain spend on the directly-spent vtxo:
+--   - continuation: server progressed the vtxo via an OOR (forfeit) tx,
+--   - swept:        server claimed the output back to its drain address,
+--   - exited:       user unilaterally exited.
+-- The kind lives only on the row with onchain_spent_height IS NOT NULL.
+CREATE TYPE onchain_spent_kind AS ENUM ('continuation', 'swept', 'exited');
+
 ALTER TABLE vtxo ADD COLUMN onchain_dead_by_txid TEXT;
+ALTER TABLE vtxo ADD COLUMN onchain_spent_kind onchain_spent_kind;
 ALTER TABLE vtxo_history ADD COLUMN onchain_dead_by_txid TEXT;
+ALTER TABLE vtxo_history ADD COLUMN onchain_spent_kind TEXT;
 
 -- Used by the cascade to find rows already marked dead by this txid
 -- (see register_vtxo_spend, propagate_onchain_dead, reorg_frontier).
@@ -30,7 +39,7 @@ BEGIN
 		lightning_htlc_subscription_id, banned_until_height,
 		spend_state,
 		frontier_at, confirmed_height, onchain_spent_height, onchain_spent_txid,
-		onchain_dead_by_txid,
+		onchain_dead_by_txid, onchain_spent_kind,
 		created_at, updated_at
 	) VALUES (
 		OLD.id, OLD.vtxo_id, OLD.vtxo_txid, OLD.vtxo, OLD.expiry, OLD.exit_delta, OLD.policy_type, OLD.policy,
@@ -39,7 +48,7 @@ BEGIN
 		OLD.lightning_htlc_subscription_id, OLD.banned_until_height,
 		OLD.spend_state,
 		OLD.frontier_at, OLD.confirmed_height, OLD.onchain_spent_height, OLD.onchain_spent_txid,
-		OLD.onchain_dead_by_txid,
+		OLD.onchain_dead_by_txid, OLD.onchain_spent_kind::TEXT,
 		OLD.created_at, OLD.updated_at
 	);
 
