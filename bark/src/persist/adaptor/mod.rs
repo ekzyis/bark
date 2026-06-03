@@ -216,6 +216,9 @@ fn serialize_payment_method(pm: &PaymentMethod) -> Vec<u8> {
 /// This trait provides a minimal interface (5 methods) that can be efficiently
 /// implemented on various storage backends while enabling query optimization.
 ///
+/// On-disk data shapes can evolve via the [`migrations`] framework, which
+/// runs automatically inside [`StorageAdaptorWrapper::new`].
+///
 /// # Implementor's Guide
 ///
 /// ## Simple backends (memory, file-based)

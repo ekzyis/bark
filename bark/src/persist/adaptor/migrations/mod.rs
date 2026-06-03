@@ -5,11 +5,49 @@
 //! against the adaptor's existing trait methods, so the same migration applies
 //! to every backend (memory, filestore, indexed_db, sqlite, …).
 //!
+//! # Versioning model
+//!
 //! Version state is a single record under [`partition::SCHEMA_VERSION`]; the
-//! absence of that record means version `0`. After each migration's
-//! [`Migration::migrate`] returns `Ok`, the framework bumps the stored
-//! version. A crash before that bump causes the migration to replay on next
-//! open — so every migration MUST be idempotent.
+//! absence of that record means version `0`. On every open, the framework
+//! walks the bundled migrations in order. For each migration whose
+//! `from_version` matches the current stored version, it calls
+//! [`Migration::migrate`] and — only if it returns `Ok` — writes the new
+//! version.
+//!
+//! # Idempotency contract
+//!
+//! Unlike the sqlite migration framework next door, this one cannot wrap a
+//! migration body in a transaction: memory and filestore backends have nothing
+//! to roll back against. We pay for backend-agnosticism with a replay model:
+//! a crash between the migration body and the version bump leaves any partial
+//! writes in place, and the migration runs again on next open.
+//!
+//! Every migration MUST therefore be idempotent. In practice that means:
+//!
+//! - Reads must not assume a "clean" pre-migration shape — partial writes
+//!   from a previous failed run may already be present.
+//! - Writes via [`StorageAdaptor::put`] are upserts; use them freely.
+//! - [`StorageAdaptor::delete`] is safe to call on a key that no longer
+//!   exists; check the contract before assuming otherwise.
+//! - Do not depend on [`StorageAdaptor::incremental_id`] producing the same
+//!   id across runs — allocate ids once and reuse the value via a marker
+//!   record if you need stability.
+//! - Never read from or write to [`partition::SCHEMA_VERSION`] yourself; that
+//!   slot is owned by this module.
+//!
+//! # Naming convention
+//!
+//! Each migration lives in its own file under `migrations/`, named
+//! `m{NNNN}_short_description.rs`, and exports a `Migration{NNNN}` struct
+//! that implements [`Migration`]. This mirrors the layout used by the sqlite
+//! migration framework so reviewers don't have to context-switch.
+//!
+//! # Concurrent opens
+//!
+//! The framework does not coordinate across processes or threads opening the
+//! same adaptor at the same time. That is a pre-existing concern for
+//! filestore and is out of scope here — concurrent opens of a wallet were
+//! never supported.
 
 use anyhow::Context;
 use log::debug;
