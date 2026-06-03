@@ -642,7 +642,7 @@ mod test {
 		let sqlite = SqliteClient::open(cs).unwrap();
 		let memory = crate::persist::adaptor::StorageAdaptorWrapper::new(
 			crate::persist::adaptor::memory::MemoryStorageAdaptor::new(),
-		);
+		).await.unwrap();
 		crate::persist::test_suite::run_all(&sqlite, &memory).await;
 	}
 }

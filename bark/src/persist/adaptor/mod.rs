@@ -359,10 +359,14 @@ pub struct StorageAdaptorWrapper<S: StorageAdaptor> {
 }
 
 impl<S: StorageAdaptor> StorageAdaptorWrapper<S> {
-	pub fn new(inner: S) -> Self {
-		Self {
+	/// Wraps `inner`, running any pending storage-adaptor migrations before
+	/// the wrapper is exposed to callers. See [`migrations`] for the contract
+	/// migration authors must follow.
+	pub async fn new(mut inner: S) -> anyhow::Result<Self> {
+		migrations::run_all(&mut inner).await?;
+		Ok(Self {
 			inner: tokio::sync::RwLock::new(inner),
-		}
+		})
 	}
 }
 
@@ -1188,6 +1192,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::persist::adaptor::memory::MemoryStorageAdaptor;
 
 	#[test]
 	fn storage_query_builder() {
@@ -1196,6 +1201,18 @@ mod tests {
 		assert_eq!(query.partition, 0);
 		assert_eq!(query.limit, Some(10));
 		assert_eq!(query.range, ..);
+	}
+
+	#[tokio::test]
+	async fn wrapper_new_runs_migrations() {
+		// With no migrations bundled, both opens are no-ops and version stays at 0.
+		let wrapper = StorageAdaptorWrapper::new(MemoryStorageAdaptor::new()).await.unwrap();
+		let v = migrations::current_version(&*wrapper.inner.read().await).await.unwrap();
+		assert_eq!(v, 0);
+
+		// Reopening succeeds (idempotency at the wrapper level).
+		let inner = wrapper.inner.into_inner();
+		let _wrapper2 = StorageAdaptorWrapper::new(inner).await.unwrap();
 	}
 }
 

@@ -23,7 +23,7 @@ use crate::persist::adaptor::{Query, QueryRange, Record, StorageAdaptor, Storage
 /// # use bark::persist::adaptor::StorageAdaptorWrapper;
 ///
 /// # async fn example() -> anyhow::Result<()> {
-/// let storage = StorageAdaptorWrapper::new_memory();
+/// let storage = StorageAdaptorWrapper::new_memory().await?;
 /// let properties = WalletProperties {
 ///		network: Network::Testnet,
 ///		fingerprint: Fingerprint::default(),
@@ -53,8 +53,8 @@ impl MemoryStorageAdaptor {
 }
 
 impl StorageAdaptorWrapper<MemoryStorageAdaptor> {
-	pub fn new_memory() -> Self {
-		Self::new(MemoryStorageAdaptor::new())
+	pub async fn new_memory() -> anyhow::Result<Self> {
+		Self::new(MemoryStorageAdaptor::new()).await
 	}
 }
 

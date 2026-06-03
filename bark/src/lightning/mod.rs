@@ -70,7 +70,7 @@ mod test {
 	async fn pay_lightning_invoice_argument() {
 		//! Check the different possible argument for pay_lightning_invoice
 
-		let db = Arc::new(StorageAdaptorWrapper::new_memory());
+		let db = Arc::new(StorageAdaptorWrapper::new_memory().await.unwrap());
 		let w = Wallet::open(
 			&"".parse().unwrap(),
 			db,

@@ -16,7 +16,7 @@ async fn example() -> anyhow::Result<()> {
 		esplora_address: Some("https://esplora.signet.2nd.dev".into()),
 		..Config::network_default(Network::Signet)
 	};
-	let db = Arc::new(StorageAdaptorWrapper::new_memory());
+	let db = Arc::new(StorageAdaptorWrapper::new_memory().await?);
 	let lock_manager = Box::new(MemoryLockManager::new());
 	let wallet = Wallet::create(&mnemonic, Network::Signet, cfg, db, lock_manager, false).await?;
 

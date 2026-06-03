@@ -409,7 +409,7 @@ async fn try_create_wallet(
 	let db: Arc<dyn BarkPersister + Send + Sync> = if opts.use_filestore {
 		debug!("Using filestore backend");
 		let adaptor = FileStorageAdaptor::open(datadir.join(FILESTORE_FILE)).await?;
-		Arc::new(StorageAdaptorWrapper::new(adaptor))
+		Arc::new(StorageAdaptorWrapper::new(adaptor).await?)
 	} else {
 		debug!("Using sqlite backend");
 		Arc::new(SqliteClient::open(datadir.join(DB_FILE))?)
@@ -455,7 +455,7 @@ pub async fn open_wallet(datadir: &Path) -> anyhow::Result<Option<(BarkWallet, O
 	let db: Arc<dyn BarkPersister + Send + Sync> = if use_filestore {
 		debug!("Using filestore backend");
 		let adaptor = FileStorageAdaptor::open(datadir.join(FILESTORE_FILE)).await?;
-		Arc::new(StorageAdaptorWrapper::new(adaptor))
+		Arc::new(StorageAdaptorWrapper::new(adaptor).await?)
 	} else {
 		debug!("Using sqlite backend");
 		Arc::new(SqliteClient::open(datadir.join(DB_FILE))?)

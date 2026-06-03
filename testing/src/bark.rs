@@ -219,7 +219,7 @@ impl Bark {
 		let db: Arc<dyn BarkPersister + Send + Sync> = if use_filestore {
 			let filestore = self.datadir.join(FILESTORE_FILE);
 			let adaptor = FileStorageAdaptor::open(filestore).await?;
-			Arc::new(StorageAdaptorWrapper::new(adaptor))
+			Arc::new(StorageAdaptorWrapper::new(adaptor).await?)
 		} else {
 			Arc::new(SqliteClient::open(self.datadir.join(DB_FILE))?)
 		};
@@ -283,7 +283,7 @@ impl Bark {
 		let db: Arc<dyn BarkPersister + Send + Sync> = if use_filestore {
 			let filestore = self.datadir.join(FILESTORE_FILE);
 			let adaptor = FileStorageAdaptor::open(filestore).await.expect("failed to open filestore");
-			Arc::new(StorageAdaptorWrapper::new(adaptor))
+			Arc::new(StorageAdaptorWrapper::new(adaptor).await.expect("failed to run storage migrations"))
 		} else {
 			Arc::new(SqliteClient::open(self.datadir.join(DB_FILE)).expect("failed to open sqlite"))
 		};
