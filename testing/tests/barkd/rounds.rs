@@ -107,9 +107,11 @@ async fn maintenance_refresh_auto_barkd() {
 	assert_eq!(vtxos_before.len(), 1, "should have one vtxo after boarding");
 	let vtxo_id_before = vtxos_before[0].vtxo.id;
 
-	// Push the vtxo within the refresh expiry threshold so the daemon
-	// considers it due for maintenance.
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+	// Bring the chain into bark's `vtxo_refresh_expiry_threshold` window
+	// (12 blocks before expiry on regtest) while staying clearly before
+	// expiry so the server's watchman does not sweep the on-chain board
+	// utxo before the refresh round completes.
+	ctx.generate_blocks(srv.config().vtxo_lifetime as u32 - BOARD_CONFIRMATIONS - 6).await;
 
 	// Subscribe before triggering so we can't miss the log.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
