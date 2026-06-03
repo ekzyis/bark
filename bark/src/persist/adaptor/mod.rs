@@ -41,6 +41,7 @@ mod sort;
 #[cfg(feature = "filestore")]
 pub mod filestore;
 pub mod memory;
+pub mod migrations;
 pub use self::sort::{SortKey, SortKeyBuilder};
 
 #[cfg(feature = "indexed-db")]
@@ -101,6 +102,9 @@ pub mod partition {
 	/// Per-action checkpoint payloads keyed by [WalletActionId].
 	pub const WALLET_ACTION_CHECKPOINT: u8 = 14;
 
+	/// Reserved for the data-migration framework.
+	pub const SCHEMA_VERSION: u8 = u8::MAX - 1;
+	/// For each partition, stores the last incremental id.
 	pub const LAST_IDS: u8 = u8::MAX;
 }
 
