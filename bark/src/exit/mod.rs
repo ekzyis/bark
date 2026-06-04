@@ -143,6 +143,7 @@ use bitcoin_ext::{BlockHeight, P2TR_DUST};
 
 use crate::Wallet;
 use crate::chain::ChainSource;
+use crate::exit::models::RemainingExitTransactions;
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::movement::{MovementDestination, MovementStatus, PaymentMethod};
 use crate::movement::manager::MovementManager;
@@ -388,6 +389,42 @@ impl Exit {
 		guard.exit_vtxos.clone()
 	}
 
+	/// Returns the remaining exit transactions which need to be confirmed on-chain for every VTXO
+	/// that has been marked for unilateral exit.
+	///
+	/// NOTE: You should call [Exit::sync] before calling this to retrieve the most up-to-date
+	/// information.
+	pub async fn remaining_exit_transactions(
+		&self,
+	) -> anyhow::Result<Vec<RemainingExitTransactions>, ExitError> {
+		let guard = self.inner.read().await;
+
+		let mut results = Vec::with_capacity(guard.exit_vtxos.len());
+		for exit in &guard.exit_vtxos {
+			if let Some(remaining) = exit.remaining_transactions(&guard.tx_manager).await? {
+				results.push(remaining);
+			}
+		}
+		Ok(results)
+	}
+
+	/// Returns the remaining exit transactions which need to be confirmed on-chain for the given
+	/// VTXO. This only returns data for VTXOs which have been marked for unilateral exit.
+	///
+	/// NOTE: You should call [Exit::sync] before calling this to retrieve the most up-to-date
+	/// information.
+	pub async fn remaining_exit_transactions_for_vtxo(
+		&self,
+		vtxo_id: VtxoId,
+	) -> anyhow::Result<Option<RemainingExitTransactions>, ExitError> {
+		let guard = self.inner.read().await;
+		if let Some(exit) = guard.exit_vtxos.iter().find(|ev| ev.id() == vtxo_id) {
+			exit.remaining_transactions(&guard.tx_manager).await
+		} else {
+			Ok(None)
+		}
+	}
+
 	/// True if there are any unilateral exits which have been started but are not yet claimable.
 	pub async fn has_pending_exits(&self) -> bool {
 		let guard = self.inner.read().await;
@@ -574,39 +611,31 @@ impl Exit {
 		let guard = self.inner.read().await;
 		let mut requests = Vec::new();
 		for ev in &guard.exit_vtxos {
-			let ExitState::Processing(s) = ev.state() else { continue };
-			for tx in &s.transactions {
-				let rbf_requirement = match &tx.status {
-					ExitTxStatus::AwaitingCpfpBroadcast => None,
-					ExitTxStatus::AwaitingConfirmation { origin: ExitTxOrigin::Mempool, .. } => {
-						// Read mempool RBF info from the transaction manager; fee info is
-						// tracked on the child independently of its origin. If we don't have
-						// it yet (e.g. ancestor info call hasn't run), skip this round — the
-						// next sync will populate it.
-						match guard.tx_manager.get_child_status(tx.txid).await {
-							Ok(Some(c)) => match c.fee_info {
-								Some(fi) => Some(RbfRequirement {
-									min_fee_rate: fi.fee_rate,
-									current_package_fee: fi.total_fee,
-								}),
-								None => continue,
-							},
-							_ => continue,
-						}
-					},
-					_ => continue,
-				};
-				let package = match guard.tx_manager.get_package(tx.txid) {
-					Ok(p) => p,
-					Err(_) => continue,
-				};
-				let exit_tx = package.read().await.exit.tx.clone();
-				requests.push(ExitCpfpRequest {
-					vtxo_id: ev.id(),
-					exit_tx,
-					rbf_requirement,
-				});
-			}
+			let Some(index) = ev.first_pending_tx_index() else { continue };
+			let Some(txid) = ev.txids().map(|v| v[index]) else { continue };
+
+			// Attach RBF info if the tx manager has it. If not (no child yet, or the
+			// child hasn't had its fee info populated yet) the request still goes out
+			// with `rbf_requirement = None` and the caller builds a fresh CPFP.
+			let rbf_requirement = match guard.tx_manager.get_child_status(txid).await {
+				Ok(Some(s)) => s.fee_info.map(RbfRequirement::from),
+				Ok(None) => None,
+				Err(e) => {
+					warn!("Failed to get child status for {}: {:#}", txid, e);
+					None
+				},
+			};
+
+			let package = match guard.tx_manager.get_package(txid) {
+				Ok(p) => p,
+				Err(_) => continue,
+			};
+			let exit_tx = package.read().await.exit.tx.clone();
+			requests.push(ExitCpfpRequest {
+				vtxo_id: ev.id(),
+				exit_tx,
+				rbf_requirement,
+			});
 		}
 		requests
 	}

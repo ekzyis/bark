@@ -15,7 +15,8 @@ use log::{debug, trace};
 use ark::{Vtxo, VtxoId};
 use ark::vtxo::{Bare, Full};
 
-use crate::exit::models::{ExitError, ExitState};
+use crate::exit::{ExitTxStatus, RbfRequirement, TransactionInfo};
+use crate::exit::models::{ExitError, ExitState, RemainingExitTransactions};
 use crate::exit::progress::{ExitStateProgress, ProgressContext, ProgressStep};
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::persist::BarkPersister;
@@ -122,6 +123,54 @@ impl ExitVtxo {
 		let vtxo = self.get_full_vtxo(persister).await?;
 		self.txids = Some(tx_manager.track_vtxo_exits(&vtxo).await?);
 		Ok(())
+	}
+
+	/// Looks for the index of the first exit transaction which needs to be confirmed. If the exit
+	/// has never had [ExitVtxo::progress] called, then no index will be returned because we don't
+	/// have enough information to determine which transactions have been submitted by third
+	/// parties.
+	pub fn first_pending_tx_index(&self) -> Option<usize> {
+		let ExitState::Processing(s) = &self.state else { return None };
+		for (i, tx) in s.transactions.iter().enumerate() {
+			match &tx.status {
+				// We need to check the network first.
+				ExitTxStatus::VerifyInputs => return None,
+				// We either need to check the network first or the chain anchor for the VTXO can't
+				// be found on-chain.
+				ExitTxStatus::AwaitingInputConfirmation { .. } => return None,
+				ExitTxStatus::AwaitingCpfpBroadcast => return Some(i),
+				ExitTxStatus::AwaitingConfirmation { .. } => return Some(i),
+				ExitTxStatus::Confirmed { .. } => continue,
+			}
+		}
+		None
+	}
+
+	/// Returns the remaining exit transactions which need to be confirmed on-chain for this VTXO.
+	///
+	/// NOTE: You should call [Exit::sync] before calling this to retrieve the most up-to-date
+	/// information.
+	pub async fn remaining_transactions(
+		&self,
+		tx_manager: &ExitTransactionManager,
+	) -> anyhow::Result<Option<RemainingExitTransactions>, ExitError> {
+		let Some(txids) = self.txids() else { return Ok(None) };
+		let Some(index) = self.first_pending_tx_index() else { return Ok(None) };
+
+		let mut info = RemainingExitTransactions::new(self.vtxo_id);
+		info.transactions.reserve(txids.len() - index);
+		for txid in txids[index..].iter() {
+			let lock = tx_manager.get_package(*txid)?;
+			let p = lock.read().await;
+			info.transactions.push(TransactionInfo {
+				txid: *txid,
+				tx: p.exit.tx.clone(),
+			})
+		}
+		info.rbf_requirement = tx_manager.get_child_status(txids[index]).await?
+			.and_then(|c| c.fee_info)
+			.map(RbfRequirement::from);
+		Ok(Some(info))
 	}
 
 	/// Advances the exit state machine for this [Vtxo].
