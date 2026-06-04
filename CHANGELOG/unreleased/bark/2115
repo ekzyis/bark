@@ -1,0 +1,7 @@
+- Make incoming arkoor receives crash-safe via the wallet action executor
+  An arkoor package delivered to the mailbox is now persisted as a single
+  `WalletActionCheckpoint` row and claimed across crashes by the executor:
+  the mailbox checkpoint only advances once the receive is durably recorded,
+  and a receive left pending by a crash is drained automatically on the next
+  `Wallet::sync` via `Wallet::sync_pending_arkoor_receives`.
+  [#2115](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2115)

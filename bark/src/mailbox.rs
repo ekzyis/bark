@@ -5,12 +5,9 @@ pub extern crate bip39;
 pub extern crate lightning_invoice;
 pub extern crate lnurl as lnurllib;
 
-use std::collections::HashMap;
-
 use anyhow::Context;
 use ark::tree::signed::UnlockHash;
 use bitcoin::hashes::Hash;
-use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::Keypair;
 use futures::{FutureExt, Stream, StreamExt};
@@ -26,10 +23,10 @@ use server_rpc::protos::mailbox_server::MailboxMessage;
 
 use crate::Wallet;
 use crate::actions::DriveMode;
+use crate::actions::arkoor_receive::{
+	ArkoorReceive, arkoor_receive_action_id,
+};
 use crate::actions::lightning::pay::Progress;
-use crate::movement::{MovementDestination, MovementStatus};
-use crate::movement::update::MovementUpdate;
-use crate::subsystem::{ArkoorMovement, Subsystem};
 
 
 /// The maximum number of times we will call the fetch mailbox endpoint in one go
@@ -255,10 +252,14 @@ impl Wallet {
 		// redelivers and we retry. Every other arm advances regardless,
 		// either because the work is idempotent and re-done on every
 		// wallet sync, or because the message is informational/ignored.
+		let mut arkoor_to_drive: Option<ArkoorReceive> = None;
 		let advance = match mailbox_msg.message {
 			Some(Message::Arkoor(msg)) => {
 				match self.process_received_arkoor_package(msg.vtxos).await {
-					Ok(()) => true,
+					Ok(action) => {
+						arkoor_to_drive = action;
+						true
+					},
 					Err(e) => {
 						error!("Error processing received arkoor package: {:#}", e);
 						false
@@ -302,74 +303,59 @@ impl Wallet {
 				error!("Error storing mailbox checkpoint: {:#}", e);
 			}
 		}
+
+		// Drive the arkoor receive after the mailbox checkpoint is
+		// durable. Its state is already persisted, so a failure here
+		// just leaves it parked for `Wallet::sync_pending_arkoor_receives`
+		// to pick up.
+		if let Some(action) = arkoor_to_drive {
+			let id = action.id();
+			if let Err(e) = self.drive_action(action, DriveMode::UntilDone).await {
+				warn!("arkoor receive {} failed to drive: {:#}", id, e);
+			}
+		}
 	}
 
+	/// Validate the vtxos in an incoming arkoor mailbox message and
+	/// persist a single [`ArkoorReceive`] checkpoint for the package.
+	/// Returns the persisted action so the caller can drive it after
+	/// advancing the mailbox checkpoint.
+	///
+	/// If every vtxo in the message is already in the wallet (a
+	/// re-delivery after the previous receive finished), returns
+	/// `Ok(None)` so the mailbox checkpoint still advances.
 	async fn process_received_arkoor_package(
 		&self,
 		raw_vtxos: Vec<Vec<u8>>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Option<ArkoorReceive>> {
 		let vtxos = self.process_raw_vtxos(raw_vtxos).await;
 
 		let mut new_vtxos = Vec::with_capacity(vtxos.len());
-		for vtxo in &vtxos {
-			// Skip if already in wallet
+		for vtxo in vtxos {
 			if self.inner.db.get_wallet_vtxo(vtxo.id()).await?.is_some() {
 				debug!("Ignoring duplicate arkoor VTXO {}", vtxo.id());
 				continue;
 			}
-
 			trace!("Received arkoor VTXO {} for {}", vtxo.id(), vtxo.amount());
 			new_vtxos.push(vtxo);
 		}
 
 		if new_vtxos.is_empty() {
-			return Ok(());
+			return Ok(None);
 		}
 
-		// Redundantly re-register the received vtxos with the server. An
-		// up-to-date sender already does this after cosign, but older
-		// senders may not, so we do it on receive too to make sure the
-		// server has signed_tx rows for our spendable vtxos. Any failure
-		// is logged and swallowed: the receive must still proceed so we
-		// don't lose track of the vtxos locally, and later spends will
-		// retry registration if still needed.
-		if let Err(e) = self.register_vtxo_transactions_with_server(&new_vtxos).await {
-			warn!("Failed to register received arkoor vtxo transactions with server: {:#}", e);
-		}
+		// Persist a checkpoint of the received vtxo ids and keep the full
+		// vtxos in memory so the first drive can store them without
+		// re-fetching from the server. Upserting is idempotent on the ids,
+		// so a mailbox redelivery before the previous drive finished just
+		// rewrites the same checkpoint.
+		let vtxo_ids = new_vtxos.iter().map(|v| v.id()).collect::<Vec<_>>();
+		let action_id = arkoor_receive_action_id(vtxo_ids.iter().copied());
+		let action = ArkoorReceive { vtxo_ids, delivered_vtxos: Some(new_vtxos) };
+		self.inner.db.upsert_wallet_action_checkpoint(&action_id, &action.clone().into())
+			.await.context("failed to persist arkoor receive checkpoint")?;
 
-		let balance = vtxos
-			.iter()
-			.map(|vtxo| vtxo.amount()).sum::<Amount>()
-			.to_signed()?;
-		self.store_spendable_vtxos(&vtxos).await?;
-
-		// Build received_on destinations from received VTXOs, aggregated by address
-		let mut received_by_address = HashMap::<ark::Address, Amount>::new();
-		for vtxo in &vtxos {
-			if let Ok(Some((index, _))) = self.pubkey_keypair(&vtxo.user_pubkey()).await {
-				if let Ok(address) = self.peek_address(index).await {
-					*received_by_address.entry(address).or_default() += vtxo.amount();
-				}
-			}
-		}
-		let received_on: Vec<_> = received_by_address
-			.iter()
-			.map(|(addr, amount)| MovementDestination::ark(addr.clone(), *amount))
-			.collect();
-
-		let movement_id = self.inner.movements.new_finished_movement(
-			Subsystem::ARKOOR,
-			ArkoorMovement::Receive.to_string(),
-			MovementStatus::Successful,
-			MovementUpdate::new()
-				.produced_vtxos(&vtxos)
-				.intended_and_effective_balance(balance)
-				.received_on(received_on),
-		).await?;
-
-		info!("Received arkoor (movement {}) for {}", movement_id, balance);
-
-		Ok(())
+		Ok(Some(action))
 	}
 
 	/// Handle a lightning receive notification from the mailbox.

@@ -9,6 +9,8 @@ use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::vtxo::{Full, Vtxo, VtxoId};
 use server_rpc::protos;
 
+use crate::actions::DriveMode;
+use crate::actions::arkoor_receive::ArkoorReceive;
 use crate::subsystem::Subsystem;
 use crate::{ArkoorMovement, VtxoDelivery, MovementUpdate, Wallet, WalletVtxo};
 use crate::movement::MovementDestination;
@@ -193,9 +195,8 @@ impl Wallet {
 		// the watchman needs the checkpoint signed to rebroadcast on
 		// exit, and a later guarded spend (offboard, lightning pay) of
 		// either leaf needs the full chain signed. Failure is logged
-		// and swallowed: the receiver also re-registers on receive, and
-		// later spends will retry registration if the server still
-		// needs it.
+		// and swallowed: later spends will retry registration if the
+		// server still needs it.
 		let to_register = arkoor.created.iter()
 			.chain(arkoor.change.iter())
 			.collect::<Vec<_>>();
@@ -250,5 +251,34 @@ impl Wallet {
 		}
 
 		Ok(arkoor.created)
+	}
+
+	/// Returns every in-progress arkoor receive checkpoint.
+	pub async fn pending_arkoor_receives(&self) -> anyhow::Result<Vec<ArkoorReceive>> {
+		let mut result = Vec::new();
+		for cp in self.inner.db.get_all_wallet_action_checkpoints().await? {
+			if let Some(r) = cp.into_arkoor_receive() {
+				result.push(r);
+			}
+		}
+		Ok(result)
+	}
+
+	/// Drives every pending arkoor receive forward by one step (or to
+	/// completion if it's ready). Each action runs to its next park
+	/// independently; errors on one don't stop the others.
+	pub async fn sync_pending_arkoor_receives(&self) -> anyhow::Result<()> {
+		let pending = self.pending_arkoor_receives().await?;
+		if pending.is_empty() {
+			return Ok(());
+		}
+		info!("Syncing {} pending arkoor receives", pending.len());
+		for receive in pending {
+			let id = receive.id();
+			if let Err(e) = self.drive_action(receive, DriveMode::UntilParkOrDone).await {
+				warn!("Failed to sync arkoor receive {}: {:#}", id, e);
+			}
+		}
+		Ok(())
 	}
 }

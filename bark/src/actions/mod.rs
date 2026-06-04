@@ -7,6 +7,7 @@
 //! This module defines the generic vocabulary; per-kind machinery (state
 //! machines, transition functions) lives in submodules.
 
+pub mod arkoor_receive;
 pub mod lightning;
 
 use std::time::Duration;
@@ -15,6 +16,7 @@ use log::{debug, trace, warn};
 use server_rpc::StatusExt;
 
 use crate::{Wallet, WalletVtxo};
+use crate::actions::arkoor_receive::ArkoorReceive;
 use crate::actions::lightning::pay::LightningSend;
 use crate::lock_manager::LockGuard;
 use crate::vtxo::{VtxoState, VtxoStateKind};
@@ -29,24 +31,42 @@ pub(crate) const BASE_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WalletActionCheckpoint {
 	LightningSend(LightningSend),
+	ArkoorReceive(ArkoorReceive),
 }
 
 impl WalletActionCheckpoint {
 	pub fn id(&self) -> WalletActionId {
 		match self {
 			WalletActionCheckpoint::LightningSend(s) => s.id(),
+			WalletActionCheckpoint::ArkoorReceive(r) => r.id(),
 		}
 	}
 
 	pub fn as_lightning_send(&self) -> Option<&LightningSend> {
 		match self {
 			WalletActionCheckpoint::LightningSend(s) => Some(s),
+			_ => None,
 		}
 	}
 
 	pub fn into_lightning_send(self) -> Option<LightningSend> {
 		match self {
 			WalletActionCheckpoint::LightningSend(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	pub fn as_arkoor_receive(&self) -> Option<&ArkoorReceive> {
+		match self {
+			WalletActionCheckpoint::ArkoorReceive(r) => Some(r),
+			_ => None,
+		}
+	}
+
+	pub fn into_arkoor_receive(self) -> Option<ArkoorReceive> {
+		match self {
+			WalletActionCheckpoint::ArkoorReceive(r) => Some(r),
+			_ => None,
 		}
 	}
 }
@@ -54,6 +74,12 @@ impl WalletActionCheckpoint {
 impl From<LightningSend> for WalletActionCheckpoint {
 	fn from(s: LightningSend) -> Self {
 		WalletActionCheckpoint::LightningSend(s)
+	}
+}
+
+impl From<ArkoorReceive> for WalletActionCheckpoint {
+	fn from(r: ArkoorReceive) -> Self {
+		WalletActionCheckpoint::ArkoorReceive(r)
 	}
 }
 
