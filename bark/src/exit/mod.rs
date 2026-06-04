@@ -117,10 +117,11 @@ pub(crate) mod progress;
 pub(crate) mod transaction_manager;
 
 pub use self::models::{
-	ExitCpfpRequest, ExitTransactionPackage, FeeInfo, RbfRequirement, TransactionInfo,
-	ChildTransactionInfo, ExitError, ExitState, ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState,
-	ExitProcessingState, ExitAwaitingDeltaState, ExitClaimableState, ExitClaimInProgressState,
-	ExitClaimedState, ExitProgressStatus, ExitTransactionStatus,
+	ExitCpfpRequest, ExitTransactionPackage, ChildTransactionInfo, ExitError, ExitState, ExitTx,
+	ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
+	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitProgressStatus,
+	ExitTransactionStatus, FeeInfo, RbfRequirement, RemainingExitTransactions,
+	TransactionInfo,
 };
 pub use self::vtxo::ExitVtxo;
 
@@ -143,7 +144,6 @@ use bitcoin_ext::{BlockHeight, P2TR_DUST};
 
 use crate::Wallet;
 use crate::chain::ChainSource;
-use crate::exit::models::RemainingExitTransactions;
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::movement::{MovementDestination, MovementStatus, PaymentMethod};
 use crate::movement::manager::MovementManager;

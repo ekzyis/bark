@@ -21,6 +21,8 @@ use crate::error::{self, HandlerResult, ContextExt, badarg, not_found};
 	paths(
 		get_exit_status_by_vtxo_id,
 		get_all_exit_status,
+		get_all_remaining_exit_transactions,
+		get_remaining_exit_transactions_by_vtxo_id,
 		exit_start_vtxos,
 		exit_start_all,
 		exit_progress,
@@ -30,6 +32,8 @@ use crate::error::{self, HandlerResult, ContextExt, badarg, not_found};
 	components(schemas(
 		bark_json::web::ExitStatusRequest,
 		bark_json::cli::ExitTransactionStatus,
+		bark_json::exit::package::RemainingExitTransactions,
+		bark_json::exit::package::RbfRequirement,
 		bark_json::web::ExitStartRequest,
 		bark_json::web::ExitStartResponse,
 		bark_json::web::ExitProgressRequest,
@@ -46,6 +50,8 @@ pub fn router() -> Router<ServerState> {
 	Router::new()
 		.route("/status/{vtxo_id}", get(get_exit_status_by_vtxo_id))
 		.route("/status", get(get_all_exit_status))
+		.route("/remaining/{vtxo_id}", get(get_remaining_exit_transactions_by_vtxo_id))
+		.route("/remaining", get(get_all_remaining_exit_transactions))
 		.route("/start/vtxos", post(exit_start_vtxos))
 		.route("/start/all", post(exit_start_all))
 		.route("/progress", post(exit_progress))
@@ -134,6 +140,89 @@ pub async fn get_all_exit_status(
 	}
 
 	Ok(axum::Json(statuses))
+}
+
+#[utoipa::path(
+	get,
+	path = "/remaining/{vtxo_id}",
+	summary = "Get remaining exit transactions for a VTXO",
+	params(
+		("vtxo_id" = String, Path, description = "The VTXO to inspect")
+	),
+	responses(
+		(status = 200, description = "Remaining exit transactions for the VTXO. \
+			`transactions` is empty when the exit chain is fully confirmed (or \
+			hasn't reached the broadcast phase yet); `rbf_requirement` is set \
+			when an existing CPFP child for the next exit transaction is in the \
+			mempool and a replacement must satisfy these constraints.",
+			body = bark_json::exit::package::RemainingExitTransactions),
+		(status = 404, description = "The VTXO is not currently being exited",
+			body = error::NotFoundError),
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
+	),
+	description = "Returns the list of exit transactions that still need to be \
+		confirmed on-chain for the specified VTXO before the user can claim it. The \
+		daemon's background `run_exits()` builds and broadcasts the necessary CPFP \
+		children at the cadence defined by `SLOW_INTERVAL`; callers who want to \
+		provide their own CPFPs (e.g. an external onchain wallet) can use this \
+		endpoint to discover the next transaction in line and the RBF constraints \
+		of any existing CPFP child.",
+	tag = "exits"
+)]
+#[debug_handler]
+pub async fn get_remaining_exit_transactions_by_vtxo_id(
+	State(state): State<ServerState>,
+	Path(vtxo): Path<String>,
+) -> HandlerResult<Json<bark_json::exit::package::RemainingExitTransactions>> {
+	let wallet = state.require_wallet()?;
+
+	let vtxo_id = ark::VtxoId::from_str(&vtxo).badarg("Invalid VTXO ID")?;
+
+	// 404 if the VTXO has no tracked exit at all; 200 with an empty body if the
+	// exit exists but currently has no remaining transactions (e.g. the chain
+	// is fully confirmed past Processing).
+	if wallet.exit_mgr().get_exit_vtxo(vtxo_id).await.is_none() {
+		not_found!([vtxo_id], "VTXO is not being exited");
+	}
+
+	let remaining = wallet.exit_mgr().remaining_exit_transactions_for_vtxo(vtxo_id).await
+		.context("Failed to get remaining exit transactions")?
+		.unwrap_or_else(|| bark::exit::RemainingExitTransactions::new(vtxo_id));
+
+	Ok(axum::Json(remaining.into()))
+}
+
+#[utoipa::path(
+	get,
+	path = "/remaining",
+	summary = "List remaining exit transactions",
+	responses(
+		(status = 200, description = "One entry per VTXO that currently has exit \
+			transactions awaiting on-chain confirmation. Empty when no exits have \
+			pending work right now (either nothing is being exited, every exit is \
+			pre-broadcast, or every chain is already fully confirmed).",
+			body = Vec<bark_json::exit::package::RemainingExitTransactions>),
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
+	),
+	description = "Lists, across every VTXO under unilateral exit, the transactions \
+		that still need to be confirmed on-chain. The daemon's background \
+		`run_exits()` automatically broadcasts and CPFPs these at the cadence \
+		defined by `SLOW_INTERVAL`; this endpoint is primarily for callers that \
+		want to provide their own CPFP children (e.g. an external onchain wallet \
+		fee-bumping policy). Each entry includes the RBF requirement for the next \
+		exit transaction if a CPFP child is already in the mempool.",
+	tag = "exits"
+)]
+#[debug_handler]
+pub async fn get_all_remaining_exit_transactions(
+	State(state): State<ServerState>,
+) -> HandlerResult<Json<Vec<bark_json::exit::package::RemainingExitTransactions>>> {
+	let wallet = state.require_wallet()?;
+
+	let remaining = wallet.exit_mgr().remaining_exit_transactions().await
+		.context("Failed to get remaining exit transactions")?;
+
+	Ok(axum::Json(remaining.into_iter().map(Into::into).collect()))
 }
 
 #[utoipa::path(

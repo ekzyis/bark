@@ -10,7 +10,9 @@ Method | HTTP request | Description
 [**exit_start_all**](ExitsApi.md#exit_start_all) | **POST** /api/v1/exits/start/all | Start exit for all VTXOs
 [**exit_start_vtxos**](ExitsApi.md#exit_start_vtxos) | **POST** /api/v1/exits/start/vtxos | Start exit for specific VTXOs
 [**get_all_exit_status**](ExitsApi.md#get_all_exit_status) | **GET** /api/v1/exits/status | List all exit statuses
+[**get_all_remaining_exit_transactions**](ExitsApi.md#get_all_remaining_exit_transactions) | **GET** /api/v1/exits/remaining | List remaining exit transactions
 [**get_exit_status_by_vtxo_id**](ExitsApi.md#get_exit_status_by_vtxo_id) | **GET** /api/v1/exits/status/{vtxo_id} | Get exit status
+[**get_remaining_exit_transactions_by_vtxo_id**](ExitsApi.md#get_remaining_exit_transactions_by_vtxo_id) | **GET** /api/v1/exits/remaining/{vtxo_id} | Get remaining exit transactions for a VTXO
 
 
 
@@ -192,6 +194,33 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
+## get_all_remaining_exit_transactions
+
+> Vec<models::RemainingExitTransactions> get_all_remaining_exit_transactions()
+List remaining exit transactions
+
+Lists, across every VTXO under unilateral exit, the transactions that still need to be confirmed on-chain. The daemon's background `run_exits()` automatically broadcasts and CPFPs these at the cadence defined by `SLOW_INTERVAL`; this endpoint is primarily for callers that want to provide their own CPFP children (e.g. an external onchain wallet fee-bumping policy). Each entry includes the RBF requirement for the next exit transaction if a CPFP child is already in the mempool.
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+[**Vec<models::RemainingExitTransactions>**](RemainingExitTransactions.md)
+
+### Authorization
+
+[bearer](../README.md#bearer)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
 ## get_exit_status_by_vtxo_id
 
 > models::ExitTransactionStatus get_exit_status_by_vtxo_id(vtxo_id, history, transactions)
@@ -211,6 +240,36 @@ Name | Type | Description  | Required | Notes
 ### Return type
 
 [**models::ExitTransactionStatus**](ExitTransactionStatus.md)
+
+### Authorization
+
+[bearer](../README.md#bearer)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## get_remaining_exit_transactions_by_vtxo_id
+
+> models::RemainingExitTransactions get_remaining_exit_transactions_by_vtxo_id(vtxo_id)
+Get remaining exit transactions for a VTXO
+
+Returns the list of exit transactions that still need to be confirmed on-chain for the specified VTXO before the user can claim it. The daemon's background `run_exits()` builds and broadcasts the necessary CPFP children at the cadence defined by `SLOW_INTERVAL`; callers who want to provide their own CPFPs (e.g. an external onchain wallet) can use this endpoint to discover the next transaction in line and the RBF constraints of any existing CPFP child.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**vtxo_id** | **String** | The VTXO to inspect | [required] |
+
+### Return type
+
+[**models::RemainingExitTransactions**](RemainingExitTransactions.md)
 
 ### Authorization
 
