@@ -16,6 +16,7 @@ use bark_json::cli::{
 };
 use bark_json::cli::onchain::{Address, OnchainBalance};
 use bark_json::notifications::WalletNotification;
+use bark_json::exit::package::RemainingExitTransactions;
 use bark_json::primitives::{UtxoInfo, WalletTxInfo, WalletVtxoInfo};
 use bark_json::web::{
 	BarkNetwork, ConnectedResponse, CreateWalletRequest, EncodedVtxoResponse,
@@ -396,6 +397,37 @@ impl Barkd {
 		let config = self.client_config();
 		exits_api::get_all_exit_status(&config, history, transactions).await
 			.expect("failed to get barkd exit status")
+	}
+
+	/// Return the list of exit transactions still awaiting on-chain confirmation,
+	/// across every VTXO under unilateral exit.
+	pub async fn remaining_exit_transactions(&self) -> Vec<RemainingExitTransactions> {
+		let config = self.client_config();
+		exits_api::get_all_remaining_exit_transactions(&config).await
+			.expect("failed to get barkd remaining exit transactions")
+	}
+
+	/// Return the remaining exit transactions for a specific VTXO. Panics on
+	/// transport / 5xx errors and on 404 (use [Self::try_remaining_exit_transactions_for_vtxo]
+	/// when you want to assert a not-found case).
+	pub async fn remaining_exit_transactions_for_vtxo(&self, vtxo_id: &str) -> RemainingExitTransactions {
+		self.try_remaining_exit_transactions_for_vtxo(vtxo_id).await
+			.expect("failed to get barkd remaining exit transactions for vtxo")
+	}
+
+	/// Like [Self::remaining_exit_transactions_for_vtxo] but surfaces the underlying
+	/// client error so the caller can assert on 404s and similar.
+	pub async fn try_remaining_exit_transactions_for_vtxo(
+		&self,
+		vtxo_id: &str,
+	) -> Result<
+		RemainingExitTransactions,
+		bark_rest_client::apis::Error<
+			exits_api::GetRemainingExitTransactionsByVtxoIdError,
+		>,
+	> {
+		let config = self.client_config();
+		exits_api::get_remaining_exit_transactions_by_vtxo_id(&config, vtxo_id).await
 	}
 
 	/// Claim all claimable exit outputs to an on-chain address.
