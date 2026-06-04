@@ -349,6 +349,21 @@ impl ChainSync for OnchainWallet {
 
 		Ok(())
 	}
+
+	/// A sync is observably useful only when new blocks have arrived
+	/// since our last checkpoint, or when we still have unconfirmed txs
+	/// whose status might have changed. This relies on BDK's in-memory
+	/// view of unconfirmed txs, so it is only safe for long-lived
+	/// callers like the daemon: short-lived CLI processes don't persist
+	/// the unconfirmed set across invocations and would falsely report
+	/// "nothing to sync" right after broadcasting a tx.
+	async fn needs_sync(&self, chain: &ChainSource) -> anyhow::Result<bool> {
+		if self.unconfirmed_txids().next().is_some() {
+			return Ok(true);
+		}
+		let last_height = self.inner.latest_checkpoint().height();
+		Ok(chain.tip().await? != last_height)
+	}
 }
 
 impl OnchainWallet {

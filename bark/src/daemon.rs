@@ -150,6 +150,21 @@ impl DaemonProcess {
 	async fn run_onchain_sync(&self) {
 		if let Some(onchain) = &self.onchain {
 			let mut onchain = onchain.write().await;
+			// Skip syncs the wallet itself can prove are no-ops (same tip,
+			// no unconfirmed txs to recheck). The daemon is the right
+			// caller to gate on this because it owns the BDK in-memory
+			// state across syncs; gating at the trait level would break
+			// short-lived CLI flows that broadcast txs without persisting
+			// BDK's unconfirmed set across invocations. A gate error
+			// falls through to a real sync to stay safe.
+			match onchain.needs_sync(self.wallet.chain()).await {
+				Ok(false) => {
+					trace!("Skipping onchain sync: wallet reports no observable change");
+					return;
+				},
+				Ok(true) => {},
+				Err(e) => warn!("needs_sync check failed, syncing anyway: {e:#}"),
+			}
 			if let Err(e) = onchain.sync(self.wallet.chain()).await {
 				warn!("An error occured while syncing onchain: {e:#}");
 			}

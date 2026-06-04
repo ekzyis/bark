@@ -252,6 +252,16 @@ impl <W: GetBalance +
 pub trait ChainSync {
 	/// Sync the wallet with the onchain network.
 	async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()>;
+
+	/// Returns `true` when a `sync` call would do observable work
+	/// (new blocks since the last sync, or unconfirmed txs whose status
+	/// might have changed). The default conservatively returns `true`;
+	/// implementations that can cheaply prove there is nothing to do
+	/// may override this so long-lived callers (e.g. the daemon) can
+	/// skip otherwise no-op syncs.
+	async fn needs_sync(&self, _chain: &ChainSource) -> anyhow::Result<bool> {
+		Ok(true)
+	}
 }
 
 /// Trait that covers the requirements to use an onchain wallet with
