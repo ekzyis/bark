@@ -193,9 +193,8 @@ impl Wallet {
 		// the watchman needs the checkpoint signed to rebroadcast on
 		// exit, and a later guarded spend (offboard, lightning pay) of
 		// either leaf needs the full chain signed. Failure is logged
-		// and swallowed: the receiver also re-registers on receive, and
-		// later spends will retry registration if the server still
-		// needs it.
+		// and swallowed: later spends will retry registration if the
+		// server still needs it.
 		let to_register = arkoor.created.iter()
 			.chain(arkoor.change.iter())
 			.collect::<Vec<_>>();
