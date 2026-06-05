@@ -249,9 +249,15 @@ impl Wallet {
 				.produced_vtxo(&vtxo)
 				.metadata(BoardMovement::metadata(utxo, onchain_fee)),
 		).await?;
-		self.store_locked_vtxos(
+		// The server doesn't know about this vtxo until `register_board`, so
+		// skip the recovery-mailbox post that `store_locked_vtxos` would do
+		// (it would fail the mailbox FK to `vtxo`). The post is done in
+		// `register_board` once the server has accepted the vtxo.
+		self.store_vtxos(
 			[&vtxo],
-			Some(crate::vtxo::VtxoLockHolder::Movement { id: movement_id }),
+			&VtxoState::Locked {
+				holder: Some(crate::vtxo::VtxoLockHolder::Movement { id: movement_id }),
+			},
 		).await?;
 
 		let tx = board_psbt.extract_tx()?;
@@ -285,7 +291,10 @@ impl Wallet {
 			vtxo.id(), VtxoState::Spendable, &VtxoStateKind::UNSPENT_STATES,
 		).await?;
 
-		// Post vtxo ID to server for recovery (non-critical, just log errors)
+		// Post vtxo ID to server for recovery (non-critical, just log errors).
+		// Done here rather than in `store_locked_vtxos` because the server
+		// only has the vtxo row after `register_board_vtxo` above, so the
+		// mailbox FK would otherwise fail.
 		if let Err(e) = self.post_recovery_vtxo_ids([vtxo.id()]).await {
 			error!("Failed to post recovery vtxo ID to server: {:#}", e);
 		}

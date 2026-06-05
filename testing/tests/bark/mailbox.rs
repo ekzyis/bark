@@ -266,8 +266,8 @@ async fn recovery_mailbox_lightning_send_change() {
 
 	// Check recovery mailbox has the change vtxo
 	let recovery_ids = read_recovery_vtxo_ids(&mut mb_rpc, &bark_wallet).await;
-	// 2 vtxo_ids: board + lightning change
-	assert_eq!(recovery_ids.len(), 2, "recovery mailbox should have 2 vtxo_ids (board + lightning change)");
+	// 3 vtxo_ids: board + HTLC intermediate (Locked) + lightning change
+	assert_eq!(recovery_ids.len(), 3, "recovery mailbox should have 3 vtxo_ids (board + HTLC intermediate + lightning change)");
 	assert!(recovery_ids.contains(&vtxos_after[0].id()), "lightning change vtxo_id should be in recovery mailbox");
 }
 
@@ -310,8 +310,8 @@ async fn recovery_mailbox_lightning_send_revoke() {
 
 	// Check recovery mailbox has the new vtxos
 	let recovery_ids = read_recovery_vtxo_ids(&mut mb_rpc, &bark_wallet).await;
-	// 3 vtxo_ids: board + lightning change + revoked payment
-	assert_eq!(recovery_ids.len(), 3, "recovery mailbox should have 3 vtxo_ids (board + change + revoked)");
+	// 4 vtxo_ids: board + HTLC intermediate (Locked) + lightning change + revoked payment
+	assert_eq!(recovery_ids.len(), 4, "recovery mailbox should have 4 vtxo_ids (board + HTLC intermediate + change + revoked)");
 
 	// Both vtxos should be in recovery mailbox
 	for vtxo in &vtxos_after {
@@ -369,7 +369,7 @@ async fn recovery_mailbox_lightning_receive() {
 
 	// Check recovery mailbox has the received vtxo
 	let recovery_ids = read_recovery_vtxo_ids(&mut mb_rpc, &bark_wallet).await;
-	// 2 vtxo_ids: board + lightning received
-	assert_eq!(recovery_ids.len(), 2, "recovery mailbox should have 2 vtxo_ids (board + lightning received)");
+	// 3 vtxo_ids: board + HTLC intermediate (Locked) + lightning received
+	assert_eq!(recovery_ids.len(), 3, "recovery mailbox should have 3 vtxo_ids (board + HTLC intermediate + lightning received)");
 	assert!(recovery_ids.contains(&received_vtxo.id()), "lightning received vtxo_id should be in recovery mailbox");
 }
