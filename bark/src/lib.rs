@@ -1663,44 +1663,50 @@ impl Wallet {
 	/// - The exit system is not synced here. Call [Wallet::sync_exits] explicitly, or use
 	///   [Wallet::maintenance_with_onchain] for a full sync including onchain fee bumping.
 	pub async fn sync(&self) {
+		// Each branch is `Box::pin`-ed so its async state machine lives on
+		// the heap rather than being summed into the `join!` future on the
+		// stack. Otherwise the combined state of all branches can be on
+		// the order of MB in debug builds — enough to overflow the
+		// 2 MB default stack of a `#[tokio::test]` worker if `sync()` is
+		// awaited from a frame that already carries other large futures.
 		futures::join!(
-			async {
+			Box::pin(async {
 				// NB: order matters here, if syncing call fails,
 				// we still want to update the fee rates
 				if let Err(e) = self.inner.chain.update_fee_rates(self.inner.config.fallback_fee_rate).await {
 					warn!("Error updating fee rates: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_mailbox().await {
 					warn!("Error in mailbox sync: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_rounds().await {
 					warn!("Error while trying to progress rounds awaiting confirmations: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_lightning_send_vtxos().await {
 					warn!("Error syncing pending lightning payments: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.try_claim_all_lightning_receives(false).await {
 					warn!("Error claiming pending lightning receives: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_boards().await {
 					warn!("Error syncing pending boards: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_offboards().await {
 					warn!("Error syncing pending offboards: {:#}", e);
 				}
-			}
+			}),
 		);
 	}
 
