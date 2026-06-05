@@ -34,12 +34,6 @@ const FEE_RATE_TARGET_CONF_FAST: u16 = 1;
 const FEE_RATE_TARGET_CONF_REGULAR: u16 = 3;
 const FEE_RATE_TARGET_CONF_SLOW: u16 = 6;
 
-/// Coalesce bursts of `tip()` calls within the same `Wallet::sync()` cycle
-/// (parallel sub-syncs each fetch tip, and the exit progress state machine
-/// fetches it twice per iteration). Short enough to be invisible to tests
-/// and UI; long enough to dedupe within a single sync burst.
-const TIP_CACHE_TTL: Duration = Duration::from_secs(1);
-
 /// Fee estimates change on the scale of minutes, so refreshing more often
 /// than this buys nothing while costing one HTTP round trip per sync tick.
 const FEE_RATES_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -161,8 +155,11 @@ pub struct ChainSource {
 	/// `Some(t)` makes subsequent calls within `FEE_RATES_CACHE_TTL` a no-op.
 	fee_rates_fetched_at: RwLock<Option<Instant>>,
 	/// Last observed tip height with the time it was fetched, used to
-	/// short-circuit repeat `tip()` calls within `TIP_CACHE_TTL`.
+	/// short-circuit repeat `tip()` calls within `tip_cache_ttl`.
 	tip_cache: RwLock<Option<(BlockHeight, Instant)>>,
+	/// How long a tip read remains fresh. `Duration::ZERO` disables the cache
+	/// entirely (each `tip()` round-trips the backend).
+	tip_cache_ttl: Duration,
 }
 
 impl ChainSource {
@@ -224,6 +221,10 @@ impl ChainSource {
 	/// * `network` - The Bitcoin network to operate on (e.g., `mainnet`, `testnet`, `regtest`).
 	/// * `fallback_fee` - An optional fallback fee rate to use for transaction fee estimation. If
 	///   not provided, a default fee rate of [FeeRate::BROADCAST_MIN] will be used.
+	///
+	/// The tip cache uses [crate::config::DEFAULT_TIP_CACHE_TTL]; override
+	/// with [ChainSource::with_tip_cache_ttl] (or pass `Duration::ZERO` to
+	/// disable it entirely).
 	///
 	/// # Returns
 	///
@@ -291,7 +292,16 @@ impl ChainSource {
 			fee_rates,
 			fee_rates_fetched_at: RwLock::new(None),
 			tip_cache: RwLock::new(None),
+			tip_cache_ttl: crate::config::DEFAULT_TIP_CACHE_TTL,
 		})
+	}
+
+	/// Override the TTL of the [ChainSource::tip] cache. Pass
+	/// `Duration::ZERO` to disable caching (each call round-trips the
+	/// backend).
+	pub fn with_tip_cache_ttl(mut self, ttl: Duration) -> Self {
+		self.tip_cache_ttl = ttl;
+		self
 	}
 
 	async fn fetch_fee_rates(&self) -> anyhow::Result<FeeRates> {
@@ -340,9 +350,11 @@ impl ChainSource {
 	}
 
 	pub async fn tip(&self) -> anyhow::Result<BlockHeight> {
-		if let Some((height, fetched_at)) = *self.tip_cache.read().await {
-			if fetched_at.elapsed() < TIP_CACHE_TTL {
-				return Ok(height);
+		if !self.tip_cache_ttl.is_zero() {
+			if let Some((height, fetched_at)) = *self.tip_cache.read().await {
+				if fetched_at.elapsed() < self.tip_cache_ttl {
+					return Ok(height);
+				}
 			}
 		}
 		let height = match self.inner() {
@@ -354,7 +366,9 @@ impl ChainSource {
 				client.get_height().await?
 			},
 		};
-		*self.tip_cache.write().await = Some((height, Instant::now()));
+		if !self.tip_cache_ttl.is_zero() {
+			*self.tip_cache.write().await = Some((height, Instant::now()));
+		}
 		Ok(height)
 	}
 

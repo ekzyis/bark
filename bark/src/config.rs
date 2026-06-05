@@ -1,6 +1,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::{FeeRate, Network};
@@ -8,6 +9,16 @@ use bitcoin::{FeeRate, Network};
 use bitcoin_ext::{BlockDelta, BlockHeight};
 
 use crate::chain::ChainSourceSpec;
+
+/// Default TTL for [crate::chain::ChainSource]'s tip cache.
+///
+/// Long enough to coalesce bursts of `tip()` calls within a single
+/// `Wallet::sync()` cycle (parallel sub-syncs each fetch the tip, and the
+/// exit progress state machine fetches it twice per iteration), short enough
+/// to be invisible to UI. Set [Config::tip_cache_ttl_millis] to `0` to
+/// disable the cache entirely — useful in tests where blocks generated
+/// in-process must be immediately observable.
+pub const DEFAULT_TIP_CACHE_TTL: Duration = Duration::from_secs(1);
 
 
 /// Networks bark can be used on
@@ -168,6 +179,12 @@ pub struct Config {
 	/// Default value: 60
 	pub daemon_sync_interval_secs: u64,
 
+	/// TTL in milliseconds for [crate::chain::ChainSource]'s tip cache.
+	/// `0` disables the cache so every `tip()` round-trips the backend.
+	///
+	/// Default value: 1000 (see [DEFAULT_TIP_CACHE_TTL])
+	pub tip_cache_ttl_millis: u64,
+
 	/// When set, the daemon skips all automatic wallet syncing — startup
 	/// sync, the fast/slow sync intervals, round event subscription, and
 	/// the mailbox subscription. Only the server connection heartbeat
@@ -202,6 +219,7 @@ impl Config {
 			offboard_required_confirmations: 2,
 			daemon_sync_interval_secs: 60,
 			daemon_manual_sync: false,
+			tip_cache_ttl_millis: DEFAULT_TIP_CACHE_TTL.as_millis() as u64,
 		};
 
 		if network != Network::Bitcoin {

@@ -540,6 +540,11 @@ impl TestContext {
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
 			daemon_sync_interval_secs: 3,
 			daemon_manual_sync: false,
+			// Disable the tip cache: tests generate blocks in-process and
+			// expect the next `tip()` to reflect them immediately, while
+			// other tasks (round event consumers, exit progress, ...) keep
+			// the cache warm with the pre-generation height.
+			tip_cache_ttl_millis: 0,
 		}
 	}
 
