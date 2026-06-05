@@ -415,7 +415,18 @@ impl<'a> BarkSdkBuilder<'a> {
 		self.try_create().await.unwrap()
 	}
 
+	/// Same as [`Self::create`] but also returns the [`OnchainWallet`] the
+	/// builder constructed, so callers can do additional boards or onchain
+	/// operations without re-opening the wallet from disk.
+	pub async fn create_with_onchain(self) -> (bark::Wallet, OnchainWallet) {
+		self.try_create_with_onchain().await.unwrap()
+	}
+
 	pub async fn try_create(self) -> anyhow::Result<bark::Wallet> {
+		Ok(self.try_create_with_onchain().await?.0)
+	}
+
+	pub async fn try_create_with_onchain(self) -> anyhow::Result<(bark::Wallet, OnchainWallet)> {
 		let bitcoind = if self.ctx.electrs.is_some() {
 			None
 		} else {
@@ -479,7 +490,7 @@ impl<'a> BarkSdkBuilder<'a> {
 			wallet.sync().await;
 		}
 
-		Ok(wallet)
+		Ok((wallet, onchain))
 	}
 }
 

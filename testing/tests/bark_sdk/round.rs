@@ -3,9 +3,10 @@ use ark::attestations::DelegatedRoundParticipationAttestation;
 use ark::tree::signed::UnlockHash;
 use bark::movement::MovementStatus;
 use bitcoin::hashes::Hash;
+use log::info;
 
 use ark_testing::{TestContext, btc, sat, secs};
-use ark_testing::constants::ROUND_CONFIRMATIONS;
+use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::util::FutureExt;
 use server_log::RoundFinished;
 use server_rpc::protos;
@@ -192,4 +193,76 @@ async fn test_delegated_refresh() {
 	assert_eq!(refresh.status, MovementStatus::Successful);
 	assert_eq!(refresh.input_vtxos, vec![input_id]);
 	assert_eq!(refresh.output_vtxos, vec![output_id]);
+}
+
+#[tokio::test]
+async fn self_signed_takes_priority_over_delegated_refresh() {
+	//! When a wallet has both a delegated participation (over {a, b}) and a
+	//! self-signed interactive refresh (over {b, c}) referencing the same
+	//! vtxo b, the interactive refresh wins: b and c are refreshed in the
+	//! triggered round, while a is left untouched and stays spendable.
+
+	let ctx = TestContext::new(
+		"bark_sdk/self_signed_takes_priority_over_delegated_refresh",
+	).await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let (wallet, mut onchain) = ctx.bark_sdk("bark", &srv)
+		.funded(btc(4))
+		.create_with_onchain().await;
+
+	// Board three separate 1 BTC vtxos.
+	for _ in 0..3 {
+		wallet.board_amount(&mut onchain, btc(1)).await.expect("board_amount");
+	}
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	wallet.sync().await;
+
+	let mut spendable_ids: Vec<_> = wallet.spendable_vtxos().await.unwrap()
+		.iter().map(|v| v.vtxo.id()).collect();
+	spendable_ids.sort();
+	let [vtxo_a, vtxo_b, vtxo_c]: [_; 3] = spendable_ids.try_into()
+		.expect("should have exactly three boarded vtxos");
+
+	// Schedule a delegated refresh for {a, b}.
+	assert!(wallet.refresh_vtxos_delegated([vtxo_a, vtxo_b]).await
+		.expect("refresh_vtxos_delegated"));
+
+	// Run the self-signed (interactive) refresh of {b, c} in the
+	// background; it will subscribe to round events and pick up the
+	// in-progress round we trigger below.
+	let interactive = {
+		let wallet = wallet.clone();
+		tokio::spawn(async move {
+			wallet.refresh_vtxos([vtxo_b, vtxo_c]).await
+		})
+	};
+
+	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	let finished = log_round_finished.recv().wait(secs(30)).await
+		.expect("round should finish");
+	info!("round finished with {} input vtxos", finished.nb_input_vtxos);
+
+	let _ = interactive.await.expect("join interactive task")
+		.expect("interactive refresh");
+
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	wallet.sync().await;
+
+	let after_ids: Vec<_> = wallet.spendable_vtxos().await.unwrap()
+		.iter().map(|v| v.vtxo.id()).collect();
+
+	// vtxo_a stays spendable: the delegated participation didn't make
+	// it into the round because the interactive flow took priority on
+	// the overlapping vtxo b.
+	assert!(after_ids.contains(&vtxo_a),
+		"vtxo_a should still be spendable (delegated participation didn't proceed)");
+	// vtxo_b and vtxo_c are gone — refreshed by the interactive round.
+	assert!(!after_ids.contains(&vtxo_b),
+		"vtxo_b should have been refreshed by the interactive round");
+	assert!(!after_ids.contains(&vtxo_c),
+		"vtxo_c should have been refreshed by the interactive round");
+
+	assert_eq!(finished.nb_input_vtxos, 2,
+		"round should have forfeited exactly vtxo_b and vtxo_c");
 }
