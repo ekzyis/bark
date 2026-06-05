@@ -23,7 +23,8 @@ use futures::future::{join_all, try_join_all};
 use futures::{Stream, StreamExt};
 use log::{debug, error, info, trace, warn};
 
-use ark::{ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoRequest};
+use ark::{ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest};
+use ark::fees::VtxoFeeInfo;
 use ark::vtxo::Full;
 use ark::attestations::{DelegatedRoundParticipationAttestation, RoundAttemptAttestation};
 use ark::forfeit::HashLockedForfeitBundle;
@@ -47,6 +48,15 @@ use crate::subsystem::{RoundMovement, Subsystem};
 
 /// The type string for the hArk leaf transition
 const HARK_TRANSITION_KIND: &str = "hash-locked-cosigned";
+
+/// Multiplier applied to the expected refresh fee schedule when judging whether
+/// a delegated participation submitted on our behalf has an acceptable fee.
+///
+/// The fee in a delegated participation is decided by whoever submitted it
+/// (potentially a third-party delegator). We accept some slack over the
+/// canonical schedule, but reject anything more than this multiple — that
+/// caps how much a misbehaving delegator can siphon as fee.
+const MAX_DELEGATED_REFRESH_FEE_MULTIPLIER: u64 = 2;
 
 /// Struct to communicate your specific participation for an Ark round.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1281,6 +1291,35 @@ async fn update_funding_txid(
 }
 
 impl Wallet {
+	/// Check that an output VTXO returned for a delegated round is acceptable
+	/// to claim — i.e. it is well-formed against `funding_tx` (only failing
+	/// on the still-locked hark transition) and its policy references a
+	/// pubkey owned by this wallet.
+	///
+	/// The VTXO is still pre-preimage and is not stored locally.
+	pub(crate) async fn check_locked_round_output_vtxo(
+		&self,
+		vtxo: &Vtxo<Full>,
+		funding_tx: &Transaction,
+	) -> anyhow::Result<()> {
+		check_vtxo_fails_hash_lock(funding_tx, vtxo)
+			.with_context(|| format!("vtxo {} is not a valid locked output of {}",
+				vtxo.id(), funding_tx.compute_txid(),
+			))?;
+
+		let pubkey = vtxo.policy().as_pubkey()
+			.with_context(|| format!("vtxo {} has non-pubkey policy ({:?})",
+				vtxo.id(), vtxo.policy().policy_type(),
+			))?
+			.user_pubkey;
+		ensure!(self.inner.db.get_public_key_idx(&pubkey).await?.is_some(),
+			"vtxo {} policy pubkey {} is not owned by this wallet",
+			vtxo.id(), pubkey,
+		);
+
+		Ok(())
+	}
+
 	/// Load and lock a single given round state (by id), waiting for the lock.
 	///
 	/// Returns `Some(state)` if the round state is found and locked, `None`
@@ -1458,6 +1497,165 @@ impl Wallet {
 
 		let id = self.inner.db.store_round_state(&state).await?;
 		Ok(StoredRoundState::new(id, state))
+	}
+
+	/// Try to accept a delegated round participation we didn't submit ourselves.
+	///
+	/// Used after receiving a `RoundParticipationCompleted` mailbox message
+	/// for an `unlock_hash` we don't already have local state for — i.e. when
+	/// a third-party delegator submitted the participation on our behalf.
+	///
+	/// The server is queried for the participation's input ids and output
+	/// VTXOs. Inputs are resolved from the local DB or fetched and imported
+	/// via the `GetVtxo` RPC. Outputs are validated as well-formed locked
+	/// round outputs whose policies we own. Finally the round fee is checked
+	/// against the expected refresh schedule and a `RoundState` is persisted
+	/// so the existing `sync_pending_rounds` machinery can finish the round.
+	///
+	/// Returns `Some(id)` if a new round state was created, `None` if no
+	/// action was taken (already have local state, server doesn't know the
+	/// unlock_hash, or the round is still pending).
+	pub(crate) async fn try_accept_delegated_participation(
+		&self,
+		unlock_hash: UnlockHash,
+	) -> anyhow::Result<Option<RoundStateId>> {
+		// Skip if we already track this participation locally.
+		for state in self.pending_round_states().await? {
+			if state.state().unlock_hash() == Some(unlock_hash) {
+				trace!("Already have local round state for unlock_hash {}", unlock_hash);
+				return Ok(None);
+			}
+		}
+
+		let (mut srv, ark_info) = self.require_server().await?;
+
+		let resp = match srv.client.round_participation_status(
+			protos::RoundParticipationStatusRequest {
+				unlock_hash: unlock_hash.to_byte_array().to_vec(),
+			},
+		).await {
+			Ok(r) => r.into_inner(),
+			Err(err) if err.code() == tonic::Code::NotFound => {
+				trace!("Server doesn't know unlock_hash {}, nothing to accept", unlock_hash);
+				return Ok(None);
+			},
+			Err(err) => return Err(anyhow::Error::from(err)
+				.context("error fetching round participation status")),
+		};
+
+		let status = protos::RoundParticipationStatus::try_from(resp.status)
+			.context("unknown status from server")?;
+		if status == protos::RoundParticipationStatus::RoundPartPending {
+			trace!("Delegated participation {} still pending; nothing to accept yet",
+				unlock_hash,
+			);
+			return Ok(None);
+		}
+
+		let signed_funding_tx_bytes = resp.signed_funding_tx
+			.context("server returned no signed funding tx for non-pending delegated participation")?;
+		let signed_funding_tx = deserialize::<Transaction>(&signed_funding_tx_bytes)
+			.context("invalid signed funding tx bytes from server")?;
+
+		// Resolve input VTXOs: prefer local, fall back to server fetch+import.
+		let mut inputs = Vec::with_capacity(resp.input_vtxo_ids.len());
+		for id_bytes in resp.input_vtxo_ids {
+			let vtxo_id = VtxoId::from_slice(&id_bytes)
+				.context("invalid input vtxo id from server")?;
+			let vtxo = match self.inner.db.get_full_vtxo(vtxo_id).await? {
+				Some(v) => v,
+				None => {
+					let raw = srv.client.get_vtxo(protos::GetVtxoRequest {
+						vtxo_id: vtxo_id.to_bytes().to_vec(),
+					}).await.with_context(|| format!(
+						"server error fetching unknown input vtxo {}", vtxo_id,
+					))?.into_inner();
+					let vtxo = <Vtxo<Full>>::deserialize(&raw.vtxo)
+						.with_context(|| format!(
+							"invalid vtxo bytes from server for {}", vtxo_id,
+						))?;
+					// import_vtxo also validates the chain anchor and rejects
+					// VTXOs the wallet has no signable clause for.
+					self.import_vtxo(&vtxo).await.with_context(|| format!(
+						"could not import delegated input vtxo {}", vtxo_id,
+					))?;
+					vtxo
+				},
+			};
+			inputs.push(vtxo);
+		}
+
+		// Validate the output VTXOs the server bundled in the response.
+		let mut output_vtxos = Vec::with_capacity(resp.output_vtxos.len());
+		for output_bytes in &resp.output_vtxos {
+			let vtxo = <Vtxo<Full>>::deserialize(output_bytes)
+				.context("invalid output vtxo bytes from server")?;
+			self.check_locked_round_output_vtxo(&vtxo, &signed_funding_tx).await
+				.with_context(|| format!(
+					"output vtxo {} is not acceptable", vtxo.id(),
+				))?;
+			output_vtxos.push(vtxo);
+		}
+
+		let outputs = output_vtxos.iter()
+			.map(|v| VtxoRequest { policy: v.policy().clone(), amount: v.amount() })
+			.collect::<Vec<_>>();
+
+		// Fee gate. The delegator chose the input/output split, so guard
+		// against a delegator skimming an outsized fee.
+		let input_amount = inputs.iter().map(|v| v.amount()).sum::<Amount>();
+		let output_amount = outputs.iter().map(|r| r.amount).sum::<Amount>();
+		let actual_fee = input_amount.checked_sub(output_amount)
+			.context("outputs exceed inputs in delegated participation")?;
+		let tip = self.inner.chain.tip().await.context("chain source error")?;
+		let expected_fee = ark_info.fees.refresh.calculate(
+			inputs.iter().map(|v| VtxoFeeInfo::from_vtxo_and_tip(v, tip)),
+		).context("expected refresh fee overflowed")?;
+		let max_fee = expected_fee.checked_mul(MAX_DELEGATED_REFRESH_FEE_MULTIPLIER)
+			.context("max delegated fee overflowed")?;
+		ensure!(actual_fee <= max_fee,
+			"delegated participation fee {} exceeds max {} (expected ~{})",
+			actual_fee, max_fee, expected_fee,
+		);
+
+		let participation = RoundParticipation {
+			inputs,
+			outputs,
+			unblinded_mailbox_id: None,
+		};
+
+		// Track this acceptance as its own refresh movement on the wallet.
+		let mut movement = self.inner.movements.new_guarded_movement_with_update(
+			Subsystem::ROUND,
+			RoundMovement::Refresh.to_string(),
+			OnDropStatus::Failed,
+			participation.to_movement_update()?,
+		).await?;
+		let movement_id = movement.id();
+
+		let input_ids = participation.inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
+		if let Err(e) = self.lock_vtxos(&input_ids, Some(movement_id.into())).await {
+			movement.fail().await.context("error marking movement as failed")?;
+			return Err(e.context("failed to lock delegated participation input VTXOs"));
+		}
+
+		let state = RoundState::new_delegated(participation, unlock_hash, Some(movement_id));
+		let id = match self.inner.db.store_round_state(&state).await {
+			Ok(id) => id,
+			Err(e) => {
+				if let Err(unlock_err) = self.unlock_vtxos(&input_ids).await {
+					warn!("failed to unlock vtxos after store failure: {:#}", unlock_err);
+				}
+				movement.fail().await.context("error marking movement as failed")?;
+				return Err(e.context("failed to store delegated round state"));
+			},
+		};
+		movement.stop();
+
+		info!("Accepted delegated round participation with unlock_hash {} (round state #{})",
+			unlock_hash, id,
+		);
+		Ok(Some(id))
 	}
 
 	/// Get all pending round states

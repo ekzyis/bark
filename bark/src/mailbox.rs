@@ -266,9 +266,20 @@ impl Wallet {
 				}
 			}
 			Some(Message::RoundParticipationCompleted(m)) => {
+				let unlock_hash = UnlockHash::from_slice(&m.unlock_hash).ok();
 				info!("Server informed that round participation is ready, unlock_hash:{:?}",
-					UnlockHash::from_slice(&m.unlock_hash).ok(),
+					unlock_hash,
 				);
+				// First try to accept the participation, in case a delegator
+				// submitted it on our behalf and we have no local state yet;
+				// then sync, so the freshly created (or pre-existing) round
+				// state gets progressed in the same pass.
+				if let Some(unlock_hash) = unlock_hash {
+					if let Err(e) = self.try_accept_delegated_participation(unlock_hash).await {
+						error!("Error accepting delegated round participation \
+							for unlock_hash {}: {:#}", unlock_hash, e);
+					}
+				}
 				if let Err(e) = self.sync_pending_rounds().await {
 					error!("Error syncing pending rounds: {:#}", e);
 				}
