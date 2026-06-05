@@ -1670,17 +1670,18 @@ impl Wallet {
 		// the order of MB in debug builds — enough to overflow the
 		// 2 MB default stack of a `#[tokio::test]` worker if `sync()` is
 		// awaited from a frame that already carries other large futures.
+		//
+		// NB: no standalone `sync_mailbox()` branch — `sync_pending_rounds`
+		// drains the mailbox at its start, so adding a parallel
+		// `sync_mailbox` here would race against it (both branches fetch
+		// the same checkpoint and the same messages, leading to duplicate
+		// `process_mailbox_message` calls and duplicate movements).
 		futures::join!(
 			Box::pin(async {
 				// NB: order matters here, if syncing call fails,
 				// we still want to update the fee rates
 				if let Err(e) = self.inner.chain.update_fee_rates(self.inner.config.fallback_fee_rate).await {
 					warn!("Error updating fee rates: {:#}", e);
-				}
-			}),
-			Box::pin(async {
-				if let Err(e) = self.sync_mailbox().await {
-					warn!("Error in mailbox sync: {:#}", e);
 				}
 			}),
 			Box::pin(async {

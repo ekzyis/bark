@@ -1674,8 +1674,32 @@ impl Wallet {
 		Ok(ret)
 	}
 
-	/// Sync pending rounds that have finished but are waiting for confirmations
+	/// Sync pending rounds that have finished but are waiting for confirmations.
+	///
+	/// This also drains the mailbox first. Delegated round participations
+	/// are submitted to the server without writing local state (see
+	/// [`Wallet::join_next_round_delegated`]); the wallet only materializes
+	/// a local [`RoundState`] once the server posts a
+	/// `RoundParticipationCompleted` message to the mailbox and
+	/// [`Wallet::try_accept_delegated_participation`] picks it up. Library
+	/// integrations commonly poll `sync_pending_rounds` in a loop, so
+	/// reading the mailbox here is what bridges "submitted server-side"
+	/// to "tracked locally" — without it the delegated round would never
+	/// progress under that polling pattern.
 	pub async fn sync_pending_rounds(&self) -> anyhow::Result<HashMap<RoundStateId, RoundStatus>> {
+		if let Err(e) = self.sync_mailbox().await {
+			warn!("Error draining mailbox during sync_pending_rounds: {:#}", e);
+		}
+		self.sync_pending_rounds_inner().await
+	}
+
+	/// The state-iteration half of [`Self::sync_pending_rounds`], without
+	/// draining the mailbox. Used by the mailbox-completion handler which
+	/// is already running inside `sync_mailbox` and would otherwise
+	/// recurse.
+	pub(crate) async fn sync_pending_rounds_inner(
+		&self,
+	) -> anyhow::Result<HashMap<RoundStateId, RoundStatus>> {
 		let states = self.pending_round_states().await?;
 		if states.is_empty() {
 			return Ok(HashMap::new());
