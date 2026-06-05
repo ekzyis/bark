@@ -10,6 +10,16 @@ use tokio_stream::StreamExt;
 
 use crate::database::{Tx, NOARG};
 
+/// Above this many iterations a cascade loop emits an
+/// [OnchainSpendCascadeDeep] slog. Typical chains are 1-3 levels deep;
+/// reaching the threshold is a signal that a chain grew unexpectedly
+/// long or that something is wrong with the cascade's exit condition.
+pub(crate) const CASCADE_SOFT_THRESHOLD: u64 = 10;
+/// Hard ceiling on cascade iterations. Reaching it converts an
+/// otherwise infinite hang (holding row locks) into a loud failure
+/// the watchman will retry on the next tick.
+pub(crate) const CASCADE_HARD_LIMIT: u64 = 1000;
+
 impl<'t> Tx<'t> {
 	/// Add all vtxos whose vtxo_txid matches `funding_txid` to the frontier.
 	///
@@ -80,19 +90,82 @@ impl<'t> Tx<'t> {
 	}
 
 	/// Register a spend for a vtxo at a given block height and txid.
+	///
+	/// Sets `onchain_spent_height`, `onchain_spent_txid` and
+	/// `onchain_dead_by_txid = onchain_spent_txid` on the directly-spent
+	/// vtxo. When the spending txid does NOT match the vtxo's
+	/// `oor_spent_txid` (a sweep or exit, not a server continuation),
+	/// also walks the forfeit chain and marks every descendant with
+	/// `onchain_dead_by_txid = txid`: those forfeit txs can never confirm
+	/// because the ancestor's UTXO has been consumed.
 	pub async fn register_vtxo_spend(
 		&self,
 		vtxo_id: VtxoId,
 		height: BlockHeight,
 		txid: Txid,
 	) -> anyhow::Result<()> {
-		let stmt = self.prepare_typed("
-			UPDATE vtxo
-			SET onchain_spent_height = $2, onchain_spent_txid = $3, updated_at = NOW()
-			WHERE vtxo_id = $1 AND onchain_spent_height IS NULL
-		", &[Type::TEXT, Type::INT4, Type::TEXT]).await?;
+		let vtxo_id_str = vtxo_id.to_string();
+		let txid_str = txid.to_string();
 
-		self.execute(&stmt, &[&vtxo_id.to_string(), &(height as i32), &txid.to_string()]).await?;
+		// Sets onchain_dead_by_txid on the root, regardless of kind:
+		// either spend type makes the directly-spent UTXO dead. Returns
+		// is_continuation so we can decide whether to cascade.
+		// (oor_spent_txid = $3) is NULL when oor_spent_txid is NULL, and
+		// Option<bool>::None unwraps to false — exactly the
+		// non-continuation behaviour we want.
+		let row = self.query_opt("
+			UPDATE vtxo
+			SET onchain_spent_height = $2,
+				onchain_spent_txid = $3,
+				onchain_dead_by_txid = $3,
+				updated_at = NOW()
+			WHERE vtxo_id = $1 AND onchain_spent_height IS NULL
+			RETURNING (oor_spent_txid = $3) AS is_continuation
+		", &[&vtxo_id_str, &(height as i32), &txid_str]).await?;
+
+		let is_continuation = row.and_then(|r|
+			r.get::<_, Option<bool>>("is_continuation")
+		).unwrap_or(false);
+
+		if is_continuation {
+			return Ok(());
+		}
+
+		// Sweep / exit: walk the forfeit chain and mark descendants as
+		// dead by this on-chain txid. One level per UPDATE so a
+		// concurrently-inserted descendant picks up the marker on a
+		// later iteration; see propagate_onchain_dead for the same
+		// pattern and rationale.
+		let mut iterations = 0u64;
+		let mut rows_total = 0u64;
+		loop {
+			if iterations >= CASCADE_HARD_LIMIT {
+				bail!("register_vtxo_spend cascade exceeded {} iterations \
+					(txid {})", CASCADE_HARD_LIMIT, txid_str);
+			}
+			iterations += 1;
+			let n = self.execute("
+				UPDATE vtxo
+				SET onchain_dead_by_txid = $1, updated_at = NOW()
+				WHERE onchain_dead_by_txid IS NULL
+				AND vtxo_txid IN (
+					SELECT oor_spent_txid FROM vtxo
+					WHERE oor_spent_txid IS NOT NULL
+					AND onchain_dead_by_txid = $1
+				)
+			", &[&txid_str]).await?;
+			rows_total += n;
+			if n == 0 {
+				break;
+			}
+		}
+		if iterations > CASCADE_SOFT_THRESHOLD {
+			slog!(OnchainSpendCascadeDeep,
+				site: "register_vtxo_spend".to_string(),
+				iterations: iterations,
+				rows_total: rows_total,
+			);
+		}
 
 		Ok(())
 	}
@@ -179,7 +252,9 @@ impl<'t> Tx<'t> {
 	}
 
 	/// Rollback frontier state after a chain reorg.
-	/// Clears confirmed_height and spent data for entries above the fork point.
+	/// Clears confirmed_height + the direct on-chain spend columns on
+	/// rolled-back rows, then cascade-clears `onchain_dead_by_txid` on
+	/// descendants whose dead-marker root just got rolled back.
 	pub async fn reorg_frontier(&self, height: BlockHeight) -> anyhow::Result<()> {
 		let stmt = self.prepare_typed("
 			UPDATE vtxo SET confirmed_height = NULL, updated_at = NOW()
@@ -187,12 +262,59 @@ impl<'t> Tx<'t> {
 		", &[Type::INT4]).await?;
 		self.execute(&stmt, &[&(height as i32)]).await?;
 
-		let stmt = self.prepare_typed("
+		// Lock the vtxo rows whose on-chain spend is being rolled back.
+		// Serializes against propagate_onchain_dead which locks the same
+		// rows via SELECT FOR UPDATE when inheriting on-chain spend status.
+		self.execute("
+			SELECT vtxo_id FROM vtxo WHERE onchain_spent_height > $1
+			FOR UPDATE
+		", &[&(height as i32)]).await?;
+
+		// Clear the direct columns on the base set (the root also has
+		// onchain_dead_by_txid set; clearing it here together).
+		self.execute("
 			UPDATE vtxo
-			SET onchain_spent_height = NULL, onchain_spent_txid = NULL, updated_at = NOW()
+			SET onchain_spent_height = NULL,
+				onchain_spent_txid = NULL,
+				onchain_dead_by_txid = NULL,
+				updated_at = NOW()
 			WHERE onchain_spent_height > $1
-		", &[Type::INT4]).await?;
-		self.execute(&stmt, &[&(height as i32)]).await?;
+		", &[&(height as i32)]).await?;
+
+		// Cascade-clear onchain_dead_by_txid on descendants whose
+		// parent (via vtxo_txid = parent.oor_spent_txid) no longer
+		// carries the marker. Iterate until no more matches; see the
+		// comment on the cascade in register_vtxo_spend for why this
+		// uses a loop instead of a recursive CTE.
+		let mut iterations = 0u64;
+		let mut rows_total = 0u64;
+		loop {
+			if iterations >= CASCADE_HARD_LIMIT {
+				bail!("reorg_frontier cascade exceeded {} iterations \
+					(height {})", CASCADE_HARD_LIMIT, height);
+			}
+			iterations += 1;
+			let n = self.execute("
+				UPDATE vtxo AS child
+				SET onchain_dead_by_txid = NULL, updated_at = NOW()
+				FROM vtxo AS parent
+				WHERE child.onchain_dead_by_txid IS NOT NULL
+				AND parent.oor_spent_txid IS NOT NULL
+				AND child.vtxo_txid = parent.oor_spent_txid
+				AND parent.onchain_dead_by_txid IS NULL
+			", &[]).await?;
+			rows_total += n;
+			if n == 0 {
+				break;
+			}
+		}
+		if iterations > CASCADE_SOFT_THRESHOLD {
+			slog!(OnchainSpendCascadeDeep,
+				site: "reorg_frontier".to_string(),
+				iterations: iterations,
+				rows_total: rows_total,
+			);
+		}
 
 		Ok(())
 	}

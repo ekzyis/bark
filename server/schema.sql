@@ -410,6 +410,7 @@ BEGIN
 		lightning_htlc_subscription_id, banned_until_height,
 		spend_state,
 		frontier_at, confirmed_height, onchain_spent_height, onchain_spent_txid,
+		onchain_dead_by_txid,
 		created_at, updated_at
 	) VALUES (
 		OLD.id, OLD.vtxo_id, OLD.vtxo_txid, OLD.vtxo, OLD.expiry, OLD.exit_delta, OLD.policy_type, OLD.policy,
@@ -418,6 +419,7 @@ BEGIN
 		OLD.lightning_htlc_subscription_id, OLD.banned_until_height,
 		OLD.spend_state,
 		OLD.frontier_at, OLD.confirmed_height, OLD.onchain_spent_height, OLD.onchain_spent_txid,
+		OLD.onchain_dead_by_txid,
 		OLD.created_at, OLD.updated_at
 	);
 
@@ -1235,7 +1237,8 @@ CREATE TABLE public.vtxo (
     frontier_at timestamp with time zone,
     confirmed_height integer,
     onchain_spent_height integer,
-    onchain_spent_txid text
+    onchain_spent_txid text,
+    onchain_dead_by_txid text
 );
 
 
@@ -1267,7 +1270,8 @@ CREATE TABLE public.vtxo_history (
     frontier_at timestamp with time zone,
     confirmed_height integer,
     onchain_spent_height integer,
-    onchain_spent_txid text
+    onchain_spent_txid text,
+    onchain_dead_by_txid text
 );
 
 
@@ -2008,6 +2012,13 @@ CREATE INDEX vtxo_created_at_ix ON public.vtxo USING btree (created_at);
 --
 
 CREATE INDEX vtxo_mailbox_unblinded_mailbox_id_checkpoint_ix ON public.mailbox USING btree (unblinded_mailbox_id, checkpoint);
+
+
+--
+-- Name: vtxo_onchain_dead_by_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_dead_by_txid_ix ON public.vtxo USING btree (onchain_dead_by_txid) WHERE (onchain_dead_by_txid IS NOT NULL);
 
 
 --

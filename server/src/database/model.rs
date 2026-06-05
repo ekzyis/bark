@@ -115,6 +115,14 @@ pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	/// this so unregistered vtxos can't be used as inputs.
 	pub spend_state: SpendState,
 
+	/// The on-chain txid responsible for this vtxo's lineage being
+	/// dead. On the directly on-chain-spent vtxo this is the spending
+	/// txid (and equals `onchain_spent_txid`); on forfeit descendants
+	/// of a Swept / Exited ancestor it is the ancestor's spending txid
+	/// cascaded down the forfeit chain. `check_spendable` rejects when
+	/// this is set.
+	pub onchain_dead_by_txid: Option<Txid>,
+
 	/// If this is a board vtxo, the time at which it was swept.
 	pub created_at: DateTime<Local>,
 	pub updated_at: DateTime<Local>,
@@ -133,6 +141,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					offboarded_in: self.offboarded_in,
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
+					onchain_dead_by_txid: self.onchain_dead_by_txid,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -147,6 +156,7 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					offboarded_in: self.offboarded_in,
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
+					onchain_dead_by_txid: self.onchain_dead_by_txid,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -211,6 +221,10 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Full, P> {
 				.map(|h| u32::try_from(h))
 				.transpose()?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
+			onchain_dead_by_txid: row
+				.get::<_, Option<&str>>("onchain_dead_by_txid")
+				.map(|txid| Txid::from_str(txid))
+				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -256,6 +270,10 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Bare, P> {
 				.map(|h| u32::try_from(h))
 				.transpose()?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
+			onchain_dead_by_txid: row
+				.get::<_, Option<&str>>("onchain_dead_by_txid")
+				.map(|txid| Txid::from_str(txid))
+				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -384,6 +402,7 @@ mod test {
 			offboarded_in: None,
 			banned_until_height: None,
 			spend_state: SpendState::Spendable,
+			onchain_dead_by_txid: None,
 			created_at: Local::now(),
 			updated_at: Local::now(),
 		}
