@@ -328,6 +328,7 @@ mod lightning;
 mod mailbox;
 mod notification;
 mod offboard;
+mod recovery_blob;
 #[cfg(feature = "socks5-proxy")]
 mod proxy;
 mod psbtext;
@@ -394,6 +395,9 @@ const VTXO_KEYS_INDEX: u32 = 0;
 const MAILBOX_KEY_INDEX: u32 = 1;
 /// Derivation index used to generate keypair for the recovery mailbox
 const RECOVERY_MAILBOX_KEY_INDEX: u32 = 2;
+/// Derivation index used to derive the symmetric key for encrypting
+/// recovery blobs (the full-signed VTXOs stored server-side).
+const RECOVERY_BLOB_KEY_INDEX: u32 = 3;
 const MISSING_SERVER_TRANSPORT_HELP: &str =
 	"This build of bark-wallet does not include an Ark server transport backend. Enable feature `bark-wallet/native` or `bark-wallet/wasm-web` to use server-backed wallet functionality.";
 
@@ -586,6 +590,15 @@ impl WalletSeed {
 	fn to_recovery_mailbox_keypair(&self) -> Keypair {
 		let mailbox_path = [ChildNumber::from_hardened_idx(RECOVERY_MAILBOX_KEY_INDEX).unwrap()];
 		self.master.derive_priv(&SECP, &mailbox_path).unwrap().to_keypair(&SECP)
+	}
+
+	/// 32-byte symmetric key used to AEAD-encrypt recovery blobs.
+	///
+	/// Derived from the seed; the server never sees this key.
+	fn to_recovery_blob_key(&self) -> [u8; 32] {
+		let path = [ChildNumber::from_hardened_idx(RECOVERY_BLOB_KEY_INDEX).unwrap()];
+		let xpriv = self.master.derive_priv(&SECP, &path).unwrap();
+		xpriv.private_key.secret_bytes()
 	}
 }
 
@@ -1321,6 +1334,49 @@ impl Wallet {
 		}
 
 		Ok(false)
+	}
+
+	/// Encrypt a fully-signed VTXO for the server's recovery storage.
+	///
+	/// The server stores the resulting bytes opaquely and cannot decrypt;
+	/// only a wallet derived from the same seed can.
+	pub(crate) fn encrypt_recovery_blob(&self, vtxo: &Vtxo<Full>) -> anyhow::Result<Vec<u8>> {
+		let key = self.inner.seed.to_recovery_blob_key();
+		crate::recovery_blob::encrypt(&key, vtxo)
+	}
+
+	/// Decrypt a recovery blob fetched from the server. Inverse of
+	/// [`encrypt_recovery_blob`].
+	pub(crate) fn decrypt_recovery_blob(&self, blob: &[u8]) -> anyhow::Result<Vtxo<Full>> {
+		let key = self.inner.seed.to_recovery_blob_key();
+		crate::recovery_blob::decrypt(&key, blob)
+	}
+
+	/// Recover a VTXO from the server by ID.
+	///
+	/// Used by the seed-recovery flow: given a vtxo ID (typically read from
+	/// the recovery mailbox), fetch the encrypted recovery blob from the
+	/// server, decrypt it with the seed-derived key, and import the
+	/// resulting fully-signed VTXO.
+	///
+	/// Fails if the server has no blob stored for this vtxo (legacy upload
+	/// or non-recovery client) — the unsigned bytes alone are not enough
+	/// for a unilateral exit.
+	pub async fn recover_vtxo(&self, vtxo_id: VtxoId) -> anyhow::Result<()> {
+		let (mut srv, _) = self.require_server().await?;
+		let resp = srv.client.get_vtxo(protos::GetVtxoRequest {
+			vtxo_id: vtxo_id.to_bytes().to_vec(),
+		}).await.context("failed to fetch vtxo from server")?.into_inner();
+
+		let blob = resp.encrypted_blob
+			.filter(|b| !b.is_empty())
+			.ok_or_else(|| anyhow!("server has no recovery blob for vtxo {}", vtxo_id))?;
+		let vtxo = self.decrypt_recovery_blob(&blob)
+			.context("failed to decrypt recovery blob")?;
+		if vtxo.id() != vtxo_id {
+			bail!("recovered vtxo id {} does not match requested {}", vtxo.id(), vtxo_id);
+		}
+		self.import_vtxo(&vtxo).await
 	}
 
 	/// Manually import a VTXO into the wallet.
@@ -2142,8 +2198,13 @@ impl Wallet {
 		}
 
 		let (mut srv, _) = self.require_server().await?;
+		let encrypted_blobs = vtxos.iter()
+			.map(|v| self.encrypt_recovery_blob(v.as_ref()))
+			.collect::<anyhow::Result<Vec<_>>>()
+			.context("failed to encrypt recovery blobs")?;
 		srv.client.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
 			vtxos: vtxos.iter().map(|v| v.as_ref().serialize()).collect(),
+			encrypted_blobs,
 		}).await.context("failed to register vtxo transactions")?;
 
 		Ok(())

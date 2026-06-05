@@ -33,7 +33,9 @@ pub mod utils;
 
 
 use crate::database::BlockTable;
-use crate::database::tree::VtxoTreeUpdate;
+use crate::database::tree::{
+	VtxoTreeUpdate, ENCRYPTED_BLOB_OVERHEAD, MAX_ENCRYPTED_BLOB_LEN,
+};
 pub use crate::intman::{CAPTAIND_API_KEY, CAPTAIND_CLI_API_KEY};
 pub use crate::config::Config;
 
@@ -54,7 +56,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::{info, trace, warn};
 
-use ark::{Vtxo, VtxoId, VtxoRequest};
+use ark::{ProtocolEncoding, Vtxo, VtxoId, VtxoRequest};
 use ark::vtxo::{Full, VtxoRef};
 use ark::board::BoardBuilder;
 use ark::fees::validate_and_subtract_fee;
@@ -199,6 +201,27 @@ pub struct Server {
 	watchman_handle: Option<watchman::WatchmanHandle>,
 	pending_offboards: parking_lot::Mutex<TimedEntryMap<Txid, Option<offboards::PendingOffboard>>>,
 	fee_estimator: Arc<FeeEstimator>,
+}
+
+/// Strictly validate a client-provided encrypted recovery blob against
+/// the cleartext signed vtxo it accompanies. Rejects anything that doesn't
+/// match `plaintext.len() + ENCRYPTED_BLOB_OVERHEAD` (no padding allowed,
+/// no truncation) and anything above the hard upper bound. Together these
+/// bound steady-state storage tightly to validated vtxo creation.
+fn validate_encrypted_blob_size(blob: &[u8], vtxo: &Vtxo<Full>) -> anyhow::Result<()> {
+	if blob.len() > MAX_ENCRYPTED_BLOB_LEN {
+		return badarg!("encrypted_blob {} bytes exceeds max {}",
+			blob.len(), MAX_ENCRYPTED_BLOB_LEN);
+	}
+	let expected = vtxo.serialize().len() + ENCRYPTED_BLOB_OVERHEAD;
+	if blob.len() != expected {
+		return badarg!(
+			"encrypted_blob size mismatch: got {}, expected {} (= plaintext {} + AEAD overhead {})",
+			blob.len(), expected,
+			vtxo.serialize().len(), ENCRYPTED_BLOB_OVERHEAD,
+		);
+	}
+	Ok(())
 }
 
 impl Server {
@@ -717,8 +740,12 @@ impl Server {
 	/// - The funding transaction has sufficient confirmations
 	/// - The VTXO is fully valid
 	/// - The VTXO is actually a board (not another VTXO type)
-	#[tracing::instrument(skip(self, vtxo))]
-	pub async fn register_board(&self, vtxo: Vtxo<Full>) -> anyhow::Result<()> {
+	#[tracing::instrument(skip(self, vtxo, encrypted_blob))]
+	pub async fn register_board(
+		&self,
+		vtxo: Vtxo<Full>,
+		encrypted_blob: Option<Vec<u8>>,
+	) -> anyhow::Result<()> {
 		let funding_txid = vtxo.chain_anchor().txid;
 		let funding_vout = vtxo.chain_anchor().vout;
 		let tx_info = bcd::custom_get_raw_transaction_info(&self.bitcoind, funding_txid, None).await
@@ -763,16 +790,32 @@ impl Server {
 		let builder = BoardBuilder::new_from_vtxo(&vtxo, &funding_tx, self.server_pubkey)
 			.badarg("vtxo is not a board")?;
 
+		// If the client uploaded a recovery blob, validate its size strictly
+		// before persisting (exact AEAD overhead + hard upper bound). The
+		// blob is opaque ciphertext to the server; we can't validate the
+		// contents, but the size is bounded by the cleartext vtxo we just
+		// validated.
+		let blob_entry = match encrypted_blob {
+			Some(blob) if !blob.is_empty() => {
+				validate_encrypted_blob_size(&blob, &vtxo)?;
+				Some((vtxo.id(), blob))
+			},
+			_ => None,
+		};
+
 		// insert_spendable_vtxos uses ON CONFLICT DO NOTHING, so an idempotent
 		// retry inserts zero rows. We gate the board metric on the actual
 		// inserted-row count returned by execute_vtxo_tree_update, which makes
 		// the fresh-vs-retry decision atomic with the write rather than
 		// depending on a separate racy pre-read.
-		let update = VtxoTreeUpdate::new()
+		let mut update = VtxoTreeUpdate::new()
 			.upsert_funding_tx(&funding_tx)
 			.upsert_unsigned_tx([builder.exit_txid()])
 			.insert_spendable_vtxos(builder.build_internal_unsigned_vtxos())
 			.mark_vtxos_oor_spent(builder.spend_info());
+		if let Some(entry) = blob_entry {
+			update = update.set_encrypted_blob([entry]);
+		}
 		let inserted = self.db.write(async |t| {
 			let inserted = t.execute_vtxo_tree_update(update).await?;
 			t.add_funding_vtxos_to_frontier(funding_txid, Some(confirmed_height)).await
@@ -803,11 +846,21 @@ impl Server {
 	pub async fn store_vtxo_transactions(
 		&self,
 		vtxos: impl IntoIterator<Item = impl AsRef<Vtxo<Full>>>,
+		encrypted_blobs: Vec<Vec<u8>>,
 	) -> anyhow::Result<()> {
 		let mut signed_txs: Vec<Transaction> = Vec::new();
 		let mut seen_txids: HashSet<Txid> = HashSet::new();
 		let mut registered_ids: Vec<VtxoId> = Vec::new();
-		for vtxo in vtxos {
+		let mut encrypted_blob_entries: Vec<(VtxoId, Vec<u8>)> = Vec::new();
+		// `encrypted_blobs` is either empty (legacy client) or parallel to vtxos.
+		let vtxos: Vec<_> = vtxos.into_iter().collect();
+		if !encrypted_blobs.is_empty() && encrypted_blobs.len() != vtxos.len() {
+			return badarg!(
+				"encrypted_blobs length {} does not match vtxos length {}",
+				encrypted_blobs.len(), vtxos.len(),
+			);
+		}
+		for (idx, vtxo) in vtxos.iter().enumerate() {
 			let vtxo = vtxo.as_ref();
 			let vtxo_id = vtxo.id();
 
@@ -849,13 +902,22 @@ impl Server {
 			}
 
 			registered_ids.push(vtxo_id);
+
+			if let Some(blob) = encrypted_blobs.get(idx) {
+				if !blob.is_empty() {
+					validate_encrypted_blob_size(blob, vtxo)?;
+					encrypted_blob_entries.push((vtxo_id, blob.clone()));
+				}
+			}
 		}
 
-		// Upsert the signed chain and flip the vtxos from `unregistered`
-		// to `spendable` in a single tx. Any vtxo already in another state
-		// (e.g. spendable from a round output, or spent) is left alone.
+		// Upsert the signed chain, persist any client-provided recovery
+		// blobs, and flip the vtxos from `unregistered` to `spendable` in
+		// a single tx. Any vtxo already in another state (e.g. spendable
+		// from a round output, or spent) is left alone.
 		let update = VtxoTreeUpdate::new()
 			.upsert_signed_tx(signed_txs)
+			.set_encrypted_blob(encrypted_blob_entries)
 			.mark_vtxos_registered(registered_ids);
 		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
 		Ok(())

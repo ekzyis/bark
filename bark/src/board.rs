@@ -280,9 +280,16 @@ impl Wallet {
 		let vtxo = self.inner.db.get_full_vtxo(vtxo_id).await?
 			.with_context(|| format!("VTXO doesn't exist: {}", vtxo_id))?;
 
+		// Encrypt the fully-signed vtxo under a seed-derived key so a
+		// recovered wallet can fetch it from the server and decrypt; the
+		// server never sees the plaintext recovery blob.
+		let encrypted_blob = self.encrypt_recovery_blob(&vtxo)
+			.context("failed to encrypt board recovery blob")?;
+
 		// Register the vtxo with the server
 		srv.client.register_board_vtxo(protos::BoardVtxoRequest {
 			board_vtxo: vtxo.serialize(),
+			encrypted_blob: Some(encrypted_blob),
 		}).await.context("error registering board with the Ark server")?;
 
 		// Remember that we have stored the vtxo

@@ -36,6 +36,20 @@ struct UndoRoundUpdate {
 	round_id: i64,
 }
 
+struct EncryptedBlobUpdate {
+	vtxo_id: VtxoId,
+	blob: Vec<u8>,
+}
+
+/// Hard upper bound on a single recovery blob, enforced server-side. The
+/// blob carries an AEAD-encrypted serialized VTXO; even with protocol-
+/// encoding growth this cap keeps storage auditable. Must match (or exceed)
+/// the client-side constant in `bark::recovery_blob::MAX_BLOB_LEN`.
+pub const MAX_ENCRYPTED_BLOB_LEN: usize = 64 * 1024;
+/// AEAD overhead the client adds on top of the serialized VTXO plaintext
+/// (12-byte nonce + 16-byte Poly1305 tag).
+pub const ENCRYPTED_BLOB_OVERHEAD: usize = 28;
+
 // -- Internal types --
 
 /// Pre-built column arrays for a batched VTXO INSERT using UNNEST.
@@ -143,6 +157,7 @@ struct VtxoUpdates {
 	round_unspends: Vec<UndoRoundUpdate>,
 	claims: Vec<VtxoId>,
 	registrations: Vec<VtxoId>,
+	encrypted_blob_sets: Vec<EncryptedBlobUpdate>,
 }
 
 impl VtxoUpdates {
@@ -155,6 +170,7 @@ impl VtxoUpdates {
 			round_unspends: Vec::new(),
 			claims: Vec::new(),
 			registrations: Vec::new(),
+			encrypted_blob_sets: Vec::new(),
 		}
 	}
 
@@ -398,6 +414,32 @@ impl VtxoTreeUpdate {
 		self
 	}
 
+	/// Backfill the AEAD-encrypted recovery blob for existing vtxos.
+	///
+	/// The blob carries the client-encrypted fully-signed Vtxo<Full>, so
+	/// that a seed-only recovery wallet can fetch the ciphertext and
+	/// decrypt it. The server never sees the key.
+	///
+	/// Immutable once set: applying this twice to the same vtxo only
+	/// writes on the first call. Subsequent writes are silently dropped
+	/// by the SQL `WHERE encrypted_blob IS NULL` guard. This blocks a
+	/// client from churning storage by re-uploading replacement
+	/// ciphertexts.
+	///
+	/// Caller MUST have already validated each blob's size (exact match
+	/// against `plaintext.len() + 28` and `<= MAX_ENCRYPTED_BLOB_LEN`).
+	pub fn set_encrypted_blob(
+		mut self,
+		entries: impl IntoIterator<Item = (VtxoId, Vec<u8>)>,
+	) -> Self {
+		for (vtxo_id, blob) in entries {
+			self.vtxo_updates.encrypted_blob_sets.push(EncryptedBlobUpdate {
+				vtxo_id, blob,
+			});
+		}
+		self
+	}
+
 	/// Transition unregistered vtxos to spendable. Called from
 	/// `register_vtxo_transactions` after the signed tx chain is uploaded.
 	///
@@ -522,6 +564,7 @@ async fn apply_vtxo_updates(
 	do_undo_round_updates(tx, &vu.round_unspends).await?;
 	do_claim_updates(tx, &vu.claims).await?;
 	do_register_updates(tx, &vu.registrations).await?;
+	do_encrypted_blob_sets(tx, &vu.encrypted_blob_sets).await?;
 	Ok(())
 }
 
@@ -718,6 +761,24 @@ async fn do_register_updates(
 		UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
 		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'unregistered'
 	", &[&ids]).await.context("failed to mark VTXOs as registered")?;
+	Ok(())
+}
+
+/// Set the AEAD-encrypted recovery blob on existing vtxos. Only writes
+/// rows where `encrypted_blob IS NULL` — blob is immutable once set.
+async fn do_encrypted_blob_sets(
+	tx: &tokio_postgres::Transaction<'_>,
+	updates: &[EncryptedBlobUpdate],
+) -> anyhow::Result<()> {
+	if updates.is_empty() { return Ok(()) }
+	let ids: Vec<String> = updates.iter().map(|u| u.vtxo_id.to_string()).collect();
+	let blobs: Vec<Vec<u8>> = updates.iter().map(|u| u.blob.clone()).collect();
+	tx.execute("
+		UPDATE vtxo SET encrypted_blob = u.blob, updated_at = NOW()
+		FROM UNNEST($1::text[], $2::bytea[]) AS u(vtxo_id, blob)
+		WHERE vtxo.vtxo_id = u.vtxo_id
+			AND vtxo.encrypted_blob IS NULL
+	", &[&ids, &blobs]).await.context("failed to set encrypted_blob")?;
 	Ok(())
 }
 

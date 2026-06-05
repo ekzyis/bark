@@ -1602,6 +1602,7 @@ async fn test_register_board() {
 
 	let register_request = protos::BoardVtxoRequest {
 		board_vtxo: vtxo.serialize(),
+		encrypted_blob: None,
 	};
 	srv.wait_for_sync_height(current_height).await;
 
@@ -1686,6 +1687,7 @@ async fn test_register_board() {
 	// Try to register the board with the wrong server pubkey - should fail
 	let register_request = protos::BoardVtxoRequest {
 		board_vtxo: vtxo.serialize(),
+		encrypted_blob: None,
 	};
 	let err = rpc.register_board_vtxo(register_request).await.unwrap_err();
 	assert!(err.message().contains("server pubkey"), "err: {err}");

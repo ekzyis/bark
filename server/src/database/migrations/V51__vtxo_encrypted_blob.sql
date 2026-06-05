@@ -1,0 +1,16 @@
+-- Add encrypted_blob column for wallet recovery.
+--
+-- The client encrypts the fully-signed Vtxo<Full> with a key derived from
+-- its seed and uploads the ciphertext alongside the cleartext signed vtxo.
+-- The server validates the cleartext, then stores only the ciphertext here
+-- (the cleartext signed bytes are dropped after validation). This means
+-- the server cannot unilaterally broadcast user exit transactions while
+-- still letting a seed-only recovery wallet fetch the ciphertext and
+-- decrypt to obtain the fully-signed vtxo.
+--
+-- Nullable so that pre-existing rows remain valid; new rows from clients
+-- that support recovery populate the column.
+--
+-- Deliberately excluded from the vtxo_history trigger to avoid doubling
+-- storage cost on every UPDATE.
+ALTER TABLE vtxo ADD COLUMN encrypted_blob bytea;

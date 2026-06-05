@@ -1218,7 +1218,8 @@ CREATE TABLE public.vtxo (
     amount bigint NOT NULL,
     anchor_point text NOT NULL,
     banned_until_height integer,
-    spend_state public.spend_state NOT NULL
+    spend_state public.spend_state NOT NULL,
+    encrypted_blob bytea
 );
 
 
