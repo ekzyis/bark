@@ -981,19 +981,19 @@ async fn progress_delegated(
 		);
 	}
 
-	let funding_tx_bytes = resp.round_funding_tx
-		.context("funding txid should be provided when status is not pending")
+	let signed_funding_tx_bytes = resp.signed_funding_tx
+		.context("signed funding tx must be provided when status is not pending")
 		.map_err(HarkForfeitError::Err)?;
-	let funding_tx = deserialize::<Transaction>(&funding_tx_bytes)
-		.context("invalid funding txid")
+	let signed_funding_tx = deserialize::<Transaction>(&signed_funding_tx_bytes)
+		.context("invalid signed funding tx")
 		.map_err(HarkForfeitError::Err)?;
-	let funding_txid = funding_tx.compute_txid();
-	trace!("Funding tx for round participation with unlock hash {}: {} ({})",
-		unlock_hash, funding_tx.compute_txid(), funding_tx_bytes.as_hex(),
+	let funding_txid = signed_funding_tx.compute_txid();
+	trace!("Signed funding tx for round participation with unlock hash {}: {} ({})",
+		unlock_hash, funding_txid, signed_funding_tx_bytes.as_hex(),
 	);
 
 	// Check the confirmation status of the funding tx
-	match check_funding_tx_confirmations(wallet, funding_txid, &funding_tx).await {
+	match check_funding_tx_confirmations(wallet, funding_txid, &signed_funding_tx).await {
 		Ok(true) => {},
 		Ok(false) => return Ok(HarkProgressResult::FundingTxUnconfirmed { funding_txid }),
 		Err(e) => return Err(HarkForfeitError::Err(e.context("checking funding tx confirmations"))),
@@ -1006,15 +1006,15 @@ async fn progress_delegated(
 		.map_err(HarkForfeitError::Err)?;
 
 	// Check that the vtxos match our participation in the exact order
-	check_round_matches_participation(participation, &new_vtxos, &funding_tx)
+	check_round_matches_participation(participation, &new_vtxos, &signed_funding_tx)
 		.context("new VTXOs received from server don't match our participation")
 		.map_err(HarkForfeitError::Err)?;
 
-	hark_vtxo_swap(wallet, participation, &mut new_vtxos, &funding_tx, unlock_hash).await
+	hark_vtxo_swap(wallet, participation, &mut new_vtxos, &signed_funding_tx, unlock_hash).await
 		.context("error forfeiting hArk VTXOs")
 		.map_err(HarkForfeitError::SentForfeits)?;
 
-	Ok(HarkProgressResult::Ok { funding_tx, new_vtxos })
+	Ok(HarkProgressResult::Ok { funding_tx: signed_funding_tx, new_vtxos })
 }
 
 async fn progress_attempt(
