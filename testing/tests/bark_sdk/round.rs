@@ -1,6 +1,7 @@
 use ark::ProtocolEncoding;
 use ark::attestations::DelegatedRoundParticipationAttestation;
 use ark::tree::signed::UnlockHash;
+use bark::movement::MovementStatus;
 use bitcoin::hashes::Hash;
 
 use ark_testing::{TestContext, btc, sat, secs};
@@ -129,4 +130,66 @@ async fn accept_delegated_participation_via_mailbox() {
 		protos::RoundParticipationStatus::RoundPartReleased as i32,
 		"server should have released the participation",
 	);
+}
+
+#[tokio::test]
+async fn test_delegated_refresh() {
+	//! End-to-end delegated refresh from the bark client's view:
+	//! submit, trigger, confirm, sync — wallet only learns about the
+	//! round on mailbox sync.
+
+	let ctx = TestContext::new("bark_sdk/test_delegated_refresh").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let wallet = ctx.bark_sdk("bark", &srv).boarded(sat(800_000)).create().await;
+
+	let input_id = wallet.spendable_vtxos().await.unwrap()[0].vtxo.id();
+
+	assert!(wallet.refresh_vtxos_delegated([input_id]).await.unwrap(),
+		"should submit a delegated participation");
+
+	// Submit doesn't write anything locally and a sync before the round
+	// runs is a no-op.
+	wallet.sync_pending_rounds().await.expect("sync_pending_rounds");
+	assert!(wallet.pending_round_states().await.unwrap().is_empty());
+	wallet.sync_pending_rounds().await.expect("sync_pending_rounds");
+	assert!(wallet.pending_round_states().await.unwrap().is_empty());
+
+	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	srv.trigger_round().await;
+	log_round_finished.recv().wait(secs(30)).await.expect("round finished");
+
+	// After the round runs, sync pulls the mailbox completion and
+	// accepts the participation locally. The funding tx isn't confirmed
+	// yet so the state stays pending — not yet finalized.
+	wallet.sync_pending_rounds().await.expect("sync_pending_rounds");
+	let pending = wallet.pending_round_states().await.unwrap();
+	assert_eq!(pending.len(), 1,
+		"sync should have accepted the participation as a pending round");
+	let state = pending[0].state();
+	assert!(state.unlock_hash().is_some(), "delegated round has an unlock_hash");
+	assert!(state.funding_tx().is_none(),
+		"funding tx isn't promoted into the state until forfeit completes");
+	assert_eq!(state.participation().inputs.len(), 1);
+	assert_eq!(state.participation().inputs[0].id(), input_id);
+	assert_eq!(state.participation().outputs.len(), 1);
+	assert!(state.pending_balance() > sat(0),
+		"pending balance reflects the in-flight refresh output");
+
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+
+	// Funding tx is now confirmed; progressing the pending rounds is
+	// enough to complete the round (forfeit + preimage). No mailbox
+	// activity needed at this point.
+	wallet.sync_pending_rounds().await.expect("sync_pending_rounds");
+	assert!(wallet.pending_round_states().await.unwrap().is_empty());
+
+	let output_id = wallet.spendable_vtxos().await.unwrap()[0].vtxo.id();
+	assert_ne!(output_id, input_id);
+
+	let refresh = wallet.history().await.unwrap().into_iter()
+		.find(|m| m.subsystem.kind == "refresh")
+		.expect("refresh movement");
+	assert_eq!(refresh.status, MovementStatus::Successful);
+	assert_eq!(refresh.input_vtxos, vec![input_id]);
+	assert_eq!(refresh.output_vtxos, vec![output_id]);
 }
