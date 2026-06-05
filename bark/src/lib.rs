@@ -1295,6 +1295,34 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Try to derive and register a key from seed that matches the given public key.
+	///
+	/// Scans derivation indices starting after the last known key up to a
+	/// gap limit. If found, the key is stored in the DB so that subsequent
+	/// lookups via `get_public_key_idx` succeed.
+	///
+	/// Returns `true` if the key was found (or already known).
+	async fn ensure_key_registered(&self, pubkey: &PublicKey) -> anyhow::Result<bool> {
+		if self.inner.db.get_public_key_idx(pubkey).await?.is_some() {
+			return Ok(true);
+		}
+
+		// Scan from 0 up to (last_known + gap_limit). During recovery the DB
+		// may be empty, so we start at 0 regardless.
+		let last_known = self.inner.db.get_last_vtxo_key_index().await?.unwrap_or(0);
+		let scan_end = last_known.saturating_add(self.config().vtxo_key_gap_limit);
+
+		for idx in 0..=scan_end {
+			let kp = self.inner.seed.derive_vtxo_keypair(idx);
+			if kp.public_key() == *pubkey {
+				self.inner.db.store_vtxo_key(idx, kp.public_key()).await?;
+				return Ok(true);
+			}
+		}
+
+		Ok(false)
+	}
+
 	/// Manually import a VTXO into the wallet.
 	///
 	/// # Arguments
@@ -1311,6 +1339,11 @@ impl Wallet {
 		}
 
 		self.validate_vtxo(vtxo).await.context("VTXO validation failed")?;
+
+		// Try to derive and register the key for this vtxo from our seed.
+		// This is needed during recovery when the DB is empty.
+		let user_pk = vtxo.policy().user_pubkey();
+		self.ensure_key_registered(&user_pk).await?;
 
 		if self.find_signable_clause(vtxo).await.is_none() {
 			bail!("VTXO {} is not owned by this wallet (no signable clause found)", vtxo.id());
