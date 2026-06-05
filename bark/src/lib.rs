@@ -373,7 +373,7 @@ use crate::notification::NotificationDispatch;
 use crate::onchain::{ExitUnilaterally, PreparePsbt, SignPsbt, Utxo};
 use crate::onchain::DaemonizableOnchainWallet;
 use crate::persist::BarkPersister;
-use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
+use crate::persist::models::RoundStateId;
 #[cfg(feature = "socks5-proxy")]
 use crate::proxy::proxy_for_url;
 use crate::round::{RoundParticipation, RoundStatus};
@@ -1600,29 +1600,30 @@ impl Wallet {
 		Ok(Some(state.id()))
 	}
 
-	/// Checks VTXOs that are due to be refreshed, and schedules a delegated refresh if any
+	/// Checks VTXOs that are due to be refreshed, and submits a delegated refresh if any
 	///
 	/// This will include any VTXOs within the expiry threshold
 	/// ([Config::vtxo_refresh_expiry_threshold]) or those which
 	/// are uneconomical to exit due to onchain network conditions.
 	///
-	/// Returns a [RoundStateId] if a refresh is scheduled.
+	/// Returns `true` if a delegated participation was submitted, `false` if
+	/// there was nothing to refresh.
 	pub async fn maybe_schedule_maintenance_refresh_delegated(
 		&self,
-	) -> anyhow::Result<Option<RoundStateId>> {
+	) -> anyhow::Result<bool> {
 		let vtxos = self.get_vtxos_to_refresh().await?;
 		if vtxos.len() == 0 {
-			return Ok(None);
+			return Ok(false);
 		}
 
 		let participation = match self.build_refresh_participation(vtxos).await? {
 			Some(participation) => participation,
-			None => return Ok(None),
+			None => return Ok(false),
 		};
 
 		info!("Scheduling delegated maintenance refresh ({} vtxos)", participation.inputs.len());
-		let state = self.join_next_round_delegated(participation, Some(RoundMovement::Refresh)).await?;
-		Ok(Some(state.id()))
+		self.join_next_round_delegated(participation).await?;
+		Ok(true)
 	}
 
 	/// Performs an interactive refresh of all VTXOs that are due to be refreshed, if any
@@ -1919,25 +1920,29 @@ impl Wallet {
 		Ok(Some(self.participate_round(participation, Some(RoundMovement::Refresh)).await?))
 	}
 
-	/// This will refresh all provided VTXOs in delegated (non-interactive) mode
+	/// Submit a delegated (non-interactive) refresh of the given VTXOs.
 	///
-	/// Returns the [StoredRoundState] which can be used to track the round's
-	/// progress later by calling sync. It will return [None] if no [Vtxo]
-	/// needed to be refreshed.
+	/// The participation is registered server-side and the wallet will
+	/// learn of the completed round via the mailbox; nothing is stored
+	/// locally by this call.
+	///
+	/// Returns `true` if a delegated participation was submitted, `false`
+	/// if there was nothing to refresh.
 	pub async fn refresh_vtxos_delegated<V: VtxoRef>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
-	) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
+	) -> anyhow::Result<bool> {
 		let mut part = match self.build_refresh_participation(vtxos).await? {
 			Some(participation) => participation,
-			None => return Ok(None),
+			None => return Ok(false),
 		};
 
 		if let Err(e) = self.add_should_refresh_vtxos(&mut part).await {
 			warn!("Error trying to add additional VTXOs that should be refreshed: {:#}", e);
 		}
 
-		Ok(Some(self.join_next_round_delegated(part, Some(RoundMovement::Refresh)).await?))
+		self.join_next_round_delegated(part).await?;
+		Ok(true)
 	}
 
 	/// This will find all VTXOs that meets must-refresh criteria. Then, if there are some VTXOs to

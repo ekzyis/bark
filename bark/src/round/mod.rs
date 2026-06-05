@@ -1399,51 +1399,26 @@ impl Wallet {
 		}
 	}
 
-	/// Join next round in delegated mode
+	/// Submit a delegated round participation to the server.
+	///
+	/// This is fire-and-forget: it registers the input VTXO chains, signs
+	/// attestations, and posts the participation to the server. Nothing is
+	/// stored locally — no movement, no [`RoundState`], and the input
+	/// VTXOs are NOT locked locally.
+	///
+	/// Concurrent flows that try to spend the same VTXOs are protected
+	/// against by the server: [`vtxos_in_flux`] and the db's
+	/// `check_spendable` will reject any subsequent operation on a VTXO
+	/// that's been committed to a participation here.
+	///
+	/// The wallet learns about the round result via the
+	/// `RoundParticipationCompleted` mailbox message, which the mailbox
+	/// handler turns into a local `RoundState` via
+	/// [`Wallet::try_accept_delegated_participation`].
 	pub async fn join_next_round_delegated(
 		&self,
 		participation: RoundParticipation,
-		movement_kind: Option<RoundMovement>,
-	) -> anyhow::Result<StoredRoundState<Unlocked>> {
-		let movement = if let Some(kind) = movement_kind {
-			Some(self.inner.movements.new_guarded_movement_with_update(
-				Subsystem::ROUND,
-				kind.to_string(),
-				OnDropStatus::Failed,
-				participation.to_movement_update()?,
-			).await?)
-		} else {
-			None
-		};
-		let movement_id = movement.as_ref().map(|m| m.id());
-
-		let input_ids = participation.inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
-		self.lock_vtxos(&input_ids, movement_id.map(|m| m.into())).await
-			.context("error locking input VTXOs")?;
-
-		match self.join_next_round_delegated_inner(participation, movement_id).await {
-			Ok(state) => {
-				if let Some(mut m) = movement {
-					m.stop();
-				}
-				Ok(state)
-			},
-			Err(e) => {
-				self.unlock_vtxos(&input_ids).await
-					.context("error unlocking input VTXOs")?;
-				if let Some(mut m) = movement {
-					m.fail().await.context("error marking movement as failed")?;
-				}
-				Err(e)
-			},
-		}
-	}
-
-	async fn join_next_round_delegated_inner(
-		&self,
-		participation: RoundParticipation,
-		movement_id: Option<MovementId>,
-	) -> anyhow::Result<StoredRoundState<Unlocked>> {
+	) -> anyhow::Result<UnlockHash> {
 		let (mut srv, _) = self.require_server().await?;
 
 		// Get mailbox identifier for VTXO delivery
@@ -1488,15 +1463,12 @@ impl Wallet {
 		let unlock_hash = UnlockHash::from_bytes(resp.unlock_hash)
 			.context("invalid unlock hash from server")?;
 
-		let state = RoundState::new_delegated(participation, unlock_hash, movement_id);
-
-		info!("Delegated round participation submitted, it will automatically execute \
-			when you next sync your wallet after the round happened \
-			(and has sufficient confirmations).",
+		info!("Delegated round participation {} submitted; the wallet will pick it up \
+			via the mailbox after the round runs.",
+			unlock_hash,
 		);
 
-		let id = self.inner.db.store_round_state(&state).await?;
-		Ok(StoredRoundState::new(id, state))
+		Ok(unlock_hash)
 	}
 
 	/// Try to accept a delegated round participation we didn't submit ourselves.
