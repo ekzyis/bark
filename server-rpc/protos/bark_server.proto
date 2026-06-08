@@ -194,6 +194,9 @@ message BoardCosignRequest {
 	uint32 expiry_height = 3;
 	bytes user_pubkey = 4;
 	bytes pub_nonce = 5;
+	// The entire unsigned funding tx
+	// Currently optional for backwards compatibility, soon required.
+	optional bytes funding_tx = 6;
 }
 
 message BoardCosignResponse {

@@ -168,8 +168,14 @@ impl rpc::server::ArkService for Server {
 		let utxo = OutPoint::from_bytes(&req.utxo)?;
 		let pub_nonce = musig::PublicNonce::from_bytes(&req.pub_nonce)?;
 
+		let funding_tx = if let Some(tx) = req.funding_tx {
+			Some(bitcoin::Transaction::from_bytes(&tx)?)
+		} else {
+			None
+		};
+
 		let resp = self.cosign_board(
-			amount, user_pubkey, expiry_height, utxo, pub_nonce,
+			amount, user_pubkey, expiry_height, utxo, funding_tx, pub_nonce,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(resp.into()))
