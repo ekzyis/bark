@@ -150,7 +150,7 @@ impl ChainSourceClient {
 /// #[cfg(feature = "socks5-proxy")]
 /// let socks5 = Some("socks5h://127.0.0.1:9050");
 ///
-/// let instance = ChainSource::new(spec, network, fallback_fee, socks5).await.unwrap();
+/// let instance = ChainSource::new(spec, network, fallback_fee, None, socks5).await.unwrap();
 /// # }
 /// ```
 pub struct ChainSource {
@@ -163,6 +163,7 @@ pub struct ChainSource {
 	/// Last observed tip height with the time it was fetched, used to
 	/// short-circuit repeat `tip()` calls within `TIP_CACHE_TTL`.
 	tip_cache: RwLock<Option<(BlockHeight, Instant)>>,
+	max_fee_rate: Option<FeeRate>,
 }
 
 impl ChainSource {
@@ -234,6 +235,7 @@ impl ChainSource {
 		spec: ChainSourceSpec,
 		network: Network,
 		fallback_fee: Option<FeeRate>,
+		max_fee_rate: Option<FeeRate>,
 		#[cfg(feature = "socks5-proxy")] proxy: Option<&str>,
 	) -> anyhow::Result<Self> {
 		let inner = match spec {
@@ -291,6 +293,7 @@ impl ChainSource {
 			fee_rates,
 			fee_rates_fetched_at: RwLock::new(None),
 			tip_cache: RwLock::new(None),
+			max_fee_rate,
 		})
 	}
 
@@ -695,7 +698,13 @@ impl ChainSource {
 			}
 		}
 		let (fee_rates, used_fallback) = match (self.fetch_fee_rates().await, fallback_fee) {
-			(Ok(fee_rates), _) => (fee_rates, false),
+			(Ok(mut fee_rates), _) => {
+				if let Some(max) = self.max_fee_rate {
+					fee_rates.max(max);
+				}
+
+				(fee_rates, false)
+			},
 			(Err(e), None) => return Err(e),
 			(Err(e), Some(fallback)) => {
 				warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
@@ -770,6 +779,17 @@ pub struct FeeRates {
 	pub regular: FeeRate,
 	/// The fee for slower transactions (lower cost, higher time delay).
 	pub slow: FeeRate,
+}
+
+impl FeeRates {
+	/// Apply a max fee rate to all rates
+	fn max(&mut self, max_fee_rate: FeeRate) {
+		*self = FeeRates {
+			fast: self.fast.max(max_fee_rate),
+			regular: self.regular.max(max_fee_rate),
+			slow: self.slow.max(max_fee_rate),
+		};
+	}
 }
 
 /// Contains the fee information for an unconfirmed transaction found in the mempool.

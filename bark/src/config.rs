@@ -167,6 +167,16 @@ pub struct Config {
 	/// Example for 1 sat/vB: --fallback-fee-rate 250
 	pub fallback_fee_rate: Option<FeeRate>,
 
+	/// An optional ceiling applied to every fetched fee rate (sat/kWu).
+	///
+	/// If the backend returns a rate above this value, it is clamped down to
+	/// this maximum.  Useful to guard against mempool spikes or a
+	/// misconfigured esplora/bitcoind returning absurd rates.
+	/// Leave unset to impose no ceiling.
+	///
+	/// Example for 1000 sat/vB: --max-fee-rate 250000
+	pub max_fee_rate: Option<FeeRate>,
+
 	/// The number of confirmations required before considering a round tx
 	/// fully confirmed
 	///
@@ -218,6 +228,7 @@ impl Config {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(2)),
+			max_fee_rate: None,
 			round_tx_required_confirmations: 1,
 			offboard_required_confirmations: 2,
 			daemon_sync_interval_secs: 60,
