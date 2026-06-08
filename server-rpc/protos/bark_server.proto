@@ -504,9 +504,9 @@ message RoundParticipationStatusResponse {
     // vtxo ids of the input vtxos
     repeated bytes input_vtxo_ids = 5;
 
-	// signed round funding tx
-	// (provided if status != ROUND_PART_PENDING)
-	optional bytes round_funding_tx = 2;
+	// fully signed round funding tx
+	// (provided iff status != ROUND_PART_PENDING)
+	optional bytes signed_funding_tx = 2;
 
 	// unsigned output vtxos
 	// (provided if status != ROUND_PART_PENDING)

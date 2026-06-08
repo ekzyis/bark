@@ -609,7 +609,23 @@ impl rpc::server::ArkService for Server {
 
 			let round = self.db.read(async |t| t.get_round(round_id).await).await.to_status()?
 				.context("our own db has unknown round")?;
-			let round_funding_tx = Some(serialize(&round.funding_tx));
+			let funding_txid = round.funding_tx.compute_txid();
+			// The signed funding tx is upserted into `virtual_transaction`
+			// right after signing and before the mailbox completion message
+			// is enqueued (see `persist_round` in round/mod.rs), so by the
+			// time this RPC is called for a non-Pending participation the
+			// signed bytes must exist. We assert that invariant in debug
+			// builds; in release, missing bytes degrade gracefully to a
+			// None response (the client will treat it the same as Pending
+			// — try again later — rather than crash this RPC).
+			let signed_funding_tx = self.db.read(async |t| {
+				t.get_virtual_transaction_by_txid(funding_txid).await
+			}).await.to_status()?
+				.and_then(|v| v.signed_tx.map(|c| c.into_owned()));
+			debug_assert!(signed_funding_tx.is_some(),
+				"signed funding tx {} for round {} not in db", funding_txid, round.id,
+			);
+			let signed_funding_tx = signed_funding_tx.as_ref().map(serialize);
 
 			let mut output_vtxos = Vec::with_capacity(part.outputs.len());
 			let tree = round.signed_tree.into_cached_tree();
@@ -623,20 +639,20 @@ impl rpc::server::ArkService for Server {
 				protos::RoundParticipationStatusResponse {
 					status: protos::RoundParticipationStatus::RoundPartReleased.into(),
 					unlock_preimage: Some(part.unlock_preimage.leak_ref().to_vec()),
-					input_vtxo_ids, round_funding_tx, output_vtxos,
+					input_vtxo_ids, signed_funding_tx, output_vtxos,
 				}
 			} else {
 				protos::RoundParticipationStatusResponse {
 					status: protos::RoundParticipationStatus::RoundPartIssued.into(),
 					unlock_preimage: None,
-					input_vtxo_ids, round_funding_tx, output_vtxos,
+					input_vtxo_ids, signed_funding_tx, output_vtxos,
 				}
 			}
 		} else {
 			protos::RoundParticipationStatusResponse {
 				status: protos::RoundParticipationStatus::RoundPartPending.into(),
 				input_vtxo_ids,
-				round_funding_tx: None,
+				signed_funding_tx: None,
 				unlock_preimage: None,
 				output_vtxos: vec![],
 			}

@@ -373,7 +373,7 @@ use crate::notification::NotificationDispatch;
 use crate::onchain::{ExitUnilaterally, PreparePsbt, SignPsbt, Utxo};
 use crate::onchain::DaemonizableOnchainWallet;
 use crate::persist::BarkPersister;
-use crate::persist::models::{RoundStateId, StoredRoundState, Unlocked};
+use crate::persist::models::RoundStateId;
 #[cfg(feature = "socks5-proxy")]
 use crate::proxy::proxy_for_url;
 use crate::round::{RoundParticipation, RoundStatus};
@@ -1600,29 +1600,30 @@ impl Wallet {
 		Ok(Some(state.id()))
 	}
 
-	/// Checks VTXOs that are due to be refreshed, and schedules a delegated refresh if any
+	/// Checks VTXOs that are due to be refreshed, and submits a delegated refresh if any
 	///
 	/// This will include any VTXOs within the expiry threshold
 	/// ([Config::vtxo_refresh_expiry_threshold]) or those which
 	/// are uneconomical to exit due to onchain network conditions.
 	///
-	/// Returns a [RoundStateId] if a refresh is scheduled.
+	/// Returns `true` if a delegated participation was submitted, `false` if
+	/// there was nothing to refresh.
 	pub async fn maybe_schedule_maintenance_refresh_delegated(
 		&self,
-	) -> anyhow::Result<Option<RoundStateId>> {
+	) -> anyhow::Result<bool> {
 		let vtxos = self.get_vtxos_to_refresh().await?;
 		if vtxos.len() == 0 {
-			return Ok(None);
+			return Ok(false);
 		}
 
 		let participation = match self.build_refresh_participation(vtxos).await? {
 			Some(participation) => participation,
-			None => return Ok(None),
+			None => return Ok(false),
 		};
 
 		info!("Scheduling delegated maintenance refresh ({} vtxos)", participation.inputs.len());
-		let state = self.join_next_round_delegated(participation, Some(RoundMovement::Refresh)).await?;
-		Ok(Some(state.id()))
+		self.join_next_round_delegated(participation).await?;
+		Ok(true)
 	}
 
 	/// Performs an interactive refresh of all VTXOs that are due to be refreshed, if any
@@ -1663,44 +1664,51 @@ impl Wallet {
 	/// - The exit system is not synced here. Call [Wallet::sync_exits] explicitly, or use
 	///   [Wallet::maintenance_with_onchain] for a full sync including onchain fee bumping.
 	pub async fn sync(&self) {
+		// Each branch is `Box::pin`-ed so its async state machine lives on
+		// the heap rather than being summed into the `join!` future on the
+		// stack. Otherwise the combined state of all branches can be on
+		// the order of MB in debug builds — enough to overflow the
+		// 2 MB default stack of a `#[tokio::test]` worker if `sync()` is
+		// awaited from a frame that already carries other large futures.
+		//
+		// NB: no standalone `sync_mailbox()` branch — `sync_pending_rounds`
+		// drains the mailbox at its start, so adding a parallel
+		// `sync_mailbox` here would race against it (both branches fetch
+		// the same checkpoint and the same messages, leading to duplicate
+		// `process_mailbox_message` calls and duplicate movements).
 		futures::join!(
-			async {
+			Box::pin(async {
 				// NB: order matters here, if syncing call fails,
 				// we still want to update the fee rates
 				if let Err(e) = self.inner.chain.update_fee_rates(self.inner.config.fallback_fee_rate).await {
 					warn!("Error updating fee rates: {:#}", e);
 				}
-			},
-			async {
-				if let Err(e) = self.sync_mailbox().await {
-					warn!("Error in mailbox sync: {:#}", e);
-				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_rounds().await {
 					warn!("Error while trying to progress rounds awaiting confirmations: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_lightning_send_vtxos().await {
 					warn!("Error syncing pending lightning payments: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.try_claim_all_lightning_receives(false).await {
 					warn!("Error claiming pending lightning receives: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_boards().await {
 					warn!("Error syncing pending boards: {:#}", e);
 				}
-			},
-			async {
+			}),
+			Box::pin(async {
 				if let Err(e) = self.sync_pending_offboards().await {
 					warn!("Error syncing pending offboards: {:#}", e);
 				}
-			}
+			}),
 		);
 	}
 
@@ -1913,25 +1921,29 @@ impl Wallet {
 		Ok(Some(self.participate_round(participation, Some(RoundMovement::Refresh)).await?))
 	}
 
-	/// This will refresh all provided VTXOs in delegated (non-interactive) mode
+	/// Submit a delegated (non-interactive) refresh of the given VTXOs.
 	///
-	/// Returns the [StoredRoundState] which can be used to track the round's
-	/// progress later by calling sync. It will return [None] if no [Vtxo]
-	/// needed to be refreshed.
+	/// The participation is registered server-side and the wallet will
+	/// learn of the completed round via the mailbox; nothing is stored
+	/// locally by this call.
+	///
+	/// Returns `true` if a delegated participation was submitted, `false`
+	/// if there was nothing to refresh.
 	pub async fn refresh_vtxos_delegated<V: VtxoRef>(
 		&self,
 		vtxos: impl IntoIterator<Item = V>,
-	) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
+	) -> anyhow::Result<bool> {
 		let mut part = match self.build_refresh_participation(vtxos).await? {
 			Some(participation) => participation,
-			None => return Ok(None),
+			None => return Ok(false),
 		};
 
 		if let Err(e) = self.add_should_refresh_vtxos(&mut part).await {
 			warn!("Error trying to add additional VTXOs that should be refreshed: {:#}", e);
 		}
 
-		Ok(Some(self.join_next_round_delegated(part, Some(RoundMovement::Refresh)).await?))
+		self.join_next_round_delegated(part).await?;
+		Ok(true)
 	}
 
 	/// This will find all VTXOs that meets must-refresh criteria. Then, if there are some VTXOs to

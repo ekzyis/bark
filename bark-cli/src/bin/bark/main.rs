@@ -445,10 +445,9 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 
 			info!("Refreshing {} vtxos...", vtxos.len());
 			if delegated {
-				if let Some(res) = wallet.refresh_vtxos_delegated(vtxos).await? {
-					output_json(&json::cli::RoundStateInfo {
-						round_state_id: res.id().0,
-					});
+				if wallet.refresh_vtxos_delegated(vtxos).await? {
+					info!("Delegated refresh submitted; \
+						the wallet will pick up the result via the mailbox.");
 				} else {
 					info!("No round happened");
 				}
