@@ -334,7 +334,7 @@ mod psbtext;
 mod utils;
 
 pub use self::arkoor::{ArkoorCreateResult, ArkoorAddressError};
-pub use self::config::{BarkNetwork, Config};
+pub use self::config::{BarkNetwork, Config, DEFAULT_TIP_CACHE_TTL};
 pub use self::daemon::DaemonHandle;
 pub use self::fees::FeeEstimate;
 pub use self::notification::{WalletNotification, NotificationStream};
@@ -1073,7 +1073,8 @@ impl Wallet {
 		let chain_source_client = ChainSource::new(
 			chain_source, properties.network, config.fallback_fee_rate,
 			#[cfg(feature = "socks5-proxy")] chain_proxy.as_deref(),
-		).await?;
+		).await?
+			.with_tip_cache_ttl(Duration::from_millis(config.tip_cache_ttl_millis));
 		let chain = Arc::new(chain_source_client);
 
 		let server = tokio::sync::OnceCell::new();
