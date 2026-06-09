@@ -362,6 +362,20 @@ impl<'t> Tx<'t> {
 		query::get_vtxo_by_id(&self, id).await
 	}
 
+	/// Fetch the client-encrypted recovery blob for a vtxo, if one is
+	/// stored. Returns `None` if the row exists with no blob (legacy or
+	/// non-recovery upload).
+	pub async fn get_vtxo_encrypted_blob(
+		&self,
+		id: VtxoId,
+	) -> anyhow::Result<Option<Vec<u8>>> {
+		let row = self.query_opt(
+			"SELECT encrypted_blob FROM vtxo WHERE vtxo_id = $1",
+			&[&id.to_string()],
+		).await.context("failed to fetch encrypted_blob")?;
+		Ok(row.and_then(|r| r.get("encrypted_blob")))
+	}
+
 	pub async fn get_bare_vtxo_by_id(
 		&self,
 		id: VtxoId,

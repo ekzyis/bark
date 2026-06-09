@@ -183,6 +183,10 @@ message GetVtxoRequest {
 
 message GetVtxoResponse {
 	bytes vtxo = 1;
+	// Client-side AEAD-encrypted serialized Vtxo<Full>, populated for vtxos
+	// uploaded with a recovery blob. Absent if the row has no blob (legacy
+	// or non-recovery clients).
+	optional bytes encrypted_blob = 2;
 }
 
 
@@ -203,11 +207,18 @@ message BoardCosignResponse {
 
 message BoardVtxoRequest {
 	bytes board_vtxo = 1;
+	// AEAD-encrypted recovery blob (see GetVtxoResponse). Absent for
+	// legacy clients that don't support seed recovery.
+	optional bytes encrypted_blob = 2;
 }
 
 message RegisterVtxoTransactionsRequest {
 	// List of serialized VTXOs (using ProtocolEncoding)
 	repeated bytes vtxos = 1;
+	// Optional AEAD-encrypted recovery blobs, parallel to `vtxos`. Empty
+	// (or per-entry empty) for legacy clients that don't support seed
+	// recovery. When present, size must match `vtxos`.
+	repeated bytes encrypted_blobs = 2;
 }
 
 

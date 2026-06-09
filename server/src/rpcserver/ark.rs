@@ -139,11 +139,15 @@ impl rpc::server::ArkService for Server {
 
 		let id = VtxoId::from_bytes(req.vtxo_id)?;
 
-		let vtxo_state = self.db.read(async |t| t.get_server_vtxo_by_id(id).await).await
-			.to_status()?;
+		let (vtxo_state, encrypted_blob) = self.db.read(async |t| {
+			let v = t.get_server_vtxo_by_id(id).await?;
+			let blob = t.get_vtxo_encrypted_blob(id).await?;
+			Ok((v, blob))
+		}).await.to_status()?;
 
 		let response = protos::GetVtxoResponse {
 			vtxo: vtxo_state.vtxo.serialize(),
+			encrypted_blob,
 		};
 
 		Ok(tonic::Response::new(response))
@@ -187,7 +191,8 @@ impl rpc::server::ArkService for Server {
 
 		let vtxo = <Vtxo<Full>>::deserialize(&req.board_vtxo[..])
 			.map_err(|e| tonic::Status::invalid_argument(format!("invalid vtxo: {}", e)))?;
-		self.register_board(vtxo).await.to_status()?;
+		let encrypted_blob = req.encrypted_blob.filter(|b| !b.is_empty());
+		self.register_board(vtxo, encrypted_blob).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
@@ -211,7 +216,7 @@ impl rpc::server::ArkService for Server {
 			.collect::<Result<Vec<_>, _>>()
 			.map_err(|e| tonic::Status::invalid_argument(format!("invalid vtxo: {}", e)))?;
 
-		self.store_vtxo_transactions(&vtxos).await.to_status()?;
+		self.store_vtxo_transactions(&vtxos, req.encrypted_blobs).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::Empty {}))
 	}

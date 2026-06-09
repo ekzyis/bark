@@ -176,6 +176,12 @@ pub struct Config {
 	///
 	/// Default value: false
 	pub daemon_manual_sync: bool,
+
+	/// Maximum number of key derivation indices to scan beyond the last
+	/// known key when importing a VTXO during wallet recovery.
+	///
+	/// Default value: 200
+	pub vtxo_key_gap_limit: u32,
 }
 
 impl Config {
@@ -202,6 +208,7 @@ impl Config {
 			offboard_required_confirmations: 2,
 			daemon_sync_interval_secs: 60,
 			daemon_manual_sync: false,
+			vtxo_key_gap_limit: 200,
 		};
 
 		if network != Network::Bitcoin {
