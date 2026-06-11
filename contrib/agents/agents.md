@@ -1,12 +1,18 @@
 ## Before You Start
 
-**Check the nix flake is loaded before writing any code.**
+**Check whether the nix flake is loaded before writing any code.**
 
-Run `which captaind` or `echo $IN_NIX_SHELL`. If the flake isn't loaded, remind the user:
+Run `which captaind` or `echo $IN_NIX_SHELL`.
 
-> "Please restart in a shell with the nix flake loaded (`nix develop` or direnv)."
+- If the flake is loaded, proceed normally.
+- If it isn't, check whether `nix develop -c true` works (NixOS, or any host
+  with the `nix` CLI available). If it does, prefix dev-shell commands with
+  `nix develop -c` -- e.g. `nix develop -c just check`, `nix develop -c cargo build`.
+  No need to ask the user to restart.
+- Only if `nix develop` is unavailable, ask the user to restart in a shell
+  with the flake loaded (`nix develop` or direnv).
 
-Do not write code until the environment is confirmed.
+Do not write code until one of these paths is confirmed working.
 
 ## Skills
 
