@@ -1147,7 +1147,11 @@ mod tests {
 ///     test_suite::run_all(&storage).await;
 /// }
 /// ```
-#[cfg(test)]
+///
+/// Enable the `test-util` feature to compile this module in non-test builds,
+/// so external crates (e.g. binding crates with their own storage adaptors)
+/// can run the contract suite against their implementation.
+#[cfg(any(test, feature = "test-util"))]
 pub mod test_suite {
 	use super::*;
 	use super::partition::LAST_IDS;
