@@ -417,12 +417,16 @@ impl Watchman {
 			return SpendKind::Progress;
 		}
 
-		// Check if it's a claim (all non-anchor outputs go to drain_address)
+		// Check if it's a claim (all non-anchor outputs go to drain_address).
+		// Require at least one such output so a degenerate tx with only
+		// OP_RETURN / P2A outputs doesn't vacuously match on an empty iter.
 		if let Ok(tx) = self.bitcoind.get_raw_transaction_verbosity_zero(&txid).await {
 			let tx = tx.0;
-			let is_claim = tx.output.iter()
+			let mut filtered = tx.output.iter()
 				.filter(|o| !o.script_pubkey.is_op_return() && o.script_pubkey != *fee::P2A_SCRIPT)
-				.all(|o| o.script_pubkey == self.drain_spk);
+				.peekable();
+			let is_claim = filtered.peek().is_some()
+				&& filtered.all(|o| o.script_pubkey == self.drain_spk);
 			if is_claim {
 				return SpendKind::Claim;
 			}
