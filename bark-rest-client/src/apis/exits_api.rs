@@ -67,10 +67,27 @@ pub enum GetAllExitStatusError {
     UnknownValue(serde_json::Value),
 }
 
+/// struct for typed errors of method [`get_all_remaining_exit_transactions`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetAllRemainingExitTransactionsError {
+    Status500(models::InternalServerError),
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`get_exit_status_by_vtxo_id`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetExitStatusByVtxoIdError {
+    Status404(models::NotFoundError),
+    Status500(models::InternalServerError),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`get_remaining_exit_transactions_by_vtxo_id`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetRemainingExitTransactionsByVtxoIdError {
     Status404(models::NotFoundError),
     Status500(models::InternalServerError),
     UnknownValue(serde_json::Value),
@@ -326,6 +343,44 @@ pub async fn get_all_exit_status(configuration: &configuration::Configuration, h
     }
 }
 
+/// Lists, across every VTXO under unilateral exit, the transactions that still need to be confirmed on-chain. The daemon's background `run_exits()` automatically broadcasts and CPFPs these at the cadence defined by `SLOW_INTERVAL`; this endpoint is primarily for callers that want to provide their own CPFP children (e.g. an external onchain wallet fee-bumping policy). Each entry includes the RBF requirement for the next exit transaction if a CPFP child is already in the mempool.
+pub async fn get_all_remaining_exit_transactions(configuration: &configuration::Configuration, ) -> Result<Vec<models::RemainingExitTransactions>, Error<GetAllRemainingExitTransactionsError>> {
+
+    let uri_str = format!("{}/api/v1/exits/remaining", configuration.base_path);
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::RemainingExitTransactions&gt;`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::RemainingExitTransactions&gt;`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<GetAllRemainingExitTransactionsError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
 /// Returns the current state of an emergency exit for the specified VTXO, including which phase the exit is in (start, processing, awaiting-delta, claimable, claim-in-progress, or claimed). Optionally includes the full state transition history and the exit transaction packages with their CPFP children.
 pub async fn get_exit_status_by_vtxo_id(configuration: &configuration::Configuration, vtxo_id: &str, history: Option<bool>, transactions: Option<bool>) -> Result<models::ExitTransactionStatus, Error<GetExitStatusByVtxoIdError>> {
     // add a prefix to parameters to efficiently prevent name collisions
@@ -370,6 +425,46 @@ pub async fn get_exit_status_by_vtxo_id(configuration: &configuration::Configura
     } else {
         let content = resp.text().await?;
         let entity: Option<GetExitStatusByVtxoIdError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// Returns the list of exit transactions that still need to be confirmed on-chain for the specified VTXO before the user can claim it. The daemon's background `run_exits()` builds and broadcasts the necessary CPFP children at the cadence defined by `SLOW_INTERVAL`; callers who want to provide their own CPFPs (e.g. an external onchain wallet) can use this endpoint to discover the next transaction in line and the RBF constraints of any existing CPFP child.
+pub async fn get_remaining_exit_transactions_by_vtxo_id(configuration: &configuration::Configuration, vtxo_id: &str) -> Result<models::RemainingExitTransactions, Error<GetRemainingExitTransactionsByVtxoIdError>> {
+    // add a prefix to parameters to efficiently prevent name collisions
+    let p_path_vtxo_id = vtxo_id;
+
+    let uri_str = format!("{}/api/v1/exits/remaining/{vtxo_id}", configuration.base_path, vtxo_id=crate::apis::urlencode(p_path_vtxo_id));
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::RemainingExitTransactions`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::RemainingExitTransactions`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<GetRemainingExitTransactionsByVtxoIdError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }

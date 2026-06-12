@@ -29,6 +29,41 @@ pub struct RbfRequirement {
 	pub current_package_fee: Amount,
 }
 
+impl From<FeeInfo> for RbfRequirement {
+	fn from(fee_info: FeeInfo) -> Self {
+		Self {
+			min_fee_rate: fee_info.fee_rate,
+			current_package_fee: fee_info.total_fee,
+		}
+	}
+}
+
+/// A collection of transactions that must be confirmed on-chain before a VTXO can be claimed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemainingExitTransactions {
+	/// The ID of the VTXO being exited, this corresponds to the final on-chain UTXO which can be
+	/// claimed once each transaction in `transactions` have been confirmed.
+	pub vtxo_id: VtxoId,
+	/// Each transaction in this list needs to be broadcast on-chain by creating a TRUC child
+	/// transaction which spends the anchor output of the exit transaction.
+	///
+	/// The transactions must be broadcast in the order they appear in this list.
+	pub transactions: Vec<TransactionInfo>,
+	/// If set, it contains the information required to bump the fee of the first transaction in
+	/// the list.
+	pub rbf_requirement: Option<RbfRequirement>,
+}
+
+impl RemainingExitTransactions {
+	pub fn new(vtxo_id: VtxoId) -> Self {
+		Self {
+			vtxo_id,
+			transactions: Vec::new(),
+			rbf_requirement: None,
+		}
+	}
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExitTransactionPackage {
 	/// The actual unilateral exit transaction containing an anchor output and a spendable amount

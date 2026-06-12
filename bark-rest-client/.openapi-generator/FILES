@@ -134,8 +134,10 @@ docs/PaymentMethod.md
 docs/PendingBoardInfo.md
 docs/PendingRoundInfo.md
 docs/PpmExpiryFeeEntry.md
+docs/RbfRequirement.md
 docs/RefreshFees.md
 docs/RefreshRequest.md
+docs/RemainingExitTransactions.md
 docs/RoundParticipationInfo.md
 docs/RoundStatus.md
 docs/RoundStatusOneOf.md
@@ -306,8 +308,10 @@ src/models/payment_method.rs
 src/models/pending_board_info.rs
 src/models/pending_round_info.rs
 src/models/ppm_expiry_fee_entry.rs
+src/models/rbf_requirement.rs
 src/models/refresh_fees.rs
 src/models/refresh_request.rs
+src/models/remaining_exit_transactions.rs
 src/models/round_participation_info.rs
 src/models/round_status.rs
 src/models/round_status_one_of.rs

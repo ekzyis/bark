@@ -5,7 +5,7 @@ mod states;
 
 pub use self::package::{
 	ChildTransactionInfo, ExitCpfpRequest, ExitTransactionPackage, FeeInfo, RbfRequirement,
-	TransactionInfo,
+	RemainingExitTransactions, TransactionInfo,
 };
 pub use self::error::ExitError;
 pub use self::states::{
