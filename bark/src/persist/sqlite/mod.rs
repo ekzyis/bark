@@ -14,6 +14,10 @@ mod query;
 
 
 use std::path::{Path, PathBuf};
+use std::sync::{
+	Arc,
+	atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use anyhow::Context;
 use bitcoin::Txid;
@@ -39,11 +43,18 @@ use crate::persist::models::{
 use crate::round::RoundState;
 use crate::vtxo::{VtxoState, VtxoStateKind, WalletVtxo};
 
+static WALLET_DB_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 /// An implementation of the BarkPersister using rusqlite. Changes are persisted using the given
 /// [PathBuf].
 #[derive(Clone)]
 pub struct SqliteClient {
 	connection_string: PathBuf,
+}
+
+/// Return the number of SQLite commits observed in this process.
+pub fn wallet_db_generation() -> u64 {
+	WALLET_DB_GENERATION.load(Ordering::Relaxed)
 }
 
 impl SqliteClient {
@@ -62,8 +73,30 @@ impl SqliteClient {
 	}
 
 	fn connect(&self) -> anyhow::Result<Connection> {
-		rusqlite::Connection::open(&self.connection_string)
-			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))
+		let conn = rusqlite::Connection::open(&self.connection_string)
+			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))?;
+
+		let connection_dirty = Arc::new(AtomicBool::new(false));
+		let update_dirty = Arc::clone(&connection_dirty);
+		conn.update_hook(Some(
+			move |_action: rusqlite::hooks::Action, _database: &str, _table: &str, _rowid: i64| {
+				update_dirty.store(true, Ordering::Relaxed);
+			},
+		));
+
+		let rollback_dirty = Arc::clone(&connection_dirty);
+		conn.rollback_hook(Some(move || {
+			rollback_dirty.store(false, Ordering::Relaxed);
+		}));
+
+		conn.commit_hook(Some(move || {
+			if connection_dirty.swap(false, Ordering::Relaxed) {
+				WALLET_DB_GENERATION.fetch_add(1, Ordering::Relaxed);
+			}
+			false
+		}));
+
+		Ok(conn)
 	}
 }
 
