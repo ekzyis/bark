@@ -19,7 +19,7 @@ use crate::persist::adaptor::{Query, QueryRange, Record, StorageAdaptor, Storage
 /// # use bitcoin::Network;
 /// # use bitcoin::bip32::Fingerprint;
 /// # use bark::WalletProperties;
-/// # use bark::persist::BarkPersister;
+/// # use bark::persist::BarkPersisterExt;
 /// # use bark::persist::adaptor::StorageAdaptorWrapper;
 ///
 /// # async fn example() -> anyhow::Result<()> {
@@ -31,7 +31,7 @@ use crate::persist::adaptor::{Query, QueryRange, Record, StorageAdaptor, Storage
 ///		server_mailbox_pubkey: None,
 ///	};
 ///
-/// storage.init_wallet(&properties).await?;
+/// storage.write(async |dbtx| dbtx.init_wallet(&properties).await).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -39,6 +39,9 @@ use crate::persist::adaptor::{Query, QueryRange, Record, StorageAdaptor, Storage
 pub struct MemoryStorageAdaptor {
 	/// Map from partition -> (pk -> record)
 	partitions: HashMap<u8, BTreeMap<Vec<u8>, Record>>,
+	/// Snapshot of `partitions` taken at the start of a transaction, used to
+	/// roll back. `None` outside of a transaction.
+	snapshot: Option<HashMap<u8, BTreeMap<Vec<u8>, Record>>>,
 }
 
 impl MemoryStorageAdaptor {
@@ -124,6 +127,23 @@ impl StorageAdaptor for MemoryStorageAdaptor {
 		};
 
 		Ok(partition_map.values().cloned().collect())
+	}
+
+	async fn begin_transaction(&mut self) -> anyhow::Result<()> {
+		self.snapshot = Some(self.partitions.clone());
+		Ok(())
+	}
+
+	async fn commit_transaction(&mut self) -> anyhow::Result<()> {
+		self.snapshot = None;
+		Ok(())
+	}
+
+	async fn rollback_transaction(&mut self) -> anyhow::Result<()> {
+		if let Some(snapshot) = self.snapshot.take() {
+			self.partitions = snapshot;
+		}
+		Ok(())
 	}
 }
 

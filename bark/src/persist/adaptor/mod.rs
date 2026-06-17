@@ -351,6 +351,37 @@ pub trait StorageAdaptor: Send + Sync + 'static {
 		self.put(record).await?;
 		Ok(next_partition_id)
 	}
+
+	/// Begin a transaction, taking a checkpoint that [`rollback_transaction`]
+	/// can restore.
+	///
+	/// The default is a no-op, meaning the adaptor offers no rollback (each
+	/// mutation is applied immediately). Backends that can checkpoint their
+	/// state override these three methods to provide atomic transactions.
+	///
+	/// NB: the [StorageAdaptorWrapper] releases its lock between operations, so
+	/// these checkpoints are not isolated from concurrent writers — they assume
+	/// the serial, single-wallet access pattern bark actually uses.
+	///
+	/// [`rollback_transaction`]: Self::rollback_transaction
+	async fn begin_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	/// Commit the current transaction, discarding the rollback checkpoint.
+	///
+	/// Default no-op; see [`begin_transaction`](Self::begin_transaction).
+	async fn commit_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	/// Roll back to the checkpoint taken by [`begin_transaction`], discarding
+	/// every mutation made since.
+	///
+	/// Default no-op; see [`begin_transaction`](Self::begin_transaction).
+	async fn rollback_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
 }
 
 async fn get_vtxo<S: StorageAdaptor>(adaptor: &S, id: VtxoId) -> anyhow::Result<Option<SerdeVtxo>> {
@@ -417,16 +448,18 @@ impl<S: StorageAdaptor> StorageAdaptorWrapper<S> {
 
 /// A key-value backed [PersisterTransaction].
 ///
-/// Operations run directly against the wrapped adaptor for now. Atomicity is
-/// not yet provided: `commit`/`rollback` are no-ops.
+/// A write transaction checkpoints the adaptor via
+/// [`StorageAdaptor::begin_transaction`] when opened, and commits or rolls back
+/// the checkpoint on [`commit`](Self::commit) / [`rollback`](Self::rollback).
+/// Atomicity therefore depends on the adaptor implementing those hooks (memory
+/// and file-store do; the default is a no-op).
 ///
-/// TODO(transaction-refactor): hold the [`tokio::sync::RwLock`] write guard plus
-/// a pre-transaction snapshot of the adaptor for the whole transaction, so that
-/// `rollback` can restore the prior state and `commit` can flush it (e.g. the
-/// file store writes once here) — giving every operation that has moved onto
-/// the transaction atomic semantics in one place.
+/// Individual operations still take the wrapper's lock per call rather than
+/// holding it for the whole transaction, so concurrent writers are not isolated
+/// from an in-flight transaction — see [`StorageAdaptor::begin_transaction`].
 pub struct StorageAdaptorTransaction<'a, S: StorageAdaptor> {
 	wrapper: &'a StorageAdaptorWrapper<S>,
+	read_only: bool,
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -1058,10 +1091,16 @@ impl<'a, S: StorageAdaptor> PersisterTransaction for StorageAdaptorTransaction<'
 	}
 
 	async fn commit(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.wrapper.inner.write().await.commit_transaction().await?;
+		}
 		Ok(())
 	}
 
 	async fn rollback(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.wrapper.inner.write().await.rollback_transaction().await?;
+		}
 		Ok(())
 	}
 }
@@ -1070,10 +1109,13 @@ impl<'a, S: StorageAdaptor> PersisterTransaction for StorageAdaptorTransaction<'
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
-	async fn new_transaction(&self, _read_only: bool)
+	async fn new_transaction(&self, read_only: bool)
 		-> anyhow::Result<BoxPersisterTransaction<'_>>
 	{
-		Ok(Box::new(StorageAdaptorTransaction { wrapper: self }))
+		if !read_only {
+			self.inner.write().await.begin_transaction().await?;
+		}
+		Ok(Box::new(StorageAdaptorTransaction { wrapper: self, read_only }))
 	}
 
 	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
@@ -1357,6 +1399,8 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::movement::{MovementStatus, MovementSubsystem};
+	use crate::persist::BarkPersisterExt;
 
 	#[test]
 	fn storage_query_builder() {
@@ -1365,6 +1409,29 @@ mod tests {
 		assert_eq!(query.partition, 0);
 		assert_eq!(query.limit, Some(10));
 		assert_eq!(query.range, ..);
+	}
+
+	/// A failed write transaction rolls back the key-value adaptor: a movement
+	/// created inside it does not survive, while a committed one does.
+	#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	async fn memory_transaction_rolls_back() {
+		let db = StorageAdaptorWrapper::new_memory();
+		let subsystem = MovementSubsystem { name: "test".into(), kind: "test".into() };
+		let time = chrono::Local::now();
+
+		let res: anyhow::Result<()> = db.write(async |tx| {
+			tx.create_new_movement(MovementStatus::Pending, &subsystem, time).await?;
+			anyhow::bail!("force rollback");
+		}).await;
+		assert!(res.is_err());
+		assert!(db.get_all_movements().await.unwrap().is_empty(), "rolled-back movement leaked");
+
+		let id = db.write(async |tx| {
+			tx.create_new_movement(MovementStatus::Pending, &subsystem, time).await
+		}).await.unwrap();
+		assert_eq!(db.get_all_movements().await.unwrap().len(), 1);
+		assert_eq!(db.get_movement_by_id(id).await.unwrap().id, id);
 	}
 }
 

@@ -11,15 +11,18 @@ use super::memory::MemoryStorageAdaptor;
 #[derive(Debug)]
 pub struct FileStorageAdaptor {
 	file_path: PathBuf,
+	/// File contents captured at the start of a transaction, used to roll back.
+	/// The outer `Option` is `None` outside a transaction; the inner `Option`
+	/// distinguishes "file existed with these contents" from "no file yet".
+	snapshot: Option<Option<String>>,
 }
 
 impl FileStorageAdaptor {
 	pub async fn open(file_path: impl AsRef<Path>) -> anyhow::Result<Self> {
 		let file_path = file_path.as_ref().to_path_buf();
-
 		crate::fs_perms::warn_if_loose(&file_path, 0o600);
 
-		Ok(Self { file_path })
+		Ok(Self { file_path, snapshot: None })
 	}
 
 	pub async fn read(&self) -> anyhow::Result<MemoryStorageAdaptor> {
@@ -78,6 +81,38 @@ impl StorageAdaptor for FileStorageAdaptor {
 	async fn get_all(&self, partition: u8) -> anyhow::Result<Vec<Record>> {
 		let data = self.read().await?;
 		data.get_all(partition).await
+	}
+
+	async fn begin_transaction(&mut self) -> anyhow::Result<()> {
+		// Each mutation rewrites the whole file, so capturing its contents is
+		// enough to restore the pre-transaction state on rollback.
+		let contents = match fs::read_to_string(&self.file_path).await {
+			Ok(contents) => Some(contents),
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+			Err(e) => return Err(e.into()),
+		};
+		self.snapshot = Some(contents);
+		Ok(())
+	}
+
+	async fn commit_transaction(&mut self) -> anyhow::Result<()> {
+		self.snapshot = None;
+		Ok(())
+	}
+
+	async fn rollback_transaction(&mut self) -> anyhow::Result<()> {
+		if let Some(backup) = self.snapshot.take() {
+			match backup {
+				Some(contents) => fs::write(&self.file_path, contents).await?,
+				// The file did not exist at begin; remove anything written since.
+				None => match fs::remove_file(&self.file_path).await {
+					Ok(()) => {},
+					Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+					Err(e) => return Err(e.into()),
+				},
+			}
+		}
+		Ok(())
 	}
 }
 
