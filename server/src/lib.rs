@@ -689,6 +689,7 @@ impl Server {
 		user_pubkey: PublicKey,
 		expiry_height: BlockHeight,
 		utxo: OutPoint,
+		funding_tx: Option<Transaction>,
 		user_pub_nonce: PublicNonce,
 	) -> anyhow::Result<ark::board::BoardCosignResponse> {
 		let min_amount = self.config.min_board_amount.max(P2TR_DUST);

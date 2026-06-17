@@ -1688,6 +1688,7 @@ async fn test_register_board() {
 		expiry_height,
 		user_pubkey: client_cosign_keypair.public_key().serialize().to_vec(),
 		pub_nonce: board_builder.user_pub_nonce().serialize().to_vec(),
+		funding_tx: None,
 	};
 
 	let mut rpc = srv.get_public_rpc().await;
