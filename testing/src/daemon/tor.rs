@@ -101,7 +101,7 @@ impl DaemonHelper for TorHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		*self.socks_port.lock() = Some(portpicker::pick_unused_port().expect("free port available"));
+		*self.socks_port.lock() = Some(crate::port::reserve_port());
 		Ok(())
 	}
 
