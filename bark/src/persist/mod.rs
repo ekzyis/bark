@@ -709,14 +709,10 @@ pub async fn platform_default(
 	bail!("persist::platform_default: no default backend for this target");
 }
 
-/// A boxed [PersisterTransaction] carrying the auto-trait bounds appropriate for
-/// the target.
+/// A boxed [PersisterTransaction], borrowed from the persister that opened it.
 ///
-/// On native targets the persister's futures must be `Send`, so the boxed
-/// transaction is `Send`; on wasm the whole persister stack is `?Send`.
-#[cfg(not(target_arch = "wasm32"))]
-pub type BoxPersisterTransaction<'a> = Box<dyn PersisterTransaction + Send + 'a>;
-#[cfg(target_arch = "wasm32")]
+/// [PersisterTransaction] is `Send + Sync` (like [BarkPersister]), so the boxed
+/// form is too; the lifetime ties it to the persister it came from.
 pub type BoxPersisterTransaction<'a> = Box<dyn PersisterTransaction + 'a>;
 
 /// A single, backend-agnostic database transaction.
@@ -732,12 +728,230 @@ pub type BoxPersisterTransaction<'a> = Box<dyn PersisterTransaction + 'a>;
 /// group by group, so it only carries a subset of the storage API so far.
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-pub trait PersisterTransaction {
+pub trait PersisterTransaction: Send + Sync {
+	/// Read the stored wallet properties, if the wallet is initialized.
+	async fn read_properties(&self) -> anyhow::Result<Option<WalletProperties>>;
+
+	/// Initialize the wallet with the given properties.
+	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()>;
+
+	/// Set the server public key in the wallet properties.
+	async fn set_server_pubkey(&self, server_pubkey: PublicKey) -> anyhow::Result<()>;
+
+	/// Set the server mailbox public key in the wallet properties.
+	async fn set_server_mailbox_pubkey(&self, server_mailbox_pubkey: PublicKey) -> anyhow::Result<()>;
+
+	/// Create a new movement in the given state and return its id.
+	async fn create_new_movement(
+		&self,
+		status: MovementStatus,
+		subsystem: &MovementSubsystem,
+		time: DateTime<chrono::Local>,
+		action_id: Option<&str>,
+	) -> anyhow::Result<MovementId>;
+
+	/// Atomically look up the movement owned by `action_id`, or create it and
+	/// apply `update` as its initial state.
+	///
+	/// Returns the movement id and whether it was newly created.
+	async fn get_or_create_movement_for_action(
+		&self,
+		subsystem: &MovementSubsystem,
+		time: DateTime<chrono::Local>,
+		action_id: &str,
+		update: MovementUpdate,
+	) -> anyhow::Result<(MovementId, bool)>;
+
+	/// Persist the given movement state.
+	async fn update_movement(&self, movement: &Movement) -> anyhow::Result<()>;
+
+	/// Fetch a movement by its id.
+	async fn get_movement_by_id(&self, movement_id: MovementId) -> anyhow::Result<Movement>;
+
+	/// Return all movements.
+	async fn get_all_movements(&self) -> anyhow::Result<Vec<Movement>>;
+
+	/// Return all movements that used the given payment method.
+	async fn get_movements_by_payment_method(
+		&self,
+		payment_method: &PaymentMethod,
+	) -> anyhow::Result<Vec<Movement>>;
+
+	/// Store a round state and return its id.
+	async fn store_round_state(&self, round_state: &RoundState) -> anyhow::Result<RoundStateId>;
+
+	/// Update an existing round state.
+	async fn update_round_state(&self, round_state: &StoredRoundState) -> anyhow::Result<()>;
+
+	/// Remove a round state.
+	async fn remove_round_state(&self, round_state: &StoredRoundState) -> anyhow::Result<()>;
+
+	/// Fetch a round state by id.
+	async fn get_round_state_by_id(&self, id: RoundStateId) -> anyhow::Result<Option<StoredRoundState<Unlocked>>>;
+
+	/// Return the ids of all pending round states.
+	async fn get_pending_round_state_ids(&self) -> anyhow::Result<Vec<RoundStateId>>;
+
+	/// Store a pending offboard.
+	async fn store_pending_offboard(&self, pending: &PendingOffboard) -> anyhow::Result<()>;
+
+	/// Return all pending offboards.
+	async fn get_pending_offboards(&self) -> anyhow::Result<Vec<PendingOffboard>>;
+
+	/// Remove the pending offboard for the given movement.
+	async fn remove_pending_offboard(&self, movement_id: MovementId) -> anyhow::Result<()>;
+
+	/// Store a derived vtxo public key at the given index.
+	async fn store_vtxo_key(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()>;
+
+	/// Return the highest used vtxo key index, if any.
+	async fn get_last_vtxo_key_index(&self) -> anyhow::Result<Option<u32>>;
+
+	/// Return the index a public key was derived at, if known.
+	async fn get_public_key_idx(&self, public_key: &PublicKey) -> anyhow::Result<Option<u32>>;
+
+	/// Return the stored mailbox checkpoint (0 if unset).
+	async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64>;
+
+	/// Store the mailbox checkpoint.
+	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()>;
+
+	/// Insert or update a wallet action checkpoint.
+	async fn upsert_wallet_action_checkpoint(
+		&self,
+		id: &WalletActionId,
+		checkpoint: &WalletActionCheckpoint,
+	) -> anyhow::Result<()>;
+
+	/// Fetch a wallet action checkpoint by id.
+	async fn get_wallet_action_checkpoint(
+		&self,
+		id: &WalletActionId,
+	) -> anyhow::Result<Option<WalletActionCheckpoint>>;
+
+	/// Return all wallet action checkpoints.
+	async fn get_all_wallet_action_checkpoints(
+		&self,
+	) -> anyhow::Result<Vec<WalletActionCheckpoint>>;
+
+	/// Remove a wallet action checkpoint by id.
+	async fn remove_wallet_action_checkpoint(&self, id: &WalletActionId) -> anyhow::Result<()>;
+
+	/// Store the given vtxos with their initial states.
+	async fn store_vtxos(&self, vtxos: &[(&Vtxo<Full>, &VtxoState)]) -> anyhow::Result<()>;
+
+	/// Fetch a wallet vtxo by id.
+	async fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>>;
+
+	/// Return all wallet vtxos.
+	async fn get_all_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>>;
+
+	/// Return all vtxos in one of the given states.
+	async fn get_vtxos_by_state(&self, state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>>;
+
+	/// Fetch the full vtxo for the given id.
+	async fn get_full_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>>;
+
+	/// Fetch the full vtxos for the given ids.
+	async fn get_full_vtxos(&self, ids: &[VtxoId]) -> anyhow::Result<Vec<Vtxo<Full>>>;
+
+	/// Remove a vtxo, returning the full vtxo if it existed.
+	async fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>>;
+
+	/// Return whether the given vtxo is recorded as spent.
+	async fn has_spent_vtxo(&self, id: VtxoId) -> anyhow::Result<bool>;
+
+	/// Transition a vtxo to `new_state`, asserting its current state is allowed.
+	async fn update_vtxo_state_checked(
+		&self,
+		vtxo_id: VtxoId,
+		new_state: VtxoState,
+		allowed_old_states: &[VtxoStateKind],
+	) -> anyhow::Result<WalletVtxo>;
+
+	/// Transition several vtxos to `new_state`, asserting each is in an allowed state.
+	async fn update_vtxo_states_checked(
+		&self,
+		vtxo_ids: &[VtxoId],
+		new_state: VtxoState,
+		allowed_old_states: &[VtxoStateKind],
+	) -> anyhow::Result<()>;
+
+	/// Record a paid invoice for replay protection.
+	async fn record_paid_invoice(
+		&self,
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+	) -> anyhow::Result<()>;
+
+	/// Fetch a previously paid invoice, if any.
+	async fn get_paid_invoice(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<PaidInvoice>>;
+
+	/// Record a settled incoming lightning receive, ignore if already exists.
+	async fn record_settled_lightning_receive(
+		&self,
+		payment_hash: PaymentHash,
+		preimage: Preimage,
+		invoice: &Bolt11Invoice,
+		amount: Amount,
+	) -> anyhow::Result<()>;
+
+	/// Look up a settled lightning receive record by payment hash.
+	async fn get_settled_lightning_receive(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<SettledLightningReceive>>;
+
+	/// Store an exit vtxo entry.
+	async fn store_exit_vtxo_entry(&self, exit: &StoredExit) -> anyhow::Result<()>;
+
+	/// Remove an exit vtxo entry by id.
+	async fn remove_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<()>;
+
+	/// Return all exit vtxo entries.
+	async fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<StoredExit>>;
+
+	/// Store an exit child transaction.
+	async fn store_exit_child_tx(
+		&self,
+		exit_txid: Txid,
+		child_tx: &Transaction,
+		origin: ExitTxOrigin,
+	) -> anyhow::Result<()>;
+
+	/// Fetch the exit child transaction for the given exit txid, if any.
+	async fn get_exit_child_tx(
+		&self,
+		exit_txid: Txid,
+	) -> anyhow::Result<Option<(Transaction, ExitTxOrigin)>>;
+
 	/// Commit the transaction, persisting all writes.
 	async fn commit(&self) -> anyhow::Result<()>;
 
 	/// Roll back the transaction, discarding all writes.
 	async fn rollback(&self) -> anyhow::Result<()>;
+}
+
+/// A borrowed handle to an open [PersisterTransaction], passed to the closures
+/// run by [`BarkPersisterExt::read`] / [`BarkPersisterExt::write`].
+///
+/// It dereferences to the underlying [PersisterTransaction], so the closure can
+/// call any operation directly (`tx.create_new_movement(..)`). This concrete
+/// wrapper (rather than a bare `&dyn PersisterTransaction`) is what lets async
+/// closures be higher-ranked over the transaction's lifetime.
+pub struct PersisterTx<'a> {
+	inner: &'a dyn PersisterTransaction,
+}
+
+impl<'a> std::ops::Deref for PersisterTx<'a> {
+	type Target = dyn PersisterTransaction + 'a;
+
+	fn deref(&self) -> &Self::Target {
+		self.inner
+	}
 }
 
 /// Ergonomic transaction helpers, available on every [BarkPersister].
@@ -753,11 +967,13 @@ pub trait BarkPersisterExt: BarkPersister {
 	/// Run `f` inside a read-only transaction.
 	async fn read<R, F>(&self, f: F) -> anyhow::Result<R>
 	where
-		F: AsyncFnOnce(&dyn PersisterTransaction) -> anyhow::Result<R>,
+		F: AsyncFnOnce(&PersisterTx<'_>) -> anyhow::Result<R>,
 	{
 		let tx = self.new_transaction(true).await?;
-		let txn: &dyn PersisterTransaction = &*tx;
-		let ret = f(txn).await;
+		let ret = {
+			let handle = PersisterTx { inner: &*tx };
+			f(&handle).await
+		};
 		// Read-only: nothing was written, so always finish cleanly. A body
 		// error is returned as-is rather than masquerading as a tx failure.
 		tx.commit().await?;
@@ -767,11 +983,14 @@ pub trait BarkPersisterExt: BarkPersister {
 	/// Run `f` inside a write transaction, committing on `Ok` and rolling back on `Err`.
 	async fn write<R, F>(&self, f: F) -> anyhow::Result<R>
 	where
-		F: AsyncFnOnce(&dyn PersisterTransaction) -> anyhow::Result<R>,
+		F: AsyncFnOnce(&PersisterTx<'_>) -> anyhow::Result<R>,
 	{
 		let tx = self.new_transaction(false).await?;
-		let txn: &dyn PersisterTransaction = &*tx;
-		match f(txn).await {
+		let ret = {
+			let handle = PersisterTx { inner: &*tx };
+			f(&handle).await
+		};
+		match ret {
 			Ok(r) => {
 				tx.commit().await?;
 				Ok(r)

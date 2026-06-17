@@ -45,6 +45,248 @@ struct DummyTransaction;
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl PersisterTransaction for DummyTransaction {
+	async fn create_new_movement(
+		&self,
+		_status: MovementStatus,
+		_subsystem: &MovementSubsystem,
+		_time: DateTime<Local>,
+		_action_id: Option<&str>,
+	) -> anyhow::Result<MovementId> {
+		Ok(MovementId::new(0))
+	}
+
+	async fn get_or_create_movement_for_action(
+		&self,
+		_subsystem: &MovementSubsystem,
+		_time: DateTime<Local>,
+		_action_id: &str,
+		_update: MovementUpdate,
+	) -> anyhow::Result<(MovementId, bool)> {
+		Ok((MovementId::new(0), true))
+	}
+
+	async fn update_movement(&self, _movement: &Movement) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_movement_by_id(&self, _movement_id: MovementId) -> anyhow::Result<Movement> {
+		Ok(dummy_movement(MovementStatus::Pending))
+	}
+
+	async fn get_all_movements(&self) -> anyhow::Result<Vec<Movement>> {
+		Ok(vec![dummy_movement(MovementStatus::Failed)])
+	}
+
+	async fn get_movements_by_payment_method(
+		&self,
+		_payment_method: &PaymentMethod,
+	) -> anyhow::Result<Vec<Movement>> {
+		Ok(vec![])
+	}
+
+	async fn read_properties(&self) -> anyhow::Result<Option<WalletProperties>> {
+		Ok(None)
+	}
+
+	async fn init_wallet(&self, _properties: &WalletProperties) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn set_server_pubkey(&self, _server_pubkey: PublicKey) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn set_server_mailbox_pubkey(&self, _server_mailbox_pubkey: PublicKey) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn store_round_state(&self, _round_state: &RoundState) -> anyhow::Result<RoundStateId> {
+		unimplemented!()
+	}
+
+	async fn update_round_state(&self, _round_state: &StoredRoundState) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn remove_round_state(&self, _round_state: &StoredRoundState) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_round_state_by_id(&self, _id: RoundStateId) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
+		Ok(None)
+	}
+
+	async fn get_pending_round_state_ids(&self) -> anyhow::Result<Vec<RoundStateId>> {
+		Ok(vec![])
+	}
+
+	async fn store_pending_offboard(&self, _pending: &PendingOffboard) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_pending_offboards(&self) -> anyhow::Result<Vec<PendingOffboard>> {
+		Ok(vec![])
+	}
+
+	async fn remove_pending_offboard(&self, _movement_id: MovementId) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn store_vtxo_key(&self, _index: u32, _public_key: PublicKey) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_last_vtxo_key_index(&self) -> anyhow::Result<Option<u32>> {
+		Ok(None)
+	}
+
+	async fn get_public_key_idx(&self, _public_key: &PublicKey) -> anyhow::Result<Option<u32>> {
+		Ok(None)
+	}
+
+	async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64> {
+		Ok(0)
+	}
+
+	async fn store_mailbox_checkpoint(&self, _checkpoint: u64) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn upsert_wallet_action_checkpoint(
+		&self,
+		_id: &WalletActionId,
+		_checkpoint: &WalletActionCheckpoint,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_wallet_action_checkpoint(
+		&self,
+		_id: &WalletActionId,
+	) -> anyhow::Result<Option<WalletActionCheckpoint>> {
+		Ok(None)
+	}
+
+	async fn get_all_wallet_action_checkpoints(
+		&self,
+	) -> anyhow::Result<Vec<WalletActionCheckpoint>> {
+		Ok(vec![])
+	}
+
+	async fn remove_wallet_action_checkpoint(&self, _id: &WalletActionId) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn store_vtxos(&self, _vtxos: &[(&Vtxo<Full>, &VtxoState)]) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_wallet_vtxo(&self, _id: VtxoId) -> anyhow::Result<Option<WalletVtxo>> {
+		Ok(None)
+	}
+
+	async fn get_all_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
+		Ok(vec![])
+	}
+
+	async fn get_vtxos_by_state(&self, _state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>> {
+		Ok(vec![])
+	}
+
+	async fn get_full_vtxo(&self, _id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
+		Ok(None)
+	}
+
+	async fn get_full_vtxos(&self, _ids: &[VtxoId]) -> anyhow::Result<Vec<Vtxo<Full>>> {
+		Ok(vec![])
+	}
+
+	async fn remove_vtxo(&self, _id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
+		Ok(None)
+	}
+
+	async fn has_spent_vtxo(&self, _id: VtxoId) -> anyhow::Result<bool> {
+		Ok(false)
+	}
+
+	async fn update_vtxo_state_checked(
+		&self,
+		_vtxo_id: VtxoId,
+		_new_state: VtxoState,
+		_allowed_old_states: &[VtxoStateKind],
+	) -> anyhow::Result<WalletVtxo> {
+		unimplemented!()
+	}
+
+	async fn update_vtxo_states_checked(
+		&self,
+		_vtxo_ids: &[VtxoId],
+		_new_state: VtxoState,
+		_allowed_old_states: &[VtxoStateKind],
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn record_paid_invoice(
+		&self,
+		_payment_hash: PaymentHash,
+		_preimage: Preimage,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_paid_invoice(
+		&self,
+		_payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<PaidInvoice>> {
+		Ok(None)
+	}
+
+	async fn record_settled_lightning_receive(
+		&self,
+		_payment_hash: PaymentHash,
+		_preimage: Preimage,
+		_invoice: &Bolt11Invoice,
+		_amount: Amount,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_settled_lightning_receive(
+		&self,
+		_payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<bark::persist::models::SettledLightningReceive>> {
+		Ok(None)
+	}
+
+	async fn store_exit_vtxo_entry(&self, _exit: &StoredExit) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn remove_exit_vtxo_entry(&self, _id: &VtxoId) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<StoredExit>> {
+		Ok(vec![])
+	}
+
+	async fn store_exit_child_tx(
+		&self,
+		_exit_txid: Txid,
+		_child_tx: &Transaction,
+		_origin: ExitTxOrigin,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_exit_child_tx(
+		&self,
+		_exit_txid: Txid,
+	) -> anyhow::Result<Option<(Transaction, ExitTxOrigin)>> {
+		Ok(None)
+	}
+
 	async fn commit(&self) -> anyhow::Result<()> {
 		Ok(())
 	}

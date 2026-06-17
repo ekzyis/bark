@@ -10,7 +10,7 @@ use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
 use lightning_invoice::Bolt11Invoice;
-use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql, Transaction};
+use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql};
 
 use ark::{ProtocolEncoding, Vtxo};
 use ark::lightning::{PaymentHash, Preimage};
@@ -154,7 +154,7 @@ pub fn create_new_movement(
 }
 
 pub fn get_movement_id_by_action(
-	tx: &Transaction,
+	tx: &Connection,
 	action_id: &str,
 ) -> anyhow::Result<Option<MovementId>> {
 	let mut statement = tx.prepare(
