@@ -250,8 +250,10 @@ impl<T> Drop for Daemon<T>
 		if let Some(child) = self.child.get_mut() {
 			if let Some(pid) = child.id() {
 				let pid = nix::unistd::Pid::from_raw(pid as i32);
-				nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL)
-					.expect("error sending SIGKILL");
+				// Best-effort cleanup: the child may have already exited (ESRCH).
+				// Never panic in a destructor — it can abort the process and mask
+				// the real test failure.
+				let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
 			}
 		}
 	}
