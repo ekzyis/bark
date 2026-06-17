@@ -5,6 +5,7 @@
 //! results for every operation.  Invoke this from a `#[tokio::test]` that
 //! constructs one instance of each backend under test.
 
+use crate::persist::BarkPersisterExt;
 use std::str::FromStr;
 
 use bitcoin::bip32::Fingerprint;
@@ -149,36 +150,36 @@ mod wallet_properties {
 	async fn test_init_and_read_properties<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let props = test_properties();
 
-		let ra = a.init_wallet(&props).await;
-		let rb = b.init_wallet(&props).await;
+		let ra = a.write(async |dbtx| dbtx.init_wallet(&props).await).await;
+		let rb = b.write(async |dbtx| dbtx.init_wallet(&props).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "init_wallet: ok/err mismatch");
 
-		let ra = a.read_properties().await.expect("a: read_properties");
-		let rb = b.read_properties().await.expect("b: read_properties");
+		let ra = a.read(async |dbtx| dbtx.read_properties().await).await.expect("a: read_properties");
+		let rb = b.read(async |dbtx| dbtx.read_properties().await).await.expect("b: read_properties");
 		assert_eq!(ra, rb, "read_properties mismatch");
 	}
 
 	async fn test_set_server_pubkey<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let pk = test_pubkey();
 
-		let ra = a.set_server_pubkey(pk).await;
-		let rb = b.set_server_pubkey(pk).await;
+		let ra = a.write(async |dbtx| dbtx.set_server_pubkey(pk).await).await;
+		let rb = b.write(async |dbtx| dbtx.set_server_pubkey(pk).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "set_server_pubkey: ok/err mismatch");
 
-		let ra = a.read_properties().await.expect("a: read_properties after set_server_pubkey");
-		let rb = b.read_properties().await.expect("b: read_properties after set_server_pubkey");
+		let ra = a.read(async |dbtx| dbtx.read_properties().await).await.expect("a: read_properties after set_server_pubkey");
+		let rb = b.read(async |dbtx| dbtx.read_properties().await).await.expect("b: read_properties after set_server_pubkey");
 		assert_eq!(ra, rb, "read_properties after set_server_pubkey mismatch");
 	}
 
 	async fn test_set_server_mailbox_pubkey<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let pk = test_pubkey();
 
-		let ra = a.set_server_mailbox_pubkey(pk).await;
-		let rb = b.set_server_mailbox_pubkey(pk).await;
+		let ra = a.write(async |dbtx| dbtx.set_server_mailbox_pubkey(pk).await).await;
+		let rb = b.write(async |dbtx| dbtx.set_server_mailbox_pubkey(pk).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "set_server_mailbox_pubkey: ok/err mismatch");
 
-		let ra = a.read_properties().await.expect("a: read_properties after set_server_mailbox_pubkey");
-		let rb = b.read_properties().await.expect("b: read_properties after set_server_mailbox_pubkey");
+		let ra = a.read(async |dbtx| dbtx.read_properties().await).await.expect("a: read_properties after set_server_mailbox_pubkey");
+		let rb = b.read(async |dbtx| dbtx.read_properties().await).await.expect("b: read_properties after set_server_mailbox_pubkey");
 		assert_eq!(ra, rb, "read_properties after set_server_mailbox_pubkey mismatch");
 	}
 }
@@ -199,8 +200,8 @@ mod vtxo_keys {
 	}
 
 	async fn test_mailbox_checkpoint_empty_db<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
-		let ra = a.get_mailbox_checkpoint().await.expect("a: get_mailbox_checkpoint (empty)");
-		let rb = b.get_mailbox_checkpoint().await.expect("b: get_mailbox_checkpoint (empty)");
+		let ra = a.read(async |dbtx| dbtx.get_mailbox_checkpoint().await).await.expect("a: get_mailbox_checkpoint (empty)");
+		let rb = b.read(async |dbtx| dbtx.get_mailbox_checkpoint().await).await.expect("b: get_mailbox_checkpoint (empty)");
 		assert_eq!(ra, rb, "get_mailbox_checkpoint (empty db) mismatch");
 		assert_eq!(ra, 0, "get_mailbox_checkpoint (empty db) should be 0");
 	}
@@ -208,28 +209,28 @@ mod vtxo_keys {
 	async fn test_vtxo_keys_empty<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let pk = test_pubkey();
 
-		let ra = a.get_last_vtxo_key_index().await.expect("a: get_last_vtxo_key_index");
-		let rb = b.get_last_vtxo_key_index().await.expect("b: get_last_vtxo_key_index");
+		let ra = a.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("a: get_last_vtxo_key_index");
+		let rb = b.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("b: get_last_vtxo_key_index");
 		assert_eq!(ra, rb, "get_last_vtxo_key_index (empty) mismatch");
 
-		let ra = a.get_public_key_idx(&pk).await.expect("a: get_public_key_idx");
-		let rb = b.get_public_key_idx(&pk).await.expect("b: get_public_key_idx");
+		let ra = a.read(async |dbtx| dbtx.get_public_key_idx(&pk).await).await.expect("a: get_public_key_idx");
+		let rb = b.read(async |dbtx| dbtx.get_public_key_idx(&pk).await).await.expect("b: get_public_key_idx");
 		assert_eq!(ra, rb, "get_public_key_idx (empty) mismatch");
 	}
 
 	async fn test_vtxo_key_roundtrip<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let pk = test_pubkey();
 
-		let ra = a.store_vtxo_key(0, pk).await;
-		let rb = b.store_vtxo_key(0, pk).await;
+		let ra = a.write(async |dbtx| dbtx.store_vtxo_key(0, pk).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_vtxo_key(0, pk).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_vtxo_key: ok/err mismatch");
 
-		let ra = a.get_last_vtxo_key_index().await.expect("a: get_last_vtxo_key_index");
-		let rb = b.get_last_vtxo_key_index().await.expect("b: get_last_vtxo_key_index");
+		let ra = a.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("a: get_last_vtxo_key_index");
+		let rb = b.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("b: get_last_vtxo_key_index");
 		assert_eq!(ra, rb, "get_last_vtxo_key_index after store mismatch");
 
-		let ra = a.get_public_key_idx(&pk).await.expect("a: get_public_key_idx");
-		let rb = b.get_public_key_idx(&pk).await.expect("b: get_public_key_idx");
+		let ra = a.read(async |dbtx| dbtx.get_public_key_idx(&pk).await).await.expect("a: get_public_key_idx");
+		let rb = b.read(async |dbtx| dbtx.get_public_key_idx(&pk).await).await.expect("b: get_public_key_idx");
 		assert_eq!(ra, rb, "get_public_key_idx after store mismatch");
 	}
 
@@ -240,23 +241,23 @@ mod vtxo_keys {
 			let sk = SecretKey::from_slice(&[i as u8 + 10; 32]).unwrap();
 			let pk = Keypair::from_secret_key(&secp, &sk).public_key();
 
-			let ra = a.store_vtxo_key(i, pk).await;
-			let rb = b.store_vtxo_key(i, pk).await;
+			let ra = a.write(async |dbtx| dbtx.store_vtxo_key(i, pk).await).await;
+			let rb = b.write(async |dbtx| dbtx.store_vtxo_key(i, pk).await).await;
 			assert_eq!(ra.is_ok(), rb.is_ok(), "store_vtxo_key {i}: ok/err mismatch");
 		}
 
-		let ra = a.get_last_vtxo_key_index().await.expect("a: get_last_vtxo_key_index");
-		let rb = b.get_last_vtxo_key_index().await.expect("b: get_last_vtxo_key_index");
+		let ra = a.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("a: get_last_vtxo_key_index");
+		let rb = b.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await.expect("b: get_last_vtxo_key_index");
 		assert_eq!(ra, rb, "get_last_vtxo_key_index after advance mismatch");
 	}
 
 	async fn test_mailbox_checkpoint_roundtrip<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
-		let ra = a.store_mailbox_checkpoint(42).await;
-		let rb = b.store_mailbox_checkpoint(42).await;
+		let ra = a.write(async |dbtx| dbtx.store_mailbox_checkpoint(42).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_mailbox_checkpoint(42).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_mailbox_checkpoint: ok/err mismatch");
 
-		let ra = a.get_mailbox_checkpoint().await.expect("a: get_mailbox_checkpoint");
-		let rb = b.get_mailbox_checkpoint().await.expect("b: get_mailbox_checkpoint");
+		let ra = a.read(async |dbtx| dbtx.get_mailbox_checkpoint().await).await.expect("a: get_mailbox_checkpoint");
+		let rb = b.read(async |dbtx| dbtx.get_mailbox_checkpoint().await).await.expect("b: get_mailbox_checkpoint");
 		assert_eq!(ra, rb, "get_mailbox_checkpoint mismatch");
 	}
 }
@@ -282,16 +283,16 @@ mod vtxo_lifecycle {
 	async fn test_store_and_get_vtxo<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let vtxo = &VTXO_VECTORS.board_vtxo;
 
-		let ra = a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await;
-		let rb = b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await;
+		let ra = a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_vtxos: ok/err mismatch");
 
-		let ra = a.get_wallet_vtxo(vtxo.id()).await.expect("a: get_wallet_vtxo");
-		let rb = b.get_wallet_vtxo(vtxo.id()).await.expect("b: get_wallet_vtxo");
+		let ra = a.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("a: get_wallet_vtxo");
+		let rb = b.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("b: get_wallet_vtxo");
 		assert_eq!(ra, rb, "get_wallet_vtxo mismatch");
 
-		let mut ra = a.get_all_vtxos().await.expect("a: get_all_vtxos");
-		let mut rb = b.get_all_vtxos().await.expect("b: get_all_vtxos");
+		let mut ra = a.read(async |dbtx| dbtx.get_all_vtxos().await).await.expect("a: get_all_vtxos");
+		let mut rb = b.read(async |dbtx| dbtx.get_all_vtxos().await).await.expect("b: get_all_vtxos");
 		ra.sort_by_key(|v| v.vtxo.id());
 		rb.sort_by_key(|v| v.vtxo.id());
 		assert_eq!(ra, rb, "get_all_vtxos mismatch");
@@ -305,19 +306,19 @@ mod vtxo_lifecycle {
 		let spendable = &VTXO_VECTORS.arkoor2_vtxo;
 		let spent = &VTXO_VECTORS.arkoor_htlc_out_vtxo;
 
-		let ra = a.store_vtxos(&[
+		let ra = a.write(async |dbtx| dbtx.store_vtxos(&[
 			(spendable, &VtxoState::Spendable),
 			(spent, &VtxoState::Spent),
-		]).await;
-		let rb = b.store_vtxos(&[
+		]).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_vtxos(&[
 			(spendable, &VtxoState::Spendable),
 			(spent, &VtxoState::Spent),
-		]).await;
+		]).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_vtxos: ok/err mismatch");
 
-		let mut ra = a.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await
+		let mut ra = a.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await
 			.expect("a: get_vtxos_by_state");
-		let mut rb = b.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await
+		let mut rb = b.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await
 			.expect("b: get_vtxos_by_state");
 		assert_vtxo_order(&ra, "a: get_vtxos_by_state (spendable)");
 		assert_vtxo_order(&rb, "b: get_vtxos_by_state (spendable)");
@@ -327,8 +328,8 @@ mod vtxo_lifecycle {
 
 		// Multi-state queries must be globally ordered, not grouped by state.
 		let states = [VtxoStateKind::Spendable, VtxoStateKind::Spent];
-		let ra = a.get_vtxos_by_state(&states).await.expect("a: get_vtxos_by_state");
-		let rb = b.get_vtxos_by_state(&states).await.expect("b: get_vtxos_by_state");
+		let ra = a.read(async |dbtx| dbtx.get_vtxos_by_state(&states).await).await.expect("a: get_vtxos_by_state");
+		let rb = b.read(async |dbtx| dbtx.get_vtxos_by_state(&states).await).await.expect("b: get_vtxos_by_state");
 		assert_vtxo_order(&ra, "a: get_vtxos_by_state (multi-state)");
 		assert_vtxo_order(&rb, "b: get_vtxos_by_state (multi-state)");
 	}
@@ -345,11 +346,11 @@ mod vtxo_lifecycle {
 	async fn test_vtxo_state_transition_ok<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let vtxo = &VTXO_VECTORS.round1_vtxo;
 
-		a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("a: store_vtxos");
-		b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("b: store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("a: store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("b: store_vtxos");
 
-		let ra = a.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, VtxoStateKind::UNSPENT_STATES).await;
-		let rb = b.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, VtxoStateKind::UNSPENT_STATES).await;
+		let ra = a.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, VtxoStateKind::UNSPENT_STATES).await).await;
+		let rb = b.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, VtxoStateKind::UNSPENT_STATES).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "update_vtxo_state_checked: ok/err mismatch");
 		assert_eq!(ra.unwrap(), rb.unwrap(), "update_vtxo_state_checked result mismatch");
 	}
@@ -357,11 +358,11 @@ mod vtxo_lifecycle {
 	async fn test_vtxo_state_transition_rejected<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let vtxo = &VTXO_VECTORS.round2_vtxo;
 
-		a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("a: store_vtxos");
-		b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("b: store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("a: store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("b: store_vtxos");
 
-		let ra = a.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, &[VtxoStateKind::Spent]).await;
-		let rb = b.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, &[VtxoStateKind::Spent]).await;
+		let ra = a.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, &[VtxoStateKind::Spent]).await).await;
+		let rb = b.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), VtxoState::Spent, &[VtxoStateKind::Spent]).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "update_vtxo_state_checked (rejected): ok/err mismatch");
 		assert!(ra.is_err(), "transition from Spendable with only Spent allowed should be rejected");
 	}
@@ -373,16 +374,16 @@ mod vtxo_lifecycle {
 		let vtxo = &VTXO_VECTORS.arkoor3_vtxo;
 
 		let initial = VtxoState::Locked { holder: None };
-		a.store_vtxos(&[(vtxo, &initial)]).await.expect("a: store_vtxos");
-		b.store_vtxos(&[(vtxo, &initial)]).await.expect("b: store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &initial)]).await).await.expect("a: store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &initial)]).await).await.expect("b: store_vtxos");
 
 		let target = VtxoState::Locked {
 			holder: Some(MovementId::new(42).into()),
 		};
 
-		let ra = a.update_vtxo_state_checked(vtxo.id(), target.clone(), &[VtxoStateKind::Locked])
+		let ra = a.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), target.clone(), &[VtxoStateKind::Locked]).await)
 			.await.expect("a: holder upgrade");
-		let rb = b.update_vtxo_state_checked(vtxo.id(), target.clone(), &[VtxoStateKind::Locked])
+		let rb = b.write(async |dbtx| dbtx.update_vtxo_state_checked(vtxo.id(), target.clone(), &[VtxoStateKind::Locked]).await)
 			.await.expect("b: holder upgrade");
 		assert_eq!(ra.state, target, "a: expected new state to be persisted");
 		assert_eq!(rb.state, target, "b: expected new state to be persisted");
@@ -391,15 +392,15 @@ mod vtxo_lifecycle {
 	async fn test_remove_vtxo<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let vtxo = &VTXO_VECTORS.arkoor3_vtxo;
 
-		a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("a: store_vtxos");
-		b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("b: store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("a: store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("b: store_vtxos");
 
-		let ra = a.remove_vtxo(vtxo.id()).await.expect("a: remove_vtxo");
-		let rb = b.remove_vtxo(vtxo.id()).await.expect("b: remove_vtxo");
+		let ra = a.write(async |dbtx| dbtx.remove_vtxo(vtxo.id()).await).await.expect("a: remove_vtxo");
+		let rb = b.write(async |dbtx| dbtx.remove_vtxo(vtxo.id()).await).await.expect("b: remove_vtxo");
 		assert_eq!(ra, rb, "remove_vtxo result mismatch");
 
-		let ra = a.get_wallet_vtxo(vtxo.id()).await.expect("a: get_wallet_vtxo after remove");
-		let rb = b.get_wallet_vtxo(vtxo.id()).await.expect("b: get_wallet_vtxo after remove");
+		let ra = a.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("a: get_wallet_vtxo after remove");
+		let rb = b.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("b: get_wallet_vtxo after remove");
 		assert_eq!(ra, rb, "get_wallet_vtxo after remove mismatch");
 	}
 
@@ -409,16 +410,16 @@ mod vtxo_lifecycle {
 		// Ensure the vtxo is in Spent state before querying.  store_vtxos uses
 		// INSERT OR IGNORE semantics, so this is a no-op if the vtxo was already
 		// stored by an earlier test.
-		a.store_vtxos(&[(spent, &VtxoState::Spent)]).await.expect("a: store_vtxos");
-		b.store_vtxos(&[(spent, &VtxoState::Spent)]).await.expect("b: store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(spent, &VtxoState::Spent)]).await).await.expect("a: store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(spent, &VtxoState::Spent)]).await).await.expect("b: store_vtxos");
 
-		let ra = a.has_spent_vtxo(spent.id()).await.expect("a: has_spent_vtxo");
-		let rb = b.has_spent_vtxo(spent.id()).await.expect("b: has_spent_vtxo");
+		let ra = a.read(async |dbtx| dbtx.has_spent_vtxo(spent.id()).await).await.expect("a: has_spent_vtxo");
+		let rb = b.read(async |dbtx| dbtx.has_spent_vtxo(spent.id()).await).await.expect("b: has_spent_vtxo");
 		assert_eq!(ra, rb, "has_spent_vtxo mismatch");
 
 		let unknown_id = ark::VtxoId::from_slice(&[0u8; 36]).unwrap();
-		let ra = a.has_spent_vtxo(unknown_id).await.expect("a: has_spent_vtxo (unknown)");
-		let rb = b.has_spent_vtxo(unknown_id).await.expect("b: has_spent_vtxo (unknown)");
+		let ra = a.read(async |dbtx| dbtx.has_spent_vtxo(unknown_id).await).await.expect("a: has_spent_vtxo (unknown)");
+		let rb = b.read(async |dbtx| dbtx.has_spent_vtxo(unknown_id).await).await.expect("b: has_spent_vtxo (unknown)");
 		assert_eq!(ra, rb, "has_spent_vtxo (unknown) mismatch");
 	}
 
@@ -426,16 +427,16 @@ mod vtxo_lifecycle {
 		let vtxo = &VTXO_VECTORS.board_vtxo;
 
 		// First store — ensures the vtxo exists regardless of prior test state.
-		a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("a: initial store_vtxos");
-		b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await.expect("b: initial store_vtxos");
+		a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("a: initial store_vtxos");
+		b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await.expect("b: initial store_vtxos");
 
 		// Second store with the same state — this is the idempotency check.
-		let ra = a.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await;
-		let rb = b.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await;
+		let ra = a.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_vtxos(&[(vtxo, &VtxoState::Spendable)]).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_vtxos (idempotent): ok/err mismatch");
 
-		let ra = a.get_wallet_vtxo(vtxo.id()).await.expect("a: get_wallet_vtxo after idempotent store");
-		let rb = b.get_wallet_vtxo(vtxo.id()).await.expect("b: get_wallet_vtxo after idempotent store");
+		let ra = a.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("a: get_wallet_vtxo after idempotent store");
+		let rb = b.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await.expect("b: get_wallet_vtxo after idempotent store");
 		assert_eq!(ra, rb, "get_wallet_vtxo after idempotent store mismatch");
 	}
 }
@@ -467,35 +468,35 @@ mod movements {
 		let balance = bitcoin::SignedAmount::from_sat(4_200);
 
 		// First call creates the movement and applies the initial update atomically.
-		let (id_a, created_a) = a.get_or_create_movement_for_action(
+		let (id_a, created_a) = a.write(async |dbtx| dbtx.get_or_create_movement_for_action(
 			&subsystem, time, action_id, MovementUpdate::new().intended_balance(balance),
-		).await.expect("a: first get_or_create");
-		let (id_b, created_b) = b.get_or_create_movement_for_action(
+		).await).await.expect("a: first get_or_create");
+		let (id_b, created_b) = b.write(async |dbtx| dbtx.get_or_create_movement_for_action(
 			&subsystem, time, action_id, MovementUpdate::new().intended_balance(balance),
-		).await.expect("b: first get_or_create");
+		).await).await.expect("b: first get_or_create");
 		assert!(created_a && created_b, "first call should report a creation");
 		assert_eq!(id_a, id_b, "created movement id mismatch");
 
-		let ma = a.get_movement_by_id(id_a).await.expect("a: get after create");
-		let mb = b.get_movement_by_id(id_b).await.expect("b: get after create");
+		let ma = a.read(async |dbtx| dbtx.get_movement_by_id(id_a).await).await.expect("a: get after create");
+		let mb = b.read(async |dbtx| dbtx.get_movement_by_id(id_b).await).await.expect("b: get after create");
 		assert_eq!(ma.intended_balance, balance, "initial update was not applied");
 		assert_eq!(ma, mb, "movement mismatch after create");
 
 		// A re-drive reuses the same movement instead of inserting a duplicate,
 		// and does not re-apply the update.
-		let (again_a, recreated_a) = a.get_or_create_movement_for_action(
+		let (again_a, recreated_a) = a.write(async |dbtx| dbtx.get_or_create_movement_for_action(
 			&subsystem, time, action_id,
 			MovementUpdate::new().intended_balance(bitcoin::SignedAmount::from_sat(9_001)),
-		).await.expect("a: second get_or_create");
-		let (again_b, recreated_b) = b.get_or_create_movement_for_action(
+		).await).await.expect("a: second get_or_create");
+		let (again_b, recreated_b) = b.write(async |dbtx| dbtx.get_or_create_movement_for_action(
 			&subsystem, time, action_id,
 			MovementUpdate::new().intended_balance(bitcoin::SignedAmount::from_sat(9_001)),
-		).await.expect("b: second get_or_create");
+		).await).await.expect("b: second get_or_create");
 		assert!(!recreated_a && !recreated_b, "second call should reuse the movement");
 		assert_eq!(again_a, id_a, "a: reused movement id mismatch");
 		assert_eq!(again_b, id_b, "b: reused movement id mismatch");
 
-		let ma2 = a.get_movement_by_id(id_a).await.expect("a: get after reuse");
+		let ma2 = a.read(async |dbtx| dbtx.get_movement_by_id(id_a).await).await.expect("a: get after reuse");
 		assert_eq!(ma2.intended_balance, balance, "reuse must not re-apply the update");
 	}
 
@@ -503,38 +504,38 @@ mod movements {
 		let subsystem = test_subsystem();
 		let time = test_time();
 
-		let id_a = a.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await
+		let id_a = a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await
 			.expect("a: create_new_movement");
-		let id_b = b.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await
+		let id_b = b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await
 			.expect("b: create_new_movement");
 		assert_eq!(id_a, id_b, "create_new_movement id mismatch");
 
-		let ra = a.get_movement_by_id(id_a).await.expect("a: get_movement_by_id");
-		let rb = b.get_movement_by_id(id_b).await.expect("b: get_movement_by_id");
+		let ra = a.read(async |dbtx| dbtx.get_movement_by_id(id_a).await).await.expect("a: get_movement_by_id");
+		let rb = b.read(async |dbtx| dbtx.get_movement_by_id(id_b).await).await.expect("b: get_movement_by_id");
 		assert_eq!(ra, rb, "get_movement_by_id mismatch");
 	}
 
 	async fn test_update_movement<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let time = test_time();
-		let id_a = a.create_new_movement(MovementStatus::Pending, &test_subsystem(), time, None).await
+		let id_a = a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &test_subsystem(), time, None).await).await
 			.expect("a: create_new_movement");
-		let id_b = b.create_new_movement(MovementStatus::Pending, &test_subsystem(), time, None).await
+		let id_b = b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &test_subsystem(), time, None).await).await
 			.expect("b: create_new_movement");
 		assert_eq!(id_a, id_b, "create_new_movement id mismatch");
 
-		let mut movement_a = a.get_movement_by_id(id_a).await.expect("a: get_movement_by_id");
-		let mut movement_b = b.get_movement_by_id(id_b).await.expect("b: get_movement_by_id");
+		let mut movement_a = a.read(async |dbtx| dbtx.get_movement_by_id(id_a).await).await.expect("a: get_movement_by_id");
+		let mut movement_b = b.read(async |dbtx| dbtx.get_movement_by_id(id_b).await).await.expect("b: get_movement_by_id");
 		movement_a.status = MovementStatus::Successful;
 		movement_a.intended_balance = bitcoin::SignedAmount::from_sat(1000);
 		movement_b.status = MovementStatus::Successful;
 		movement_b.intended_balance = bitcoin::SignedAmount::from_sat(1000);
 
-		let ra = a.update_movement(&movement_a).await;
-		let rb = b.update_movement(&movement_b).await;
+		let ra = a.write(async |dbtx| dbtx.update_movement(&movement_a).await).await;
+		let rb = b.write(async |dbtx| dbtx.update_movement(&movement_b).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "update_movement: ok/err mismatch");
 
-		let ra = a.get_movement_by_id(id_a).await.expect("a: get_movement_by_id after update");
-		let rb = b.get_movement_by_id(id_b).await.expect("b: get_movement_by_id after update");
+		let ra = a.read(async |dbtx| dbtx.get_movement_by_id(id_a).await).await.expect("a: get_movement_by_id after update");
+		let rb = b.read(async |dbtx| dbtx.get_movement_by_id(id_b).await).await.expect("b: get_movement_by_id after update");
 		assert_eq!(ra, rb, "get_movement_by_id after update mismatch");
 	}
 
@@ -542,17 +543,17 @@ mod movements {
 		let subsystem = test_subsystem();
 		let time = test_time();
 
-		a.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await
+		a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await
 			.expect("a: create_new_movement 1");
-		b.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await
+		b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await
 			.expect("b: create_new_movement 1");
-		a.create_new_movement(MovementStatus::Failed, &subsystem, time, None).await
+		a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Failed, &subsystem, time, None).await).await
 			.expect("a: create_new_movement 2");
-		b.create_new_movement(MovementStatus::Failed, &subsystem, time, None).await
+		b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Failed, &subsystem, time, None).await).await
 			.expect("b: create_new_movement 2");
 
-		let mut ra = a.get_all_movements().await.expect("a: get_all_movements");
-		let mut rb = b.get_all_movements().await.expect("b: get_all_movements");
+		let mut ra = a.read(async |dbtx| dbtx.get_all_movements().await).await.expect("a: get_all_movements");
+		let mut rb = b.read(async |dbtx| dbtx.get_all_movements().await).await.expect("b: get_all_movements");
 		ra.sort_by_key(|m| m.id.0);
 		rb.sort_by_key(|m| m.id.0);
 		assert_eq!(ra, rb, "get_all_movements mismatch");
@@ -567,52 +568,52 @@ mod movements {
 
 		let addr = ark::Address::from_str(ARK_ADDR).unwrap();
 
-		let id_a_1 = a.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await.unwrap();
-		let mut m = a.get_movement_by_id(id_a_1).await.unwrap();
+		let id_a_1 = a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await.unwrap();
+		let mut m = a.read(async |dbtx| dbtx.get_movement_by_id(id_a_1).await).await.unwrap();
 		m.received_on = vec![MovementDestination {
 			destination: PaymentMethod::Ark(addr.clone()),
 			amount: Amount::ONE_BTC,
 		}];
-		a.update_movement(&m).await.unwrap();
+		a.write(async |dbtx| dbtx.update_movement(&m).await).await.unwrap();
 
-		let id_b_1 = b.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await.unwrap();
-		let mut m = b.get_movement_by_id(id_b_1).await.unwrap();
+		let id_b_1 = b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await.unwrap();
+		let mut m = b.read(async |dbtx| dbtx.get_movement_by_id(id_b_1).await).await.unwrap();
 		m.received_on = vec![MovementDestination {
 			destination: PaymentMethod::Ark(addr.clone()),
 			amount: Amount::ONE_BTC,
 		}];
-		b.update_movement(&m).await.unwrap();
+		b.write(async |dbtx| dbtx.update_movement(&m).await).await.unwrap();
 
-		let id_a_2 = a.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await.unwrap();
-		let mut m = a.get_movement_by_id(id_a_2).await.unwrap();
+		let id_a_2 = a.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await.unwrap();
+		let mut m = a.read(async |dbtx| dbtx.get_movement_by_id(id_a_2).await).await.unwrap();
 		m.received_on = vec![MovementDestination {
 			destination: PaymentMethod::OutputScript(ScriptBuf::new_p2a()),
 			amount: Amount::ONE_BTC,
 		}];
-		a.update_movement(&m).await.unwrap();
+		a.write(async |dbtx| dbtx.update_movement(&m).await).await.unwrap();
 
-		let id_b_2 = b.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await.unwrap();
-		let mut m = b.get_movement_by_id(id_b_2).await.unwrap();
+		let id_b_2 = b.write(async |dbtx| dbtx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await).await.unwrap();
+		let mut m = b.read(async |dbtx| dbtx.get_movement_by_id(id_b_2).await).await.unwrap();
 		m.received_on = vec![MovementDestination {
 			destination: PaymentMethod::OutputScript(ScriptBuf::new_p2a()),
 			amount: Amount::ONE_BTC,
 		}];
-		b.update_movement(&m).await.unwrap();
+		b.write(async |dbtx| dbtx.update_movement(&m).await).await.unwrap();
 
 
-		let ra = a.get_movements_by_payment_method(&PaymentMethod::Ark(addr.clone())).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_movements_by_payment_method(&PaymentMethod::Ark(addr.clone())).await).await.unwrap();
 		let [m] = ra.try_into().unwrap();
 		assert_eq!(m.id, id_a_1);
 
-		let rb = b.get_movements_by_payment_method(&PaymentMethod::Ark(addr.clone())).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_movements_by_payment_method(&PaymentMethod::Ark(addr.clone())).await).await.unwrap();
 		let [m] = rb.try_into().unwrap();
 		assert_eq!(m.id, id_b_1);
 
-		let ra = a.get_movements_by_payment_method(&PaymentMethod::OutputScript(ScriptBuf::new_p2a())).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_movements_by_payment_method(&PaymentMethod::OutputScript(ScriptBuf::new_p2a())).await).await.unwrap();
 		let [m] = ra.try_into().unwrap();
 		assert_eq!(m.id, id_a_2);
 
-		let rb = b.get_movements_by_payment_method(&PaymentMethod::OutputScript(ScriptBuf::new_p2a())).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_movements_by_payment_method(&PaymentMethod::OutputScript(ScriptBuf::new_p2a())).await).await.unwrap();
 		let [m] = rb.try_into().unwrap();
 		assert_eq!(m.id, id_b_2);
 	}
@@ -649,18 +650,18 @@ mod round_states {
 	async fn test_store_and_get_round_state<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let state = empty_round_state();
 
-		let id_a = a.store_round_state(&state).await.expect("a: store_round_state");
-		let id_b = b.store_round_state(&state).await.expect("b: store_round_state");
+		let id_a = a.write(async |dbtx| dbtx.store_round_state(&state).await).await.expect("a: store_round_state");
+		let id_b = b.write(async |dbtx| dbtx.store_round_state(&state).await).await.expect("b: store_round_state");
 		assert_eq!(id_a, id_b, "store_round_state id mismatch");
 
-		let mut ra = a.get_pending_round_state_ids().await.expect("a: get_pending_round_state_ids");
-		let mut rb = b.get_pending_round_state_ids().await.expect("b: get_pending_round_state_ids");
+		let mut ra = a.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await.expect("a: get_pending_round_state_ids");
+		let mut rb = b.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await.expect("b: get_pending_round_state_ids");
 		ra.sort_by_key(|id| id.0);
 		rb.sort_by_key(|id| id.0);
 		assert_eq!(ra, rb, "get_pending_round_state_ids mismatch");
 
-		let ra = a.get_round_state_by_id(id_a).await.expect("a: get_round_state_by_id");
-		let rb = b.get_round_state_by_id(id_b).await.expect("b: get_round_state_by_id");
+		let ra = a.read(async |dbtx| dbtx.get_round_state_by_id(id_a).await).await.expect("a: get_round_state_by_id");
+		let rb = b.read(async |dbtx| dbtx.get_round_state_by_id(id_b).await).await.expect("b: get_round_state_by_id");
 		assert_eq!(ra.is_some(), rb.is_some(), "get_round_state_by_id: presence mismatch");
 		assert!(
 			round_states_match(ra.as_ref().unwrap(), rb.as_ref().unwrap()),
@@ -669,12 +670,12 @@ mod round_states {
 	}
 
 	async fn test_update_round_state<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
-		let id_a = a.store_round_state(&empty_round_state()).await.expect("a: store_round_state");
-		let id_b = b.store_round_state(&empty_round_state()).await.expect("b: store_round_state");
+		let id_a = a.write(async |dbtx| dbtx.store_round_state(&empty_round_state()).await).await.expect("a: store_round_state");
+		let id_b = b.write(async |dbtx| dbtx.store_round_state(&empty_round_state()).await).await.expect("b: store_round_state");
 		assert_eq!(id_a, id_b, "store_round_state id mismatch");
 
-		let unlocked_a = a.get_round_state_by_id(id_a).await.expect("a: get_round_state_by_id").unwrap();
-		let unlocked_b = b.get_round_state_by_id(id_b).await.expect("b: get_round_state_by_id").unwrap();
+		let unlocked_a = a.read(async |dbtx| dbtx.get_round_state_by_id(id_a).await).await.expect("a: get_round_state_by_id").unwrap();
+		let unlocked_b = b.read(async |dbtx| dbtx.get_round_state_by_id(id_b).await).await.expect("b: get_round_state_by_id").unwrap();
 
 		let mgr = MemoryLockManager::new();
 		let guard_a = mgr.try_lock("test.a").await.expect("test.a unlocked");
@@ -684,12 +685,12 @@ mod round_states {
 		stored_a.state_mut().done = true;
 		stored_b.state_mut().done = true;
 
-		let ra = a.update_round_state(&stored_a).await;
-		let rb = b.update_round_state(&stored_b).await;
+		let ra = a.write(async |dbtx| dbtx.update_round_state(&stored_a).await).await;
+		let rb = b.write(async |dbtx| dbtx.update_round_state(&stored_b).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "update_round_state: ok/err mismatch");
 
-		let ra = a.get_round_state_by_id(id_a).await.expect("a: get_round_state_by_id after update");
-		let rb = b.get_round_state_by_id(id_b).await.expect("b: get_round_state_by_id after update");
+		let ra = a.read(async |dbtx| dbtx.get_round_state_by_id(id_a).await).await.expect("a: get_round_state_by_id after update");
+		let rb = b.read(async |dbtx| dbtx.get_round_state_by_id(id_b).await).await.expect("b: get_round_state_by_id after update");
 		assert_eq!(ra.is_some(), rb.is_some(), "get_round_state_by_id: presence mismatch after update");
 		assert!(
 			round_states_match(ra.as_ref().unwrap(), rb.as_ref().unwrap()),
@@ -698,12 +699,12 @@ mod round_states {
 	}
 
 	async fn test_remove_round_state<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
-		let id_a = a.store_round_state(&empty_round_state()).await.expect("a: store_round_state");
-		let id_b = b.store_round_state(&empty_round_state()).await.expect("b: store_round_state");
+		let id_a = a.write(async |dbtx| dbtx.store_round_state(&empty_round_state()).await).await.expect("a: store_round_state");
+		let id_b = b.write(async |dbtx| dbtx.store_round_state(&empty_round_state()).await).await.expect("b: store_round_state");
 		assert_eq!(id_a, id_b, "store_round_state id mismatch");
 
-		let unlocked_a = a.get_round_state_by_id(id_a).await.expect("a: get_round_state_by_id").unwrap();
-		let unlocked_b = b.get_round_state_by_id(id_b).await.expect("b: get_round_state_by_id").unwrap();
+		let unlocked_a = a.read(async |dbtx| dbtx.get_round_state_by_id(id_a).await).await.expect("a: get_round_state_by_id").unwrap();
+		let unlocked_b = b.read(async |dbtx| dbtx.get_round_state_by_id(id_b).await).await.expect("b: get_round_state_by_id").unwrap();
 
 		let mgr = MemoryLockManager::new();
 		let guard_a = mgr.try_lock("test.a").await.expect("test.a unlocked");
@@ -711,17 +712,17 @@ mod round_states {
 		let stored_a = unlocked_a.lock(guard_a);
 		let stored_b = unlocked_b.lock(guard_b);
 
-		let ra = a.remove_round_state(&stored_a).await;
-		let rb = b.remove_round_state(&stored_b).await;
+		let ra = a.write(async |dbtx| dbtx.remove_round_state(&stored_a).await).await;
+		let rb = b.write(async |dbtx| dbtx.remove_round_state(&stored_b).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "remove_round_state: ok/err mismatch");
 
-		let ra = a.get_round_state_by_id(id_a).await.expect("a: get_round_state_by_id after remove");
-		let rb = b.get_round_state_by_id(id_b).await.expect("b: get_round_state_by_id after remove");
+		let ra = a.read(async |dbtx| dbtx.get_round_state_by_id(id_a).await).await.expect("a: get_round_state_by_id after remove");
+		let rb = b.read(async |dbtx| dbtx.get_round_state_by_id(id_b).await).await.expect("b: get_round_state_by_id after remove");
 		assert!(ra.is_none() && rb.is_none(), "get_round_state_by_id should be None after remove");
 
-		let mut ra = a.get_pending_round_state_ids().await
+		let mut ra = a.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await
 			.expect("a: get_pending_round_state_ids after remove");
-		let mut rb = b.get_pending_round_state_ids().await
+		let mut rb = b.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await
 			.expect("b: get_pending_round_state_ids after remove");
 		ra.sort_by_key(|id| id.0);
 		rb.sort_by_key(|id| id.0);
@@ -823,47 +824,47 @@ mod lightning {
 		let checkpoint: WalletActionCheckpoint = send_at_start().into();
 		let id = checkpoint.id();
 
-		let ra = a.upsert_wallet_action_checkpoint(&id, &checkpoint).await;
-		let rb = b.upsert_wallet_action_checkpoint(&id, &checkpoint).await;
+		let ra = a.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &checkpoint).await).await;
+		let rb = b.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &checkpoint).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "upsert: ok/err mismatch");
 
-		let ra = a.get_wallet_action_checkpoint(&id).await
+		let ra = a.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await
 			.expect("a: get_wallet_action_checkpoint");
-		let rb = b.get_wallet_action_checkpoint(&id).await
+		let rb = b.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await
 			.expect("b: get_wallet_action_checkpoint");
 		assert_eq!(ra, rb, "get mismatch");
 		assert_eq!(ra, Some(checkpoint), "stored checkpoint round-trip mismatch");
 
-		a.remove_wallet_action_checkpoint(&id).await.unwrap();
-		b.remove_wallet_action_checkpoint(&id).await.unwrap();
+		a.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
+		b.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
 	}
 
 	async fn test_wallet_action_checkpoint_upsert_replaces<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let start: WalletActionCheckpoint = send_at_start().into();
 		let id = start.id();
-		a.upsert_wallet_action_checkpoint(&id, &start).await.unwrap();
-		b.upsert_wallet_action_checkpoint(&id, &start).await.unwrap();
+		a.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &start).await).await.unwrap();
+		b.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &start).await).await.unwrap();
 
 		let initiated: WalletActionCheckpoint = send_at_payment_initiated().into();
 		assert_eq!(initiated.id(), id, "different phases of the same invoice must share an id");
 
-		let ra = a.upsert_wallet_action_checkpoint(&id, &initiated).await;
-		let rb = b.upsert_wallet_action_checkpoint(&id, &initiated).await;
+		let ra = a.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &initiated).await).await;
+		let rb = b.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &initiated).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "replace ok/err mismatch");
 
-		let ra = a.get_wallet_action_checkpoint(&id).await.unwrap();
-		let rb = b.get_wallet_action_checkpoint(&id).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
 		assert_eq!(ra, rb, "get after replace mismatch");
 		assert_eq!(ra, Some(initiated), "replaced checkpoint should match latest upsert");
 
-		a.remove_wallet_action_checkpoint(&id).await.unwrap();
-		b.remove_wallet_action_checkpoint(&id).await.unwrap();
+		a.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
+		b.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
 	}
 
 	async fn test_wallet_action_checkpoint_get_missing<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let id = "missing-checkpoint-id".to_string();
-		let ra = a.get_wallet_action_checkpoint(&id).await.unwrap();
-		let rb = b.get_wallet_action_checkpoint(&id).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
 		assert_eq!(ra, rb, "missing mismatch");
 		assert!(ra.is_none(), "expected None");
 	}
@@ -872,40 +873,40 @@ mod lightning {
 		let revocable: WalletActionCheckpoint = send_at_revocable_htlcs().into();
 		let id = revocable.id();
 
-		a.upsert_wallet_action_checkpoint(&id, &revocable).await.unwrap();
-		b.upsert_wallet_action_checkpoint(&id, &revocable).await.unwrap();
+		a.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &revocable).await).await.unwrap();
+		b.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &revocable).await).await.unwrap();
 
-		let mut ra = a.get_all_wallet_action_checkpoints().await.unwrap();
-		let mut rb = b.get_all_wallet_action_checkpoints().await.unwrap();
+		let mut ra = a.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await.unwrap();
+		let mut rb = b.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await.unwrap();
 		ra.sort_by_key(|c| c.id());
 		rb.sort_by_key(|c| c.id());
 		assert_eq!(ra, rb, "get_all mismatch");
 		assert!(ra.contains(&revocable), "stored checkpoint missing from get_all");
 
-		a.remove_wallet_action_checkpoint(&id).await.unwrap();
-		b.remove_wallet_action_checkpoint(&id).await.unwrap();
+		a.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
+		b.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
 	}
 
 	async fn test_wallet_action_checkpoint_remove<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let received: WalletActionCheckpoint = send_at_htlc_received().into();
 		let id = received.id();
 
-		a.upsert_wallet_action_checkpoint(&id, &received).await.unwrap();
-		b.upsert_wallet_action_checkpoint(&id, &received).await.unwrap();
+		a.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &received).await).await.unwrap();
+		b.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &received).await).await.unwrap();
 
-		a.remove_wallet_action_checkpoint(&id).await.unwrap();
-		b.remove_wallet_action_checkpoint(&id).await.unwrap();
+		a.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
+		b.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await.unwrap();
 
-		let ra = a.get_wallet_action_checkpoint(&id).await.unwrap();
-		let rb = b.get_wallet_action_checkpoint(&id).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&id).await).await.unwrap();
 		assert_eq!(ra, rb, "after remove mismatch");
 		assert!(ra.is_none(), "checkpoint should be gone after remove");
 	}
 
 	async fn test_wallet_action_checkpoint_remove_missing_is_noop<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let id = "never-existed".to_string();
-		let ra = a.remove_wallet_action_checkpoint(&id).await;
-		let rb = b.remove_wallet_action_checkpoint(&id).await;
+		let ra = a.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await;
+		let rb = b.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&id).await).await;
 		assert!(ra.is_ok(), "remove of missing id should not error (a)");
 		assert!(rb.is_ok(), "remove of missing id should not error (b)");
 	}
@@ -918,11 +919,11 @@ mod lightning {
 		let hash = paid_invoice_hash();
 		let preimage = test_preimage();
 
-		a.record_paid_invoice(hash, preimage).await.unwrap();
-		b.record_paid_invoice(hash, preimage).await.unwrap();
+		a.write(async |dbtx| dbtx.record_paid_invoice(hash, preimage).await).await.unwrap();
+		b.write(async |dbtx| dbtx.record_paid_invoice(hash, preimage).await).await.unwrap();
 
-		let ra = a.get_paid_invoice(hash).await.expect("a: get_paid_invoice");
-		let rb = b.get_paid_invoice(hash).await.expect("b: get_paid_invoice");
+		let ra = a.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.expect("a: get_paid_invoice");
+		let rb = b.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.expect("b: get_paid_invoice");
 		assert_eq!(
 			ra.as_ref().map(|p| (p.payment_hash, p.preimage)),
 			rb.as_ref().map(|p| (p.payment_hash, p.preimage)),
@@ -937,20 +938,20 @@ mod lightning {
 		let hash = paid_invoice_hash();
 		let preimage = test_preimage();
 
-		let ra = a.record_paid_invoice(hash, preimage).await;
-		let rb = b.record_paid_invoice(hash, preimage).await;
+		let ra = a.write(async |dbtx| dbtx.record_paid_invoice(hash, preimage).await).await;
+		let rb = b.write(async |dbtx| dbtx.record_paid_invoice(hash, preimage).await).await;
 		assert!(ra.is_ok(), "second record_paid_invoice on (a) should be a no-op");
 		assert!(rb.is_ok(), "second record_paid_invoice on (b) should be a no-op");
 
-		let ra = a.get_paid_invoice(hash).await.unwrap().expect("a: row still present");
-		let rb = b.get_paid_invoice(hash).await.unwrap().expect("b: row still present");
+		let ra = a.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.unwrap().expect("a: row still present");
+		let rb = b.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.unwrap().expect("b: row still present");
 		assert_eq!(ra.preimage, rb.preimage, "preimage stable across retry");
 	}
 
 	async fn test_paid_invoice_get_missing<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let hash = PaymentHash::from_slice(&[0x55u8; 32]).unwrap();
-		let ra = a.get_paid_invoice(hash).await.unwrap();
-		let rb = b.get_paid_invoice(hash).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await.unwrap();
 		assert!(ra.is_none(), "missing hash returns None (a)");
 		assert!(rb.is_none(), "missing hash returns None (b)");
 	}
@@ -965,11 +966,11 @@ mod lightning {
 		let invoice = test_bolt11();
 		let amount = Amount::from_sat(12_345);
 
-		a.record_settled_lightning_receive(hash, preimage, &invoice, amount).await.unwrap();
-		b.record_settled_lightning_receive(hash, preimage, &invoice, amount).await.unwrap();
+		a.write(async |dbtx| dbtx.record_settled_lightning_receive(hash, preimage, &invoice, amount).await).await.unwrap();
+		b.write(async |dbtx| dbtx.record_settled_lightning_receive(hash, preimage, &invoice, amount).await).await.unwrap();
 
-		let ra = a.get_settled_lightning_receive(hash).await.expect("a: get").expect("a: present");
-		let rb = b.get_settled_lightning_receive(hash).await.expect("b: get").expect("b: present");
+		let ra = a.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.expect("a: get").expect("a: present");
+		let rb = b.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.expect("b: get").expect("b: present");
 		assert_eq!(ra.payment_hash, hash, "payment hash round-trip");
 		assert_eq!(ra.preimage, preimage, "preimage round-trip");
 		assert_eq!(ra.invoice, invoice, "invoice round-trip");
@@ -985,21 +986,21 @@ mod lightning {
 
 		// A second record with a different amount must be a no-op: the
 		// original row wins.
-		let ra = a.record_settled_lightning_receive(hash, preimage, &invoice, Amount::from_sat(999)).await;
-		let rb = b.record_settled_lightning_receive(hash, preimage, &invoice, Amount::from_sat(999)).await;
+		let ra = a.write(async |dbtx| dbtx.record_settled_lightning_receive(hash, preimage, &invoice, Amount::from_sat(999)).await).await;
+		let rb = b.write(async |dbtx| dbtx.record_settled_lightning_receive(hash, preimage, &invoice, Amount::from_sat(999)).await).await;
 		assert!(ra.is_ok(), "second record on (a) should be a no-op");
 		assert!(rb.is_ok(), "second record on (b) should be a no-op");
 
-		let ra = a.get_settled_lightning_receive(hash).await.unwrap().expect("a: row still present");
-		let rb = b.get_settled_lightning_receive(hash).await.unwrap().expect("b: row still present");
+		let ra = a.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.unwrap().expect("a: row still present");
+		let rb = b.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.unwrap().expect("b: row still present");
 		assert_eq!(ra.amount, Amount::from_sat(12_345), "original amount preserved (a)");
 		assert_eq!(rb.amount, Amount::from_sat(12_345), "original amount preserved (b)");
 	}
 
 	async fn test_settled_lightning_receive_get_missing<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 		let hash = PaymentHash::from_slice(&[0x66u8; 32]).unwrap();
-		let ra = a.get_settled_lightning_receive(hash).await.unwrap();
-		let rb = b.get_settled_lightning_receive(hash).await.unwrap();
+		let ra = a.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.unwrap();
+		let rb = b.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await.unwrap();
 		assert!(ra.is_none(), "missing hash returns None (a)");
 		assert!(rb.is_none(), "missing hash returns None (b)");
 	}
@@ -1040,39 +1041,39 @@ mod exit {
 			movement_id: None,
 		};
 
-		let ra = a.store_exit_vtxo_entry(&entry).await;
-		let rb = b.store_exit_vtxo_entry(&entry).await;
+		let ra = a.write(async |dbtx| dbtx.store_exit_vtxo_entry(&entry).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_exit_vtxo_entry(&entry).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_exit_vtxo_entry: ok/err mismatch");
 
-		let mut ra = a.get_exit_vtxo_entries().await.expect("a: get_exit_vtxo_entries");
-		let mut rb = b.get_exit_vtxo_entries().await.expect("b: get_exit_vtxo_entries");
+		let mut ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("a: get_exit_vtxo_entries");
+		let mut rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("b: get_exit_vtxo_entries");
 		ra.sort_by_key(|e| e.vtxo_id);
 		rb.sort_by_key(|e| e.vtxo_id);
 		assert_eq!(ra, rb, "get_exit_vtxo_entries mismatch");
 
-		let ra = a.get_exit_vtxo_entry(&vtxo_id).await.expect("a: get_exit_vtxo_entry");
-		let rb = b.get_exit_vtxo_entry(&vtxo_id).await.expect("b: get_exit_vtxo_entry");
+		let ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entry(&vtxo_id).await).await.expect("a: get_exit_vtxo_entry");
+		let rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entry(&vtxo_id).await).await.expect("b: get_exit_vtxo_entry");
 		assert_eq!(ra, rb, "get_exit_vtxo_entry mismatch");
 		assert_eq!(ra.as_ref(), Some(&entry), "get_exit_vtxo_entry should return the stored entry");
 
 		let unknown_id = VtxoId::from_slice(&[0xffu8; 36]).unwrap();
-		let ra = a.get_exit_vtxo_entry(&unknown_id).await.expect("a: get_exit_vtxo_entry unknown");
-		let rb = b.get_exit_vtxo_entry(&unknown_id).await.expect("b: get_exit_vtxo_entry unknown");
+		let ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entry(&unknown_id).await).await.expect("a: get_exit_vtxo_entry unknown");
+		let rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entry(&unknown_id).await).await.expect("b: get_exit_vtxo_entry unknown");
 		assert_eq!(ra, rb, "get_exit_vtxo_entry unknown mismatch");
 		assert_eq!(ra, None, "get_exit_vtxo_entry should return None for an unknown VTXO");
 
-		let ra = a.remove_exit_vtxo_entry(&vtxo_id).await;
-		let rb = b.remove_exit_vtxo_entry(&vtxo_id).await;
+		let ra = a.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&vtxo_id).await).await;
+		let rb = b.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&vtxo_id).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "remove_exit_vtxo_entry: ok/err mismatch");
 
-		let mut ra = a.get_exit_vtxo_entries().await.expect("a: get_exit_vtxo_entries after remove");
-		let mut rb = b.get_exit_vtxo_entries().await.expect("b: get_exit_vtxo_entries after remove");
+		let mut ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("a: get_exit_vtxo_entries after remove");
+		let mut rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("b: get_exit_vtxo_entries after remove");
 		ra.sort_by_key(|e| e.vtxo_id);
 		rb.sort_by_key(|e| e.vtxo_id);
 		assert_eq!(ra, rb, "get_exit_vtxo_entries after remove mismatch");
 
-		let ra = a.get_exit_vtxo_entry(&vtxo_id).await.expect("a: get_exit_vtxo_entry after remove");
-		let rb = b.get_exit_vtxo_entry(&vtxo_id).await.expect("b: get_exit_vtxo_entry after remove");
+		let ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entry(&vtxo_id).await).await.expect("a: get_exit_vtxo_entry after remove");
+		let rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entry(&vtxo_id).await).await.expect("b: get_exit_vtxo_entry after remove");
 		assert_eq!(ra, rb, "get_exit_vtxo_entry after remove mismatch");
 		assert_eq!(ra, None, "get_exit_vtxo_entry should return None after remove");
 	}
@@ -1127,11 +1128,11 @@ mod exit {
 			movement_id: None,
 		};
 
-		a.store_exit_vtxo_entry(&entry).await.expect("a: store processing entry");
-		b.store_exit_vtxo_entry(&entry).await.expect("b: store processing entry");
+		a.write(async |dbtx| dbtx.store_exit_vtxo_entry(&entry).await).await.expect("a: store processing entry");
+		b.write(async |dbtx| dbtx.store_exit_vtxo_entry(&entry).await).await.expect("b: store processing entry");
 
-		let mut ra = a.get_exit_vtxo_entries().await.expect("a: get_exit_vtxo_entries");
-		let mut rb = b.get_exit_vtxo_entries().await.expect("b: get_exit_vtxo_entries");
+		let mut ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("a: get_exit_vtxo_entries");
+		let mut rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entries().await).await.expect("b: get_exit_vtxo_entries");
 		ra.sort_by_key(|e| e.vtxo_id);
 		rb.sort_by_key(|e| e.vtxo_id);
 		assert_eq!(ra, rb, "get_exit_vtxo_entries mismatch for processing state");
@@ -1139,8 +1140,8 @@ mod exit {
 			.expect("processing entry present after store");
 		assert_eq!(stored, entry, "stored processing entry differs from input");
 
-		a.remove_exit_vtxo_entry(&vtxo_id).await.expect("a: remove processing entry");
-		b.remove_exit_vtxo_entry(&vtxo_id).await.expect("b: remove processing entry");
+		a.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&vtxo_id).await).await.expect("a: remove processing entry");
+		b.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&vtxo_id).await).await.expect("b: remove processing entry");
 	}
 
 	async fn test_exit_entries_with_states<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
@@ -1163,8 +1164,8 @@ mod exit {
 			},
 		];
 		for entry in &entries {
-			a.store_exit_vtxo_entry(entry).await.expect("a: store entry");
-			b.store_exit_vtxo_entry(entry).await.expect("b: store entry");
+			a.write(async |dbtx| dbtx.store_exit_vtxo_entry(entry).await).await.expect("a: store entry");
+			b.write(async |dbtx| dbtx.store_exit_vtxo_entry(entry).await).await.expect("b: store entry");
 		}
 
 		let cases: &[(&str, &[ExitStateKind], &[VtxoId])] = &[
@@ -1175,9 +1176,9 @@ mod exit {
 			("empty kind list", &[], &[]),
 		];
 		for (name, kinds, expected) in cases {
-			let mut ra = a.get_exit_vtxo_entries_with_states(kinds).await
+			let mut ra = a.read(async |dbtx| dbtx.get_exit_vtxo_entries_with_states(kinds).await).await
 				.expect("a: get_exit_vtxo_entries_with_states");
-			let mut rb = b.get_exit_vtxo_entries_with_states(kinds).await
+			let mut rb = b.read(async |dbtx| dbtx.get_exit_vtxo_entries_with_states(kinds).await).await
 				.expect("b: get_exit_vtxo_entries_with_states");
 			ra.sort_by_key(|e| e.vtxo_id);
 			rb.sort_by_key(|e| e.vtxo_id);
@@ -1191,8 +1192,8 @@ mod exit {
 		}
 
 		for entry in &entries {
-			a.remove_exit_vtxo_entry(&entry.vtxo_id).await.expect("a: remove entry");
-			b.remove_exit_vtxo_entry(&entry.vtxo_id).await.expect("b: remove entry");
+			a.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&entry.vtxo_id).await).await.expect("a: remove entry");
+			b.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&entry.vtxo_id).await).await.expect("b: remove entry");
 		}
 	}
 
@@ -1201,12 +1202,12 @@ mod exit {
 		let child_tx = empty_tx();
 		let origin = ExitTxOrigin::Wallet { confirmed_in: None };
 
-		let ra = a.store_exit_child_tx(txid, &child_tx, origin.clone()).await;
-		let rb = b.store_exit_child_tx(txid, &child_tx, origin.clone()).await;
+		let ra = a.write(async |dbtx| dbtx.store_exit_child_tx(txid, &child_tx, origin.clone()).await).await;
+		let rb = b.write(async |dbtx| dbtx.store_exit_child_tx(txid, &child_tx, origin.clone()).await).await;
 		assert_eq!(ra.is_ok(), rb.is_ok(), "store_exit_child_tx: ok/err mismatch");
 
-		let ra = a.get_exit_child_tx(txid).await.expect("a: get_exit_child_tx");
-		let rb = b.get_exit_child_tx(txid).await.expect("b: get_exit_child_tx");
+		let ra = a.read(async |dbtx| dbtx.get_exit_child_tx(txid).await).await.expect("a: get_exit_child_tx");
+		let rb = b.read(async |dbtx| dbtx.get_exit_child_tx(txid).await).await.expect("b: get_exit_child_tx");
 		assert_eq!(
 			ra.as_ref().map(|(tx, _)| tx),
 			rb.as_ref().map(|(tx, _)| tx),

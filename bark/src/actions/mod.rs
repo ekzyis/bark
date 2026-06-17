@@ -11,6 +11,7 @@ pub mod lightning;
 pub mod arkoor_send;
 pub mod board;
 
+use crate::persist::BarkPersisterExt;
 use std::time::Duration;
 
 use log::{debug, trace, warn};
@@ -284,7 +285,7 @@ impl Wallet {
 		&self,
 		action_id: &WalletActionId,
 	) -> anyhow::Result<Vec<WalletVtxo>> {
-		let all = self.inner.db.get_vtxos_by_state(&[VtxoStateKind::Locked]).await?;
+		let all = self.inner.db.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Locked]).await).await?;
 		Ok(all.into_iter().filter(|v| match &v.state {
 			VtxoState::Locked { holder: Some(crate::vtxo::VtxoLockHolder::Action { id }) } => {
 				id == action_id
@@ -313,7 +314,7 @@ impl Wallet {
 	/// the normal terminal path is `Advance::Done` from `advance`.
 	pub async fn stop_wallet_action(&self, action_id: &WalletActionId) -> anyhow::Result<()> {
 		self.release_action_locks(action_id).await?;
-		self.inner.db.remove_wallet_action_checkpoint(action_id).await?;
+		self.inner.db.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(action_id).await).await?;
 		Ok(())
 	}
 
@@ -426,12 +427,12 @@ impl Wallet {
 				Advance::Next(next) => {
 					retries = 0;
 					let checkpoint: WalletActionCheckpoint = next.clone().into();
-					self.inner.db.upsert_wallet_action_checkpoint(&id, &checkpoint).await?;
+					self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &checkpoint).await).await?;
 					action = next;
 				},
 				Advance::Park { state, wake_after, error } => {
 					let checkpoint: WalletActionCheckpoint = state.clone().into();
-					self.inner.db.upsert_wallet_action_checkpoint(&id, &checkpoint).await?;
+					self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&id, &checkpoint).await).await?;
 					match mode {
 						DriveMode::UntilParkOrDone => {
 							return match error {

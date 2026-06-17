@@ -26,6 +26,7 @@ use crate::Wallet;
 use crate::actions::{Advance, AdvanceError, WalletAction, WalletActionId, park_with_backoff};
 use crate::movement::update::MovementUpdate;
 use crate::movement::{MovementDestination, MovementId, MovementStatus};
+use crate::persist::BarkPersisterExt;
 use crate::persist::models::SettledLightningReceive;
 use crate::subsystem::{LightningMovement, LightningReceiveMovement, Subsystem};
 use crate::vtxo::VtxoLockHolder;
@@ -490,7 +491,7 @@ async fn claim_lightning_receive_htlcs(
 	// full so the arkoor builder has the genesis chain.
 	let mut input_ids = htlcs.vtxo_ids.clone();
 	input_ids.sort();
-	let inputs = wallet.inner.db.get_full_vtxos(&input_ids).await
+	let inputs = wallet.inner.db.read(async |dbtx| dbtx.get_full_vtxos(&input_ids).await).await
 		.context("failed to hydrate htlc input vtxos")?;
 
 	let mut keypairs = Vec::with_capacity(inputs.len());
@@ -550,9 +551,9 @@ async fn claim_lightning_receive_htlcs(
 	).await.context("failed to finish lightning receive movement")?;
 
 	let amount = recv.invoice.get_payment_amount(None).unwrap_or(effective_balance);
-	wallet.inner.db.record_settled_lightning_receive(
+	wallet.inner.db.write(async |dbtx| dbtx.record_settled_lightning_receive(
 		recv.payment_hash, recv.payment_preimage, &recv.invoice, amount,
-	).await?;
+	).await).await?;
 
 	Ok(())
 }

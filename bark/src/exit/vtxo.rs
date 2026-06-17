@@ -9,6 +9,7 @@
 //!
 //! See [ExitModel] for persisting the state machine in a database.
 
+use crate::persist::BarkPersisterExt;
 use bitcoin::{Amount, Txid};
 use log::{debug, trace};
 
@@ -212,7 +213,7 @@ impl ExitVtxo {
 	}
 
 	pub async fn get_vtxo(&self, persister: &dyn BarkPersister) -> anyhow::Result<WalletVtxo, ExitError> {
-		persister.get_wallet_vtxo(self.vtxo_id).await
+		persister.read(async |dbtx| dbtx.get_wallet_vtxo(self.vtxo_id).await).await
 			.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
 			.ok_or_else(|| ExitError::InternalError {
 				error: format!("VTXO for exit couldn't be found: {}", self.vtxo_id)
@@ -226,7 +227,7 @@ impl ExitVtxo {
 		&self,
 		persister: &dyn BarkPersister,
 	) -> anyhow::Result<Vtxo<Full>, ExitError> {
-		persister.get_full_vtxo(self.vtxo_id).await
+		persister.read(async |dbtx| dbtx.get_full_vtxo(self.vtxo_id).await).await
 			.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
 			.ok_or_else(|| ExitError::InternalError {
 				error: format!("VTXO for exit couldn't be found: {}", self.vtxo_id)
@@ -249,7 +250,7 @@ impl ExitVtxo {
 	}
 
 	async fn persist(&self, persister: &dyn BarkPersister) -> anyhow::Result<(), ExitError> {
-		persister.store_exit_vtxo_entry(&StoredExit::new(self)).await
+		persister.write(async |dbtx| dbtx.store_exit_vtxo_entry(&StoredExit::new(self)).await).await
 			.map_err(|e| ExitError::DatabaseVtxoStoreFailure {
 				vtxo_id: self.id(), error: e.to_string(),
 			})

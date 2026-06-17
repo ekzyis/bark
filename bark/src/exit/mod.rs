@@ -128,6 +128,7 @@ pub use self::models::{
 };
 pub use self::vtxo::ExitVtxo;
 
+use crate::persist::BarkPersisterExt;
 use std::borrow::Borrow;
 use std::cmp;
 use std::collections::HashMap;
@@ -205,7 +206,7 @@ impl ExitInner {
 				// public-network relay, so committing CPFP budget to it would just
 				// burn fees. Fetch the genesis via the persister since the
 				// Vtxo<Bare> we get here only carries the leaf info.
-				let full_vtxo = self.persister.get_full_vtxo(vtxo_id).await?
+				let full_vtxo = self.persister.read(async |dbtx| dbtx.get_full_vtxo(vtxo_id).await).await?
 					.ok_or_else(|| ExitError::InvalidWalletState {
 						error: format!("missing genesis for VTXO {vtxo_id}"),
 					})?;
@@ -241,7 +242,7 @@ impl ExitInner {
 			// as such the ExitVtxo will be considered uninitialized.
 			trace!("Starting exit for VTXO: {}", vtxo_id);
 			let exit = ExitVtxo::new(vtxo, tip, Some(movement_id));
-			self.persister.store_exit_vtxo_entry(&StoredExit::new(&exit)).await?;
+			self.persister.write(async |dbtx| dbtx.store_exit_vtxo_entry(&StoredExit::new(&exit)).await).await?;
 			self.exit_vtxos.push(exit);
 			trace!("Exit for VTXO started successfully: {}", vtxo_id);
 		}
@@ -329,14 +330,13 @@ impl Exit {
 	pub(crate) async fn load(&self) -> anyhow::Result<()> {
 		let mut guard = self.inner.write().await;
 		let inner = &mut *guard;
-
 		// Finished exits never progress again, so don't track them.
 		let exit_vtxo_entries = inner.persister
-			.get_exit_vtxo_entries_with_states(ExitStateKind::LIVE_STATES).await?;
+			.read(async |dbtx| dbtx.get_exit_vtxo_entries_with_states(ExitStateKind::LIVE_STATES).await).await?;
 		inner.exit_vtxos.reserve(exit_vtxo_entries.len());
 
 		for entry in exit_vtxo_entries {
-			if let Some(vtxo) = inner.persister.get_wallet_vtxo(entry.vtxo_id).await? {
+			if let Some(vtxo) = inner.persister.read(async |dbtx| dbtx.get_wallet_vtxo(entry.vtxo_id).await).await? {
 				let mut exit = ExitVtxo::from_entry(entry, &vtxo);
 				exit.initialize(&mut inner.tx_manager, &*inner.persister).await?;
 				inner.exit_vtxos.push(exit);
@@ -424,18 +424,18 @@ impl Exit {
 	) -> anyhow::Result<Vec<ExitTransactionStatus>> {
 		let guard = self.inner.read().await;
 		let entries = guard.persister
-			.get_exit_vtxo_entries_with_states(ExitStateKind::FINISHED_STATES).await?;
+			.read(async |dbtx| dbtx.get_exit_vtxo_entries_with_states(ExitStateKind::FINISHED_STATES).await).await?;
 		let mut statuses = Vec::with_capacity(entries.len());
 		for entry in entries {
 			let transactions = {
 				let mut transactions = Vec::new();
 				if include_transactions {
-					let vtxo = guard.persister.get_full_vtxo(entry.vtxo_id).await
+					let vtxo = guard.persister.read(async |dbtx| dbtx.get_full_vtxo(entry.vtxo_id).await).await
 						.context("failed to retrieve VTXO for exit")?
 						.with_context(|| format!("failed to retrieve VTXO for exit {}", entry.vtxo_id))?;
 					for tx in vtxo.transactions() {
 						let txid = tx.tx.compute_txid();
-						let child = guard.persister.get_exit_child_tx(txid).await
+						let child = guard.persister.read(async |dbtx| dbtx.get_exit_child_tx(txid).await).await
 							.context("failed to retrieve child tx for exit")?;
 						transactions.push(ExitTransactionPackage {
 							exit: TransactionInfo {
@@ -528,7 +528,7 @@ impl Exit {
 	/// doing this.
 	pub async fn start_exit_for_entire_wallet(&self) -> anyhow::Result<()> {
 		let mut guard = self.inner.write().await;
-		let all_vtxos = guard.persister.get_vtxos_by_state(&VtxoStateKind::UNSPENT_STATES).await?
+		let all_vtxos = guard.persister.read(async |dbtx| dbtx.get_vtxos_by_state(&VtxoStateKind::UNSPENT_STATES).await).await?
 			.into_iter();
 
 		// Partition: separate eligible VTXOs from dust
@@ -536,7 +536,7 @@ impl Exit {
 		let mut eligible = Vec::with_capacity(total_vtxos);
 		for v in all_vtxos {
 			// Skip non-standard VTXOs
-			match guard.persister.get_full_vtxo(v.id()).await {
+			match guard.persister.read(async |dbtx| dbtx.get_full_vtxo(v.id()).await).await {
 				Ok(Some(full)) => match full.check_standard() {
 					Ok(()) => eligible.push(v.vtxo),
 					Err(e) => warn!("Skipping non-standard VTXO {}: {:#}", v.id(), e),
@@ -608,7 +608,7 @@ impl Exit {
 			Some(idx) => idx,
 			None => {
 				// Only live exits are in memory; check the store for a finished one.
-				let entry = inner.persister.get_exit_vtxo_entry(&vtxo_id).await
+				let entry = inner.persister.read(async |dbtx| dbtx.get_exit_vtxo_entry(&vtxo_id).await).await
 					.map_err(|e| ExitError::InternalError { error: e.to_string() })?;
 				return match entry.map(|e| e.state.kind()) {
 					Some(ExitStateKind::Canceled) => Ok(()),
@@ -666,7 +666,7 @@ impl Exit {
 	pub(crate) async fn dangerous_clear_exit(&self) -> anyhow::Result<()> {
 		let mut guard = self.inner.write().await;
 		for exit in &guard.exit_vtxos {
-			guard.persister.remove_exit_vtxo_entry(&exit.id()).await?;
+			guard.persister.write(async |dbtx| dbtx.remove_exit_vtxo_entry(&exit.id()).await).await?;
 		}
 		guard.exit_vtxos.clear();
 		Ok(())

@@ -1,6 +1,7 @@
 
 pub use bark_json as json;
 
+use bark::persist::BarkPersisterExt;
 use std::{env, fmt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -326,7 +327,7 @@ impl Bark {
 			Arc::new(SqliteClient::open(self.datadir.join(DB_FILE)).expect("failed to open sqlite"))
 		};
 
-		let properties = db.read_properties().await
+		let properties = db.read(async |dbtx| dbtx.read_properties().await).await
 			.expect("failed to read properties")
 			.expect("wallet not initialised");
 		OnchainWallet::load_or_create(properties.network, seed, db).await

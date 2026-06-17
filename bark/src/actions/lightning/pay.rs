@@ -11,6 +11,7 @@
 //! pattern-matches on progress and dispatches; persistence is the
 //! executor's job.
 
+use crate::persist::BarkPersisterExt;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -307,7 +308,7 @@ pub(crate) async fn start_lightning_send(
 	let (_, ark_info) = wallet.require_server().await?;
 	let tip = wallet.inner.chain.tip().await?;
 
-	let properties = wallet.inner.db.read_properties().await?.context("Missing config")?;
+	let properties = wallet.inner.db.read(async |dbtx| dbtx.read_properties().await).await?.context("Missing config")?;
 	if invoice.network() != properties.network {
 		bail!("Invoice is for wrong network: {}", invoice.network());
 	}
@@ -374,7 +375,7 @@ pub(crate) async fn request_lightning_send_htlcs(
 ) -> Result<Htlcs, AdvanceError> {
 	let (mut srv, _) = wallet.require_server().await?;
 
-	let full_inputs = wallet.inner.db.get_full_vtxos(&send.input_vtxo_ids).await
+	let full_inputs = wallet.inner.db.read(async |dbtx| dbtx.get_full_vtxos(&send.input_vtxo_ids).await).await
 		.context("failed to hydrate lightning-send input vtxos")?;
 
 	// Ensure inputs are fully registered server-side before the cosign.
@@ -591,7 +592,7 @@ pub(crate) async fn settle_lightning_send_payment(
 		preimage.as_hex(), payment_hash.as_hex(),
 	);
 
-	wallet.inner.db.record_paid_invoice(payment_hash, preimage).await?;
+	wallet.inner.db.write(async |dbtx| dbtx.record_paid_invoice(payment_hash, preimage).await).await?;
 	wallet.mark_vtxos_as_spent(&htlcs.vtxo_ids).await?;
 	wallet.inner.movements.finish_movement_with_update(
 		htlcs.movement_id,
@@ -641,7 +642,7 @@ pub(crate) async fn revoke_lightning_send_htlcs(
 	let mut htlc_keypairs = Vec::with_capacity(htlcs.vtxo_ids.len());
 	let mut htlc_vtxos = Vec::with_capacity(htlcs.vtxo_ids.len());
 	for id in htlcs.vtxo_ids.iter() {
-		let vtxo = wallet.inner.db.get_full_vtxo(*id).await?
+		let vtxo = wallet.inner.db.read(async |dbtx| dbtx.get_full_vtxo(*id).await).await?
 			.with_context(|| format!("htlc vtxo with id {} not found", id))?;
 		htlc_keypairs.push(wallet.get_vtxo_key(&vtxo).await?);
 		htlc_vtxos.push(vtxo);

@@ -5,6 +5,7 @@ pub extern crate bip39;
 pub extern crate lightning_invoice;
 pub extern crate lnurl as lnurllib;
 
+use crate::persist::BarkPersisterExt;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
@@ -411,7 +412,7 @@ impl Wallet {
 		let mut new_vtxos = Vec::with_capacity(vtxos.len());
 		for vtxo in &vtxos {
 			// Skip if already in wallet
-			if self.inner.db.get_wallet_vtxo(vtxo.id()).await?.is_some() {
+			if self.inner.db.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await?.is_some() {
 				debug!("Ignoring duplicate arkoor VTXO {}", vtxo.id());
 				continue;
 			}
@@ -595,10 +596,10 @@ impl Wallet {
 	/// has consumed up to. After a successful [`Self::sync_mailbox`], this value
 	/// reflects the server's latest advertised tip.
 	pub async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64> {
-		Ok(self.inner.db.get_mailbox_checkpoint().await?)
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_mailbox_checkpoint().await).await?)
 	}
 
 	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()> {
-		Ok(self.inner.db.store_mailbox_checkpoint(checkpoint).await?)
+		Ok(self.inner.db.write(async |dbtx| dbtx.store_mailbox_checkpoint(checkpoint).await).await?)
 	}
 }

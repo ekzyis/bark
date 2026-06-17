@@ -25,6 +25,7 @@ use crate::actions::{Advance, AdvanceError, WalletAction, WalletActionId};
 use crate::chain::BroadcastError;
 use crate::movement::{MovementId, MovementStatus};
 use crate::movement::update::MovementUpdate;
+use crate::persist::BarkPersisterExt;
 use crate::vtxo::{VtxoLockHolder, VtxoState, VtxoStateKind};
 
 /// An in-flight board, persisted as a single checkpoint row and driven across
@@ -202,9 +203,9 @@ async fn run_confirm(wallet: &Wallet, board: Board) -> Result<Advance<Board>, Ad
 				FundingConflict::Fatal => {
 					warn!("Board {} funding input was spent by a confirmed \
 						conflicting tx, failing the board", board.id);
-					wallet.inner.db.update_vtxo_state_checked(
+					wallet.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 						board.vtxo_id, VtxoState::Spent, &[VtxoStateKind::Locked],
-					).await.context("failed to mark double-spent board vtxo as spent")?;
+					).await).await.context("failed to mark double-spent board vtxo as spent")?;
 					wallet.inner.movements.finish_movement_with_update(
 						board.movement_id, MovementStatus::Failed,
 						MovementUpdate::new().effective_balance(SignedAmount::ZERO),
@@ -289,9 +290,9 @@ async fn run_register(wallet: &Wallet, board: &Board) -> anyhow::Result<()> {
 		board_vtxo: vtxo.serialize(),
 	}).await.context("error registering board with the Ark server")?;
 
-	wallet.inner.db.update_vtxo_state_checked(
+	wallet.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 		vtxo.id(), crate::vtxo::VtxoState::Spendable, VtxoStateKind::UNSPENT_STATES,
-	).await?;
+	).await).await?;
 
 	// Post vtxo ID to server for recovery (non-critical, just log errors).
 	if let Err(e) = wallet.post_recovery_vtxo_ids([vtxo.id()]).await {

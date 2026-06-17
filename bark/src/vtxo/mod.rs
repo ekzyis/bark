@@ -6,6 +6,7 @@ mod state;
 pub use self::selection::{FilterVtxos, RefreshStrategy, VtxoFilter};
 pub use self::state::{VtxoLockHolder, VtxoState, VtxoStateKind, WalletVtxo};
 
+use crate::persist::BarkPersisterExt;
 use log::{debug, error, trace};
 use ark::{ProtocolEncoding, Vtxo};
 use ark::vtxo::{Full, VtxoRef};
@@ -108,7 +109,7 @@ impl Wallet {
 		}
 
 		let ids: Vec<_> = vtxos.into_iter().map(|v| v.vtxo_id()).collect();
-		self.inner.db.update_vtxo_states_checked(&ids, state.clone(), allowed_states).await
+		self.inner.db.write(async |dbtx| dbtx.update_vtxo_states_checked(&ids, state.clone(), allowed_states).await).await
 	}
 
 	/// Stores the given collection of VTXOs in the wallet with an initial state of
@@ -176,7 +177,7 @@ impl Wallet {
 		state: &VtxoState,
 	) -> anyhow::Result<()> {
 		let vtxos = vtxos.into_iter().map(|v| (v, state)).collect::<Vec<_>>();
-		if let Err(e) = self.inner.db.store_vtxos(&vtxos).await {
+		if let Err(e) = self.inner.db.write(async |dbtx| dbtx.store_vtxos(&vtxos).await).await {
 			error!("An error occurred while storing {} VTXOs: {:#}", vtxos.len(), e);
 			error!("Raw VTXOs for debugging:");
 			for (vtxo, _) in vtxos {

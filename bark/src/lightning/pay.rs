@@ -1,3 +1,4 @@
+use crate::persist::BarkPersisterExt;
 use std::fmt;
 
 use anyhow::Context;
@@ -25,7 +26,7 @@ impl Wallet {
 	/// Returns every in-progress lightning send checkpoint.
 	pub async fn pending_lightning_sends(&self) -> anyhow::Result<Vec<LightningSend>> {
 		let mut result = Vec::new();
-		for cp in self.inner.db.get_all_wallet_action_checkpoints().await? {
+		for cp in self.inner.db.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await? {
 			if let Some(ls) = cp.into_lightning_send() {
 				result.push(ls);
 			}
@@ -61,7 +62,7 @@ impl Wallet {
 		let mut send = self.lightning_send_checkpoint(hash).await?
 			.with_context(|| format!("no in-progress lightning send for payment hash {hash}"))?;
 		send.allow_exit_of_htlcs = true;
-		self.inner.db.upsert_wallet_action_checkpoint(&send.id(), &send.into()).await?;
+		self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&send.id(), &send.into()).await).await?;
 		Ok(())
 	}
 
@@ -105,7 +106,7 @@ impl Wallet {
 	pub async fn lightning_send_checkpoint(&self, hash: PaymentHash)
 		-> anyhow::Result<Option<LightningSend>>
 	{
-		Ok(self.inner.db.get_wallet_action_checkpoint(&ln_pay_action_id(hash)).await?
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&ln_pay_action_id(hash)).await).await?
 			.and_then(|cp| cp.into_lightning_send()))
 	}
 
@@ -113,7 +114,7 @@ impl Wallet {
 	pub async fn lightning_send_state(&self, hash: PaymentHash)
 		-> anyhow::Result<LightningSendState>
 	{
-		if let Some(paid) = self.inner.db.get_paid_invoice(hash).await? {
+		if let Some(paid) = self.inner.db.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await? {
 			return Ok(LightningSendState::Paid(paid));
 		}
 		if let Some(cp) = self.lightning_send_checkpoint(hash).await? {
@@ -124,7 +125,7 @@ impl Wallet {
 
 	/// Cheap "has this invoice ever been paid?" check.
 	pub async fn is_invoice_paid(&self, hash: PaymentHash) -> anyhow::Result<bool> {
-		Ok(self.inner.db.get_paid_invoice(hash).await?.is_some())
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_paid_invoice(hash).await).await?.is_some())
 	}
 
 	/// Drive a lightning send forward (e.g., to settle a pending one
@@ -158,7 +159,7 @@ impl Wallet {
 		settle_lightning_send_payment(self, &send, &htlcs, preimage).await?;
 		// Remove the in-progress row now that the paid_invoice record
 		// is the source of truth.
-		self.inner.db.remove_wallet_action_checkpoint(&ln_pay_action_id(payment_hash)).await?;
+		self.inner.db.write(async |dbtx| dbtx.remove_wallet_action_checkpoint(&ln_pay_action_id(payment_hash)).await).await?;
 		Ok(())
 	}
 
@@ -296,9 +297,9 @@ impl Wallet {
 					self, invoice.clone(), user_amount, original_payment_method,
 				).await?;
 
-				self.inner.db.upsert_wallet_action_checkpoint(
+				self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(
 					&start.id(), &start.clone().into()
-				).await?;
+				).await).await?;
 
 				start
 			},

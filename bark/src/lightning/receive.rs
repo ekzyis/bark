@@ -9,6 +9,7 @@ use ark::lightning::{Bolt11InvoiceExt, Preimage, PaymentHash};
 
 use crate::Wallet;
 use crate::actions::DriveMode;
+use crate::persist::BarkPersisterExt;
 use crate::actions::lightning::receive::{
 	Htlcs, LightningReceive, LightningReceiveState, Progress,
 	ln_recv_action_id, start_lightning_receive
@@ -20,7 +21,7 @@ impl Wallet {
 	/// Returns every in-progress lightning receive checkpoint, newest first.
 	pub async fn pending_lightning_receives(&self) -> anyhow::Result<Vec<LightningReceive>> {
 		let mut result = Vec::new();
-		for cp in self.inner.db.get_all_wallet_action_checkpoints().await? {
+		for cp in self.inner.db.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await? {
 			if let Some(recv) = cp.into_lightning_receive() {
 				result.push(recv);
 			}
@@ -68,7 +69,7 @@ impl Wallet {
 	pub async fn lightning_receive_checkpoint(&self, hash: PaymentHash)
 		-> anyhow::Result<Option<LightningReceive>>
 	{
-		Ok(self.inner.db.get_wallet_action_checkpoint(&ln_recv_action_id(hash)).await?
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_wallet_action_checkpoint(&ln_recv_action_id(hash)).await).await?
 			.and_then(|cp| cp.into_lightning_receive()))
 	}
 
@@ -79,7 +80,7 @@ impl Wallet {
 	pub(crate) async fn lightning_receive_preimage(&self, hash: PaymentHash)
 		-> anyhow::Result<Option<Preimage>>
 	{
-		if let Some(settled) = self.inner.db.get_settled_lightning_receive(hash).await? {
+		if let Some(settled) = self.inner.db.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await? {
 			return Ok(Some(settled.preimage));
 		}
 		if let Some(cp) = self.lightning_receive_checkpoint(hash).await? {
@@ -92,7 +93,7 @@ impl Wallet {
 	pub async fn lightning_receive_state(&self, hash: PaymentHash)
 		-> anyhow::Result<LightningReceiveState>
 	{
-		if let Some(settled) = self.inner.db.get_settled_lightning_receive(hash).await? {
+		if let Some(settled) = self.inner.db.read(async |dbtx| dbtx.get_settled_lightning_receive(hash).await).await? {
 			return Ok(LightningReceiveState::Settled(settled));
 		}
 		if let Some(cp) = self.lightning_receive_checkpoint(hash).await? {
@@ -119,7 +120,7 @@ impl Wallet {
 		token: Option<String>,
 	) -> anyhow::Result<Bolt11Invoice> {
 		let start = start_lightning_receive(self, amount, description, token).await?;
-		self.inner.db.upsert_wallet_action_checkpoint(&start.id(), &start.clone().into()).await?;
+		self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&start.id(), &start.clone().into()).await).await?;
 		Ok(start.invoice.clone())
 	}
 
@@ -229,9 +230,9 @@ impl Wallet {
 		// record it permanently: the exit subsystem needs it to witness the
 		// on-chain HTLC-recv spend, possibly after this checkpoint is gone.
 		let amount = recv.invoice.get_payment_amount(None).unwrap_or(Amount::ZERO);
-		self.inner.db.record_settled_lightning_receive(
+		self.inner.db.write(async |dbtx| dbtx.record_settled_lightning_receive(
 			recv.payment_hash, recv.payment_preimage, &recv.invoice, amount,
-		).await?;
+		).await).await?;
 
 		Ok(())
 	}

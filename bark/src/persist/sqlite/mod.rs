@@ -34,7 +34,7 @@ use crate::exit::{ExitStateKind, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::movement::update::MovementUpdate;
 use crate::persist::{
-	BarkPersister, BarkPersisterExt, BoxPersisterTransaction, PersisterTransaction, RoundStateId,
+	BarkPersister, BoxPersisterTransaction, PersisterTransaction, RoundStateId,
 	StoredRoundState, Unlocked,
 };
 use crate::persist::models::{
@@ -413,6 +413,19 @@ impl PersisterTransaction for SqliteTransaction {
 		query::get_exit_vtxo_entries(&conn)
 	}
 
+	async fn get_exit_vtxo_entries_with_states(
+		&self,
+		states: &[ExitStateKind],
+	) -> anyhow::Result<Vec<StoredExit>> {
+		let conn = self.conn.lock().unwrap();
+		query::get_exit_vtxo_entries_with_states(&conn, states)
+	}
+
+	async fn get_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
+		let conn = self.conn.lock().unwrap();
+		query::get_exit_vtxo_entry(&conn, id)
+	}
+
 	async fn store_exit_child_tx(
 		&self,
 		exit_txid: Txid,
@@ -462,10 +475,6 @@ impl BarkPersister for SqliteClient {
 		Ok(Box::new(SqliteTransaction { conn: Mutex::new(conn), read_only }))
 	}
 
-	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
-		self.write(async |tx| tx.init_wallet(properties).await).await
-	}
-
 	#[cfg(feature = "onchain-bdk")]
 	async fn initialize_bdk_wallet(&self) -> anyhow::Result<bdk_wallet::ChangeSet> {
 	    let mut conn = self.connect()?;
@@ -479,285 +488,6 @@ impl BarkPersister for SqliteClient {
 		Ok(())
 	}
 
-	async fn read_properties(&self) -> anyhow::Result<Option<WalletProperties>> {
-		self.read(async |tx| tx.read_properties().await).await
-	}
-
-	async fn set_server_pubkey(&self, server_pubkey: PublicKey) -> anyhow::Result<()> {
-		self.write(async |tx| tx.set_server_pubkey(server_pubkey).await).await
-	}
-
-	async fn set_server_mailbox_pubkey(&self, server_mailbox_pubkey: PublicKey) -> anyhow::Result<()> {
-		self.write(async |tx| tx.set_server_mailbox_pubkey(server_mailbox_pubkey).await).await
-	}
-
-	async fn create_new_movement(&self,
-		status: MovementStatus,
-		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
-		action_id: Option<&str>,
-	) -> anyhow::Result<MovementId> {
-		self.write(async |tx| tx.create_new_movement(status, subsystem, time, action_id).await).await
-	}
-
-	async fn get_or_create_movement_for_action(
-		&self,
-		subsystem: &MovementSubsystem,
-		time: DateTime<chrono::Local>,
-		action_id: &str,
-		update: MovementUpdate,
-	) -> anyhow::Result<(MovementId, bool)> {
-		let mut conn = self.connect()?;
-		let tx = conn.transaction()?;
-		let result = match query::get_movement_id_by_action(&tx, action_id)? {
-			Some(id) => (id, false),
-			None => {
-				let id = query::create_new_movement(
-					&tx, MovementStatus::Pending, subsystem, time, Some(action_id))?;
-				let mut movement = query::get_movement_by_id(&tx, id)?;
-				update.apply_to(&mut movement, time);
-				query::update_movement(&tx, &movement)?;
-				(id, true)
-			},
-		};
-		tx.commit()?;
-		Ok(result)
-	}
-
-	async fn update_movement(&self, movement: &Movement) -> anyhow::Result<()> {
-		self.write(async |tx| tx.update_movement(movement).await).await
-	}
-
-	async fn get_movement_by_id(&self, movement_id: MovementId) -> anyhow::Result<Movement> {
-		self.read(async |tx| tx.get_movement_by_id(movement_id).await).await
-	}
-
-	async fn get_all_movements(&self) -> anyhow::Result<Vec<Movement>> {
-		self.read(async |tx| tx.get_all_movements().await).await
-	}
-
-	async fn get_movements_by_payment_method(
-		&self,
-		payment_method: &PaymentMethod,
-	) -> anyhow::Result<Vec<Movement>> {
-		self.read(async |tx| tx.get_movements_by_payment_method(payment_method).await).await
-	}
-
-	async fn store_round_state(&self, round_state: &RoundState) -> anyhow::Result<RoundStateId> {
-		self.write(async |tx| tx.store_round_state(round_state).await).await
-	}
-
-	async fn update_round_state(&self, state: &StoredRoundState) -> anyhow::Result<()> {
-		self.write(async |tx| tx.update_round_state(state).await).await
-	}
-
-	async fn remove_round_state(&self, round_state: &StoredRoundState) -> anyhow::Result<()> {
-		self.write(async |tx| tx.remove_round_state(round_state).await).await
-	}
-
-	async fn get_round_state_by_id(&self, id: RoundStateId) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
-		self.read(async |tx| tx.get_round_state_by_id(id).await).await
-	}
-
-	async fn get_pending_round_state_ids(&self) -> anyhow::Result<Vec<RoundStateId>> {
-		self.read(async |tx| tx.get_pending_round_state_ids().await).await
-	}
-
-	async fn store_vtxos(
-		&self,
-		vtxos: &[(&Vtxo<Full>, &VtxoState)],
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_vtxos(vtxos).await).await
-	}
-
-	async fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>> {
-		self.read(async |tx| tx.get_wallet_vtxo(id).await).await
-	}
-
-	async fn get_all_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		self.read(async |tx| tx.get_all_vtxos().await).await
-	}
-
-	/// Get all VTXOs that are in one of the provided states
-	async fn get_vtxos_by_state(&self, state: &[VtxoStateKind]) -> anyhow::Result<Vec<WalletVtxo>> {
-		self.read(async |tx| tx.get_vtxos_by_state(state).await).await
-	}
-
-	async fn has_spent_vtxo(&self, id: VtxoId) -> anyhow::Result<bool> {
-		self.read(async |tx| tx.has_spent_vtxo(id).await).await
-	}
-
-	async fn get_full_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
-		self.read(async |tx| tx.get_full_vtxo(id).await).await
-	}
-
-	async fn get_full_vtxos(&self, ids: &[VtxoId]) -> anyhow::Result<Vec<Vtxo<Full>>> {
-		self.read(async |tx| tx.get_full_vtxos(ids).await).await
-	}
-
-	async fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
-		self.write(async |tx| tx.remove_vtxo(id).await).await
-	}
-
-	async fn store_vtxo_key(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_vtxo_key(index, public_key).await).await
-	}
-
-	async fn get_last_vtxo_key_index(&self) -> anyhow::Result<Option<u32>> {
-		self.read(async |tx| tx.get_last_vtxo_key_index().await).await
-	}
-
-	async fn get_public_key_idx(&self, public_key: &PublicKey) -> anyhow::Result<Option<u32>> {
-		self.read(async |tx| tx.get_public_key_idx(public_key).await).await
-	}
-
-	async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64> {
-		self.read(async |tx| tx.get_mailbox_checkpoint().await).await
-	}
-
-	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_mailbox_checkpoint(checkpoint).await).await
-	}
-
-	async fn upsert_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-		checkpoint: &WalletActionCheckpoint,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.upsert_wallet_action_checkpoint(id, checkpoint).await).await
-	}
-
-	async fn get_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-	) -> anyhow::Result<Option<WalletActionCheckpoint>> {
-		self.read(async |tx| tx.get_wallet_action_checkpoint(id).await).await
-	}
-
-	async fn get_all_wallet_action_checkpoints(
-		&self,
-	) -> anyhow::Result<Vec<WalletActionCheckpoint>> {
-		self.read(async |tx| tx.get_all_wallet_action_checkpoints().await).await
-	}
-
-	async fn remove_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.remove_wallet_action_checkpoint(id).await).await
-	}
-
-	async fn record_paid_invoice(
-		&self,
-		payment_hash: PaymentHash,
-		preimage: Preimage,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.record_paid_invoice(payment_hash, preimage).await).await
-	}
-
-	async fn get_paid_invoice(
-		&self,
-		payment_hash: PaymentHash,
-	) -> anyhow::Result<Option<PaidInvoice>> {
-		self.read(async |tx| tx.get_paid_invoice(payment_hash).await).await
-	}
-
-	async fn record_settled_lightning_receive(
-		&self,
-		payment_hash: PaymentHash,
-		preimage: Preimage,
-		invoice: &Bolt11Invoice,
-		amount: Amount,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| {
-			tx.record_settled_lightning_receive(payment_hash, preimage, invoice, amount).await
-		}).await
-	}
-
-	async fn get_settled_lightning_receive(
-		&self,
-		payment_hash: PaymentHash,
-	) -> anyhow::Result<Option<SettledLightningReceive>> {
-		self.read(async |tx| tx.get_settled_lightning_receive(payment_hash).await).await
-	}
-
-	async fn store_exit_vtxo_entry(&self, exit: &StoredExit) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_exit_vtxo_entry(exit).await).await
-	}
-
-	async fn remove_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<()> {
-		self.write(async |tx| tx.remove_exit_vtxo_entry(id).await).await
-	}
-
-	async fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<StoredExit>> {
-		self.read(async |tx| tx.get_exit_vtxo_entries().await).await
-	}
-
-	async fn get_exit_vtxo_entries_with_states(
-		&self,
-		states: &[ExitStateKind],
-	) -> anyhow::Result<Vec<StoredExit>> {
-		let conn = self.connect()?;
-		query::get_exit_vtxo_entries_with_states(&conn, states)
-	}
-
-	async fn get_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
-		let conn = self.connect()?;
-		query::get_exit_vtxo_entry(&conn, id)
-	}
-
-	async fn store_exit_child_tx(
-		&self,
-		exit_txid: Txid,
-		child_tx: &bitcoin::Transaction,
-		origin: ExitTxOrigin,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_exit_child_tx(exit_txid, child_tx, origin).await).await
-	}
-
-	async fn get_exit_child_tx(
-		&self,
-		exit_txid: Txid,
-	) -> anyhow::Result<Option<(bitcoin::Transaction, ExitTxOrigin)>> {
-		self.read(async |tx| tx.get_exit_child_tx(exit_txid).await).await
-	}
-
-	async fn update_vtxo_state_checked(
-		&self,
-		vtxo_id: VtxoId,
-		new_state: VtxoState,
-		allowed_old_states: &[VtxoStateKind]
-	) -> anyhow::Result<WalletVtxo> {
-		self.write(async |tx| {
-			tx.update_vtxo_state_checked(vtxo_id, new_state, allowed_old_states).await
-		}).await
-	}
-
-	async fn update_vtxo_states_checked(
-		&self,
-		vtxo_ids: &[VtxoId],
-		new_state: VtxoState,
-		allowed_old_states: &[VtxoStateKind],
-	) -> anyhow::Result<()> {
-		self.write(async |tx| {
-			tx.update_vtxo_states_checked(vtxo_ids, new_state, allowed_old_states).await
-		}).await
-	}
-
-	async fn store_pending_offboard(
-		&self,
-		pending: &PendingOffboard,
-	) -> anyhow::Result<()> {
-		self.write(async |tx| tx.store_pending_offboard(pending).await).await
-	}
-
-	async fn get_pending_offboards(&self) -> anyhow::Result<Vec<PendingOffboard>> {
-		self.read(async |tx| tx.get_pending_offboards().await).await
-	}
-
-	async fn remove_pending_offboard(&self, movement_id: MovementId) -> anyhow::Result<()> {
-		self.write(async |tx| tx.remove_pending_offboard(movement_id).await).await
-	}
 }
 
 #[cfg(any(test, doc))]
@@ -827,7 +557,7 @@ mod test {
 			anyhow::bail!("force rollback");
 		}).await;
 		assert!(res.is_err());
-		assert!(db.get_all_movements().await.unwrap().is_empty(), "rolled-back movement leaked");
+		assert!(db.read(async |dbtx| dbtx.get_all_movements().await).await.unwrap().is_empty(), "rolled-back movement leaked");
 
 		// A write that returns Ok commits, and a read transaction sees it.
 		let id = db.write(async |tx| {
@@ -848,41 +578,41 @@ mod test {
 		let (cs, conn) = in_memory_db();
 		let db = SqliteClient::open(cs).unwrap();
 
-		db.store_vtxos(&[
+		db.write(async |dbtx| dbtx.store_vtxos(&[
 			(vtxo_1, &VtxoState::Spendable), (vtxo_2, &VtxoState::Spendable)
-		]).await.unwrap();
+		]).await).await.unwrap();
 
 		// Check that vtxo-1 can be retrieved from the database. Listings
 		// return the bare form, so compare against `to_bare()`.
-		let vtxo_1_db = db.get_wallet_vtxo(vtxo_1.id()).await.expect("No error").expect("A vtxo was found");
+		let vtxo_1_db = db.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo_1.id()).await).await.expect("No error").expect("A vtxo was found");
 		assert_eq!(vtxo_1_db.vtxo, vtxo_1.to_bare());
 
 		// Hydrating to full should round-trip back to the original bytes.
-		let vtxo_1_full = db.get_full_vtxo(vtxo_1.id()).await.unwrap().unwrap();
+		let vtxo_1_full = db.read(async |dbtx| dbtx.get_full_vtxo(vtxo_1.id()).await).await.unwrap().unwrap();
 		assert_eq!(vtxo_1_full.serialize(), vtxo_1.serialize());
 
 		// Verify that vtxo 3 is not in the database
-		assert!(db.get_wallet_vtxo(vtxo_3.id()).await.expect("No error").is_none());
+		assert!(db.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo_3.id()).await).await.expect("No error").is_none());
 
 		// Verify that we have two entries in the database
-		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await.unwrap();
+		let vtxos = db.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await.unwrap();
 		assert_eq!(vtxos.len(), 2);
 		assert!(vtxos.iter().any(|v| v.vtxo == vtxo_1.to_bare()));
 		assert!(vtxos.iter().any(|v| v.vtxo == vtxo_2.to_bare()));
 		assert!(!vtxos.iter().any(|v| v.vtxo == vtxo_3.to_bare()));
 
 		// Verify that we can mark a vtxo as spent
-		db.update_vtxo_state_checked(
+		db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 			vtxo_1.id(), VtxoState::Spent, &VtxoStateKind::UNSPENT_STATES,
-		).await.unwrap();
+		).await).await.unwrap();
 
-		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await.unwrap();
+		let vtxos = db.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await.unwrap();
 		assert_eq!(vtxos.len(), 1);
 
 		// Add the third entry to the database
-		db.store_vtxos(&[(vtxo_3, &VtxoState::Spendable)]).await.unwrap();
+		db.write(async |dbtx| dbtx.store_vtxos(&[(vtxo_3, &VtxoState::Spendable)]).await).await.unwrap();
 
-		let vtxos = db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await.unwrap();
+		let vtxos = db.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await.unwrap();
 		assert_eq!(vtxos.len(), 2);
 		assert!(vtxos.iter().any(|v| v.vtxo == vtxo_2.to_bare()));
 		assert!(vtxos.iter().any(|v| v.vtxo == vtxo_3.to_bare()));
