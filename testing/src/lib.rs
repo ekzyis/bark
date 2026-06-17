@@ -12,9 +12,12 @@ pub mod lightning;
 pub mod port;
 pub mod util;
 pub mod bark;
+pub mod bark_like;
+pub mod bark_wrapper;
 pub mod postgres;
 pub mod exit;
 pub mod control_server;
+pub mod wait;
 
 pub use context::TestContext;
 pub use daemon::{Daemon, DaemonHelper};
@@ -24,7 +27,9 @@ pub use daemon::captaind::Captaind;
 pub use daemon::barkd::Barkd;
 pub use daemon::lightningd::{Lightningd, LightningdConfig};
 pub use daemon::tor::{Tor, TorConfig, HiddenServiceConfig};
-pub use bark::Bark;
+pub use bark::BarkCli;
+pub use bark_like::BarkLike;
+pub use bark_wrapper::Bark;
 
 
 use std::fmt;
@@ -76,7 +81,7 @@ macro_rules! assert_eq {
 #[macro_export]
 macro_rules! require_bark_version {
 	($op:tt $version:literal) => {
-		let actual = $crate::bark::Bark::version().await;
+		let actual = $crate::bark::BarkCli::version().await;
 		let actual = $crate::util::BarkVersion::parse(&actual);
 		let required = $crate::util::BarkVersion::parse($version);
 		if !(actual $op required) {

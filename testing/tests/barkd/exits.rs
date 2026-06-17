@@ -6,7 +6,7 @@ use bitcoin::Txid;
 use ark_testing::{btc, require_bark_version, sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 
-use super::helpers::{
+use ark_testing::wait::{
 	wait_for_boards_synced, wait_for_exits_claimable,
 	wait_for_onchain_balance, wait_for_rounds_complete,
 };

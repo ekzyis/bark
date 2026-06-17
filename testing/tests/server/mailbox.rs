@@ -157,7 +157,7 @@ async fn mailbox_lightning_receive_pending() {
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
 	srv.wait_for_vtxopool(&ctx).await;
 
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark", &srv).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let mut mb_rpc = srv.get_mailbox_public_rpc().await;
@@ -225,7 +225,8 @@ async fn mailbox_lightning_send_finished() {
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
 	srv.wait_for_vtxopool(&ctx).await;
 
-	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
+	// Stays on bark_cli: needs bark.client() for mailbox_keypair (Bucket B)
+	let bark = ctx.bark_cli("bark", &srv).funded(btc(3)).create().await;
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	lightning.sync().await;

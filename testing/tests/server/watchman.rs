@@ -69,7 +69,7 @@ async fn watchman_sweeps_boards() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(200_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(200_000)).create().await;
 
 	let _ = bark1.board(sat(100_000)).await;
 	ctx.generate_blocks(2 * BOARD_CONFIRMATIONS).await;
@@ -108,8 +108,8 @@ async fn watchman_sweeps_round_vtxos() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(500_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).funded(sat(500_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(500_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).funded(sat(500_000)).create().await;
 
 	bark1.board_and_confirm_and_register(&ctx, sat(200_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(200_000)).await;
@@ -153,8 +153,8 @@ async fn watchman_sweeps_arkoor_vtxos_sender_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
-	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
+	let bark1 = Arc::new(ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await);
+	let bark2 = Arc::new(ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
@@ -199,8 +199,8 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
-	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
+	let bark1 = Arc::new(ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await);
+	let bark2 = Arc::new(ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
@@ -248,8 +248,8 @@ async fn watchman_sweeps_lightning_vtxos() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
-	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
+	let bark1 = Arc::new(ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await);
+	let bark2 = Arc::new(ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
@@ -305,7 +305,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 	let mut barks = Vec::new();
 	let mut board_funding_txids = Vec::new();
 	for i in 0..10 {
-		let bark = ctx.bark(&format!("bark{}", i), &srv).funded(sat(500_000)).create().await;
+		let bark = ctx.bark_cli(&format!("bark{}", i), &srv).funded(sat(500_000)).create().await;
 		let board = bark.board(sat(200_000)).await;
 		barks.push(bark);
 		assert_eq!(1, board.vtxos.len());
@@ -391,8 +391,8 @@ async fn watchman_sweeps_vtxopool_with_exit() {
 	wm.add_slog_handler(failures.clone());
 
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
-	let bark1 = Arc::new(ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await);
-	let bark2 = Arc::new(ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await);
+	let bark1 = Arc::new(ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await);
+	let bark2 = Arc::new(ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await);
 
 	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(300_000)).await;
@@ -457,7 +457,7 @@ async fn watchman_sweeps_exit_after_forfeit() {
 	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
 
 	// Board some funds with bark1
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(500_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(500_000)).create().await;
 	bark1.board_and_confirm_and_register(&ctx, sat(200_000)).await;
 
 	// fund the watchman
@@ -526,8 +526,8 @@ async fn watchman_sweeps_exit_after_oor_then_forfeit() {
 	ctx.bitcoind().fund_addr(wm.wait_wallet_address().await, sat(100_000)).await;
 
 	// Both barks board and refresh together so both have confirmed round vtxos
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(500_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).funded(sat(500_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(500_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).funded(sat(500_000)).create().await;
 	bark1.board_and_confirm_and_register(&ctx, sat(200_000)).await;
 	bark2.board_and_confirm_and_register(&ctx, sat(200_000)).await;
 	ctx.refresh_all(&srv, &[&bark1, &bark2]).await;
@@ -606,7 +606,9 @@ async fn offboard_exit_attack(test_name: &str, n_vtxos: usize) -> bitcoin::Amoun
 	ctx.bitcoind().fund_addr(wm.wait_wallet_address().await, sat(1_000_000)).await;
 
 	// honest wallet boards n vtxos
-	let bark = ctx.bark("bark1", &srv).funded(sat(5_000_000)).create().await;
+	// CLI wallet: the attack snapshots the wallet via `full_clone`, which has
+	// no daemon/REST equivalent, so this must use the legacy CLI wrapper.
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(5_000_000)).create().await;
 	for _ in 0..n_vtxos {
 		bark.board_and_confirm_and_register(&ctx, sat(400_000)).await;
 	}

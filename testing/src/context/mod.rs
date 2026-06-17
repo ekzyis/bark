@@ -35,8 +35,8 @@ use crate::util::{
 	TestContextChainSource,
 };
 use crate::{
-	btc, constants, sat, Bark, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs, ElectrsConfig,
-	Lightningd,
+	btc, constants, sat, Bark, BarkCli, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs,
+	ElectrsConfig, Lightningd,
 };
 
 pub mod builders;
@@ -260,6 +260,14 @@ impl TestContext {
 		srv: &'a dyn ToArkUrl,
 	) -> builders::BarkSdkBuilder<'a> {
 		builders::BarkSdkBuilder::new(self, name, srv)
+	}
+
+	/// Build a legacy CLI-exec test client. Reserved for tests that depend
+	/// on behaviour the daemon-backed `Bark` wrapper cannot provide (raw
+	/// CLI invocation, in-process `bark::Wallet` handle, mnemonic-recovery
+	/// constructors, chain-source/filestore variants).
+	pub fn bark_cli<'a>(&'a self, name: impl AsRef<str>, srv: &'a dyn ToArkUrl) -> builders::BarkCliBuilder<'a> {
+		builders::BarkCliBuilder::new(self, name, srv)
 	}
 
 	pub fn watchmand(&self, name: impl AsRef<str>) -> builders::WatchmandBuilder<'_> {
@@ -616,8 +624,22 @@ impl TestContext {
 		srv.wait_for_sync_height(height).await;
 	}
 
-	/// Send `amount` to an onchain address of this Bark client.
+	/// Send `amount` to an onchain address of this Bark client and wait for
+	/// the daemon's onchain wallet to see the funds. The wait is part of the
+	/// setup, not an implicit sync — without it, downstream calls like
+	/// `bark.board(...)` would race against the daemon's background sync.
 	pub async fn fund_bark(&self, bark: &Bark, amount: Amount) -> Txid {
+		info!("Fund {} {}", bark.name(), amount);
+		let address = bark.get_onchain_address().await;
+		let txid = self.bitcoind().fund_addr(address, amount).await;
+		self.bitcoind().generate(1).await;
+		self.await_block_count_sync().await;
+		crate::wait::wait_for_onchain_balance(bark.barkd(), amount).await;
+		txid
+	}
+
+	/// Send `amount` to an onchain address of a legacy CLI-exec [`BarkCli`].
+	pub async fn fund_bark_cli(&self, bark: &BarkCli, amount: Amount) -> Txid {
 		info!("Fund {} {}", bark.name(), amount);
 		let address = bark.get_onchain_address().await;
 		let txid = self.bitcoind().fund_addr(address, amount).await;
@@ -817,7 +839,21 @@ impl TestContext {
 	}
 
 	/// Triggers a round and refreshes all given barks concurrently.
-	pub async fn refresh_all(&self, srv: &Captaind, barks: &[&Bark]) {
+	///
+	/// Before triggering, waits for each daemon-backed bark to have ingested
+	/// any confirmed boards into spendable VTXOs. The CLI version of this
+	/// flow implicitly synced inside `bark refresh`; the daemon does that
+	/// work asynchronously, so we observe its autonomous sync via
+	/// `wait_for_boards_synced` rather than calling `/sync`. For
+	/// [`BarkCli`]-backed barks the wait is a no-op.
+	pub async fn refresh_all<B: crate::BarkLike + ?Sized>(
+		&self,
+		srv: &Captaind,
+		barks: &[&B],
+	) {
+		for b in barks {
+			b.wait_for_boards_synced().await;
+		}
 		let futures = barks.iter().map(|b| b.try_refresh_all_no_retry());
 		let (results, _) = tokio::join!(
 			join_all(futures),
@@ -825,6 +861,14 @@ impl TestContext {
 		);
 		for r in results {
 			r.expect("refresh failed");
+		}
+		// `bark refresh --all` (CLI) blocks until the round vtxo is
+		// confirmed and registered. The REST `/wallet/refresh/all`
+		// returns once participation is submitted; the daemon's round
+		// loop completes asynchronously. Wait for it here so subsequent
+		// assertions (vtxo count / balance) see the post-round state.
+		for b in barks {
+			b.wait_for_rounds_complete(self).await;
 		}
 	}
 }

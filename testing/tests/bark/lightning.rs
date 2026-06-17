@@ -1,181 +1,27 @@
-
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ark::VtxoId;
 use ark::lightning::{Invoice, PaymentHash};
 use ark::vtxo::VtxoPolicyKind;
-use ark_testing::context::LightningPaymentSetup;
 use bark::lightning_invoice::Bolt11Invoice;
-use bark_json::movements::{MovementDestination, MovementStatus, PaymentMethod};
 use bark_json::primitives::VtxoStateInfo;
-use log::{info, trace};
+use log::info;
 
-use ark_testing::{Captaind, Lightningd, TestContext, btc, lightning_test, require_bark_version, sat};
-use server::vtxopool::VtxoTarget;
-use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
+use ark_testing::{TestContext, btc, require_bark_version, sat};
+use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::{FutureExt, ToAltString};
-use bitcoin_ext::P2TR_DUST_SAT;
 use server_rpc::protos::{
 	self, prepare_lightning_receive_claim_request::LightningReceiveAntiDos,
-	lightning_payment_status,
 };
-
-/// All the send test can be checked on only inter-lightning topolgy, receive test will be run on both topologies so Ark-to-Ark is not covered twice.
-
-#[tokio::test]
-async fn bark_pay_ln_succeeds() {
-	let ctx = TestContext::new("lightningd/bark_pay_ln_succeeds").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(7);
-	let board_amount = btc(5);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	lightning.sync().await;
-
-	{
-		// Create a payable invoice
-		let invoice_amount = btc(2);
-		let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-		assert_eq!(bark_1.spendable_balance().await, board_amount);
-		bark_1.pay_lightning_wait(invoice, None).await;
-		assert_eq!(bark_1.spendable_balance().await, btc(3));
-	}
-
-	{
-		// Test invoice without amount, reusing previous change output
-		let invoice_amount = btc(1);
-		let invoice = lightning.external.invoice(None, "test_payment2", "A test payment").await;
-		bark_1.pay_lightning_wait(invoice, Some(invoice_amount)).await;
-		assert_eq!(bark_1.spendable_balance().await, btc(2));
-	}
-
-	{
-		// Test invoice with msat amount
-		let invoice = lightning.external.invoice_msat(330300, "test_payment3", "msat").await;
-		bark_1.pay_lightning_wait(invoice, None).await;
-		assert_eq!(bark_1.spendable_balance().await, btc(2) - sat(331));
-	}
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_pay_ln_with_multiple_inputs() {
-	let ctx = TestContext::new("lightningd/bark_pay_ln_with_multiple_inputs").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	// Start a bark and create a VTXO
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(10)).create().await;
-	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(10)).create().await;
-
-	bark_1.board(btc(1)).await;
-	bark_2.board(btc(2)).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	ctx.refresh_all(&srv, &[&bark_1]).await;
-	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
-	bark_1.board(btc(1)).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	bark_2.sync().await;
-	bark_2.send_oor(bark_1.address().await, btc(1)).await;
-
-	let expected_balance = btc(3);
-	assert_eq!(bark_1.spendable_balance().await, expected_balance, "bark should have 3BTC spendable offchain");
-
-	lightning.sync().await;
-
-	let invoice = lightning.external.invoice(Some(expected_balance - sat(10_000)), "test_payment", "A test payment").await.clone();
-	bark_1.pay_lightning_wait(invoice.clone(), None).await;
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-
-#[tokio::test]
-async fn bark_pay_invoice_twice() {
-	let ctx = TestContext::new("lightningd/bark_pay_invoice_twice").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, btc(5)).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(2);
-	let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-	lightning.sync().await;
-
-	bark_1.pay_lightning_wait(invoice.clone(), None).await;
-
-	let res = bark_1.try_pay_lightning(invoice, None, false).await;
-	assert!(res.unwrap_err().to_string().contains("Invoice has already been paid"));
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn another_bark_pays_invoice_after_first() {
-	let ctx = TestContext::new("lightningd/another_bark_pays_invoice_after_first").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(4)).create().await;
-	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(4)).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, btc(3)).await;
-	bark_2.board_and_confirm_and_register(&ctx, btc(3)).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(2);
-	let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-	lightning.sync().await;
-
-	bark_1.pay_lightning_wait(invoice.clone(), None).await;
-
-	let res = bark_2.try_pay_lightning(invoice, None, true).await;
-	assert!(res.unwrap_err().to_string().contains("invoice has already been paid"));
-
-	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_2.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
 
 #[tokio::test]
 async fn bark_check_lightning_payment_twice_succeeds() {
+	// Bucket B — uses bark_1.client() to call wallet.check_lightning_payment.
 	require_bark_version!(> "0.1.4");
+
 
 	let ctx = TestContext::new("lightningd/bark_check_lightning_payment_twice_succeeds").await;
 
@@ -183,7 +29,7 @@ async fn bark_check_lightning_payment_twice_succeeds() {
 
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
 
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
+	let bark_1 = ctx.bark_cli("bark-1", &srv).funded(btc(7)).create().await;
 
 	bark_1.board_and_confirm_and_register(&ctx, btc(5)).await;
 
@@ -210,527 +56,6 @@ async fn bark_check_lightning_payment_twice_succeeds() {
 	assert_eq!(paid.preimage.compute_payment_hash(), payment_hash, "should return correct preimage on second call");
 }
 
-#[tokio::test]
-async fn two_barks_try_to_pay_same_invoice() {
-	let ctx = TestContext::new("lightningd/two_barks_try_to_pay_same_invoice").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(4)).create().await;
-	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(4)).create().await;
-	let bark_receiver = ctx.bark("bark-receiver", &srv).funded(btc(2)).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, btc(3)).await;
-	bark_2.board_and_confirm_and_register(&ctx, btc(3)).await;
-	bark_receiver.board_and_confirm_and_register(&ctx, btc(1)).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(2);
-	let invoice = bark_receiver.bolt11_invoice(invoice_amount).await;
-
-	lightning.sync().await;
-
-	// Will initiate, but not wait for payment to settle.
-	bark_1.pay_lightning(invoice.invoice.clone(), None).await;
-
-	let res = bark_2.try_pay_lightning(invoice.invoice, None, true).await;
-	assert!(res.unwrap_err().to_string().contains("payment already in progress"));
-
-	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should not have changed");
-	let vtxos = bark_2.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_pay_ln_fails_then_succeeds() {
-	let ctx = TestContext::new("lightningd/bark_pay_ln_fails_then_succeeds").await;
-
-	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(3);
-	let board_amount = btc(2);
-	let bark = ctx.bark("bark", &srv).funded(onchain_amount).create().await;
-
-	// Board funds into the Ark
-	bark.board(board_amount).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	let board_vtxo = bark.vtxos().await.into_iter().next().unwrap().id;
-
-	// Create a payable invoice
-	let invoice_amount = btc(0.5);
-	let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-	// Try send coins through lightning
-	assert_eq!(bark.spendable_balance().await, board_amount);
-	bark.pay_lightning_wait(invoice.clone(), None).await;
-
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| v.id == board_vtxo), "board vtxo not spent");
-	assert_eq!(vtxos.len(), 2,
-		"user should get 2 VTXOs, change and revocation one, got: {:?}", vtxos,
-	);
-	assert!(
-		vtxos.iter().any(|v| v.amount == (board_amount - invoice_amount)),
-		"user should get a change VTXO of 1btc, got: {:?}", vtxos,
-	);
-
-	assert!(
-		vtxos.iter().any(|v| v.amount == invoice_amount),
-		"user should get a revocation arkoor of payment_amount + forwarding fee, got: {:?}", vtxos,
-	);
-
-	assert_eq!(bark.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-
-	// Now if we create a channel and try pay the same invoice again, the payment should succeed.
-	// This tests if we're able to retry payments to invoices that are safe to retry.
-	lightning.open_channel(&ctx, btc(2)).await;
-
-	trace!("Retrying send to same invoice after channel exists");
-	// Try send coins through lightning again with the same invoice
-	bark.pay_lightning_wait(invoice, None).await;
-	assert_eq!(bark.spendable_balance().await, board_amount - invoice_amount);
-
-	assert_eq!(bark.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_refresh_ln_change_vtxo() {
-	let ctx = TestContext::new("lightningd/bark_refresh_ln_change_vtxo").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(7);
-	let board_amount = btc(5);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board(board_amount).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(2);
-	let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-	lightning.sync().await;
-
-	assert_eq!(bark_1.spendable_balance().await, board_amount);
-	bark_1.pay_lightning(invoice, None).await;
-	assert_eq!(bark_1.spendable_balance().await, btc(3));
-
-	ctx.refresh_all(&srv, &[&bark_1]).await;
-	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
-	let vtxos = bark_1.vtxos().await;
-	assert_eq!(vtxos.len(), 1, "there should be only one vtxo after refresh {:?}", vtxos);
-	assert_eq!(vtxos[0].amount, btc(3));
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_refresh_payment_revocation() {
-	let ctx = TestContext::new("lightningd/bark_refresh_payment_revocation").await;
-
-	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(3);
-	let board_amount = btc(2);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	// Board funds into the Ark
-	bark_1.board(board_amount).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(1);
-	let invoice = lightning.external.invoice(Some(invoice_amount), "test_payment", "A test payment").await;
-
-	// Try send coins through lightning
-	assert_eq!(bark_1.spendable_balance().await, board_amount);
-	bark_1.pay_lightning_wait(invoice, None).await;
-
-	ctx.refresh_all(&srv, &[&bark_1]).await;
-	ctx.generate_blocks(srv.config().htlc_send_expiry_delta as u32 + 6).await;
-	let vtxos = bark_1.vtxos().await;
-	assert_eq!(vtxos.len(), 1, "there should be only one vtxo after refresh {:?}", vtxos);
-	assert_eq!(vtxos[0].amount, btc(2));
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_allows_sending_dust_bolt11_payment() {
-	let ctx = TestContext::new("lightningd/bark_allows_sending_dust_bolt11_payment").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(7);
-	let board_amount = btc(5);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	{
-		// Invoice with amount
-		let invoice = lightning.external.invoice(Some(sat(P2TR_DUST_SAT - 1)), "test_payment", "A test payment").await;
-		bark_1.try_pay_lightning(invoice, None, false).await.unwrap();
-	}
-
-	{
-		// Invoice with no amount
-		let invoice = lightning.external.invoice(None, "test_payment2", "A test payment").await;
-		bark_1.try_pay_lightning(invoice, Some(sat(P2TR_DUST_SAT - 1)), false).await.unwrap();
-	}
-}
-
-#[tokio::test]
-async fn bark_can_send_full_balance_on_lightning() {
-	let ctx = TestContext::new("lightningd/bark_can_send_full_balance_on_lightning").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(2);
-	let board_amount = btc(1);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	lightning.sync().await;
-
-	let invoice = lightning.external.invoice(Some(board_amount), "test_payment2", "A test payment").await;
-	bark_1.pay_lightning_wait(invoice, None).await;
-
-	let balance = bark_1.offchain_balance().await;
-	assert_eq!(balance.spendable, btc(0));
-	assert_eq!(balance.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-async fn bark_can_receive_lightning(
-	ctx: &TestContext,
-	_lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", srv).funded(btc(3)).create().await);
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let pay_amount = btc(1);
-	let description = "coffee for Alice";
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-	let invoice = Invoice::from_str(&invoice_info.invoice).unwrap();
-	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
-
-	let receives = bark.list_lightning_receives().await;
-	assert_eq!(receives.len(), 1);
-	assert_eq!(receives[0].invoice.to_string(), invoice_info.invoice);
-	assert!(receives[0].preimage_revealed_at.is_none());
-
-	tokio::join!(
-		pay(invoice_info.invoice.clone()),
-		bark.lightning_receive(&invoice_info.invoice).wait_millis(10_000),
-	);
-
-	let vtxos = bark.vtxos().await;
-	let board_vtxo = vtxos.iter().find(|v| v.amount == board_amount).unwrap();
-	let ln_receive_vtxo = vtxos.iter().find(|v| v.amount == pay_amount).unwrap();
-
-	let [board_mvt, ln_receive_mvt] = bark.history().await
-		.try_into().expect("should have 2 movements");
-
-	// Check the board movement
-	assert_eq!(board_mvt.status, MovementStatus::Successful);
-	assert_eq!(board_mvt.subsystem.name, "bark.board");
-	assert_eq!(board_mvt.subsystem.kind, "board");
-	assert_eq!(board_mvt.intended_balance, board_amount.to_signed().unwrap());
-	assert_eq!(board_mvt.effective_balance, board_amount.to_signed().unwrap());
-	assert_eq!(board_mvt.offchain_fee, sat(0));
-	assert_eq!(board_mvt.sent_to.len(), 0);
-	assert_eq!(board_mvt.received_on.len(), 0);
-	assert_eq!(board_mvt.input_vtxos.len(), 0);
-	assert_eq!(board_mvt.output_vtxos.len(), 1);
-	assert_eq!(board_mvt.output_vtxos, vec![board_vtxo.id]);
-	assert_eq!(board_mvt.exited_vtxos.len(), 0);
-	assert_eq!(board_mvt.time.completed_at.is_some(), true);
-
-	assert_eq!(board_mvt.metadata.is_some(), true);
-	let metadata = board_mvt.metadata.as_ref().unwrap();
-	assert!(metadata.get("onchain_fee_sat").is_some());
-	assert!(metadata.get("chain_anchor").is_some());
-
-	// Check the receive movement
-	assert_eq!(ln_receive_mvt.status, MovementStatus::Successful);
-	assert_eq!(ln_receive_mvt.subsystem.name, "bark.lightning_receive");
-	assert_eq!(ln_receive_mvt.subsystem.kind, "receive");
-	assert_eq!(ln_receive_mvt.intended_balance, pay_amount.to_signed().unwrap());
-	assert_eq!(ln_receive_mvt.effective_balance, pay_amount.to_signed().unwrap());
-	assert_eq!(ln_receive_mvt.offchain_fee, sat(0));
-	assert_eq!(ln_receive_mvt.sent_to.len(), 0);
-	assert_eq!(ln_receive_mvt.received_on.len(), 1);
-	assert_eq!(ln_receive_mvt.received_on.first().unwrap(), &MovementDestination {
-		destination: PaymentMethod::Invoice(invoice.to_string()),
-		amount: pay_amount,
-	});
-	assert_eq!(ln_receive_mvt.input_vtxos.len(), 0);
-	assert_eq!(ln_receive_mvt.output_vtxos.len(), 1);
-	assert_eq!(ln_receive_mvt.output_vtxos, vec![ln_receive_vtxo.id]);
-	assert_eq!(ln_receive_mvt.exited_vtxos.len(), 0);
-	assert_eq!(ln_receive_mvt.time.completed_at.is_some(), true);
-
-	assert_eq!(ln_receive_mvt.metadata.is_some(), true);
-	let metadata = ln_receive_mvt.metadata.as_ref().unwrap();
-	let payment_hash = metadata.get("payment_hash").map(|ph| serde_json::from_value::<PaymentHash>(ph.clone()).unwrap());
-	assert_eq!(payment_hash, Some(invoice.payment_hash()));
-	assert_eq!(metadata.get("htlc_vtxos").map(|v| serde_json::from_value::<Vec<VtxoId>>(v.clone()).unwrap()).unwrap().len(), 1);
-
-	// Verify our balance
-	assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
-
-	let receives = bark.list_lightning_receives().await;
-	assert!(receives.is_empty());
-
-	assert_eq!(bark.offchain_balance().await.claimable_lightning_receive, btc(0),
-		"claimable lightning receive should be reset after payment");
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
-		"should not be any locked vtxo left");
-
-	require_bark_version!(> "0.1.3");
-	let invoice_info = bark.bolt11_invoice_with_description(pay_amount, description).await;
-	let invoice = Invoice::from_str(&invoice_info.invoice).unwrap();
-	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
-
-	// The description provided to the server must survive as the BOLT-11 memo.
-	let parsed = Bolt11Invoice::from_str(&invoice_info.invoice).unwrap();
-	assert_eq!(parsed.description().to_string(), description);
-}
-lightning_test!(bark_can_receive_lightning);
-
-/// Reproduces the vtxo pool "More than one change output" bug.
-///
-/// The pool only holds 10_000 sat vtxos, so an ordinary (non-dust) 10_200 sat
-/// receive must be funded by two inputs. The dest splits across the input
-/// boundary, leaving a sub-dust dest slice on the second input; dust isolation
-/// borrows from that input's change to lift it, producing two change-policy
-/// outputs
-async fn bark_can_receive_lightning_when_pool_spend_creates_subdust_output(
-	ctx: &TestContext,
-	_lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	srv.wait_for_vtxopool(&ctx).await;
-
-	let bark = Arc::new(ctx.bark("bark", srv).funded(btc(3)).create().await);
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	// 10_200 sats: comfortably above dust, but larger than any single pool
-	// vtxo, so the server is forced to combine two 10_000 sat inputs.
-	let pay_amount = sat(10_200);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-	let invoice = Invoice::from_str(&invoice_info.invoice).unwrap();
-	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
-
-	tokio::join!(
-		pay(invoice_info.invoice.clone()),
-		bark.lightning_receive(&invoice_info.invoice).wait_millis(10_000),
-	);
-
-	// The receive must settle. Before the fix the claim errors out server-side
-	// and this assertion (and the `lightning_receive` call above) never pass.
-	let receives = bark.list_lightning_receives().await;
-	assert!(receives.is_empty(), "lightning receive should be claimed");
-	assert_eq!(bark.offchain_balance().await.claimable_lightning_receive, btc(0),
-		"claimable lightning receive should be reset after payment");
-
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
-		"should not be any locked vtxo left");
-}
-lightning_test!(bark_can_receive_lightning_when_pool_spend_creates_subdust_output, |cfg| {
-	// Only issue small (10_000 sat) pool vtxos, so an ordinary ~10k receive has
-	// to be funded by two inputs, splitting the dest across an input boundary.
-	cfg.vtxopool.vtxo_targets = vec![
-		VtxoTarget { count: 5, amount: sat(10_000) },
-	];
-});
-
-async fn bark_check_lightning_receive_no_wait(
-	ctx: &TestContext,
-	_lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", srv).funded(btc(3)).create().await);
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let pay_amount = btc(1);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-	let invoice = Bolt11Invoice::from_str(&invoice_info.invoice).unwrap();
-	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
-
-	// Before the sender pays, the claim should return quickly (just a status check).
-	bark.try_lightning_receive_no_wait(&invoice_info.invoice)
-		.wait(Duration::from_secs(2)).await.expect("no-op claim should complete within 2s");
-	bark.lightning_receive_status(&invoice).await.expect("should still be pending");
-
-	tokio::join!(
-		pay(invoice_info.invoice.clone()),
-		async {
-			let mut success = false;
-			for _ in 0..10 {
-				tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-				// When the HTLC has arrived, the claim does a full arkoor round-trip
-				// with the server plus chain validation, which takes longer than a
-				// no-op status check. Use a generous timeout to avoid flakes.
-				bark.try_lightning_receive_no_wait(&invoice_info.invoice)
-					.wait(Duration::from_secs(10)).await.expect("should not fail");
-
-				if let Some(receive) = bark.lightning_receive_status(&invoice).await {
-					if receive.finished_at.is_some() {
-						success = true;
-						break;
-					}
-				}
-			}
-			assert!(success, "Lightning receive could not be claimed");
-		},
-	);
-
-	assert_eq!(bark.offchain_balance().await.claimable_lightning_receive, btc(0),
-		"claimable lightning receive should be reset after payment");
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-lightning_test!(bark_check_lightning_receive_no_wait);
-
-async fn bark_can_pay_ark_invoice(
-	ctx: &TestContext,
-	_lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	srv.wait_for_vtxopool(&ctx).await;
-
-	let bark = Arc::new(ctx.bark("bark-1", srv).funded(btc(3)).create().await);
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let pay_amount = btc(1);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-
-	let cloned = bark.clone();
-	let inv = invoice_info.invoice.clone();
-	tokio::join!(
-		pay(invoice_info.invoice.clone()),
-		cloned.lightning_receive(&inv).wait_millis(10_000),
-	);
-
-	let vtxos = bark.vtxos().await;
-	assert!(vtxos.iter().any(|v| v.amount == pay_amount), "should have received lightning amount");
-	assert!(vtxos.iter().any(|v| v.amount == board_amount), "should have board amount");
-
-	assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
-
-	assert_eq!(bark.offchain_balance().await.claimable_lightning_receive, btc(0),
-		"claimable lightning receive should be reset after payment");
-	let vtxos = bark.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-lightning_test!(bark_can_pay_ark_invoice);
-
-#[tokio::test]
-async fn bark_can_revoke_on_intra_ark_timeout_invoice_pay_failure() {
-	let ctx = TestContext::new("lightningd/bark_can_revoke_on_intra_ark_timeout_invoice_pay_failure").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.external).cfg(|cfg| {
-		cfg.invoice_expiry = Duration::from_secs(0);
-		cfg.invoice_check_interval = Duration::from_secs(1);
-	}).create().await;
-	ctx.fund_captaind(&srv, btc(10)).await;
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark_1 = Arc::new(ctx.bark("bark-1", &srv).funded(btc(3)).create().await);
-	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(3)).create().await;
-
-	let board_amount = btc(2);
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-	bark_2.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let pay_amount = btc(0.5);
-	let invoice_info = bark_1.bolt11_invoice(pay_amount).await;
-
-	trace!("Sleeping to let invoice subscription timeout");
-	tokio::time::sleep(Duration::from_secs(2)).await;
-
-	let cloned = bark_1.clone();
-	let cloned_invoice_info = invoice_info.clone();
-	tokio::spawn(async move {
-		cloned.lightning_receive(&cloned_invoice_info.invoice).wait_millis(10_000).await;
-	});
-
-	bark_2.pay_lightning_wait(invoice_info.invoice, None).await;
-
-	let vtxos = bark_2.vtxos().await;
-	assert_eq!(vtxos.len(), 2, "user should get 2 VTXOs, change and revocation one");
-	assert!(vtxos.iter().any(|v| {
-		v.policy_type == VtxoPolicyKind::Pubkey && v.amount == (board_amount - pay_amount)
-	}), "user should get a change VTXO of 1btc");
-	assert!(vtxos.iter().any(|v| {
-		v.policy_type == VtxoPolicyKind::Pubkey && v.amount == pay_amount
-	}), "user should get a revocation arkoor of payment_amount + forwarding fee");
-
-	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
 /// Test that when receiver doesn't claim an intra-ark payment, the sender:
 /// 1. Gets notified promptly (not waiting for invoice_poll_interval)
 /// 2. Can revoke and recover their funds
@@ -753,8 +78,12 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 	ctx.fund_captaind(&srv, btc(10)).await;
 	srv.wait_for_vtxopool(&ctx).await;
 
-	// Start a bark and create a VTXO to be able to board
-	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(3)).create().await;
+	// bark_1 is the receiver that intentionally never claims. We use a CLI
+	// bark here because the daemon-backed wrapper runs `run_lightning_sync`
+	// in the background and would auto-claim the receive — defeating the
+	// premise of this test. bark_2 (the sender) stays as the daemon under
+	// test so we can exercise its autonomous revocation path.
+	let bark_1 = ctx.bark_cli("bark-1", &srv).funded(btc(3)).create().await;
 	let bark_2 = ctx.bark("bark-2", &srv).funded(btc(3)).create().await;
 
 	let board_amount = btc(2);
@@ -782,8 +111,11 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 	);
 	info!("Intra-ark payment cancellation detected in {:?}", elapsed);
 
-	// Now verify the sender can revoke and recover funds
-	bark_2.maintain().await;
+	// Now verify the sender can revoke and recover funds. barkd's
+	// background lightning-sync loop runs the revocation autonomously, so
+	// we wait for the resulting two VTXOs (change + revocation arkoor)
+	// rather than calling `maintain()`.
+	ark_testing::wait::wait_for_vtxos_count(bark_2.barkd(), 2).await;
 
 	let vtxos = bark_2.vtxos().await;
 	assert_eq!(vtxos.len(), 2, "user should get 2 VTXOs, change and revocation one");
@@ -797,232 +129,6 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 	assert_eq!(bark_2.offchain_balance().await.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
 	let vtxos = bark_1.vtxos().await;
 	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-#[tokio::test]
-async fn bark_revoke_expired_pending_ln_payment() {
-	let ctx = TestContext::new("lightningd/bark_revoke_expired_pending_ln_payment").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-	// No channels are created so that payment will fail
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-	/// This proxy will refuse to revoke the htlc out.
-	#[derive(Clone)]
-	struct Proxy;
-
-	#[async_trait::async_trait]
-	impl captaind::proxy::ArkRpcProxy for Proxy {
-		async fn initiate_lightning_payment(
-			&self,
-			_upstream: &mut ArkClient,
-			_req: server_rpc::protos::InitiateLightningPaymentRequest,
-		) -> Result<server_rpc::protos::Empty, tonic::Status> {
-			Ok(server_rpc::protos::Empty {})
-		}
-
-		async fn check_lightning_payment(
-			&self,
-			_upstream: &mut ArkClient,
-			_req: server_rpc::protos::CheckLightningPaymentRequest,
-		) -> Result<server_rpc::protos::LightningPaymentStatus, tonic::Status> {
-			Ok(server_rpc::protos::LightningPaymentStatus {
-				payment_status: Some(lightning_payment_status::PaymentStatus::Pending(protos::Empty {})),
-			})
-		}
-	}
-
-	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(3);
-	let board_amount = btc(2);
-	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(onchain_amount).create().await;
-
-	// Board funds into the Ark
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	// Create a payable invoice
-	let invoice_amount = btc(1);
-	let invoice = lightning.external.invoice(
-		Some(invoice_amount), "test_payment", "A test payment",
-	).await;
-
-	lightning.sync().await;
-
-	assert_eq!(bark_1.spendable_balance().await, board_amount);
-	info!("Try send coins through lightning...");
-	bark_1.pay_lightning(invoice, None).await;
-
-	// htlc expiry is 6 ahead of current block
-	ctx.generate_blocks(srv.config().htlc_send_expiry_delta as u32 + 6).await;
-
-	let vtxos = bark_1.vtxos().await;
-	assert_eq!(vtxos.len(), 2, "user should get 2 VTXOs, change and revocation one");
-	assert!(
-		vtxos.iter().any(|v| v.amount == (board_amount - invoice_amount)),
-		"user should get a change VTXO of 1btc");
-
-	assert!(
-		vtxos.iter().any(|v| v.amount == invoice_amount),
-		"user should get a revocation arkoor of payment_amount + forwarding fee");
-
-	assert_eq!(bark_1.offchain_balance().await.pending_lightning_send, btc(0),
-		"pending lightning send should be reset after payment",
-	);
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
-		"should not be any locked vtxo left, vtxos: {:#?}", vtxos,
-	);
-}
-
-
-#[tokio::test]
-async fn bark_pay_ln_offer() {
-	let ctx = TestContext::new("lightningd/bark_pay_ln_offer").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start an Ark Server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.external).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(7);
-	let board_amount = btc(5);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	lightning.sync().await;
-
-	// Pay invoice with no amount specified
-	{
-		let offer = lightning.external.offer(None, Some("A test payment")).await;
-		bark_1.pay_lightning_wait(offer, Some(btc(1))).await;
-
-		let balance = bark_1.offchain_balance().await;
-		assert_eq!(balance.spendable, btc(4));
-		assert_eq!(balance.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-		let vtxos = bark_1.vtxos().await;
-		assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-	}
-
-	// Pay invoice with amount specified
-	{
-		let offer = lightning.external.offer(Some(btc(1)), Some("A test payment")).await;
-		bark_1.pay_lightning_wait(offer, None).await;
-
-		let balance = bark_1.offchain_balance().await;
-		assert_eq!(balance.spendable, btc(3));
-		assert_eq!(balance.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-		let vtxos = bark_1.vtxos_no_sync().await;
-		assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-	}
-}
-
-#[tokio::test]
-async fn bark_pay_twice_ln_offer() {
-	let ctx = TestContext::new("lightningd/bark_pay_twice_ln_offer").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start an Ark Server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
-
-	// Start a bark and create a VTXO
-	let onchain_amount = btc(7);
-	let board_amount = btc(5);
-	let bark_1 = ctx.bark("bark-1", &srv).funded(onchain_amount).create().await;
-
-	bark_1.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let offer = lightning.external.offer(None, Some("A test payment")).await;
-
-	lightning.sync().await;
-
-	bark_1.pay_lightning_wait(offer.clone(), Some(btc(1))).await;
-	assert_eq!(bark_1.spendable_balance().await, btc(4));
-
-	bark_1.pay_lightning_wait(offer, Some(btc(2))).await;
-
-	let balance = bark_1.offchain_balance().await;
-	assert_eq!(balance.spendable, btc(2));
-	assert_eq!(balance.pending_lightning_send, btc(0), "pending lightning send should be reset after payment");
-	let vtxos = bark_1.vtxos().await;
-	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })), "should not be any locked vtxo left");
-}
-
-
-/// ==============================
-///
-/// Lightning receive tests
-/// Those tests are run on both topologies: Inside the same Ark and from external lightning node.
-///
-/// ==============================
-
-async fn bark_sends_on_lightning_after_receiving_from_lightning(
-	ctx: &TestContext,
-	lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark", srv).funded(btc(3)).create().await);
-
-	let pay_amount = btc(1);
-	let invoice_recv_info = bark.bolt11_invoice(pay_amount).await;
-	let invoice_recv = Bolt11Invoice::from_str(&invoice_recv_info.invoice).unwrap();
-	let _ = bark.lightning_receive_status(&invoice_recv).await.unwrap();
-
-	srv.wait_for_vtxopool(&ctx).await;
-
-	let cloned_invoice_info = invoice_recv_info.clone();
-	tokio::join!(
-		pay(cloned_invoice_info.invoice),
-		bark.lightning_receive(&invoice_recv_info.invoice).wait_millis(10_000),
-	);
-
-	assert_eq!(bark.spendable_balance().await, pay_amount);
-
-	let invoice_send = lightning.external.invoice(Some(sat(500_000)), "test_payment", "A test payment").await;
-	bark.pay_lightning(invoice_send, None).await;
-
-	assert_eq!(bark.spendable_balance().await, pay_amount - sat(500_000));
-}
-
-lightning_test!(bark_sends_on_lightning_after_receiving_from_lightning);
-
-#[tokio::test]
-async fn server_allows_claim_receive_with_vtxo_proof() {
-	let ctx = TestContext::new("lightningd/server_allows_claim_receive_with_vtxo_proof").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server with anti-dos enabled and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).cfg(|cfg| {
-		cfg.ln_receive_anti_dos_required = true;
-	}).create().await;
-	ctx.fund_captaind(&srv, btc(10)).await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark1", &srv).funded(btc(3)).create().await);
-	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
-
-	let invoice_info = bark.bolt11_invoice(btc(1)).await;
-
-	let res = tokio::spawn(async move {
-		lightning.external.pay_bolt11(invoice_info.invoice).await;
-	});
-
-	srv.wait_for_vtxopool(&ctx).await;
-
-	bark.lightning_receive_all().wait_millis(20_000).await;
-
-	// HTLC settlement on lightning side
-	res.ready().await.unwrap();
-
-	assert_eq!(bark.spendable_balance().await, btc(3));
 }
 
 #[tokio::test]
@@ -1061,8 +167,13 @@ async fn server_rejects_claim_receive_for_bad_vtxo_proof() {
 	// create a proxy to invalidate the proof
 	let proxy = srv.start_proxy_no_mailbox(InvalidVtxoProofProxy).await;
 
-	// Start a bark and create a VTXO to be able to board
-	let bark = Arc::new(ctx.bark("bark1", &proxy.address).funded(btc(3)).create().await);
+	// Start a bark and create a VTXO to be able to board. This stays on
+	// `BarkCli`: the test polls `try_lightning_receive_no_wait` expecting
+	// the claim attempt itself to surface an "vtxo attestation invalid"
+	// error. On `barkd` the autonomous lightning-sync loop performs the
+	// claim and only logs failures internally — the REST surface has no
+	// equivalent of "trigger one claim attempt and return its error".
+	let bark = Arc::new(ctx.bark_cli("bark1", &proxy.address).funded(btc(3)).create().await);
 	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
@@ -1114,7 +225,7 @@ async fn server_allows_claim_receive_for_valid_token_but_not_for_invalid_or_used
 	let token = parts.next().unwrap().trim().to_string();
 
 	// Start a bark and don't board anything
-	let bark = Arc::new(ctx.bark("bark1", &srv).funded(btc(3)).create().await);
+	let bark = Arc::new(ctx.bark_cli("bark1", &srv).funded(btc(3)).create().await);
 
 	let invoice_info_1 = bark.bolt11_invoice(btc(1)).await;
 	let invoice_info_2 = bark.bolt11_invoice(btc(1)).await;
@@ -1144,116 +255,6 @@ async fn server_allows_claim_receive_for_valid_token_but_not_for_invalid_or_used
 	assert_eq!(bark.spendable_balance_no_sync().await, btc(1));
 }
 
-/// Stress test for the TrackAll stream subscription.
-///
-/// This test creates multiple invoices and pays them concurrently to verify
-/// that the TrackAll stream correctly handles multiple simultaneous HTLC
-/// subscriptions without missing any events.
-#[tokio::test]
-async fn stress_test_track_all_stream() {
-	let ctx = TestContext::new("lightningd/stress_test_track_all_stream").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server linked to the receiver lightning node (for incoming payments)
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(50)).create().await;
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Create a bark wallet that will receive multiple payments
-	const NUM_INVOICES: usize = 5;
-	let invoice_amount = sat(100_000);
-	let board_amount = btc(1);
-
-	info!("Creating bark wallet with {} invoices", NUM_INVOICES);
-
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(3)).create().await);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	// Create all invoices upfront
-	info!("Creating {} invoices", NUM_INVOICES);
-	let mut invoices = Vec::new();
-	for i in 0..NUM_INVOICES {
-		let invoice_info = bark.bolt11_invoice(invoice_amount).await;
-		let invoice = Bolt11Invoice::from_str(&invoice_info.invoice).unwrap();
-		info!("Created invoice {} with payment_hash {}", i, invoice.payment_hash());
-		invoices.push(invoice_info.invoice.clone());
-	}
-
-	// Pay all invoices and claim them - payments go in background, claims happen concurrently
-	info!("Starting payments and claims for {} invoices", NUM_INVOICES);
-
-	// Move sender into a single spawn that pays all invoices using join
-	let invoices_for_payment = invoices.clone();
-	let payment_handle = tokio::spawn(async move {
-		// Use join to pay all invoices concurrently with the same sender
-		let i1 = invoices_for_payment[0].clone();
-		let i2 = invoices_for_payment[1].clone();
-		let i3 = invoices_for_payment[2].clone();
-		let i4 = invoices_for_payment[3].clone();
-		let i5 = invoices_for_payment[4].clone();
-		tokio::join!(
-			lightning.external.pay_bolt11(i1),
-			lightning.external.pay_bolt11(i2),
-			lightning.external.pay_bolt11(i3),
-			lightning.external.pay_bolt11(i4),
-			lightning.external.pay_bolt11(i5),
-		)
-	});
-
-	// Claim all invoices concurrently
-	let mut claim_handles = Vec::new();
-	for (i, invoice) in invoices.into_iter().enumerate() {
-		let bark_clone = bark.clone();
-		let handle = tokio::spawn(async move {
-			info!("Claiming invoice {}", i);
-			bark_clone.lightning_receive(&invoice).wait_millis(60_000).await;
-			info!("Claim {} completed", i);
-			i
-		});
-		claim_handles.push(handle);
-	}
-
-	// Wait for all payments to complete
-	info!("Waiting for all payments to complete");
-	payment_handle.await.expect("payment task panicked");
-
-	info!("Waiting for all claims to complete");
-	for handle in claim_handles {
-		let i = handle.await.expect("claim task panicked");
-		info!("Claim task {} completed", i);
-	}
-
-	// Verify bark wallet received the correct amount
-	info!("Verifying balance");
-	let expected_received = invoice_amount * NUM_INVOICES as u64;
-	let expected_balance = board_amount + expected_received;
-	let actual_balance = bark.spendable_balance().await;
-
-	info!("Expected {}, actual {}", expected_balance, actual_balance);
-	assert_eq!(
-		actual_balance, expected_balance,
-		"Balance mismatch: expected {}, got {}",
-		expected_balance, actual_balance
-	);
-
-	// Verify no pending receives left
-	let receives = bark.list_lightning_receives().await;
-	assert!(
-		receives.is_empty(),
-		"Should have no pending receives, but has {}",
-		receives.len()
-	);
-
-	// Verify no locked VTXOs
-	let vtxos = bark.vtxos().await;
-	assert!(
-		!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
-		"Should not have any locked VTXOs"
-	);
-
-	info!("Stress test completed successfully: {} invoices processed", NUM_INVOICES);
-}
-
 /// Test that concurrent lightning payment attempts for the same invoice are handled correctly.
 ///
 /// This test spawns multiple concurrent tasks that all try to pay the same invoice
@@ -1276,10 +277,12 @@ async fn concurrent_payment_attempts_same_invoice() {
 	// Start a server and link it to our cln installation
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).create().await;
 
+	// Bucket B — drives concurrent in-process payments via bark.client(),
+	// and uses bark.maintain() to settle revoke state. Stays on BarkCli.
 	// Start a bark with enough funds for multiple potential payments
 	let onchain_amount = btc(10);
 	let board_amount = btc(8);
-	let bark = ctx.bark("bark", &srv).funded(onchain_amount).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(onchain_amount).create().await;
 
 	bark.board_and_confirm_and_register(&ctx, board_amount).await;
 
@@ -1408,187 +411,14 @@ async fn concurrent_payment_attempts_same_invoice() {
 	info!("Concurrent payment test completed");
 }
 
-async fn bark_can_claim_all_claimable_receives(
-	ctx: &TestContext,
-	_lightning: &LightningPaymentSetup,
-	srv: &Captaind,
-	pay: impl AsyncFn(String),
-) {
-	srv.wait_for_vtxopool(&ctx).await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark = ctx.bark("bark1", srv).funded(btc(3)).create().await;
-	bark.board_and_confirm_and_register(&ctx, btc(2)).await;
-
-	let invoice_info_1 = bark.bolt11_invoice(btc(1)).await;
-	let invoice_info_2 = bark.bolt11_invoice(btc(1)).await;
-
-	tokio::join!(
-		pay(invoice_info_1.invoice),
-		pay(invoice_info_2.invoice),
-		bark.lightning_receive_all().wait_millis(30_000),
-	);
-
-	assert_eq!(bark.spendable_balance().await, btc(4));
-}
-lightning_test!(bark_can_claim_all_claimable_receives);
-
-#[tokio::test]
-async fn bark_can_cancel_lightning_receive() {
-	require_bark_version!(== "DIRTY");
-
-	let ctx = TestContext::new("lightningd/bark_can_cancel_lightning_receive").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	// Start a server and link it to our cln installation
-	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	// Start a bark and create a VTXO to be able to board
-	let bark = ctx.bark("bark", &srv).funded(btc(3)).create().await;
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	// Create an invoice but don't pay it
-	let pay_amount = btc(1);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-
-	// The invoice should appear as a pending receive
-	let receives = bark.list_lightning_receives().await;
-	assert_eq!(receives.len(), 1);
-
-	// Cancel the pending receive
-	bark.cancel_lightning_receive(&invoice_info.invoice).await;
-
-	// The pending receive should be gone
-	let receives = bark.list_lightning_receives().await;
-	assert!(receives.is_empty(), "pending receive should be removed after cancellation");
-
-	// Balance should be unchanged
-	assert_eq!(bark.spendable_balance().await, board_amount);
-}
-
-#[tokio::test]
-async fn bark_cannot_cancel_lightning_receive_after_preimage_revealed() {
-	require_bark_version!(== "DIRTY");
-
-	let ctx = TestContext::new("lightningd/bark_cannot_cancel_after_preimage_revealed").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	// Proxy drops claim_lightning_receive so the cooperative settlement fails,
-	// but the preimage has already been revealed locally before the RPC.
-	#[derive(Clone)]
-	struct DropClaim;
-	#[async_trait::async_trait]
-	impl captaind::proxy::ArkRpcProxy for DropClaim {
-		async fn claim_lightning_receive(
-			&self,
-			_upstream: &mut ArkClient,
-			_req: protos::ClaimLightningReceiveRequest,
-		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
-			Err(tonic::Status::internal("blocked claim"))
-		}
-	}
-
-	let proxy = srv.start_proxy_no_mailbox(DropClaim).await;
-
-	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).create().await;
-	bark.board(btc(2)).await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-
-	let invoice_info = bark.bolt11_invoice(btc(1)).await;
-
-	let cloned_invoice = invoice_info.clone();
-	tokio::spawn(async move {
-		lightning.external.pay_bolt11(cloned_invoice.invoice).await;
-	});
-
-	// The claim will fail because the proxy drops claim_lightning_receive,
-	// but set_preimage_revealed has already been called locally.
-	let _ = bark.try_lightning_receive(&invoice_info.invoice).await;
-
-	// Trying to cancel should fail because the preimage has been revealed
-	let err = bark.try_cancel_lightning_receive(&invoice_info.invoice).await.unwrap_err();
-	assert!(err.to_string().contains("cannot cancel: preimage has already been revealed"),
-		"expected preimage-revealed error, got: {err}");
-}
-
-/// Test bolt11 receive over a 5-hop lightning route.
-///
-/// Topology: sender → hop1 → hop2 → ... → hop4 → receiver
-/// (5 nodes total, 4 channels)
-#[tokio::test]
-async fn bark_can_receive_lightning_long_route() {
-	let ctx = TestContext::new("lightningd/bark_can_receive_lightning_long_route").await;
-
-	const NUM_HOPS: usize = 5;
-
-	// Create all nodes. The receiver has offers disabled for bolt12.
-	let receiver = ctx.lightningd("ln_node_0").create().await;
-	let mut nodes: Vec<Arc<Lightningd>> = vec![Arc::new(receiver)];
-
-	for i in 1..NUM_HOPS - 1 {
-		let node = ctx.lightningd(format!("ln_node_{}", i)).create().await;
-		nodes.push(Arc::new(node));
-	}
-	let sender = Arc::new(ctx.lightningd(format!("ln_node_{}", NUM_HOPS - 1)).create().await);
-	nodes.push(sender.clone());
-
-	// Fund all nodes except receiver (index 0)
-	for node in &nodes[1..] {
-		ctx.fund_lightning(node, btc(10)).await;
-	}
-	let height = ctx.generate_blocks(6).await;
-	for node in &nodes {
-		node.wait_for_block(height).await;
-	}
-
-	// Connect and fund channels: node[0] <-> node[1] <-> ... <-> node[N-1]
-	for i in 0..NUM_HOPS - 1 {
-		nodes[i + 1].connect(&nodes[i]).await;
-		let funding_txid = nodes[i + 1].fund_channel(&nodes[i], btc(5)).await;
-		ctx.await_transaction(funding_txid).await;
-	}
-
-	// Confirm all channel funding txs
-	ctx.generate_blocks(6).await;
-
-	// Wait for gossip to propagate the full route
-	// The sender needs to see all channels to find the route
-	sender.wait_for_gossip(NUM_HOPS - 1).await;
-
-	// Server linked to receiver CLN
-	let srv = ctx.captaind("server").lightningd(&nodes[0]).funded(btc(10)).create().await;
-
-	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(10)).create().await);
-	bark.board_and_confirm_and_register(&ctx, btc(8)).await;
-
-	// ---- Bolt11 receive over the long route ----
-	info!("=== Bolt11 receive over {}-hop route ===", NUM_HOPS);
-	let bolt11_amount = sat(500_000);
-	let invoice_info = bark.bolt11_invoice(bolt11_amount).await;
-
-	let invoice_str = invoice_info.invoice.clone();
-	let sender_clone = sender.clone();
-	let bolt11_pay = tokio::spawn(async move {
-		sender_clone.pay_bolt11(invoice_str).await
-	});
-
-	srv.wait_for_vtxopool(&ctx).await;
-
-	bark.lightning_receive(&invoice_info.invoice).wait_millis(10_000).await;
-	bolt11_pay.ready().await.unwrap();
-
-	assert_eq!(bark.spendable_balance().await, btc(8) + bolt11_amount);
-	info!("Bolt11 receive over long route succeeded");
-}
-
 /// Exhaust the Lightning receive claim retry budget and confirm the receive
 /// is kept pending rather than auto-exited: a later claim retry or an
 /// explicit exit attempt decides what happens next.
+///
+/// Stays on `bark_cli`: drives `lightning_receive_status` via the in-process
+/// `bark::Wallet`, which has no barkd REST endpoint. The CLI also has no
+/// autonomous per-tick claim loop, so the server sees exactly the budgeted
+/// number of claim attempts (`retries + 1`).
 #[tokio::test]
 async fn bark_keeps_lightning_receive_pending_after_retry_budget_exhausted() {
 	require_bark_version!(== "DIRTY");
@@ -1620,7 +450,7 @@ async fn bark_keeps_lightning_receive_pending_after_retry_budget_exhausted() {
 
 	// Cap the retry budget so the test doesn't pay the full default backoff.
 	let retries: u8 = 3;
-	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).cfg(move |cfg| {
+	let bark = ctx.bark_cli("bark", &proxy.address).funded(btc(3)).cfg(move |cfg| {
 		cfg.lightning_receive_claim_retries = retries;
 	}).create().await;
 	bark.board(btc(2)).await;
@@ -1633,9 +463,7 @@ async fn bark_keeps_lightning_receive_pending_after_retry_budget_exhausted() {
 		lightning.external.pay_bolt11(cloned_invoice.invoice).await;
 	});
 
-	// 1 initial attempt + 3 retries with 2s/4s/8s backoff = ~14s of waiting,
-	// plus payment routing. Allow generous slack.
-	bark.try_lightning_receive(&invoice_info.invoice).wait_millis(60_000).await
+	bark.try_lightning_receive(&invoice_info.invoice).await
 		.expect_err("claim should fail after retry budget is exhausted");
 
 	assert_eq!(attempts.load(Ordering::Relaxed), usize::from(retries) + 1,
@@ -1652,65 +480,4 @@ async fn bark_keeps_lightning_receive_pending_after_retry_budget_exhausted() {
 	assert!(receive.preimage_revealed_at.is_some(),
 		"preimage should have been revealed before the claim failed");
 	assert!(receive.finished_at.is_none(), "the receive should not be finished");
-}
-
-/// A transient claim failure should be absorbed by the retry budget and the
-/// receive should ultimately settle off-chain.
-#[tokio::test]
-async fn bark_completes_lightning_receive_after_transient_claim_failures() {
-	require_bark_version!(== "DIRTY");
-
-	let ctx = TestContext::new("lightningd/completes_after_transient_claim_failures").await;
-
-	let lightning = ctx.new_lightning_setup("lightningd").await;
-
-	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
-
-	/// Fails the first `remaining` calls, then forwards subsequent ones. Use
-	/// AtomicI8 so the counter can go negative without wrapping concerns once
-	/// we start forwarding.
-	#[derive(Clone)]
-	struct FailThenSucceed(Arc<AtomicI8>);
-	#[async_trait::async_trait]
-	impl captaind::proxy::ArkRpcProxy for FailThenSucceed {
-		async fn claim_lightning_receive(
-			&self,
-			upstream: &mut ArkClient,
-			req: protos::ClaimLightningReceiveRequest,
-		) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
-			let prev = self.0.fetch_sub(1, Ordering::Relaxed);
-			if prev > 0 {
-				Err(tonic::Status::internal("simulated transient claim failure"))
-			} else {
-				Ok(upstream.claim_lightning_receive(req).await?.into_inner())
-			}
-		}
-	}
-
-	// Fail the first two attempts so the third one (within a budget of 3
-	// retries) succeeds. Backoff: 2s + 4s of sleeps.
-	let counter = Arc::new(AtomicI8::new(2));
-	let proxy = srv.start_proxy_no_mailbox(FailThenSucceed(counter.clone())).await;
-
-	let bark = ctx.bark("bark", &proxy.address).funded(btc(3)).cfg(|cfg| {
-		cfg.lightning_receive_claim_retries = 3;
-	}).create().await;
-	let board_amount = btc(2);
-	bark.board_and_confirm_and_register(&ctx, board_amount).await;
-
-	let pay_amount = btc(1);
-	let invoice_info = bark.bolt11_invoice(pay_amount).await;
-
-	let cloned_invoice = invoice_info.clone();
-	tokio::spawn(async move {
-		lightning.external.pay_bolt11(cloned_invoice.invoice).await;
-	});
-
-	bark.lightning_receive(&invoice_info.invoice).wait_millis(30_000).await;
-
-	assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
-	assert!(bark.list_exits().await.is_empty(),
-		"no exit should have been triggered after a successful retry");
-	assert!(counter.load(Ordering::Relaxed) <= 0,
-		"proxy should have served at least the failure budget");
 }

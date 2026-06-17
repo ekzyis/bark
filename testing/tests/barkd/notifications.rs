@@ -1,5 +1,6 @@
 
 use ark_testing::{btc, sat, TestContext};
+use ark_testing::constants::BOARD_DRAIN_FEE;
 use ark_testing::util::FutureExt;
 use bark_json::notifications::WalletNotification;
 use futures::StreamExt;
@@ -11,10 +12,11 @@ async fn barkd_pushes_notification_on_arkoor_received() {
 	let ctx = TestContext::new("barkd/barkd_pushes_notification_on_arkoor_received").await;
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let sender = ctx.bark("sender", &srv).funded(sat(90_000)).create().await;
+	let sender = ctx.bark("sender", &srv)
+		.funded(sat(90_000) - sat(80_000) - BOARD_DRAIN_FEE)
+		.boarded(sat(80_000) + BOARD_DRAIN_FEE)
+		.create().await;
 	let receiver = ctx.barkd("receiver", &srv).create().await;
-
-	sender.board_and_confirm_and_register(&ctx, sat(80_000)).await;
 
 	let mut notifications = receiver.notification_websocket().await;
 
