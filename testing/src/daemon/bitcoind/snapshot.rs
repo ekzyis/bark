@@ -14,6 +14,23 @@ fn is_snapshot_valid(snapshot_dir: &Path) -> bool {
 	stored == Bitcoind::version()
 }
 
+/// Acquire a *shared* (reader) lock on the snapshot lock file, blocking until
+/// any in-progress exclusive-locked generation in [`ensure_snapshot`] has
+/// finished. Consumers must hold this lock while copying the snapshot so they
+/// never read a half-built `regtest` dir (e.g. missing `wallets/central`) or
+/// one mid-`remove_dir_all`. Returns the locked file; the lock releases when
+/// it is dropped.
+pub fn lock_shared(snapshot_dir: &Path) -> std::io::Result<std::fs::File> {
+	let lock_path = snapshot_dir.with_extension("lock");
+	let lock_file = std::fs::File::options()
+		.create(true)
+		.write(true)
+		.truncate(false)
+		.open(&lock_path)?;
+	lock_file.lock_shared()?;
+	Ok(lock_file)
+}
+
 /// Ensure a valid bitcoind snapshot exists at `snapshot_dir`.
 ///
 /// Uses file locking so that concurrent test processes don't race to

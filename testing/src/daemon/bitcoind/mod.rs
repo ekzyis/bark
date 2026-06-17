@@ -363,6 +363,13 @@ impl DaemonHelper for BitcoindHelper {
 		let regtest_dir = self.config.datadir.join("regtest");
 		if !regtest_dir.exists() {
 			if let Some(snapshot_dir) = &self.config.snapshot_dir {
+				// Hold a shared lock for the whole copy so we never read a
+				// snapshot that `snapshot::ensure_snapshot` is concurrently
+				// rebuilding under its exclusive lock. Copying a partial
+				// `regtest` (missing `wallets/central`) or a directory
+				// mid-`remove_dir_all` caused flaky "failed to load wallet" /
+				// "cannot stat .../regtest" startup panics.
+				let _snapshot_guard = snapshot::lock_shared(snapshot_dir)?;
 				debug!("Copying snapshot from {:?}", snapshot_dir);
 				let status = Command::new("cp")
 					.arg("-a")
