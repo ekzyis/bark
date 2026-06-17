@@ -25,12 +25,14 @@ use bark_json::web::{
 use bark_rest::auth::AuthToken;
 use bark_rest_client::apis::configuration::Configuration;
 use bark_rest_client::apis::{
-	bitcoin_api, boards_api, default_api, exits_api, fees_api, lightning_api,
-	onchain_api, wallet_api,
+	bitcoin_api, boards_api, default_api, exits_api, fees_api, history_api,
+	lightning_api, onchain_api, wallet_api,
 };
 use bark_rest_client::models::{
 	BoardRequest, ExitClaimAllRequest, ExitClaimVtxosRequest, ExitProgressRequest,
-	ExitStartRequest, LightningInvoiceRequest, RefreshRequest,
+	ExitStartRequest, LightningInvoiceRequest, LightningPayRequest, OffboardAllRequest,
+	OffboardResult, OffboardVtxosRequest, OnchainDrainRequest, OnchainSendManyRequest,
+	OnchainSendRequest, RefreshRequest, SendOnchainRequest, SendRequest,
 };
 use futures::{Stream, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -42,6 +44,23 @@ use crate::util::resolve_path;
 pub type Barkd = Daemon<BarkdHelper>;
 
 const AUTH_TOKEN_FILE: &str = "auth_token";
+
+/// Convert a `bark_rest_client::apis::Error<T>` into an `anyhow::Error` that
+/// includes the HTTP response body. Without this, the openapi-generated
+/// `Display` impl drops the body and shows only `status code XXX`, which
+/// makes substring assertions on wallet error text (e.g. "Insufficient money
+/// available") impossible to satisfy from the daemon side.
+fn rest_err<T: std::fmt::Debug + Send + Sync + 'static>(
+	err: bark_rest_client::apis::Error<T>,
+) -> anyhow::Error {
+	use bark_rest_client::apis::Error;
+	match err {
+		Error::ResponseError(rc) => anyhow::anyhow!(
+			"REST {} — {}", rc.status, rc.content,
+		),
+		other => anyhow::Error::new(other),
+	}
+}
 
 /// Chain source configuration for barkd.
 pub enum BarkdChainSource {
@@ -138,19 +157,33 @@ impl Barkd {
 	/// `create_wallet` loads them from the file, mirroring the
 	/// `bark create` CLI pattern.
 	pub async fn create_wallet(&self) -> anyhow::Result<()> {
-		let req = CreateWalletRequest {
-			ark_server: None,
-			ark_server_access_token: None,
-			chain_source: None,
-			mnemonic: None,
-			network: BarkNetwork::Regtest,
-			birthday_height: None,
-		};
-
+		// Retry on transient bootstrap failures (e.g. upstream not yet
+		// reachable). The handler is idempotent on failed creates.
+		const ATTEMPTS: usize = 5;
+		const BACKOFF: Duration = Duration::from_millis(300);
 		let config = self.client_config();
-		wallet_api::create_wallet(&config, req).await
-			.context("failed to create barkd wallet")?;
-		Ok(())
+		let mut last_err = None;
+		for attempt in 0..ATTEMPTS {
+			let req = CreateWalletRequest {
+				ark_server: None,
+				ark_server_access_token: None,
+				chain_source: None,
+				mnemonic: None,
+				network: BarkNetwork::Regtest,
+				birthday_height: None,
+			};
+			match wallet_api::create_wallet(&config, req).await {
+				Ok(_) => return Ok(()),
+				Err(e) => {
+					last_err = Some(e);
+					if attempt + 1 < ATTEMPTS {
+						tokio::time::sleep(BACKOFF).await;
+					}
+				}
+			}
+		}
+		Err(anyhow::Error::from(last_err.unwrap()))
+			.context("failed to create barkd wallet")
 	}
 
 	/// Get a new on-chain receiving address from barkd.
@@ -318,13 +351,10 @@ impl Barkd {
 
 	/// Board the specified amount into Ark.
 	pub async fn board_amount(&self, amount: Amount) -> PendingBoardInfo {
-		tokio::time::sleep(Duration::from_millis(500)).await;
 		info!("{}: Boarding {} via REST", self.name, amount);
 		let config = self.client_config();
-		let ret = boards_api::board_amount(&config, BoardRequest { amount_sat: amount.to_sat() }).await
-			.expect("barkd board_amount failed");
-		tokio::time::sleep(Duration::from_millis(500)).await;
-		ret
+		boards_api::board_amount(&config, BoardRequest { amount_sat: amount.to_sat() }).await
+			.expect("barkd board_amount failed")
 	}
 
 	/// Return all pending boards (funding transactions not yet confirmed).
@@ -341,6 +371,29 @@ impl Barkd {
 			.expect("failed to get barkd board fee estimate")
 	}
 
+	/// Estimate the Lightning send fee for the given amount.
+	pub async fn try_lightning_send_fee(
+		&self,
+		amount: Amount,
+	) -> anyhow::Result<FeeEstimateResponse> {
+		let config = self.client_config();
+		fees_api::lightning_send_fee(&config, amount.to_sat() as i64).await
+			.map_err(rest_err)
+			.context("barkd lightning_send_fee failed")
+	}
+
+	/// Estimate the on-chain send fee for the given amount and destination.
+	pub async fn try_send_onchain_fee(
+		&self,
+		amount: Amount,
+		address: String,
+	) -> anyhow::Result<FeeEstimateResponse> {
+		let config = self.client_config();
+		fees_api::send_onchain_fee(&config, amount.to_sat() as i64, &address).await
+			.map_err(rest_err)
+			.context("barkd send_onchain_fee failed")
+	}
+
 	/// Get on-chain fee rates.
 	pub async fn onchain_fee_rates(&self) -> OnchainFeeRatesResponse {
 		let config = self.client_config();
@@ -353,6 +406,14 @@ impl Barkd {
 		let config = self.client_config();
 		wallet_api::refresh_all(&config).await
 			.expect("barkd refresh_all failed")
+	}
+
+	/// Result-returning variant of [`refresh_all`] used by the wrapper.
+	pub async fn try_refresh_all(&self) -> anyhow::Result<PendingRoundInfo> {
+		let config = self.client_config();
+		wallet_api::refresh_all(&config).await
+			.map_err(rest_err)
+			.context("barkd refresh_all failed")
 	}
 
 	/// Refresh specific VTXOs by ID.
@@ -387,10 +448,20 @@ impl Barkd {
 
 	/// Progress all in-flight exits by one step.
 	pub async fn exit_progress(&self) -> ExitProgressResponse {
+		self.exit_progress_with(None, None).await
+	}
+
+	/// Progress all in-flight exits, optionally overriding the broadcast
+	/// fee-rate (in sats/kvB) and wait-for-completion behaviour.
+	pub async fn exit_progress_with(
+		&self,
+		fee_rate_sats_per_kvb: Option<u64>,
+		wait: Option<bool>,
+	) -> ExitProgressResponse {
 		let config = self.client_config();
 		exits_api::exit_progress(&config, ExitProgressRequest {
-			wait: None,
-			fee_rate: None,
+			wait,
+			fee_rate: fee_rate_sats_per_kvb,
 		}).await.expect("barkd exit_progress failed")
 	}
 
@@ -429,6 +500,45 @@ impl Barkd {
 		wallet_api::sync(&config).await.expect("barkd /sync failed");
 	}
 
+	/// Run `/sync` and make sure every pending board actually registers
+	/// (becomes a spendable VTXO) before returning.
+	///
+	/// `sync_pending_boards` registers a board only once it observes
+	/// `chain.tip()` at `>= required_board_confirmations` above the funding
+	/// tx. The chain source caches its tip for `TIP_CACHE_TTL` (1s, see
+	/// `bark/src/chain.rs`), so a `/sync` fired immediately after mining the
+	/// confirmation blocks can read a tip that was cached a fraction of a
+	/// second earlier — before the blocks propagated — and skip registration,
+	/// leaving the funds unspendable. That is the sole source of the flake; a
+	/// later immediate send then fails with "Insufficient money available".
+	///
+	/// This is NOT polled. Once `generate_blocks` has returned, the daemon's
+	/// chain source is already at the new tip, so no fresh tip fetch can ever
+	/// observe the pre-mining height again — the only stale value is that one
+	/// cached entry, which expires within `TIP_CACHE_TTL`. So at most a single
+	/// wait past the TTL is ever needed: we sync once (the common, zero-wait
+	/// path), and only if a board is still pending do we wait out the cache
+	/// once and sync a final time, which is then guaranteed to register.
+	pub async fn sync_until_boards_registered(&self) {
+		// Keep in sync with `TIP_CACHE_TTL` in `bark/src/chain.rs` (1s); the
+		// small buffer absorbs scheduling jitter so the cached tip is certainly
+		// expired by the second sync.
+		const TIP_CACHE_TTL: Duration = Duration::from_millis(1200);
+
+		self.sync().await;
+		if self.get_pending_boards().await.is_empty() {
+			return;
+		}
+
+		tokio::time::sleep(TIP_CACHE_TTL).await;
+		self.sync().await;
+		assert!(
+			self.get_pending_boards().await.is_empty(),
+			"board did not register after the chain-source tip cache expired — \
+			 the funding tx likely lacks the required confirmations",
+		);
+	}
+
 	/// Sync the on-chain BDK wallet via `POST /onchain/sync` so barkd
 	/// picks up new UTXOs and confirmations.
 	pub async fn onchain_sync(&self) {
@@ -446,9 +556,19 @@ impl Barkd {
 
 	/// Create a BOLT11 invoice for the given amount.
 	pub async fn lightning_invoice(&self, amount: Amount) -> InvoiceInfo {
+		self.lightning_invoice_with_description(amount, None).await
+	}
+
+	/// Create a BOLT11 invoice with an optional description (memo).
+	pub async fn lightning_invoice_with_description(
+		&self, amount: Amount, description: Option<&str>,
+	) -> InvoiceInfo {
 		info!("{}: Create lightning invoice for {}", self.name, amount);
 		let config = self.client_config();
-		let req = LightningInvoiceRequest { amount_sat: amount.to_sat(), description: None };
+		let req = LightningInvoiceRequest {
+			amount_sat: amount.to_sat(),
+			description: description.map(String::from),
+		};
 		lightning_api::generate_invoice(&config, req).await
 			.expect("failed to generate lightning invoice via barkd")
 	}
@@ -458,6 +578,244 @@ impl Barkd {
 		let config = self.client_config();
 		lightning_api::list_receive_statuses(&config).await
 			.expect("failed to list pending lightning receives via barkd")
+	}
+
+	/// Return the wallet's movement history (boards, sends, receives, etc).
+	pub async fn history(&self) -> Vec<bark_json::movements::Movement> {
+		let config = self.client_config();
+		history_api::list(&config).await
+			.expect("barkd /history failed")
+	}
+
+	// ── Result-returning variants used by the `Bark` wrapper ──────────
+	//
+	// The `expect`-y methods above are convenient for tests that don't care
+	// about error paths. The wrapper needs Result-returning variants for
+	// `try_*` methods that surface REST errors as `anyhow::Error`.
+
+	pub async fn try_board_amount(&self, amount: Amount) -> anyhow::Result<PendingBoardInfo> {
+		let config = self.client_config();
+		boards_api::board_amount(&config, BoardRequest { amount_sat: amount.to_sat() })
+			.await
+			.map_err(rest_err)
+			.context("barkd board_amount failed")
+	}
+
+	pub async fn try_board_all(&self) -> anyhow::Result<PendingBoardInfo> {
+		let config = self.client_config();
+		boards_api::board_all(&config).await
+			.map_err(rest_err)
+			.context("barkd board_all failed")
+	}
+
+	pub async fn try_offboard_all(
+		&self,
+		address: Option<String>,
+	) -> anyhow::Result<OffboardResult> {
+		let config = self.client_config();
+		wallet_api::offboard_all(&config, OffboardAllRequest { address })
+			.await
+			.map_err(rest_err)
+			.context("barkd offboard_all failed")
+	}
+
+	pub async fn try_offboard_vtxos(
+		&self,
+		address: Option<String>,
+		vtxos: Vec<String>,
+	) -> anyhow::Result<OffboardResult> {
+		let config = self.client_config();
+		wallet_api::offboard_vtxos(&config, OffboardVtxosRequest { address, vtxos })
+			.await
+			.map_err(rest_err)
+			.context("barkd offboard_vtxos failed")
+	}
+
+	pub async fn try_send_onchain(
+		&self,
+		destination: String,
+		amount: Amount,
+	) -> anyhow::Result<OffboardResult> {
+		let config = self.client_config();
+		wallet_api::send_onchain(&config, SendOnchainRequest {
+			destination,
+			amount_sat: amount.to_sat(),
+		})
+		.await
+		.map_err(rest_err)
+		.context("barkd send_onchain failed")
+	}
+
+	pub async fn try_onchain_send(
+		&self,
+		destination: String,
+		amount: Amount,
+	) -> anyhow::Result<()> {
+		let config = self.client_config();
+		onchain_api::onchain_send(&config, OnchainSendRequest {
+			destination,
+			amount_sat: amount.to_sat(),
+		})
+		.await
+		.map_err(rest_err)
+		.context("barkd onchain_send failed")?;
+		Ok(())
+	}
+
+	pub async fn try_onchain_send_many(
+		&self,
+		destinations: Vec<String>,
+		immediate: Option<bool>,
+	) -> anyhow::Result<()> {
+		let config = self.client_config();
+		onchain_api::onchain_send_many(&config, OnchainSendManyRequest {
+			destinations,
+			immediate,
+		})
+		.await
+		.map_err(rest_err)
+		.context("barkd onchain_send_many failed")?;
+		Ok(())
+	}
+
+	pub async fn try_onchain_drain(&self, destination: String) -> anyhow::Result<()> {
+		let config = self.client_config();
+		onchain_api::onchain_drain(&config, OnchainDrainRequest { destination })
+			.await
+			.map_err(rest_err)
+			.context("barkd onchain_drain failed")?;
+		Ok(())
+	}
+
+	/// Send a payment to the given destination via `POST /wallet/send`.
+	/// Used by the wrapper to back arkoor / lightning sends.
+	pub async fn try_send(
+		&self,
+		destination: String,
+		amount: Option<Amount>,
+		comment: Option<String>,
+	) -> anyhow::Result<()> {
+		let config = self.client_config();
+		wallet_api::send(&config, SendRequest {
+			destination,
+			amount_sat: amount.map(|a| a.to_sat()),
+			comment,
+		})
+		.await
+		.map_err(rest_err)
+		.context("barkd send failed")?;
+		Ok(())
+	}
+
+	/// Pay a Lightning destination (BOLT11 invoice, BOLT12 offer, or
+	/// Lightning address) via `POST /lightning/pay`. The REST handler awaits
+	/// the underlying `wallet.pay_lightning_*` future, so this call blocks
+	/// until the payment succeeds, fails, or is revoked — there is no
+	/// fire-and-forget mode at the daemon layer.
+	pub async fn try_pay_lightning(
+		&self,
+		destination: String,
+		amount: Option<Amount>,
+		comment: Option<String>,
+	) -> anyhow::Result<()> {
+		let config = self.client_config();
+		lightning_api::pay(&config, LightningPayRequest {
+			destination,
+			amount_sat: amount.map(|a| a.to_sat()),
+			comment,
+		})
+		.await
+		.map_err(rest_err)
+		.context("barkd lightning pay failed")?;
+		Ok(())
+	}
+
+	/// Generate a BOLT11 invoice — Result-returning variant of
+	/// [`lightning_invoice`].
+	pub async fn try_lightning_invoice(&self, amount: Amount) -> anyhow::Result<InvoiceInfo> {
+		self.try_lightning_invoice_with_description(amount, None).await
+	}
+
+	/// Result-returning variant of [`lightning_invoice_with_description`].
+	pub async fn try_lightning_invoice_with_description(
+		&self, amount: Amount, description: Option<&str>,
+	) -> anyhow::Result<InvoiceInfo> {
+		let config = self.client_config();
+		let req = LightningInvoiceRequest {
+			amount_sat: amount.to_sat(),
+			description: description.map(String::from),
+		};
+		lightning_api::generate_invoice(&config, req).await
+			.map_err(rest_err)
+			.context("barkd lightning generate_invoice failed")
+	}
+
+	/// Look up a single Lightning receive by payment hash or invoice.
+	pub async fn try_lightning_receive_status(
+		&self,
+		identifier: &str,
+	) -> anyhow::Result<LightningReceiveInfo> {
+		let config = self.client_config();
+		lightning_api::get_receive_status(&config, identifier).await
+			.map_err(rest_err)
+			.context("barkd lightning get_receive_status failed")
+	}
+
+	/// Cancel a pending Lightning receive.
+	pub async fn try_cancel_lightning_receive(
+		&self,
+		identifier: &str,
+	) -> anyhow::Result<()> {
+		let config = self.client_config();
+		lightning_api::cancel_receive(&config, identifier).await
+			.map_err(rest_err)
+			.context("barkd lightning cancel_receive failed")
+	}
+
+	/// Refresh counterparty VTXOs through a round.
+	pub async fn try_refresh_counterparty(&self) -> anyhow::Result<PendingRoundInfo> {
+		let config = self.client_config();
+		wallet_api::refresh_counterparty(&config).await
+			.map_err(rest_err)
+			.context("barkd refresh_counterparty failed")
+	}
+
+	/// Estimate the on-chain board fee for the given amount.
+	pub async fn try_board_fee(&self, amount: Amount) -> anyhow::Result<FeeEstimateResponse> {
+		let config = self.client_config();
+		fees_api::board_fee(&config, amount.to_sat() as i64).await
+			.map_err(rest_err)
+			.context("barkd board_fee failed")
+	}
+
+	/// Estimate the Lightning receive fee for the given amount.
+	pub async fn try_lightning_receive_fee(
+		&self,
+		amount: Amount,
+	) -> anyhow::Result<FeeEstimateResponse> {
+		let config = self.client_config();
+		fees_api::lightning_receive_fee(&config, amount.to_sat() as i64).await
+			.map_err(rest_err)
+			.context("barkd lightning_receive_fee failed")
+	}
+
+	/// Estimate the offboard-all fee for the given destination address.
+	pub async fn try_offboard_all_fee(
+		&self,
+		address: &str,
+	) -> anyhow::Result<FeeEstimateResponse> {
+		let config = self.client_config();
+		fees_api::offboard_all_fee(&config, address).await
+			.map_err(rest_err)
+			.context("barkd offboard_all_fee failed")
+	}
+
+	/// Look up a previously generated Ark address by its derivation index.
+	pub async fn peek_address(&self, index: u32) -> String {
+		let config = self.client_config();
+		let resp = wallet_api::peek_address(&config, index as i32).await
+			.expect("failed to peek barkd ark address");
+		resp.address
 	}
 }
 
@@ -491,7 +849,7 @@ impl DaemonHelper for BarkdHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		*self.port.lock() = portpicker::pick_unused_port().expect("No ports free");
+		*self.port.lock() = crate::port::reserve_port();
 		Ok(())
 	}
 
@@ -511,9 +869,17 @@ impl DaemonHelper for BarkdHelper {
 			base_path: format!("http://127.0.0.1:{}", self.port()),
 			..Configuration::default()
 		};
+		// Require two consecutive pings: the first passes when the REST
+		// server binds, but background tasks settle shortly after.
+		let mut consecutive_ok = 0;
 		loop {
 			if default_api::ping(&config).await.is_ok() {
-				return Ok(());
+				consecutive_ok += 1;
+				if consecutive_ok >= 2 {
+					return Ok(());
+				}
+			} else {
+				consecutive_ok = 0;
 			}
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
