@@ -90,6 +90,16 @@ pub trait BarkPersister: Send + Sync + 'static {
 		Ok(self.read_properties().await?.is_some())
 	}
 
+	/// Open a new database transaction.
+	///
+	/// Prefer the [`read`](BarkPersisterExt::read) / [`write`](BarkPersisterExt::write)
+	/// helpers, which handle commit-on-success and rollback-on-error for you,
+	/// over driving the returned [PersisterTransaction] by hand. A write
+	/// transaction (`read_only = false`) commits or rolls back as a unit; a
+	/// read-only transaction performs no writes.
+	async fn new_transaction(&self, read_only: bool)
+		-> anyhow::Result<BoxPersisterTransaction<'_>>;
+
 	/// Initialize a wallet in storage with the provided properties.
 	///
 	/// Call exactly once per wallet database. Subsequent calls should fail to prevent
@@ -698,3 +708,80 @@ pub async fn platform_default(
 
 	bail!("persist::platform_default: no default backend for this target");
 }
+
+/// A boxed [PersisterTransaction] carrying the auto-trait bounds appropriate for
+/// the target.
+///
+/// On native targets the persister's futures must be `Send`, so the boxed
+/// transaction is `Send`; on wasm the whole persister stack is `?Send`.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxPersisterTransaction<'a> = Box<dyn PersisterTransaction + Send + 'a>;
+#[cfg(target_arch = "wasm32")]
+pub type BoxPersisterTransaction<'a> = Box<dyn PersisterTransaction + 'a>;
+
+/// A single, backend-agnostic database transaction.
+///
+/// This is where the actual storage operations live. The intent is for every
+/// [BarkPersister] operation to move here over time, with [BarkPersister]
+/// shrinking towards a transaction factory ([BarkPersister::new_transaction])
+/// plus the [`read`](BarkPersisterExt::read) / [`write`](BarkPersisterExt::write)
+/// helpers. Each backend (sqlite, key-value adaptors, indexed-db) provides its
+/// own implementation with the appropriate atomicity guarantees.
+///
+/// NOTE: this is being introduced incrementally — operations are moved onto it
+/// group by group, so it only carries a subset of the storage API so far.
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+pub trait PersisterTransaction {
+	/// Commit the transaction, persisting all writes.
+	async fn commit(&self) -> anyhow::Result<()>;
+
+	/// Roll back the transaction, discarding all writes.
+	async fn rollback(&self) -> anyhow::Result<()>;
+}
+
+/// Ergonomic transaction helpers, available on every [BarkPersister].
+///
+/// [`read`](Self::read) / [`write`](Self::write) run a closure inside a
+/// transaction, committing on success and (for writes) rolling back on error.
+/// They are generic over the closure's return type, so they live here rather
+/// than on [BarkPersister] itself (which must stay object-safe for
+/// `Arc<dyn BarkPersister>`); the blanket impl makes them callable on a trait
+/// object all the same.
+#[allow(async_fn_in_trait)]
+pub trait BarkPersisterExt: BarkPersister {
+	/// Run `f` inside a read-only transaction.
+	async fn read<R, F>(&self, f: F) -> anyhow::Result<R>
+	where
+		F: AsyncFnOnce(&dyn PersisterTransaction) -> anyhow::Result<R>,
+	{
+		let tx = self.new_transaction(true).await?;
+		let txn: &dyn PersisterTransaction = &*tx;
+		let ret = f(txn).await;
+		// Read-only: nothing was written, so always finish cleanly. A body
+		// error is returned as-is rather than masquerading as a tx failure.
+		tx.commit().await?;
+		ret
+	}
+
+	/// Run `f` inside a write transaction, committing on `Ok` and rolling back on `Err`.
+	async fn write<R, F>(&self, f: F) -> anyhow::Result<R>
+	where
+		F: AsyncFnOnce(&dyn PersisterTransaction) -> anyhow::Result<R>,
+	{
+		let tx = self.new_transaction(false).await?;
+		let txn: &dyn PersisterTransaction = &*tx;
+		match f(txn).await {
+			Ok(r) => {
+				tx.commit().await?;
+				Ok(r)
+			},
+			Err(e) => {
+				tx.rollback().await?;
+				Err(e)
+			},
+		}
+	}
+}
+
+impl<T: BarkPersister + ?Sized> BarkPersisterExt for T {}

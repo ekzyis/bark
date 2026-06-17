@@ -70,7 +70,7 @@ use crate::movement::{
 	Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod,
 };
 use crate::movement::update::MovementUpdate;
-use crate::persist::BarkPersister;
+use crate::persist::{BarkPersister, BoxPersisterTransaction, PersisterTransaction};
 use crate::persist::models::{
 	PaidInvoice, PendingOffboard,
 	RoundStateId, SerdeExitChildTx, SerdeRoundState, SerdeVtxo, SerdeVtxoKey,
@@ -415,10 +415,39 @@ impl<S: StorageAdaptor> StorageAdaptorWrapper<S> {
 	}
 }
 
+/// A key-value backed [PersisterTransaction].
+///
+/// TODO(transaction-refactor): this is currently a no-op placeholder so the
+/// transaction scaffolding compiles for every backend. Once the storage
+/// operations move onto [PersisterTransaction], this will hold the [RwLock]
+/// write guard plus a pre-transaction snapshot of the adaptor, so that
+/// `rollback` can restore the prior state and `commit` can flush it (e.g. the
+/// file store writes once here). Until then the wrapper still writes through
+/// immediately, so there is nothing to commit or roll back.
+pub struct StorageAdaptorTransaction;
+
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+impl PersisterTransaction for StorageAdaptorTransaction {
+	async fn commit(&self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn rollback(&self) -> anyhow::Result<()> {
+		Ok(())
+	}
+}
+
 /// Blanket implementation of `BarkPersister` for any type implementing `StorageAdaptor`.
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
+	async fn new_transaction(&self, _read_only: bool)
+		-> anyhow::Result<BoxPersisterTransaction<'_>>
+	{
+		Ok(Box::new(StorageAdaptorTransaction))
+	}
+
 	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
 		let record = Record::from_data(
 			partition::PROPERTIES,

@@ -14,6 +14,7 @@ mod query;
 
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use bitcoin::{Amount, Txid};
@@ -32,7 +33,10 @@ use crate::actions::{WalletActionCheckpoint, WalletActionId};
 use crate::exit::{ExitStateKind, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::movement::update::MovementUpdate;
-use crate::persist::{BarkPersister, RoundStateId, StoredRoundState, Unlocked};
+use crate::persist::{
+	BarkPersister, BoxPersisterTransaction, PersisterTransaction, RoundStateId, StoredRoundState,
+	Unlocked,
+};
 use crate::persist::models::{
 	PaidInvoice, PendingOffboard, SettledLightningReceive,
 	StoredExit,
@@ -77,8 +81,55 @@ impl SqliteClient {
 	}
 }
 
+/// A SQLite-backed [PersisterTransaction].
+///
+/// Owns its own connection. We can't use rusqlite's borrow-based
+/// [`Connection::transaction`](rusqlite::Connection::transaction) here because
+/// it borrows the connection, whereas the transaction must outlive
+/// [`SqliteClient::new_transaction`] as a [`BoxPersisterTransaction`]. Instead a
+/// write transaction issues a manual `BEGIN`, and [`commit`](Self::commit) /
+/// [`rollback`](Self::rollback) issue the matching `COMMIT`/`ROLLBACK`. Dropping
+/// an uncommitted write transaction lets SQLite roll it back when the
+/// connection closes.
+///
+/// The connection is held behind a [`Mutex`] so the transaction is `Sync`
+/// (rusqlite's [`Connection`] is `Send` but not `Sync`); this keeps the
+/// persister's futures `Send` on native targets, matching the rest of bark. No
+/// lock is ever held across an `.await`, so there is no deadlock surface.
+pub struct SqliteTransaction {
+	conn: Mutex<Connection>,
+	read_only: bool,
+}
+
+#[async_trait]
+impl PersisterTransaction for SqliteTransaction {
+	async fn commit(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.conn.lock().unwrap().execute_batch("COMMIT")?;
+		}
+		Ok(())
+	}
+
+	async fn rollback(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.conn.lock().unwrap().execute_batch("ROLLBACK")?;
+		}
+		Ok(())
+	}
+}
+
 #[async_trait]
 impl BarkPersister for SqliteClient {
+	async fn new_transaction(&self, read_only: bool)
+		-> anyhow::Result<BoxPersisterTransaction<'_>>
+	{
+		let conn = self.connect()?;
+		if !read_only {
+			conn.execute_batch("BEGIN")?;
+		}
+		Ok(Box::new(SqliteTransaction { conn: Mutex::new(conn), read_only }))
+	}
+
 	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
 		let mut conn = self.connect()?;
 		let tx = conn.transaction()?;
@@ -501,8 +552,32 @@ mod test {
 	use ark::test_util::VTXO_VECTORS;
 
 	use crate::{persist::sqlite::helpers::in_memory_db, vtxo::VtxoState};
+	use crate::persist::BarkPersisterExt;
 
 	use super::*;
+
+	/// The transaction scaffolding round-trips: read/write open a transaction,
+	/// hand it to the closure, and commit/rollback cleanly. Storage operations
+	/// are exercised once they move onto [PersisterTransaction]; here we only
+	/// assert the lifecycle works end to end.
+	#[tokio::test]
+	async fn test_transaction_lifecycle() {
+		let (cs, conn) = in_memory_db();
+		let db = SqliteClient::open(cs).unwrap();
+
+		// A read transaction runs the body and commits.
+		let n = db.read(async |_tx| Ok(7)).await.unwrap();
+		assert_eq!(n, 7);
+
+		// A write transaction returning Ok commits.
+		db.write(async |_tx| Ok(())).await.unwrap();
+
+		// A write transaction returning Err rolls back and surfaces the error.
+		let res: anyhow::Result<()> = db.write(async |_tx| anyhow::bail!("boom")).await;
+		assert!(res.is_err());
+
+		conn.close().unwrap();
+	}
 
 	#[tokio::test]
 	async fn test_add_and_retrieve_vtxos() {

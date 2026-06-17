@@ -29,7 +29,7 @@ use bark::movement::{
 	MovementTimestamp, PaymentMethod,
 };
 use bark::movement::update::MovementUpdate;
-use bark::persist::BarkPersister;
+use bark::persist::{BarkPersister, BoxPersisterTransaction, PersisterTransaction};
 use bark::persist::models::{
 	PaidInvoice, StoredExit, StoredRoundState, Unlocked,
 	RoundStateId, SerdeRoundState, PendingOffboard,
@@ -40,9 +40,29 @@ use bark::vtxo::{VtxoState, VtxoStateKind};
 
 struct Dummy;
 
+struct DummyTransaction;
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl PersisterTransaction for DummyTransaction {
+	async fn commit(&self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn rollback(&self) -> anyhow::Result<()> {
+		Ok(())
+	}
+}
+
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl BarkPersister for Dummy {
+	async fn new_transaction(&self, _read_only: bool)
+		-> anyhow::Result<BoxPersisterTransaction<'_>>
+	{
+		Ok(Box::new(DummyTransaction))
+	}
+
 	async fn init_wallet(&self, _properties: &WalletProperties) -> anyhow::Result<()> {
 		Ok(())
 	}
