@@ -55,6 +55,12 @@ impl SqliteClient {
 		let mut conn = rusqlite::Connection::open(&path)
 			.with_context(|| format!("Error connecting to database {}", path.display()))?;
 
+		// Set WAL journal mode ONCE, at db creation/open time. This is a persistent
+		// database-level setting, so it does not need to be re-applied per connection.
+		conn.pragma_update(None, "journal_mode", "WAL")
+			.context("Failed to set journal_mode = WAL")?;
+		conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+
 		let migrations = migrations::MigrationContext::new();
 		migrations.do_all_migrations(&mut conn)?;
 
@@ -62,8 +68,10 @@ impl SqliteClient {
 	}
 
 	fn connect(&self) -> anyhow::Result<Connection> {
-		rusqlite::Connection::open(&self.connection_string)
-			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))
+		let conn = rusqlite::Connection::open(&self.connection_string)
+			.with_context(|| format!("Error connecting to database {}", self.connection_string.display()))?;
+		conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+		Ok(conn)
 	}
 }
 

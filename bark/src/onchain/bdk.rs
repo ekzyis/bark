@@ -276,6 +276,47 @@ impl OnchainWallet {
 
 		Ok(Self { inner: wallet, db })
 	}
+
+	/// Seed a freshly-created wallet's BDK [`LocalChain`] with a "birthday"
+	/// checkpoint at the current chain tip, so the first sync does not scan
+	/// from genesis.
+	///
+	/// A brand-new `create_single` wallet starts with a `LocalChain` whose only
+	/// checkpoint is genesis (height 0). On a long chain (e.g. Mutinynet with
+	/// ~3.15M blocks) the first sync would then build a checkpoint for every
+	/// block from genesis to tip, producing a multi-million-entry `LocalChain`.
+	/// `bdk_chain::LocalChain::is_block_in_chain` becomes pathologically slow on
+	/// such a chain, which starves callers that hold the wallet lock (e.g. the
+	/// board-cosign poll loop).
+	///
+	/// By inserting a checkpoint at the current tip, the Emitter starts at the
+	/// tip and the `LocalChain` stays tiny. This is safe for a cosign-only
+	/// wallet which never needs pre-birthday history.
+	///
+	/// This is a NO-OP for any wallet that has already been synced (its
+	/// `LocalChain` tip is above genesis) or that already holds transactions —
+	/// so it only ever affects a fresh wallet and never changes how an existing
+	/// wallet resumes syncing.
+	pub async fn set_birthday(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+		// Only seed a birthday on a pristine, never-synced wallet: its only
+		// checkpoint is genesis and it has no transactions yet.
+		let tip = self.inner.latest_checkpoint();
+		if tip.height() != GENESIS_HEIGHT || self.inner.transactions().next().is_some() {
+			return Ok(());
+		}
+
+		// Fetch the current tip (height + hash) from the same bitcoind/esplora
+		// chain source the wallet syncs against.
+		let tip_ref = chain.tip_ref().await
+			.context("failed to fetch chain tip for wallet birthday")?;
+		info!(
+			"Seeding fresh onchain wallet birthday at tip height {} ({})",
+			tip_ref.height, tip_ref.hash,
+		);
+		self.inner.set_checkpoint(tip_ref.height, tip_ref.hash);
+		self.persist().await?;
+		Ok(())
+	}
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
