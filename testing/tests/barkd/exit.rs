@@ -572,14 +572,18 @@ async fn bark_should_exit_a_pending_board() {
 	bark.progress_exit().await;
 	assert_eq!(bark.onchain_balance().await, sat(997_201));
 
-	// Re-fetch the movements once the exit has completed: the board entry finally
-	// gives up (Failed/completed) and the exit movement becomes Successful.
-	let movements = bark.history().await;
-	let board_mvt = movements.iter().find(|m| m.subsystem.name == "bark.board")
-		.expect("board movement should exist");
-	assert_eq!(board_mvt.status, MovementStatus::Failed);
+	// The board entry finally gives up once the daemon's autonomous board loop
+	// observes its vtxo has Exited and marks the movement Failed. That happens
+	// asynchronously to the exit progress above, so poll for it rather than
+	// racing the loop with a one-shot history fetch.
+	let board_mvt = ark_testing::wait::wait_for_movement_status(
+		bark.barkd(), "bark.board", MovementStatus::Failed,
+	).await;
 	assert_eq!(board_mvt.time.completed_at.is_some(), true);
 
+	// The exit movement becomes Successful, set synchronously by the final
+	// progress pass above.
+	let movements = bark.history().await;
 	let exit_mvt = movements.iter().find(|m| m.subsystem.name == "bark.exit")
 		.expect("exit movement should exist");
 	assert_eq!(exit_mvt.status, MovementStatus::Successful);

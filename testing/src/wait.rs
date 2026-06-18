@@ -11,6 +11,7 @@ use std::time::Duration;
 use bitcoin::Amount;
 
 use bark_json::exit::ExitState;
+use bark_json::movements::{Movement, MovementStatus};
 
 use crate::TestContext;
 use crate::daemon::barkd::Barkd;
@@ -228,6 +229,41 @@ pub async fn wait_for_exit_count(barkd: &Barkd, expected: usize) {
 			panic!(
 				"exit count did not reach {} within {:?} (current: {})",
 				expected, timeout, count,
+			);
+		}
+		tokio::time::sleep(poll_interval).await;
+	}
+}
+
+/// Poll the movement history until the (first) movement for `subsystem`
+/// reaches `status`, returning it.
+///
+/// Several movement transitions are performed by the daemon's autonomous
+/// maintenance loops *after* an on-chain state change settles — e.g. a
+/// `bark.board` entry only flips to `Failed` once the board-registration loop
+/// observes its vtxo has reached `Exited` (see `bark/src/board.rs`). A
+/// one-shot `history()` fetch right after driving the exit therefore races
+/// that loop; poll for the terminal status instead.
+pub async fn wait_for_movement_status(
+	barkd: &Barkd,
+	subsystem: &str,
+	status: MovementStatus,
+) -> Movement {
+	let timeout = Duration::from_secs(30);
+	let poll_interval = Duration::from_millis(500);
+	let start = std::time::Instant::now();
+	loop {
+		let movements = barkd.history().await;
+		let current = movements.iter().find(|m| m.subsystem.name == subsystem);
+		if let Some(m) = current {
+			if m.status == status {
+				return m.clone();
+			}
+		}
+		if start.elapsed() > timeout {
+			panic!(
+				"movement for {} did not reach {:?} within {:?} (current: {:?})",
+				subsystem, status, timeout, current.map(|m| &m.status),
 			);
 		}
 		tokio::time::sleep(poll_interval).await;
