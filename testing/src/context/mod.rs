@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ark::fees::{
 	BoardFees, FeeSchedule, LightningReceiveFees, LightningSendFees, OffboardFees, PpmFeeRate,
@@ -680,22 +680,14 @@ impl TestContext {
 		trace!("Awaiting block count sync until {tip}...");
 
 		// Wait for all secondary bitcoind nodes to reach the same height.
+		// `central` is the source of truth we push missing blocks from when a
+		// secondary fails to catch up over p2p (see `await_secondary_synced`).
+		let central = bitcoind.rpc_handle();
 		let bitcoinds = self.secondary_bitcoinds.lock().unwrap().clone();
-		let bitcoinds = join_all(bitcoinds.into_iter().map(|b| async move {
-			let client = b.client();
-			loop {
-				match client.get_block_count() {
-					Ok(current) if current >= tip => break,
-					Ok(current) => {
-						trace!("Waiting for {} to reach height {} (at {})", b.name, tip, current);
-					}
-					// Node was shut down mid-test (e.g. server restart tests).
-					Err(e) => {
-						debug!("Skipping sync for {} (node unreachable: {})", b.name, e);
-						break;
-					}
-				}
-				tokio::time::sleep(Duration::from_millis(100)).await;
+		let bitcoinds = join_all(bitcoinds.into_iter().map(|b| {
+			let central = central.clone();
+			async move {
+				await_secondary_synced(&b, &central, tip).await;
 			}
 		}));
 
@@ -869,6 +861,83 @@ impl TestContext {
 		// assertions (vtxo count / balance) see the post-round state.
 		for b in barks {
 			b.wait_for_rounds_complete(self).await;
+		}
+	}
+}
+
+/// Wait for a single secondary bitcoind to reach `tip`.
+///
+/// Blocks normally reach a secondary over p2p within a few hundred ms, so we
+/// just poll. But a secondary started from a copied snapshot can still be
+/// importing its block index when the central node announces the chain tip;
+/// in that window bitcoind drops the `headers` message ("Unexpected headers
+/// message received") and — because regtest mines no further block to
+/// re-trigger the announcement — the node stays one block behind forever.
+///
+/// To make the sync deterministic we fall back to pushing the missing blocks
+/// straight from the central node via `submitblock` once the secondary has
+/// failed to catch up on its own within `PUSH_GRACE`. This is independent of
+/// p2p relay timing. A hard timeout turns a genuinely wedged node into a clear
+/// failure instead of a 300s test hang.
+async fn await_secondary_synced(secondary: &BitcoindRpcHandle, central: &BitcoindRpcHandle, tip: u64) {
+	const PUSH_GRACE: Duration = Duration::from_secs(2);
+	const TIMEOUT: Duration = Duration::from_secs(60);
+
+	let client = secondary.client();
+	let start = Instant::now();
+	let mut last_push: Option<Instant> = None;
+	loop {
+		match client.get_block_count() {
+			Ok(current) if current >= tip => break,
+			Ok(current) => {
+				trace!("Waiting for {} to reach height {} (at {})", secondary.name, tip, current);
+				assert!(
+					start.elapsed() < TIMEOUT,
+					"secondary bitcoind {} stuck at height {} (central tip {}) after {:?}",
+					secondary.name, current, tip, TIMEOUT,
+				);
+				// Once normal p2p relay has had a fair chance, force the
+				// missing blocks across directly. Repeat periodically until
+				// the poll above observes the secondary at the tip.
+				let due = last_push.map_or(start.elapsed() > PUSH_GRACE, |t| t.elapsed() > PUSH_GRACE);
+				if due {
+					push_blocks_to_secondary(&client, central, current, tip, &secondary.name);
+					last_push = Some(Instant::now());
+				}
+			}
+			// Node was shut down mid-test (e.g. server restart tests).
+			Err(e) => {
+				debug!("Skipping sync for {} (node unreachable: {})", secondary.name, e);
+				break;
+			}
+		}
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+}
+
+/// Copy blocks `(from, tip]` from the central node into `secondary` via
+/// `submitblock`. Errors (e.g. a "duplicate" if p2p delivered the block in the
+/// meantime) are logged and ignored; the surrounding poll loop is the source
+/// of truth for completion.
+fn push_blocks_to_secondary(
+	secondary: &bitcoin_ext::rpc::BitcoinRpcClient,
+	central: &BitcoindRpcHandle,
+	from: u64,
+	tip: u64,
+	name: &str,
+) {
+	let central = central.client();
+	for height in (from + 1)..=tip {
+		let block = match central.get_block_hash(height).and_then(|hash| central.get_block(&hash)) {
+			Ok(block) => block,
+			Err(e) => {
+				debug!("Could not fetch block {} from central to push to {}: {}", height, name, e);
+				return;
+			}
+		};
+		match secondary.submit_block(&block) {
+			Ok(()) => trace!("Pushed block {} to {} via submitblock", height, name),
+			Err(e) => debug!("submitblock of {} to {} failed (likely already present): {}", height, name, e),
 		}
 	}
 }
