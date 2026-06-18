@@ -68,16 +68,20 @@ macro_rules! lightning_test {
 				let pay = {
 					let bark_sender = bark_sender.clone();
 					let pay_lock = pay_lock.clone();
+					let ctx = &ctx;
 					async move |invoice: String| {
 						let _guard = pay_lock.lock().await;
 						// The test body may mine blocks (e.g. board confirmations
-						// for the receiver) after the sender was set up. The
-						// sender daemon's background sync lags, so its tip can be
-						// stale at pay time and the server rejects the payment
-						// ("requested expiry is too low"). Force the sender's
-						// chain tip current before paying — this is payment-source
-						// setup, not the receiver behaviour under test.
-						bark_sender.sync().await;
+						// for the receiver) after the sender was set up. The sender
+						// daemon's background sync lags, and its chain source caches
+						// the tip for ~1s, so a single forced sync right after mining
+						// can still read a stale tip -- the server then rejects the
+						// payment ("requested expiry is too low"). Poll until the
+						// sender's tip is current before paying: /tip and the pay's
+						// expiry both read the same cached chain.tip(), so once the
+						// poll observers the new tip the pay uses it too.
+						// This is payment-source setup, not the receiver behaviour under test.
+						$crate::wait::wait_for_chain_tip_synced(ctx, bark_sender.barkd()).await;
 						bark_sender.pay_lightning_wait(invoice, None).await;
 					}
 				};
