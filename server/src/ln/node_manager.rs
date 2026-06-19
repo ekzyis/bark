@@ -33,21 +33,19 @@
 
 use std::fmt;
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
-use cln_rpc::plugins::hold as hold_plugin;
 use lightning_invoice::Bolt11Invoice;
 use futures::Stream;
 use tokio::sync::{broadcast, Notify, mpsc};
 use tokio_stream::StreamExt;
 use tonic::transport::Uri;
 use tracing::{debug, error, info, trace, warn};
-use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
+use ark::lightning::{Bolt12Invoice, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::mailbox::MailboxIdentifier;
 
 use crate::Server;
@@ -66,6 +64,65 @@ use crate::database::ln::{
 };
 use crate::telemetry;
 
+/// Backend-agnostic capabilities of a lightning node that can send payments.
+///
+/// Implemented by concrete backends (e.g. CLN) and accessed through an owned
+/// `Arc<dyn OnlineLightningNodeClient>` carried by [`NodeHandle`]. Object-safe
+/// so it can be dispatched dynamically.
+#[async_trait]
+pub trait PayLightningNodeClient: Send + Sync {
+	/// The node's current best block height.
+	async fn get_tip(&self) -> anyhow::Result<BlockHeight>;
+
+	/// Fire-and-forget a bolt-11 payment. The backend reconciles the result
+	/// asynchronously (e.g. via its sendpay stream).
+	fn send_bolt11_payment(
+		&self,
+		invoice: Box<Invoice>,
+		amount: Amount,
+		max_routing_fee: Amount,
+		max_cltv_expiry_delta: BlockDelta,
+	) -> anyhow::Result<()>;
+
+	/// Fetch and parse a bolt-12 invoice for the given offer and amount.
+	async fn fetch_bolt12_invoice(
+		&self,
+		offer: &Offer,
+		amount: Amount,
+	) -> anyhow::Result<Bolt12Invoice>;
+}
+
+/// Backend-agnostic capabilities of a lightning node that can receive payments
+/// via hold invoices.
+#[async_trait]
+pub trait ReceiveLightningNodeClient: Send + Sync {
+	/// Generate a bolt-11 hold invoice, or re-inject an existing one when
+	/// `existing_invoice` is provided (so a payer can settle to the same hash).
+	async fn generate_invoice(
+		&self,
+		existing_invoice: Option<Bolt11Invoice>,
+		payment_hash: PaymentHash,
+		amount: Amount,
+		description: Option<String>,
+		cltv_delta: BlockDelta,
+		expiry: Duration,
+	) -> anyhow::Result<Bolt11Invoice>;
+
+	/// Settle a held invoice by revealing its preimage.
+	async fn settle_invoice(&self, preimage: Preimage) -> anyhow::Result<()>;
+
+	/// Cancel a held invoice, releasing any locked HTLCs.
+	async fn cancel_invoice(&self, subscription: LightningHtlcSubscription) -> anyhow::Result<()>;
+}
+
+/// A live, online lightning node. Exposes the capability traits the node
+/// actually supports; a backend that cannot receive returns `None` from
+/// [`Self::receive`].
+pub trait OnlineLightningNodeClient: Send + Sync {
+	fn pay(&self) -> Option<&dyn PayLightningNodeClient>;
+	fn receive(&self) -> Option<&dyn ReceiveLightningNodeClient>;
+}
+
 /// Handle for the cln manager process.
 pub struct LightningManager {
 	db: database::Db,
@@ -73,7 +130,6 @@ pub struct LightningManager {
 	invoice_poll_interval: Duration,
 	invoice_expiry: Duration,
 	htlc_expiry_delta: BlockDelta,
-	cln_xpay_timeout: Duration,
 	mailbox_manager: Arc<crate::mailbox_manager::MailboxManager>,
 
 	/// This channel is to manage individual CLN integrations.
@@ -160,7 +216,6 @@ impl LightningManager {
 			invoice_poll_interval: config.invoice_poll_interval,
 			invoice_expiry: config.invoice_expiry,
 			htlc_expiry_delta: config.htlc_expiry_delta,
-			cln_xpay_timeout: config.cln_xpay_timeout,
 		})
 	}
 
@@ -190,7 +245,7 @@ impl LightningManager {
 	/// The highest-priority online node that supports hold invoices, if any.
 	fn hold_active_node(&self) -> Option<NodeHandle> {
 		self.node_handles.read().iter()
-			.filter(|h| h.hold_rpc.is_some())
+			.filter(|h| h.supports_invoice_generation())
 			.min_by_key(|h| h.priority)
 			.cloned()
 	}
@@ -267,9 +322,7 @@ impl LightningManager {
 	) -> anyhow::Result<()> {
 		let payment_hash = invoice.payment_hash();
 		let node = self.active_node().context("no active cln node")?;
-		let tip = node.rpc.clone().getinfo(cln_rpc::GetinfoRequest {}).await
-			.context("failed to get info from rpc")?
-			.into_inner().blockheight;
+		let tip = node.get_tip().await.context("failed to get info from rpc")?;
 
 		debug!("Selected cln node {} for bolt11 payment with payment hash {} and amount {}. \
 			Current block height is {}", node.id, payment_hash, amount, tip,
@@ -309,22 +362,13 @@ impl LightningManager {
 			.checked_sub(tip + self.htlc_expiry_delta as BlockHeight)
 			.context("HTLC expiry height is too soon to perform a lightning payment")?;
 
-		// Fire-and-forget: ClnXpayClient::pay issues the gRPC and reconciles
-		// the DB on completion, same as the old ClnXpay::pay wrapper. If the
-		// gRPC times out the payment may still succeed; the xpay monitor's
-		// sendpay stream is the source of truth.
 		trace!("Bolt11 invoice payment of {:?} sent to CLN: {}", amount, invoice);
-		let xpay_client = node.xpay.clone();
-		let retry_for = self.cln_xpay_timeout;
-		tokio::spawn(async move {
-			xpay_client.pay(
-				invoice,
-				amount,
-				max_routing_fee,
-				max_cltv_expiry_delta as BlockDelta,
-				retry_for,
-			).await;
-		});
+		node.send_bolt11_payment(
+			invoice,
+			amount,
+			max_routing_fee,
+			max_cltv_expiry_delta as BlockDelta,
+		)?;
 
 		Ok(())
 	}
@@ -358,12 +402,9 @@ impl LightningManager {
 				// payment settles off-CLN, so we don't want the HTLCs locked.
 				// NB: we only issue the RPC here, not the full cancel_invoice
 				// flow - we just set the subscription to Accepted, not Canceled.
-				let mut hold_client = self.node_by_id(subscription.lightning_node_id)
+				self.node_by_id(subscription.lightning_node_id)
 					.context("invoice cannot be canceled: node is now offline")?
-					.hold_rpc.context("node doesn't support hold anymore")?;
-				hold_client.cancel(hold_plugin::CancelRequest {
-					payment_hash: payment_hash.to_vec(),
-				}).await?;
+					.cancel_invoice(subscription.clone()).await?;
 			},
 			LightningHtlcSubscriptionStatus::Accepted |
 			LightningHtlcSubscriptionStatus::HtlcsReady |
@@ -448,7 +489,6 @@ impl LightningManager {
 		receiver_mailbox_id: Option<MailboxIdentifier>,
 	) -> anyhow::Result<Bolt11Invoice> {
 		let node = self.hold_active_node().context("no active hold-compatible cln node")?;
-		let mut hold_client = node.hold_rpc.clone().expect("hold-active node has hold_rpc");
 
 		// Reuse the invoice from any prior subscription (e.g. from a previous
 		// canceled attempt) so the payer can settle to the same payment hash.
@@ -458,27 +498,20 @@ impl LightningManager {
 		if let Some(existing) = existing_subs.first() {
 			trace!("Found existing subscription, creating new one with same invoice");
 
-			hold_client.inject(hold_plugin::InjectRequest {
-				invoice: existing.invoice.to_string(),
-				min_cltv_expiry: None,
-			}).await?;
+			let invoice = node.generate_invoice(
+				Some(existing.invoice.clone()),
+				payment_hash, amount, description, cltv_delta, self.invoice_expiry,
+			).await?;
 
 			self.db.write(async |t|
-				t.store_lightning_htlc_subscription(node.id, payment_hash, &existing.invoice).await
+				t.store_lightning_htlc_subscription(node.id, payment_hash, &invoice).await
 			).await?;
-			return Ok(existing.invoice.clone())
+			return Ok(invoice)
 		}
 
-		let res = hold_client.invoice(hold_plugin::InvoiceRequest {
-			payment_hash: payment_hash.to_vec(),
-			amount_msat: amount.to_msat(),
-			min_final_cltv_expiry: Some(cltv_delta as u64),
-			expiry: Some(self.invoice_expiry.as_secs()),
-			routing_hints: vec![],
-			description: description.map(hold_plugin::invoice_request::Description::Memo),
-		}).await?.into_inner();
-
-		let invoice = Bolt11Invoice::from_str(&res.bolt11)?;
+		let invoice = node.generate_invoice(
+			None, payment_hash, amount, description, cltv_delta, self.invoice_expiry,
+		).await?;
 		self.db.write(async |t|
 			t.store_generated_lightning_receive(
 				node.id, &invoice, amount.to_msat(), receiver_mailbox_id.as_ref(),
@@ -518,12 +551,9 @@ impl LightningManager {
 			let htlc_subscription = self.db
 				.read(async |t| t.get_htlc_subscription_by_id(subscription_id).await).await?
 				.expect("can only settle known invoice");
-			let mut hold_client = self.node_by_id(htlc_subscription.lightning_node_id)
+			self.node_by_id(htlc_subscription.lightning_node_id)
 				.context("invoice cannot be settled: node is now offline")?
-				.hold_rpc.context("node doesn't support hold anymore")?;
-			hold_client.settle(hold_plugin::SettleRequest {
-				payment_preimage: preimage.to_vec(),
-			}).await?;
+				.settle_invoice(preimage).await?;
 		}
 
 		// Update the subscription status to settled and notify waiters.
@@ -548,12 +578,9 @@ impl LightningManager {
 		let payment_hash = PaymentHash::from(*subscription.invoice.payment_hash());
 
 		// Cancel on the node that created the subscription.
-		let mut hold_client = self.node_by_id(subscription.lightning_node_id)
+		self.node_by_id(subscription.lightning_node_id)
 			.context("invoice cannot be canceled: node is now offline")?
-			.hold_rpc.context("node doesn't support hold anymore")?;
-		hold_client.cancel(hold_plugin::CancelRequest {
-			payment_hash: payment_hash.to_vec(),
-		}).await?;
+			.cancel_invoice(subscription.clone()).await?;
 
 		self.db.write(async |t| t.store_lightning_htlc_subscription_status(
 			id,
@@ -571,23 +598,8 @@ impl LightningManager {
 		offer: Offer,
 		amount: Amount,
 	) -> anyhow::Result<Bolt12Invoice> {
-		let node = self.active_node().context("no active cln node")?;
-
-		let resp = node.rpc.clone().fetch_invoice(cln_rpc::FetchinvoiceRequest {
-			offer: offer.to_string(),
-			amount_msat: Some(cln_rpc::Amount { msat: amount.to_msat() }),
-			quantity: None,
-			recurrence_counter: None,
-			recurrence_start: None,
-			recurrence_label: None,
-			timeout: None,
-			payer_note: None,
-			payer_metadata: None,
-			bip353: None,
-		}).await?.into_inner();
-
-		Bolt12Invoice::from_str(&resp.invoice)
-			.map_err(|e| anyhow!("Invalid bolt12 invoice: {:?}", e))
+		self.active_node().context("no active cln node")?
+			.fetch_bolt12_invoice(&offer, amount).await
 	}
 
 	pub fn activate(&self, uri: Uri) {
