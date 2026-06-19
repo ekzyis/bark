@@ -52,7 +52,8 @@ use ark::mailbox::MailboxIdentifier;
 
 use crate::Server;
 use crate::error::ContextExt;
-use crate::ln::cln::{ClnNodeInfo, ClnNodeOnlineState, NodeHandle, PaymentAttemptNotifier};
+use crate::ln::cln::{ClnNodeInfo, ClnNodeOnlineState, NodeHandle};
+use crate::ln::notifier::PaymentAttemptNotifier;
 use crate::ln::cln::hold::ClnHoldConfig;
 use crate::ln::cln::xpay::ClnXpayConfig;
 use crate::ln::settler::HtlcSettler;
