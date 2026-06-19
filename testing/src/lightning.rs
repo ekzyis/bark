@@ -59,8 +59,31 @@ macro_rules! lightning_test {
 				);
 				bark_sender.board_and_confirm_and_register(&ctx, btc(3)).await;
 
-				let pay = async |invoice: String| {
-					bark_sender.pay_lightning_wait(invoice, None).await;
+				// Serialize pays from the same daemon. Tests that call `pay`
+				// inside `tokio::join!` would otherwise have two concurrent
+				// `pay_lightning_wait` calls hit overlapping VTXO locks on
+				// the sender. The CLI was implicitly serialized by SQLite's
+				// file lock; the daemon is not, so we add an explicit mutex.
+				let pay_lock = Arc::new(tokio::sync::Mutex::new(()));
+				let pay = {
+					let bark_sender = bark_sender.clone();
+					let pay_lock = pay_lock.clone();
+					let ctx = &ctx;
+					async move |invoice: String| {
+						let _guard = pay_lock.lock().await;
+						// The test body may mine blocks (e.g. board confirmations
+						// for the receiver) after the sender was set up. The sender
+						// daemon's background sync lags, and its chain source caches
+						// the tip for ~1s, so a single forced sync right after mining
+						// can still read a stale tip -- the server then rejects the
+						// payment ("requested expiry is too low"). Poll until the
+						// sender's tip is current before paying: /tip and the pay's
+						// expiry both read the same cached chain.tip(), so once the
+						// poll observers the new tip the pay uses it too.
+						// This is payment-source setup, not the receiver behaviour under test.
+						$crate::wait::wait_for_chain_tip_synced(ctx, bark_sender.barkd()).await;
+						bark_sender.pay_lightning_wait(invoice, None).await;
+					}
 				};
 
 				super::$test_fn(&ctx, &lightning, &srv, pay).await;

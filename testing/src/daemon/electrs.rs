@@ -230,9 +230,9 @@ impl DaemonHelper for ElectrsHelper {
 	}
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
-		let rest_port = portpicker::pick_unused_port().expect("No ports free");
-		let electrum_port = portpicker::pick_unused_port().expect("No ports free");
-		let monitoring_port = portpicker::pick_unused_port().expect("No ports free");
+		let rest_port = crate::port::reserve_port();
+		let electrum_port = crate::port::reserve_port();
+		let monitoring_port = crate::port::reserve_port();
 
 		trace!("Reserved electrs ports = {}, {} and {}", rest_port, electrum_port, monitoring_port);
 		let mut state = self.state.lock();

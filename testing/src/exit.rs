@@ -7,7 +7,7 @@ use log::warn;
 
 use bark_json::exit::error::ExitError;
 
-use crate::{Bark, TestContext};
+use crate::{BarkLike, TestContext};
 
 /// Progresses a bark's exits until all exit transactions have been confirmed
 /// on-chain, i.e. until every exit is in the [ExitState::AwaitingDelta] state.
@@ -16,7 +16,7 @@ use crate::{Bark, TestContext};
 /// are confirmed and does NOT advance to the user's claimable height.  This is
 /// useful for tests that need to observe watchman behaviour in the window between
 /// "exit tx confirmed" and "user can claim".
-pub async fn progress_exit_until_awaiting_delta(ctx: &TestContext, bark: &Bark) {
+pub async fn progress_exit_until_awaiting_delta(ctx: &TestContext, bark: &dyn BarkLike) {
 	let mut previous = None;
 	let mut attempts = 0;
 	while attempts < 30 {
@@ -82,7 +82,7 @@ fn check_exit_requires_confirmations(exit: &ExitProgressStatus) -> bool {
 	}
 }
 
-pub async fn complete_exit(ctx: &TestContext, bark: &Bark) {
+pub async fn complete_exit(ctx: &TestContext, bark: &dyn BarkLike) {
 	let mut flip = false;
 	let mut previous = None;
 	let mut attempts = 0;
@@ -125,7 +125,7 @@ pub async fn complete_exit(ctx: &TestContext, bark: &Bark) {
 /// Top-level errors are typically transient — chain source hiccups, mempool races
 /// between status checks, and ancestor lookups — so just log and let the retry loop
 /// pick them up next iteration.
-fn process_top_level_error(bark: &Bark, response: &ExitProgressResponse) {
+fn process_top_level_error(bark: &dyn BarkLike, response: &ExitProgressResponse) {
 	if let Some(e) = &response.error {
 		match e {
 			ExitError::AncestorRetrievalFailure { txid, error } => {
@@ -147,7 +147,7 @@ fn process_top_level_error(bark: &Bark, response: &ExitProgressResponse) {
 /// Panic early if an unexpected error occurs.
 ///
 /// Returns whether a block should be generated.
-fn process_progress_status(bark: &Bark, exit: &ExitProgressStatus) -> bool {
+fn process_progress_status(bark: &dyn BarkLike, exit: &ExitProgressStatus) -> bool {
 	if let Some(e) = &exit.error {
 		match e {
 			ExitError::InsufficientConfirmedFunds { .. } => {

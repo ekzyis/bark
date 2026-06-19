@@ -68,7 +68,7 @@ async fn check_captaind_version() {
 async fn get_vtxo() {
 	let ctx = TestContext::new("server/get_vtxo").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -100,7 +100,7 @@ async fn get_vtxo() {
 async fn get_vtxo_status() {
 	let ctx = TestContext::new("server/get_vtxo_status").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(100_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -273,7 +273,7 @@ async fn cant_spend_untrusted() {
 		cfg.round_interval = Duration::from_secs(3600);
 	}).create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(200_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -361,7 +361,7 @@ async fn max_vtxo_amount() {
 		cfg.max_vtxo_amount = Some(Amount::from_sat(500_000));
 	}).create().await;
 	ctx.fund_captaind(&srv, Amount::from_int_btc(10)).await;
-	let mut bark1 = ctx.bark("bark1", &srv).funded(Amount::from_sat(1_500_000)).create().await;
+	let mut bark1 = ctx.bark_cli("bark1", &srv).funded(Amount::from_sat(1_500_000)).create().await;
 
 	let cfg_max_amount = bark1.ark_info().await.max_vtxo_amount.unwrap();
 
@@ -403,7 +403,7 @@ async fn max_vtxo_exit_depth() {
 	}).create().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
 
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
 
 	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
@@ -451,10 +451,10 @@ async fn restart_custom_cfg_server() {
 async fn restart_server_with_payments() {
 	let ctx = TestContext::new("server/restart_server_with_payments").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create_unregistered().await;
-	let bark1 = ctx.bark("bark1", &srv).create().await;
-	let bark2 = ctx.bark("bark2", &srv).create().await;
-	ctx.fund_bark(&bark1, sat(1_000_000)).await;
-	ctx.fund_bark(&bark2, sat(1_000_000)).await;
+	let bark1 = ctx.bark_cli("bark1", &srv).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
+	ctx.fund_bark_cli(&bark1, sat(1_000_000)).await;
+	ctx.fund_bark_cli(&bark2, sat(1_000_000)).await;
 
 	bark2.board(sat(800_000)).await;
 	bark1.board(sat(200_000)).await;
@@ -494,7 +494,7 @@ async fn full_round() {
 	ctx.generate_blocks(1).await;
 	let barks = join_all((1..=NB_BARKS).map(|i| {
 		let name = format!("bark{}", i);
-		ctx.bark(name, &srv).funded(sat(40_000)).create()
+		ctx.bark_cli(name, &srv).funded(sat(40_000)).create()
 	})).await;
 	ctx.generate_blocks(1).await;
 
@@ -566,7 +566,7 @@ async fn double_spend_arkoor() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 
 	// Instantiate bark
-	let bark = ctx.bark("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -688,7 +688,7 @@ async fn double_spend_round() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
 
-	let bark = ctx.bark("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -705,7 +705,7 @@ async fn test_participate_round_wrong_step() {
 	let ctx = TestContext::new("server/test_participate_round_wrong_step").await;
 
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let mut bark = ctx.bark("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	let mut bark = ctx.bark_cli("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
 	bark.board(Amount::from_sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -779,7 +779,7 @@ async fn spend_unregistered_board() {
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
 
-	let bark = ctx.bark("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark".to_string(), &proxy.address).funded(sat(1_000_000)).create().await;
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -799,7 +799,7 @@ async fn bad_round_input() {
 		cfg.round_interval = Duration::from_secs(10000000);
 		cfg.round_submit_time = Duration::from_secs(30);
 	}).create().await;
-	let bark = ctx.bark("bark", &srv).funded(btc(1)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(btc(1)).create().await;
 	bark.board_and_confirm_and_register(&ctx, btc(0.5)).await;
 	let [vtxo] = bark.client().await.spendable_vtxos().await
 		.unwrap().try_into().unwrap();
@@ -933,7 +933,7 @@ async fn reject_dust_board_cosign() {
 	}
 
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
-	let bark = ctx.bark("bark", &proxy.address).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &proxy.address).funded(sat(1_000_000)).create().await;
 
 	let err = bark.try_board_all().await.unwrap_err().to_alt_string();
 	assert!(err.contains(
@@ -967,7 +967,7 @@ async fn reject_below_minimum_board_cosign() {
 	}
 
 	let proxy = srv.start_proxy_no_mailbox(Proxy).await;
-	let bark = ctx.bark("bark", &proxy.address).funded(sat(100_000)).create().await;
+	let bark = ctx.bark_cli("bark", &proxy.address).funded(sat(100_000)).create().await;
 
 	let err = bark.try_board_all().await.unwrap_err().to_alt_string();
 	assert!(err.contains(
@@ -1032,7 +1032,7 @@ async fn reject_dust_vtxo_request() {
 	let ctx = TestContext::new("server/reject_dust_vtxo_request").await;
 	let srv = ctx.captaind("server").create().await;
 
-	let mut bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let mut bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board_all_and_confirm_and_register(&ctx).await;
 
@@ -1126,10 +1126,10 @@ async fn captaind_config_change(){
 		cfg.vtxo_exit_delta = 12;
 	}).create_unregistered().await;
 	ctx.fund_captaind(&srv, btc(10)).await;
-	let bark1 = ctx.bark("bark1", &srv).create().await;
-	let bark2 = ctx.bark("bark2", &srv).create().await;
-	ctx.fund_bark(&bark1, sat(1_000_000)).await;
-	ctx.fund_bark(&bark2, sat(1_000_000)).await;
+	let bark1 = ctx.bark_cli("bark1", &srv).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
+	ctx.fund_bark_cli(&bark1, sat(1_000_000)).await;
+	ctx.fund_bark_cli(&bark2, sat(1_000_000)).await;
 
 	bark2.board(sat(800_000)).await;
 	bark1.board(sat(200_000)).await;
@@ -1251,8 +1251,8 @@ async fn should_refuse_oor_with_invalid_attestation() {
 	let ctx = TestContext::new("server/should_refuse_oor_with_invalid_attestation").await;
 	let srv = ctx.captaind("server").create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
 
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -1299,7 +1299,7 @@ async fn should_refuse_ln_pay_with_invalid_attestation() {
 	let lightningd = ctx.lightningd("lightningd").create().await;
 	let srv = ctx.captaind("server").lightningd(&lightningd).create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -1346,8 +1346,8 @@ async fn should_refuse_oor_input_vtxo_that_is_being_exited() {
 	let ctx = TestContext::new("server/should_refuse_oor_input_vtxo_that_is_being_exited").await;
 	let srv = ctx.captaind("server").create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
 
 
 	bark.board(sat(400_000)).await;
@@ -1408,12 +1408,12 @@ async fn mailbox_post_and_process_with_auth() {
 	let ctx = TestContext::new("server/mailbox_post_and_process_with_auth").await;
 	let srv = ctx.captaind("server").create().await;
 
-	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	let _board = bark.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	let bark2 = ctx.bark("bark2", &srv).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).create().await;
 	let bark2_mailbox_kp = bark2.client().await.mailbox_keypair();
 
 	let mut mb_rpc = srv.get_mailbox_public_rpc().await;
@@ -1542,7 +1542,7 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 
 	let srv = ctx.captaind("server").lightningd(&lightningd).create().await;
 
-	let mut bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
+	let mut bark = ctx.bark_cli("bark", &srv).funded(sat(1_000_000)).create().await;
 
 	bark.board(sat(400_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
@@ -1851,8 +1851,8 @@ async fn undo_round() {
 		cfg.round_interval = Duration::from_secs(3600);
 	}).create().await;
 
-	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
-	let bark2 = ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await;
+	let bark1 = ctx.bark_cli("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark_cli("bark2", &srv).funded(sat(1_000_000)).create().await;
 
 	bark1.board(sat(800_000)).await;
 	bark2.board(sat(800_000)).await;
@@ -1892,7 +1892,7 @@ async fn board_exit_tx_prevents_registration() {
 
 	let ctx = TestContext::new("server/board_exit_tx_prevents_registration").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let bark = ctx.bark("bark1", &srv).funded(sat(200_000)).create().await;
+	let bark = ctx.bark_cli("bark1", &srv).funded(sat(200_000)).create().await;
 
 	// Board some funds.
 	let board = bark.board(sat(90_000)).await;

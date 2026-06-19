@@ -4,7 +4,7 @@ use tokio::fs;
 
 use bark::BarkNetwork;
 
-use ark_testing::{btc, sat, Bark, TestContext};
+use ark_testing::{btc, sat, BarkCli, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::util::{get_bark_chain_source_from_env, TestContextChainSource};
 
@@ -13,7 +13,7 @@ use ark_testing::util::{get_bark_chain_source_from_env, TestContextChainSource};
 async fn recover_mnemonic() {
 	let ctx = TestContext::new("bark/recover_mnemonic").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
-	let bark = ctx.bark("bark", &srv).funded(sat(2_000_000)).create().await;
+	let bark = ctx.bark_cli("bark", &srv).funded(sat(2_000_000)).create().await;
 	bark.board(sat(800_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
@@ -36,7 +36,7 @@ async fn recover_mnemonic() {
 	};
 	let datadir = ctx.datadir.join("bark_recovered_no_birthday");
 	let cfg = ctx.bark_default_cfg(&srv, bitcoind.as_deref());
-	let result = Bark::try_new_with_create_opts(
+	let result = BarkCli::try_new_with_create_opts(
 		"bark_recovered_no_birthday",
 		datadir,
 		BarkNetwork::Regtest,
@@ -71,7 +71,7 @@ async fn recover_mnemonic() {
 	};
 	let datadir = ctx.datadir.join("bark_recovered_with_birthday");
 	let cfg = ctx.bark_default_cfg(&srv, bitcoind.as_deref());
-	let recovered = Bark::try_new_with_create_opts(
+	let recovered = BarkCli::try_new_with_create_opts(
 		"bark_recovered_with_birthday",
 		datadir,
 		BarkNetwork::Regtest,

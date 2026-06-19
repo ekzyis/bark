@@ -185,7 +185,7 @@ impl ArkRpcProxyServer {
 			let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
 			let stop_rx = futures::FutureExt::map(stop_rx, |_| ());
 
-			let port = portpicker::pick_unused_port().expect("free port available");
+			let port = crate::port::reserve_port();
 			let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port);
 			let ark_server = rpc::server::ArkServiceServer::new(ArkRpcProxyWrapper {
 				proxy: ark.0.clone(),

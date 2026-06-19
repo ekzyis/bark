@@ -1,5 +1,20 @@
 use std::time::Duration;
 
+use bitcoin::Amount;
+
+/// On-chain fee paid by `board_all()`'s drain transaction (1 input, 1 board
+/// output, no change) at the default regtest `fallback_fee` of 1 sat/vB.
+///
+/// This is the fee the builder's `.boarded(B)` helper incurs, so the resulting
+/// VTXO is `B − BOARD_DRAIN_FEE` (with the default server board fee of 0). It is
+/// a deterministic constant for the standard single-funding-UTXO shape; tests
+/// that set a custom `fallback_fee_rate` or fund multiple UTXOs before boarding
+/// have a different drain fee and must compute their own.
+///
+/// NOTE: this differs from the `.board(B)` (test-body) path, which builds a tx
+/// *with* a change output and pays a larger 772-sat fee out of that change.
+pub const BOARD_DRAIN_FEE: Amount = Amount::from_sat(557);
+
 pub const BOARD_CONFIRMATIONS: u32 = 3;
 pub const ROUND_CONFIRMATIONS: u32 = 6;
 pub const OFFBOARD_CONFIRMATIONS: u32 = 0;

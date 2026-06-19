@@ -350,9 +350,9 @@ impl DaemonHelper for BitcoindHelper {
 
 	async fn make_reservations(&self) -> anyhow::Result<()> {
 		let mut state = self.state.lock();
-		state.rpc_port = Some(portpicker::pick_unused_port().expect("A port is free"));
-		state.p2p_port = Some(portpicker::pick_unused_port().expect("A port is free"));
-		state.zmq_port = Some(portpicker::pick_unused_port().expect("A port is free"));
+		state.rpc_port = Some(crate::port::reserve_port());
+		state.p2p_port = Some(crate::port::reserve_port());
+		state.zmq_port = Some(crate::port::reserve_port());
 
 		Ok(())
 	}
@@ -363,6 +363,13 @@ impl DaemonHelper for BitcoindHelper {
 		let regtest_dir = self.config.datadir.join("regtest");
 		if !regtest_dir.exists() {
 			if let Some(snapshot_dir) = &self.config.snapshot_dir {
+				// Hold a shared lock for the whole copy so we never read a
+				// snapshot that `snapshot::ensure_snapshot` is concurrently
+				// rebuilding under its exclusive lock. Copying a partial
+				// `regtest` (missing `wallets/central`) or a directory
+				// mid-`remove_dir_all` caused flaky "failed to load wallet" /
+				// "cannot stat .../regtest" startup panics.
+				let _snapshot_guard = snapshot::lock_shared(snapshot_dir)?;
 				debug!("Copying snapshot from {:?}", snapshot_dir);
 				let status = Command::new("cp")
 					.arg("-a")

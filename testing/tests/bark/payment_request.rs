@@ -37,8 +37,8 @@ async fn parse_payment_request() {
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
 
-	let uri_builder_bark = ctx.bark("bark1", &srv).create().await;
-	let uri_parser_bark = ctx.bark("bark2", &srv).funded(sat(200_000)).create().await;
+	let uri_builder_bark = ctx.bark_cli("bark1", &srv).create().await;
+	let uri_parser_bark = ctx.bark_cli("bark2", &srv).funded(sat(200_000)).create().await;
 
 	// Fee estimation needs a VTXO to spend.
 	let [vtxo] = uri_parser_bark

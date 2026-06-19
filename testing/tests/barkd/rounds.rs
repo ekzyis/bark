@@ -1,11 +1,10 @@
 use std::time::Duration;
 
 use ark_testing::{btc, sat, TestContext};
-use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::util::FutureExt;
 use server_log::RoundFinished;
 
-use super::helpers::{wait_for_boards_synced, wait_for_onchain_balance, wait_for_rounds_complete};
+use ark_testing::wait::{wait_for_chain_tip_synced, wait_for_rounds_complete};
 
 /// Verify that the daemon's round-event loop automatically schedules a
 /// maintenance refresh for VTXOs approaching expiry. Triggers a round on
@@ -16,12 +15,7 @@ async fn maintenance_refresh_auto_barkd() {
 	let ctx = TestContext::new("barkd/maintenance_refresh_auto_barkd").await;
 
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
-	let barkd = ctx.barkd("barkd1", &srv).funded(sat(100_000)).create().await;
-
-	wait_for_onchain_balance(&barkd, sat(100_000)).await;
-	barkd.board_all().await;
-	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-	wait_for_boards_synced(&barkd).await;
+	let barkd = ctx.barkd("barkd1", &srv).boarded(sat(100_000)).create().await;
 
 	let vtxos_before = barkd.vtxos(None).await;
 	assert_eq!(vtxos_before.len(), 1, "should have one vtxo after boarding");
@@ -30,6 +24,12 @@ async fn maintenance_refresh_auto_barkd() {
 	// Push the vtxo within the refresh expiry threshold so the daemon
 	// considers it due for maintenance.
 	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+
+	// The daemon evaluates maintenance against its (1s-cached) chain tip when
+	// the round Attempt arrives. Wait until barkd has actually observed the new
+	// tip, otherwise it can evaluate against a stale height, not see the vtxo as
+	// due, and never join the round.
+	wait_for_chain_tip_synced(&ctx, &barkd).await;
 
 	// Subscribe before triggering so we can't miss the log.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();

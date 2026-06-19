@@ -14,7 +14,7 @@ use tokio::fs;
 use crate::constants::BOARD_CONFIRMATIONS;
 use crate::daemon::barkd::{Barkd, BarkdChainSource};
 use crate::daemon::watchmand::Watchmand;
-use crate::{Bark, Bitcoind, Captaind, Lightningd, LightningdConfig};
+use crate::{Bark, BarkCli, Bitcoind, Captaind, Lightningd, LightningdConfig};
 use crate::util::FutureExt;
 use super::TestContext;
 
@@ -256,9 +256,10 @@ impl<'a> BarkdBuilder<'a> {
 	}
 }
 
-// ── BarkBuilder ─────────────────────────────────────────────────────
+// Builds a `BarkCli` (legacy CLI-exec test client) for tests that need
+// CLI-specific behaviour. Most tests should use `BarkBuilder` instead.
 
-pub struct BarkBuilder<'a> {
+pub struct BarkCliBuilder<'a> {
 	ctx: &'a TestContext,
 	name: String,
 	srv: &'a dyn super::ToArkUrl,
@@ -271,9 +272,9 @@ pub struct BarkBuilder<'a> {
 	mod_cfg: Option<Box<dyn FnOnce(&mut bark::Config)>>,
 }
 
-impl<'a> BarkBuilder<'a> {
+impl<'a> BarkCliBuilder<'a> {
 	pub(super) fn new(ctx: &'a TestContext, name: impl AsRef<str>, srv: &'a dyn super::ToArkUrl) -> Self {
-		BarkBuilder {
+		BarkCliBuilder {
 			ctx,
 			name: name.as_ref().to_string(),
 			srv,
@@ -308,14 +309,11 @@ impl<'a> BarkBuilder<'a> {
 		self
 	}
 
-	/// Override the chain source address (esplora or bitcoind, whichever
-	/// the test context uses) with e.g. a .onion address.
 	pub fn chain_address(mut self, addr: impl Into<String>) -> Self {
 		self.chain_address = Some(addr.into());
 		self
 	}
 
-	/// Route non-local traffic through a SOCKS5 proxy.
 	pub fn socks5_proxy(mut self, proxy: impl Into<String>) -> Self {
 		self.socks5_proxy = Some(proxy.into());
 		self
@@ -326,11 +324,11 @@ impl<'a> BarkBuilder<'a> {
 		self
 	}
 
-	pub async fn create(self) -> Bark {
+	pub async fn create(self) -> BarkCli {
 		self.try_create().await.unwrap()
 	}
 
-	pub async fn try_create(self) -> anyhow::Result<Bark> {
+	pub async fn try_create(self) -> anyhow::Result<BarkCli> {
 		let bitcoind = if self.ctx.electrs.is_some() {
 			None
 		} else if self.own_bitcoind {
@@ -358,7 +356,7 @@ impl<'a> BarkBuilder<'a> {
 		}
 
 		let datadir = self.ctx.datadir.join(&self.name);
-		let bark = Bark::try_new(&self.name, datadir, BarkNetwork::Regtest, cfg, bitcoind).await?;
+		let bark = BarkCli::try_new(&self.name, datadir, BarkNetwork::Regtest, cfg, bitcoind).await?;
 
 		let fund_amount = self.fund_amount.or_else(|| {
 			if self.board_amounts.is_empty() {
@@ -368,7 +366,7 @@ impl<'a> BarkBuilder<'a> {
 			}
 		});
 		if let Some(amount) = fund_amount {
-			self.ctx.fund_bark(&bark, amount).await;
+			self.ctx.fund_bark_cli(&bark, amount).await;
 		}
 		if !self.board_amounts.is_empty() {
 			for amount in &self.board_amounts {
@@ -377,6 +375,147 @@ impl<'a> BarkBuilder<'a> {
 			}
 			self.ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 			bark.sync().await;
+		}
+
+		Ok(bark)
+	}
+}
+
+// Builds a daemon-backed `Bark` wrapper. Spins up a barkd daemon and
+// wraps it so test bodies see the same surface as the old CLI-exec
+// `Bark`. Advanced options (`own_bitcoind`, `server_address`,
+// `chain_address`, `socks5_proxy`) are captured but not yet honoured;
+// tests that need them must use `ctx.bark_cli(...)`.
+
+pub struct BarkBuilder<'a> {
+	ctx: &'a TestContext,
+	name: String,
+	srv: &'a dyn super::ToArkUrl,
+	own_bitcoind: bool,
+	fund_amount: Option<Amount>,
+	board_amount: Option<Amount>,
+	server_address: Option<String>,
+	chain_address: Option<String>,
+	socks5_proxy: Option<String>,
+	mod_cfg: Option<Box<dyn FnOnce(&mut bark::Config)>>,
+}
+
+impl<'a> BarkBuilder<'a> {
+	pub(super) fn new(ctx: &'a TestContext, name: impl AsRef<str>, srv: &'a dyn super::ToArkUrl) -> Self {
+		BarkBuilder {
+			ctx,
+			name: name.as_ref().to_string(),
+			srv,
+			own_bitcoind: false,
+			fund_amount: None,
+			board_amount: None,
+			server_address: None,
+			chain_address: None,
+			socks5_proxy: None,
+			mod_cfg: None,
+		}
+	}
+
+	pub fn own_bitcoind(mut self) -> Self {
+		self.own_bitcoind = true;
+		self
+	}
+
+	pub fn funded(mut self, amount: Amount) -> Self {
+		self.fund_amount = Some(amount);
+		self
+	}
+
+	/// Provide `amount` of on-chain coins to the bark's wallet and then
+	/// board it all into Ark. Returns once the board tx is confirmed and
+	/// the resulting VTXO has been registered with the Ark server.
+	pub fn boarded(mut self, amount: Amount) -> Self {
+		self.board_amount = Some(amount);
+		self
+	}
+
+	pub fn server_address(mut self, addr: impl Into<String>) -> Self {
+		self.server_address = Some(addr.into());
+		self
+	}
+
+	pub fn chain_address(mut self, addr: impl Into<String>) -> Self {
+		self.chain_address = Some(addr.into());
+		self
+	}
+
+	pub fn socks5_proxy(mut self, proxy: impl Into<String>) -> Self {
+		self.socks5_proxy = Some(proxy.into());
+		self
+	}
+
+	pub fn cfg(mut self, f: impl FnOnce(&mut bark::Config) + 'static) -> Self {
+		self.mod_cfg = Some(Box::new(f));
+		self
+	}
+
+	pub async fn create(self) -> Bark {
+		self.try_create().await.unwrap()
+	}
+
+	pub async fn try_create(self) -> anyhow::Result<Bark> {
+		let (chain_source, owned_bitcoind) = if let Some(electrs) = &self.ctx.electrs {
+			(BarkdChainSource::Esplora(electrs.rest_url()), None)
+		} else {
+			let bd = self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await;
+			let chain_source = BarkdChainSource::Bitcoind {
+				url: bd.rpc_url(),
+				cookie: bd.rpc_cookie(),
+			};
+			(chain_source, Some(bd))
+		};
+
+		let datadir = self.ctx.datadir.join(&self.name);
+
+		let mut cfg = self.ctx.bark_default_cfg(
+			self.srv, owned_bitcoind.as_ref().map(|b| b as &Bitcoind),
+		);
+		if let Some(addr) = self.server_address {
+			cfg.server_address = addr;
+		}
+		if let Some(addr) = self.chain_address {
+			if cfg.esplora_address.is_some() {
+				cfg.esplora_address = Some(addr);
+			} else {
+				cfg.bitcoind_address = Some(addr);
+			}
+		}
+		cfg.socks5_proxy = self.socks5_proxy;
+		if let Some(mod_cfg) = self.mod_cfg {
+			mod_cfg(&mut cfg);
+		}
+		// Suppress unused warning on Phase 1 — `own_bitcoind` is captured but
+		// not yet honoured (the daemon always creates its own bitcoind when
+		// no electrs is configured).
+		let _ = self.own_bitcoind;
+
+		std::fs::create_dir_all(&datadir).unwrap();
+		let config_toml = toml::to_string(&cfg).unwrap();
+		std::fs::write(datadir.join("config.toml"), config_toml).unwrap();
+
+		let daemon = Barkd::new(
+			&self.name, datadir.clone(), self.srv.ark_url(), chain_source, owned_bitcoind,
+		);
+		daemon.start().await.expect("failed to start barkd");
+		daemon.create_wallet().await.expect("failed to create barkd wallet");
+
+		let bark = Bark::from_barkd(daemon, datadir, cfg, None);
+
+		if let Some(amount) = self.board_amount {
+			self.ctx.fund_bark(&bark, amount).await;
+			bark.barkd().onchain_sync().await;
+			bark.board_all().await;
+			self.ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+			bark.barkd().sync_until_boards_registered().await;
+		}
+
+		if let Some(amount) = self.fund_amount {
+			self.ctx.fund_bark(&bark, amount).await;
 		}
 
 		Ok(bark)
