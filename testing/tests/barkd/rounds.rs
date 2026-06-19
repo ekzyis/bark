@@ -4,7 +4,7 @@ use ark_testing::{btc, sat, TestContext};
 use ark_testing::util::FutureExt;
 use server_log::RoundFinished;
 
-use ark_testing::wait::wait_for_rounds_complete;
+use ark_testing::wait::{wait_for_chain_tip_synced, wait_for_rounds_complete};
 
 /// Verify that the daemon's round-event loop automatically schedules a
 /// maintenance refresh for VTXOs approaching expiry. Triggers a round on
@@ -24,6 +24,12 @@ async fn maintenance_refresh_auto_barkd() {
 	// Push the vtxo within the refresh expiry threshold so the daemon
 	// considers it due for maintenance.
 	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+
+	// The daemon evaluates maintenance against its (1s-cached) chain tip when
+	// the round Attempt arrives. Wait until barkd has actually observed the new
+	// tip, otherwise it can evaluate against a stale height, not see the vtxo as
+	// due, and never join the round.
+	wait_for_chain_tip_synced(&ctx, &barkd).await;
 
 	// Subscribe before triggering so we can't miss the log.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
