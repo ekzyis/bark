@@ -67,6 +67,8 @@ async fn arkoor_send_receive() {
 	assert_eq!(send_movement.time.completed_at.is_some(), true);
 	assert_eq!(send_movement.metadata, None);
 
+	// this is needed as the movement might not have been registered yet
+	wait_for_history_count(bark2.barkd(), 1).await;
 	let receive_movement = bark2.history().await.last().cloned().unwrap();
 	assert_eq!(receive_movement.status, MovementStatus::Successful);
 	assert_eq!(receive_movement.subsystem.name, "bark.arkoor");
