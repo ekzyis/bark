@@ -26,20 +26,16 @@ use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use cln_rpc::plugins::hold::{self as hold_plugin, hold_client::HoldClient};
 use lightning_invoice::Bolt11Invoice;
-use tokio::sync::{broadcast, Notify};
 use tonic::transport::{Channel, Uri};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, Preimage};
 use cln_rpc::node_client::NodeClient;
 
 use crate::ln::node_manager::{
-	NodeState, OnlineLightningNodeClient, PayLightningNodeClient, ReceiveLightningNodeClient,
+	CheckContext, NodeInfo, NodeState, OnlineLightningNodeClient,
+	PayLightningNodeClient, ReceiveLightningNodeClient,
 };
-use crate::ln::settler::HtlcSettler;
-use crate::sync::SyncManager;
-use crate::system::RuntimeManager;
-use crate::config;
-use crate::database;
+use crate::config::{self, Config};
 use crate::database::ln::{LightningHtlcSubscription, LightningNodeId};
 use crate::telemetry;
 
@@ -282,16 +278,72 @@ impl ReceiveLightningNodeClient for ClnNodeClient {
 	}
 }
 
+/// Build the configured CLN nodes into backend-tagged [`NodeInfo`]s.
+///
+/// Adding another backend means adding a sibling builder and merging its
+/// iterator into the supervisor's node map.
+pub(crate) fn build_nodes(config: &Config) -> impl Iterator<Item = (Uri, NodeInfo)> + '_ {
+	let hold_config = ClnHoldConfig {
+		invoice_check_interval: config.invoice_check_interval,
+		receive_htlc_forward_timeout: config.receive_htlc_forward_timeout,
+		track_all_base_delay: config.track_all_base_delay,
+		max_track_all_delay: config.max_track_all_delay,
+	};
+	let xpay_config = ClnXpayConfig {
+		invoice_check_interval: config.invoice_check_interval,
+		cln_xpay_timeout: config.cln_xpay_timeout,
+		check_base_delay: config.invoice_check_base_delay,
+		max_check_delay: config.max_invoice_check_delay,
+	};
+
+	config.cln_array.iter().map(move |conf| {
+		let node = ClnNodeInfo::new(conf.clone(), hold_config.clone(), xpay_config.clone());
+		(conf.uri.clone(), NodeInfo::Cln(node))
+	})
+}
+
 #[derive(Debug)]
 pub struct ClnNodeInfo {
 	pub(crate) uri: Uri,
 	pub(crate) config: config::Lightningd,
-	pub(crate) state: NodeState,
+	pub(crate) hold_config: ClnHoldConfig,
+	pub(crate) xpay_config: ClnXpayConfig,
+	pub(crate) state: NodeState<ClnNodeOnlineState>,
 }
 
 impl ClnNodeInfo {
+	pub(crate) fn new(
+		config: config::Lightningd,
+		hold_config: ClnHoldConfig,
+		xpay_config: ClnXpayConfig,
+	) -> ClnNodeInfo {
+		ClnNodeInfo {
+			uri: config.uri.clone(),
+			config,
+			hold_config,
+			xpay_config,
+			state: NodeState::Offline,
+		}
+	}
+
+	// Read-side seam accessors mirrored by `NodeInfo`; see the note there.
+	#[allow(dead_code)]
+	pub(crate) fn uri(&self) -> &Uri {
+		&self.uri
+	}
+
+	#[allow(dead_code)]
+	pub(crate) fn priority(&self) -> u8 {
+		self.config.priority
+	}
+
+	/// The published handle for this node when online, otherwise `None`.
+	pub(crate) fn online_handle(&self) -> Option<NodeHandle> {
+		self.state.online().map(|state| state.handle(self.config.priority))
+	}
+
 	/// Set new status and print a log for the record.
-	pub(crate) fn set_state(&mut self, new_state: NodeState) {
+	pub(crate) fn set_state(&mut self, new_state: NodeState<ClnNodeOnlineState>) {
 		let uri = &self.uri;
 		if let NodeState::Invalid { ref msg } = new_state {
 			error!("Marking CLN node with URI {uri} as invalid: {msg}");
@@ -303,19 +355,100 @@ impl ClnNodeInfo {
 		self.state = new_state;
 	}
 
-	pub(crate) async fn try_connect(
-		&mut self,
-		db: &database::Db,
-		expected_network: bitcoin::Network,
-		monitor_config: &ClnHoldConfig,
-		xpay_config: &ClnXpayConfig,
-		payment_update_tx: &broadcast::Sender<PaymentHash>,
-		rtmgr: &RuntimeManager,
-		waker: &Arc<Notify>,
-		sync_manager: &Arc<SyncManager>,
-		mailbox_manager: &Arc<crate::mailbox_manager::MailboxManager>,
-		settler: &Arc<HtlcSettler>,
-	) -> anyhow::Result<LightningNodeId> {
+	/// Per-node lifecycle step: watch monitor liveness when online, reconnect
+	/// when offline/errored, do nothing in terminal states. Returns the node
+	/// id when a NEW online connection was established so the supervisor can
+	/// refresh its `node_by_id` index.
+	pub(crate) async fn check(&mut self, ctx: &CheckContext) -> Option<LightningNodeId> {
+		let uri = self.uri.clone();
+		match self.state {
+			NodeState::Online(ref mut rt) => {
+				// check if the monitor is still running
+				if !rt.monitor.as_ref().expect("online").is_running() {
+					match rt.monitor.take().unwrap().wait().await {
+						Ok(Err(e)) => {
+							let new_state = NodeState::error(format!("{:?}", e));
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state)
+						},
+						Ok(Ok(())) => {
+							error!("ClnHold for {uri} unexpectedly exited without error");
+							let new_state = NodeState::Offline;
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state);
+						},
+						Err(e) => {
+							if e.is_panic() {
+								error!("ClnHold for {uri} thread paniced!");
+							}
+							let new_state = NodeState::error(e);
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state);
+						},
+					}
+				// check if xpay is still running
+				} else if !rt.xpay.as_ref().expect("online").is_running() {
+					match rt.xpay.take().unwrap().wait().await {
+						Ok(Err(e)) => {
+							let new_state = NodeState::error(format!("{:?}", e));
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state)
+						},
+						Ok(Ok(())) => {
+							error!("ClnXpay for {uri} unexpectedly exited without error");
+							let new_state = NodeState::Offline;
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state);
+						},
+						Err(e) => {
+							let msg = e.to_string();
+							if let Ok(p) = e.try_into_panic() {
+								error!("ClnXpay for {uri} thread paniced!: {:?}", p);
+							}
+							let new_state = NodeState::error(msg);
+							telemetry::set_lightning_node_state(
+								uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+							);
+							self.set_state(new_state);
+						},
+					}
+				}
+				None
+			},
+			NodeState::Offline | NodeState::Error { .. } => {
+				trace!("Trying to connect to offline node at {}", uri);
+				match self.try_connect(ctx).await {
+					Ok(id) => {
+						info!("Successfully connected to CLN node at {}", uri);
+						Some(id)
+					},
+					Err(e) => {
+						trace!("Failed to connect to CLN node at {}: {:#}", uri, e);
+						if let Ok(state) = e.downcast::<NodeState<ClnNodeOnlineState>>() {
+							telemetry::set_lightning_node_state(
+								uri.clone(), None, None, state.kind(),
+							);
+							self.set_state(state);
+						}
+						None
+					}
+				}
+			},
+			NodeState::Invalid { .. } | NodeState::Disabled => None, // do nothing anymore
+		}
+	}
+
+	async fn try_connect(&mut self, ctx: &CheckContext) -> anyhow::Result<LightningNodeId> {
 		let mut rpc = self.config.build_grpc_client().await.context("failed to connect rpc")?;
 		let hold_rpc = self.config.build_hold_client().await.context("failed to connect hold rpc")?;
 
@@ -324,48 +457,49 @@ impl ClnNodeInfo {
 			.into_inner();
 
 		let network = bitcoin::Network::from_str(info.network.as_str())
-			.context(NodeState::invalid("network invalid"))?;
+			.context(NodeState::<ClnNodeOnlineState>::invalid("network invalid"))?;
 
-		if network != expected_network {
-			let msg = format!("network is {network} instead of {expected_network}");
-			return Err(anyhow::Error::msg(msg.clone()).context(NodeState::invalid(msg)));
+		if network != ctx.network {
+			let msg = format!("network is {network} instead of {}", ctx.network);
+			return Err(anyhow::Error::msg(msg.clone())
+				.context(NodeState::<ClnNodeOnlineState>::invalid(msg)));
 		}
 
 		let pubkey = PublicKey::from_slice(&info.id.to_vec())
-			.context(NodeState::invalid("malformed pubkey"))?;
+			.context(NodeState::<ClnNodeOnlineState>::invalid("malformed pubkey"))?;
 
-		let (id, _) = db.write(async |t| t.register_lightning_node(&pubkey).await).await?;
+		let (id, _) = ctx.db.write(async |t| t.register_lightning_node(&pubkey).await).await?;
 
 		info!("Succesfully connected to cln node with uri {}", self.uri);
 		let monitor = ClnHold::start(
-			rtmgr.clone(),
-			waker.clone(),
-			db.clone(),
-			payment_update_tx.clone(),
+			ctx.rtmgr.clone(),
+			ctx.waker.clone(),
+			ctx.db.clone(),
+			ctx.payment_update_tx.clone(),
 			id,
 			hold_rpc.clone(),
-			monitor_config.clone(),
-			sync_manager.clone(),
-			mailbox_manager.clone(),
+			self.hold_config.clone(),
+			ctx.sync_manager.clone(),
+			ctx.mailbox_manager.clone(),
 		).await.context("failed to start ClnHold")?;
 
 		let xpay = ClnXpay::start(
-			rtmgr.clone(),
-			waker.clone(),
-			db.clone(),
-			payment_update_tx.clone(),
+			ctx.rtmgr.clone(),
+			ctx.waker.clone(),
+			ctx.db.clone(),
+			ctx.payment_update_tx.clone(),
 			id,
 			rpc.clone(),
-			xpay_config.clone(),
-			settler.clone(),
-			mailbox_manager.clone(),
+			self.xpay_config.clone(),
+			ctx.settler.clone(),
+			ctx.mailbox_manager.clone(),
 		).await.context("failed to start ClnXpay")?;
 
 		let online = ClnNodeOnlineState {
 			id, pubkey, rpc, hold_rpc,
 			monitor: Some(monitor),
 			xpay: Some(xpay),
-			xpay_timeout: xpay_config.cln_xpay_timeout,
+			xpay_timeout: self.xpay_config.cln_xpay_timeout,
 		};
 		let new_state = NodeState::Online(online);
 		telemetry::set_lightning_node_state(

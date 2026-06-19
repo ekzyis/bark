@@ -50,11 +50,10 @@ use ark::mailbox::MailboxIdentifier;
 
 use crate::Server;
 use crate::error::ContextExt;
-use crate::ln::cln::{ClnNodeInfo, ClnNodeOnlineState, NodeHandle};
+use crate::ln::cln::{self, ClnNodeInfo, NodeHandle};
 use crate::ln::notifier::PaymentAttemptNotifier;
-use crate::ln::cln::hold::ClnHoldConfig;
-use crate::ln::cln::xpay::ClnXpayConfig;
 use crate::ln::settler::HtlcSettler;
+use crate::mailbox_manager::MailboxManager;
 use crate::sync::SyncManager;
 use crate::system::RuntimeManager;
 use crate::config::Config;
@@ -167,18 +166,8 @@ impl LightningManager {
 		let (payment_update_tx, payment_update_rx) = broadcast::channel(256);
 		let node_handles = Arc::new(parking_lot::RwLock::new(Vec::new()));
 
-		let hold_config = ClnHoldConfig {
-			invoice_check_interval: config.invoice_check_interval,
-			receive_htlc_forward_timeout: config.receive_htlc_forward_timeout,
-			track_all_base_delay: config.track_all_base_delay,
-			max_track_all_delay: config.max_track_all_delay,
-		};
-		let xpay_config = ClnXpayConfig {
-			invoice_check_interval: config.invoice_check_interval,
-			cln_xpay_timeout: config.cln_xpay_timeout,
-			check_base_delay: config.invoice_check_base_delay,
-			max_check_delay: config.max_invoice_check_delay,
-		};
+		let nodes: HashMap<Uri, NodeInfo> = cln::build_nodes(config).collect();
+		let node_by_id = HashMap::with_capacity(nodes.len());
 		let proc = LightningManagerProcess {
 			db: db.clone(),
 			rtmgr,
@@ -186,8 +175,6 @@ impl LightningManager {
 
 			ctrl_rx,
 			node_handles: node_handles.clone(),
-			hold_config,
-			xpay_config,
 			sync_manager,
 			mailbox_manager: mailbox_manager.clone(),
 			settler: settler.clone(),
@@ -195,12 +182,8 @@ impl LightningManager {
 			payment_update_tx: payment_update_tx.clone(),
 
 			network: config.network,
-			nodes: config.cln_array.iter().map(|conf| (conf.uri.clone(), ClnNodeInfo {
-				uri: conf.uri.clone(),
-				config: conf.clone(),
-				state: NodeState::Offline,
-			})).collect(),
-			node_by_id: HashMap::with_capacity(config.cln_array.len()),
+			nodes,
+			node_by_id,
 		};
 		info!("Starting LightningManager thread... nb_nodes={}", proc.nodes.len());
 		tokio::spawn(proc.run(config.cln_reconnect_interval));
@@ -726,9 +709,9 @@ pub(crate) async fn post_lightning_receive_notification(
 }
 
 #[derive(Debug)]
-pub enum NodeState {
+pub enum NodeState<OnlineState> {
 	Offline,
-	Online(ClnNodeOnlineState),
+	Online(OnlineState),
 	Error {
 		msg: String,
 	},
@@ -779,7 +762,7 @@ impl NodeStateKind {
 	}
 }
 
-impl NodeState {
+impl<OnlineState> NodeState<OnlineState> {
 	pub fn kind(&self) -> NodeStateKind {
 		match &self {
 			Self::Offline => NodeStateKind::Offline,
@@ -789,6 +772,25 @@ impl NodeState {
 			Self::Disabled => NodeStateKind::Disabled,
 		}
 	}
+
+	/// The online state, if this node is currently online.
+	pub(crate) fn online(&self) -> Option<&OnlineState> {
+		match self {
+			Self::Online(s) => Some(s),
+			_ => None,
+		}
+	}
+
+	/// Mutable access to the online state, if this node is currently online.
+	// Part of the state seam; backends mutate online state in-place via this.
+	#[allow(dead_code)]
+	pub(crate) fn online_mut(&mut self) -> Option<&mut OnlineState> {
+		match self {
+			Self::Online(s) => Some(s),
+			_ => None,
+		}
+	}
+
 	pub(crate) fn error(msg: impl fmt::Display) -> Self {
 		NodeState::Error { msg: msg.to_string() }
 	}
@@ -797,14 +799,92 @@ impl NodeState {
 	}
 }
 
-impl fmt::Display for NodeState {
+impl<OnlineState> fmt::Display for NodeState<OnlineState> {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 	    match self {
 			NodeState::Offline => f.write_str("offline"),
-			NodeState::Online(i) => write!(f, "online: {}", i.id),
+			NodeState::Online(_) => f.write_str("online"),
 			NodeState::Error { msg } => write!(f, "error: {}", msg),
 			NodeState::Invalid { msg } => write!(f, "invalid: {}", msg),
 			NodeState::Disabled => f.write_str("disabled"),
+		}
+	}
+}
+
+/// Shared services a backend needs to (re)connect a node and spawn its
+/// monitors. Built once per maintenance pass by the supervisor and handed to
+/// each node's [`NodeInfo::check`].
+pub(crate) struct CheckContext {
+	pub(crate) db: database::Db,
+	pub(crate) rtmgr: RuntimeManager,
+	pub(crate) waker: Arc<Notify>,
+	pub(crate) network: bitcoin::Network,
+	pub(crate) payment_update_tx: broadcast::Sender<PaymentHash>,
+	pub(crate) sync_manager: Arc<SyncManager>,
+	pub(crate) mailbox_manager: Arc<MailboxManager>,
+	pub(crate) settler: Arc<HtlcSettler>,
+}
+
+/// Backend-tagged node-info. The supervisor is generic over the backend; each
+/// variant owns a backend-specific node-info struct and the manager only ever
+/// drives nodes through the delegating methods below. Adding a backend means
+/// adding a variant here (and its `build_nodes` builder).
+pub(crate) enum NodeInfo {
+	Cln(ClnNodeInfo),
+}
+
+// Some accessors (`uri`, `priority`, `is_online`) are part of the backend
+// seam: they round out the read-side of the node abstraction for callers a new
+// backend will add, even though the current supervisor doesn't need them yet.
+#[allow(dead_code)]
+impl NodeInfo {
+	pub(crate) fn uri(&self) -> &Uri {
+		match self {
+			NodeInfo::Cln(n) => n.uri(),
+		}
+	}
+
+	pub(crate) fn priority(&self) -> u8 {
+		match self {
+			NodeInfo::Cln(n) => n.priority(),
+		}
+	}
+
+	pub(crate) fn state_kind(&self) -> NodeStateKind {
+		match self {
+			NodeInfo::Cln(n) => n.state.kind(),
+		}
+	}
+
+	pub(crate) fn is_online(&self) -> bool {
+		self.state_kind() == NodeStateKind::Online
+	}
+
+	/// The published handle for this node when online, otherwise `None`.
+	pub(crate) fn online_handle(&self) -> Option<NodeHandle> {
+		match self {
+			NodeInfo::Cln(n) => n.online_handle(),
+		}
+	}
+
+	pub(crate) fn set_disabled(&mut self) {
+		match self {
+			NodeInfo::Cln(n) => n.set_state(NodeState::Disabled),
+		}
+	}
+
+	pub(crate) fn set_offline(&mut self) {
+		match self {
+			NodeInfo::Cln(n) => n.set_state(NodeState::Offline),
+		}
+	}
+
+	/// Run the per-node lifecycle step (liveness check / reconnect). Returns
+	/// the node id when a NEW online connection was established this pass, so
+	/// the supervisor can refresh its `node_by_id` index.
+	pub(crate) async fn check(&mut self, ctx: &CheckContext) -> Option<LightningNodeId> {
+		match self {
+			NodeInfo::Cln(n) => n.check(ctx).await,
 		}
 	}
 }
@@ -829,12 +909,10 @@ struct LightningManagerProcess {
 	node_handles: Arc<parking_lot::RwLock<Vec<NodeHandle>>>,
 
 	network: bitcoin::Network,
-	nodes: HashMap<Uri, ClnNodeInfo>,
+	nodes: HashMap<Uri, NodeInfo>,
 	node_by_id: HashMap<LightningNodeId, Uri>,
-	hold_config: ClnHoldConfig,
-	xpay_config: ClnXpayConfig,
 	sync_manager: Arc<SyncManager>,
-	mailbox_manager: Arc<crate::mailbox_manager::MailboxManager>,
+	mailbox_manager: Arc<MailboxManager>,
 	settler: Arc<HtlcSettler>,
 }
 
@@ -843,108 +921,30 @@ impl LightningManagerProcess {
 	/// nodes. Called after every maintenance pass and state change so the
 	/// manager's getters route to nodes that were online as of the last pass.
 	fn publish(&self) {
-		let handles = self.nodes.values().filter_map(|node| {
-			let NodeState::Online(ref state) = node.state else { return None };
-			Some(state.handle(node.config.priority))
-		}).collect();
+		let handles = self.nodes.values().filter_map(|node| node.online_handle()).collect();
 		*self.node_handles.write() = handles;
 	}
 
+	/// Snapshot the shared services backends need to (re)connect and spawn
+	/// monitors, cloning the supervisor's handles.
+	fn build_check_context(&self) -> CheckContext {
+		CheckContext {
+			db: self.db.clone(),
+			rtmgr: self.rtmgr.clone(),
+			waker: self.waker.clone(),
+			network: self.network,
+			payment_update_tx: self.payment_update_tx.clone(),
+			sync_manager: self.sync_manager.clone(),
+			mailbox_manager: self.mailbox_manager.clone(),
+			settler: self.settler.clone(),
+		}
+	}
+
 	async fn check_nodes(&mut self) {
+		let ctx = self.build_check_context();
 		for (uri, node) in self.nodes.iter_mut() {
-			match node.state {
-				NodeState::Online(ref mut rt) => {
-					// check if the monitor is still running
-					if !rt.monitor.as_ref().expect("online").is_running() {
-						match rt.monitor.take().unwrap().wait().await {
-							Ok(Err(e)) => {
-								let new_state = NodeState::error(format!("{:?}", e));
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state)
-							},
-							Ok(Ok(())) => {
-								error!("ClnHold for {uri} unexpectedly exited without error");
-								let new_state = NodeState::Offline;
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state);
-							},
-							Err(e) => {
-								if e.is_panic() {
-									error!("ClnHold for {uri} thread paniced!");
-								}
-								let new_state = NodeState::error(e);
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state);
-							},
-						}
-					// check if xpay is still running
-					} else if !rt.xpay.as_ref().expect("online").is_running() {
-						match rt.xpay.take().unwrap().wait().await {
-							Ok(Err(e)) => {
-								let new_state = NodeState::error(format!("{:?}", e));
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state)
-							},
-							Ok(Ok(())) => {
-								error!("ClnXpay for {uri} unexpectedly exited without error");
-								let new_state = NodeState::Offline;
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state);
-							},
-							Err(e) => {
-								let msg = e.to_string();
-								if let Ok(p) = e.try_into_panic() {
-									error!("ClnXpay for {uri} thread paniced!: {:?}", p);
-								}
-								let new_state = NodeState::error(msg);
-								telemetry::set_lightning_node_state(
-									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
-								);
-								node.set_state(new_state);
-							},
-						}
-					}
-				},
-				NodeState::Offline | NodeState::Error { .. } => {
-					trace!("Trying to connect to offline node at {}", uri);
-					match node.try_connect(
-						&self.db,
-						self.network,
-						&self.hold_config,
-						&self.xpay_config,
-						&self.payment_update_tx,
-						&self.rtmgr,
-						&self.waker,
-						&self.sync_manager,
-						&self.mailbox_manager,
-						&self.settler,
-					).await {
-						Ok(id) => {
-							info!("Successfully connected to CLN node at {}", uri);
-							self.node_by_id.insert(id, node.uri.clone());
-						},
-						Err(e) => {
-							trace!("Failed to connect to CLN node at {}: {:#}", uri, e);
-							if let Ok(state) = e.downcast::<NodeState>() {
-								telemetry::set_lightning_node_state(
-									uri.clone(), None, None, state.kind(),
-								);
-								node.set_state(state);
-							}
-						}
-					}
-				},
-				NodeState::Invalid { .. } | NodeState::Disabled => {}, // do nothing anymore
+			if let Some(id) = node.check(&ctx).await {
+				self.node_by_id.insert(id, uri.clone());
 			}
 		}
 
@@ -959,35 +959,34 @@ impl LightningManagerProcess {
 			return;
 		};
 
-		let disable = match &node.state {
-			NodeState::Online(_) => {
+		let disable = match node.state_kind() {
+			NodeStateKind::Online => {
 				info!("ClnNode {uri} was Online and is now disabled.");
 				true
 			}
-			NodeState::Error { .. } => {
+			NodeStateKind::Error => {
 				info!("ClnNode {uri} was in Error and is now disabled.");
 				true
 			}
-			NodeState::Offline => {
+			NodeStateKind::Offline => {
 				info!("ClnNode {uri} was Offline and is now disabled.");
 				true
 			}
-			NodeState::Disabled => {
+			NodeStateKind::Disabled => {
 				info!("ClnNode {uri} is already disabled.");
 				false
 			}
-			NodeState::Invalid { .. } => {
+			NodeStateKind::Invalid => {
 				info!("ClnNode {uri} is invalid.");
 				false
 			}
 		};
 
 		if disable {
-			let new_state = NodeState::Disabled;
+			node.set_disabled();
 			telemetry::set_lightning_node_state(
-				uri.clone(), None, None, new_state.kind(),
+				uri.clone(), None, None, NodeStateKind::Disabled,
 			);
-			node.set_state(new_state);
 			// Drop the node from the snapshot so getters stop routing to it.
 			self.publish();
 		}
@@ -999,24 +998,24 @@ impl LightningManagerProcess {
 			return;
 		};
 
-		let enable = match &node.state {
-			NodeState::Online(_) => {
+		let enable = match node.state_kind() {
+			NodeStateKind::Online => {
 				info!("ClnNode with {uri} is already Online (not disabled).");
 				false
 			},
-			NodeState::Error { .. } => {
+			NodeStateKind::Error => {
 				info!("ClnNode with {uri} is in state Error (not disabled).");
 				false
 			},
-			NodeState::Offline => {
+			NodeStateKind::Offline => {
 				info!("ClnNode with {uri} is in state Offline (not disabled).");
 				false
 			},
-			NodeState::Disabled => {
+			NodeStateKind::Disabled => {
 				info!("ClnNode with {uri} was disabled and is now enabled.");
 				true
 			},
-			NodeState::Invalid { .. } => {
+			NodeStateKind::Invalid => {
 				info!("ClnNode with {uri} is invalid.");
 				false
 			},
@@ -1026,11 +1025,10 @@ impl LightningManagerProcess {
 			// NB: mark Offline (not Disabled) so check_nodes reconnects the
 			// node, and nudge the supervisor so it happens on the next loop
 			// iteration rather than waiting for the reconnect interval.
-			let new_state = NodeState::Offline;
+			node.set_offline();
 			telemetry::set_lightning_node_state(
-				uri.clone(), None, None, new_state.kind(),
+				uri.clone(), None, None, NodeStateKind::Offline,
 			);
-			node.set_state(new_state);
 			self.waker.notify_one();
 		}
 	}
