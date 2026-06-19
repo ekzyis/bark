@@ -18,7 +18,6 @@ use bitcoin_ext::{AmountExt, BlockHeight};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
 use crate::database::{Checkpoint, Tx};
-use crate::telemetry;
 
 /// Identifier by which lightning nodes are stored in the database.
 pub type LightningNodeId = i64;
@@ -307,14 +306,15 @@ impl<'t> Tx<'t> {
 		Ok(())
 	}
 
+	/// Returns `None` when the optimistic-lock predicate missed.
 	pub async fn update_lightning_payment_attempt_status(
 		&self,
 		old_payment_attempt: &LightningPaymentAttempt,
 		new_status: LightningPaymentStatus,
 		new_payment_error: Option<&str>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<Option<DateTime<Local>>> {
 		// We want to preserve any previous error message in case we don't have a new one.
-		if let Some(error) = new_payment_error {
+		let row = if let Some(error) = new_payment_error {
 			let stmt = self.prepare("
 				UPDATE lightning_payment_attempt
 				SET status = $3,
@@ -323,7 +323,7 @@ impl<'t> Tx<'t> {
 				WHERE id = $1 AND updated_at = $2
 				RETURNING updated_at;
 			").await?;
-			self.query_one(
+			self.query_opt(
 				&stmt,
 				&[
 					&old_payment_attempt.id,
@@ -331,7 +331,7 @@ impl<'t> Tx<'t> {
 					&new_status,
 					&error
 				]
-			).await?;
+			).await?
 		} else {
 			let stmt = self.prepare("
 				UPDATE lightning_payment_attempt
@@ -340,17 +340,17 @@ impl<'t> Tx<'t> {
 				WHERE id = $1 AND updated_at = $2
 				RETURNING updated_at;
 			").await?;
-			self.query_one(
+			self.query_opt(
 				&stmt,
 				&[
 					&old_payment_attempt.id,
 					&old_payment_attempt.updated_at,
 					&new_status
 				]
-			).await?;
+			).await?
 		};
 
-		Ok(())
+		Ok(row.map(|r| r.get("updated_at")))
 	}
 
 	/// Update a payment attempt with final result (status, final amount).
@@ -498,12 +498,16 @@ impl<'t> Tx<'t> {
 	///
 	/// There is currently only idempotency for an Accepted status as we don't
 	/// want the `accepted_at` time to change on duplicate updates to `Accepted`.
+	/// Update the subscription status. Returns `true` if the row actually
+	/// transitioned (prior status differed). Callers that gate side-effects
+	/// on the transition (e.g. one-shot telemetry) read the bool; callers
+	/// that only need the write can ignore it.
 	pub async fn store_lightning_htlc_subscription_status(
 		&self,
 		id: i64,
 		status: LightningHtlcSubscriptionStatus,
 		lowest_incoming_htlc_expiry: Option<BlockHeight>,
-	) -> anyhow::Result<()> {
+	) -> anyhow::Result<bool> {
 		// Set accepted_at when transitioning to Accepted status
 		let set_accepted_at = status == LightningHtlcSubscriptionStatus::Accepted;
 
@@ -518,17 +522,17 @@ impl<'t> Tx<'t> {
 		let query = format!(
 			"UPDATE lightning_htlc_subscription \
 			SET status = $2{expiry_clause}{accepted_at_clause}, updated_at = NOW() \
-			WHERE id = $1{accepted_at_check}",
+			WHERE id = $1 AND status <> $2{accepted_at_check}",
 		);
 
 		let stmt = self.prepare(&query).await?;
-		if let Some(expiry) = lowest_incoming_htlc_expiry {
-			self.execute(&stmt, &[&id, &status, &(expiry as i64)]).await?;
+		let rows_affected = if let Some(expiry) = lowest_incoming_htlc_expiry {
+			self.execute(&stmt, &[&id, &status, &(expiry as i64)]).await?
 		} else {
-			self.execute(&stmt, &[&id, &status]).await?;
-		}
+			self.execute(&stmt, &[&id, &status]).await?
+		};
 
-		Ok(())
+		Ok(rows_affected == 1)
 	}
 
 	/// Cancel the latest receive subscription for `payment_hash` as part of
@@ -1034,14 +1038,6 @@ impl<'t> Tx<'t> {
 		let updated_at = self.update_lightning_payment_attempt_result(
 			attempt, status, payment_error, final_amount_msat,
 		).await?;
-
-		let amount_msat = final_amount_msat.unwrap_or(attempt.amount_msat);
-
-		telemetry::add_lightning_payment(
-			attempt.lightning_node_id,
-			amount_msat,
-			status,
-		);
 
 		Ok(updated_at.is_some())
 	}
