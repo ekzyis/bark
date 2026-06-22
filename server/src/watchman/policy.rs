@@ -280,15 +280,15 @@ impl ActionContextFetcher<'_> {
 			Action::Progress { deadline: Some(d), .. } if self.chain_tip_height > *d => {
 				slog!(ProgressDeadlineExceeded,
 					vtxo_id: vtxo.id(),
-					deadline: *d,
-					current_height: self.chain_tip_height,
+					deadline_block_height: *d,
+					block_height: self.chain_tip_height,
 				);
 			},
 			Action::Claim { deadline: Some(d) } if self.chain_tip_height > *d => {
 				slog!(ClaimDeadlineExceeded,
 					vtxo_id: vtxo.id(),
-					deadline: *d,
-					current_height: self.chain_tip_height,
+					deadline_block_height: *d,
+					block_height: self.chain_tip_height,
 				);
 			},
 			Action::Wait | Action::Progress { .. } | Action::Claim { .. } => {},

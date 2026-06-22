@@ -16,10 +16,22 @@ pub use crate::msgs::*;
 
 
 /// Trait implemented by all our trace log messages.
+///
+/// `SUBSYSTEM` is a coarse label (e.g. `"lightning"`, `"rounds"`) used to group
+/// related events. It is emitted as a top-level `slog_subsystem` field alongside
+/// `slog_id`, so log aggregators can index/filter by it without parsing message
+/// names. Implementations that don't set it inherit the default `"base"`.
+///
+/// `OPERATION` is a subsystem-scoped flow tag (e.g. `"send"`/`"receive"` for
+/// lightning, or `"start"`/`"finalize"` for rounds). Emitted as `slog_operation`.
+/// Defaults to `"misc"` for events that don't fit a specific operation bucket;
+/// the per-subsystem `impl_slog_<sub>_misc!` macros leave this default in place.
 pub trait LogMsg: Sized + Send + fmt::Debug + Serialize + DeserializeOwned + 'static {
 	const LOGID: &'static str;
 	const LEVEL: tracing::Level;
 	const MSG: &'static str;
+	const SUBSYSTEM: &'static str = "base";
+	const OPERATION: &'static str = "misc";
 }
 
 #[derive(Debug)]
@@ -41,6 +53,8 @@ pub struct ParsedRecord<'a> {
 	pub filename: Option<&'a str>,
 	pub line_number: Option<u32>,
 	pub slog_id: Option<&'a str>,
+	pub slog_subsystem: Option<&'a str>,
+	pub slog_operation: Option<&'a str>,
 	/// The fields of the structured log struct
 	#[serde(borrow)]
 	pub slog_data: Option<&'a serde_json::value::RawValue>,
@@ -364,13 +378,13 @@ mod test {
 		let json = capture(|| {
 			tracing::info!(
 				slog_id = "RegisteredBoard",
-				slog_data_json = r#"{"vtxo":"abc:0","amount":50083}"#,
+				slog_data_json = r#"{"vtxo_utxo":"abc:0","amount":50083}"#,
 				"registered board vtxo",
 			);
 		});
 
 		// The slog data is hoisted to a top-level `slog_data` object with queryable fields...
-		assert_eq!(json["slog_data"]["vtxo"], serde_json::json!("abc:0"));
+		assert_eq!(json["slog_data"]["vtxo_utxo"], serde_json::json!("abc:0"));
 		assert_eq!(json["slog_data"]["amount"], serde_json::json!(50083));
 		// ...and the raw escaped string field is gone.
 		assert!(json.get("slog_data_json").is_none(), "raw string should be replaced: {json}");

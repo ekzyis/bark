@@ -78,13 +78,13 @@ impl BlockIndex {
 	fn update_tip(&self, tip: BlockRef) {
 		self.chain_tip_tx.send_replace(tip);
 		telemetry::set_block_height(tip.height);
-		slog!(TipUpdated, height: tip.height, hash: tip.hash);
+		slog!(TipUpdated, block_height: tip.height, hash: tip.hash);
 	}
 
 	fn update_sync_height(&self, tip: BlockRef) {
 		self.sync_height_tx.send_replace(tip);
 		telemetry::set_sync_height(tip.height);
-		slog!(SyncedToHeight, height: tip.height, hash: tip.hash);
+		slog!(SyncedToHeight, block_height: tip.height, hash: tip.hash);
 	}
 
 	/// Returns the latest observed tip of the Bitcoin blockchain.

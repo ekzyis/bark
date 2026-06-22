@@ -144,7 +144,7 @@ impl Server {
 			vtxo.check_spendable_for_oor(chain_tip, *spending_txid)?;
 		}
 
-		slog!(LightningPayHtlcsRequested, payment_hash, expiry);
+		slog!(LightningPayHtlcsRequested, payment_hash, expiry_block_height: expiry);
 
 		let (builder, _) = self.cosign_oor_with_builder(builder).await?;
 		Ok(builder.cosign_response())
@@ -248,8 +248,8 @@ impl Server {
 			htlc_vtxo_ids,
 		).await?;
 
-		slog!(LightningPaymentInitiated, payment_hash, amount: payment_amount, fee,
-			min_expiry: min_expiry_height,
+		slog!(LightningPaymentInitiated, payment_hash,
+			amount: payment_amount, fee, min_expiry_block_height: min_expiry_height,
 		);
 		Ok(())
 	}
@@ -572,7 +572,9 @@ impl Server {
 		let mut sub = self.db.read(async |t| t.get_htlc_subscription_by_payment_hash(payment_hash).await).await?
 			.not_found([payment_hash], "no pending payment with this payment hash")?;
 
-		slog!(LightningReceivePrepareRequested, payment_hash, user_pubkey, htlc_recv_expiry);
+		slog!(LightningReceivePrepareRequested, payment_hash, user_pubkey,
+			expiry_block_height: htlc_recv_expiry,
+		);
 
 		// first check whether we're in the right state to do this
 		match sub.status {
@@ -734,7 +736,9 @@ impl Server {
 		let vtxo_policy = cosign_request.requests.first()
 			.and_then(|r| r.outputs.first())
 			.map(|o| o.policy.clone()).context("no destination VTXO policy present")?;
-		slog!(LightningReceiveClaimRequested, payment_hash, payment_preimage, vtxo_policy: vtxo_policy.clone());
+		slog!(LightningReceiveClaimRequested,
+			payment_hash, preimage: payment_preimage, vtxo_policy: vtxo_policy.clone(),
+		);
 
 		let sub = self.db.read(async |t| t.get_htlc_subscription_by_payment_hash(payment_hash).await).await?
 			.not_found([payment_hash], "no pending payment with this payment hash")?;
@@ -794,7 +798,7 @@ impl Server {
 			amount: sub.amount(),
 			policy: vtxo_policy,
 		};
-		slog!(LightningReceiveClaimed, payment_hash, payment_preimage, vtxo_request);
+		slog!(LightningReceiveClaimed, payment_hash, preimage: payment_preimage, vtxo_request);
 
 		Ok(builder.cosign_response())
 	}

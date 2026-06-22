@@ -12,66 +12,68 @@ use bitcoin_ext::BlockHeight;
 pub struct DuplicateSecretHash {
 	pub hash: sha256::Hash,
 }
-impl_slog!(DuplicateSecretHash, ERROR, "preimage-hash pair duplicate");
+impl_slog_watchman!(DuplicateSecretHash, ERROR, "preimage-hash pair duplicate");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressMissingSignature {
 	pub vtxo_id: VtxoId,
 	pub txid: Txid,
 }
-impl_slog!(ProgressMissingSignature, WARN, "progress transaction exists but signature is missing");
+impl_slog_watchman!(ProgressMissingSignature, WARN,
+	"progress transaction exists but signature is missing");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDeadlineExceeded {
 	pub vtxo_id: VtxoId,
-	pub deadline: BlockHeight,
-	pub current_height: BlockHeight,
+	pub deadline_block_height: BlockHeight,
+	pub block_height: BlockHeight,
 }
-impl_slog!(ClaimDeadlineExceeded, WARN, "claim deadline exceeded");
+impl_slog_watchman!(ClaimDeadlineExceeded, WARN, "claim deadline exceeded");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressDeadlineExceeded {
 	pub vtxo_id: VtxoId,
-	pub deadline: BlockHeight,
-	pub current_height: BlockHeight,
+	pub deadline_block_height: BlockHeight,
+	pub block_height: BlockHeight,
 }
-impl_slog!(ProgressDeadlineExceeded, WARN, "progress deadline exceeded");
+impl_slog_watchman!(ProgressDeadlineExceeded, WARN, "progress deadline exceeded");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchmanAddedVtxo {
-	pub id: VtxoId,
+	pub vtxo_id: VtxoId,
 }
-impl_slog!(WatchmanAddedVtxo, TRACE, "added VTXO to frontier");
+impl_slog_watchman!(WatchmanAddedVtxo, TRACE, "added VTXO to frontier");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchmanAddedFundingTx {
 	pub txid: Txid,
 	pub nb_vtxos: usize,
 }
-impl_slog!(WatchmanAddedFundingTx, INFO, "Added funding tx to frontier");
+impl_slog_watchman!(WatchmanAddedFundingTx, INFO, "Added funding tx to frontier");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimChunkBroadcastFailure {
 	pub error: String,
-	pub vtxos: Vec<VtxoId>,
+	pub vtxo_ids: Vec<VtxoId>,
 }
-impl_slog!(ClaimChunkBroadcastFailure, WARN, "Failed to broadcast claim chunk");
+impl_slog_watchman!(ClaimChunkBroadcastFailure, WARN,
+	"Failed to broadcast claim chunk");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimBroadcastFailure {
 	pub error: String,
 	pub vtxo_id: VtxoId,
 }
-impl_slog!(ClaimBroadcastFailure, WARN, "Failed to broadcast claim");
+impl_slog_watchman!(ClaimBroadcastFailure, WARN, "Failed to broadcast claim");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreparingVtxoClaim {
 	pub vtxo_id: VtxoId,
 	pub policy: VtxoPolicyKind,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
-	pub value: Amount,
+	pub amount: Amount,
 }
-impl_slog!(PreparingVtxoClaim, DEBUG, "Broadcast claim transaction");
+impl_slog_watchman!(PreparingVtxoClaim, DEBUG, "Broadcast claim transaction");
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,13 +83,13 @@ pub struct ClaimBroadcast {
 	#[serde(with = "crate::serde_utils::fee_rate")]
 	pub fee_rate: FeeRate,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
-	pub total_input_value: Amount,
+	pub total_input_amount: Amount,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
-	pub total_output_value: Amount,
+	pub total_output_amount: Amount,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
 	pub fee: Amount,
 }
-impl_slog!(ClaimBroadcast, INFO, "Broadcast claim transaction");
+impl_slog_watchman!(ClaimBroadcast, INFO, "Broadcast claim transaction");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoMoreConfirmedFunds {
@@ -96,7 +98,7 @@ pub struct NoMoreConfirmedFunds {
 	pub balance: Amount,
 	pub address: bitcoin::Address<NetworkUnchecked>,
 }
-impl_slog!(NoMoreConfirmedFunds, WARN, "No more confirmed funds in wallet");
+impl_slog_watchman!(NoMoreConfirmedFunds, WARN, "No more confirmed funds in wallet");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressCpfpFailure {
@@ -104,14 +106,16 @@ pub struct ProgressCpfpFailure {
 	pub txid: Txid,
 	pub error: String,
 }
-impl_slog!(ProgressCpfpFailure, WARN, "Failed to create CPFP for a progress tx");
+impl_slog_watchman!(ProgressCpfpFailure, WARN,
+	"Failed to create CPFP for a progress tx");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BroadcastingDependentTx {
 	pub child_txid: Txid,
 	pub parent_txid: Txid,
 }
-impl_slog!(BroadcastingDependentTx, DEBUG, "Broadcasting a dependent tx for a progress tx");
+impl_slog_watchman!(BroadcastingDependentTx, DEBUG,
+	"Broadcasting a dependent tx for a progress tx");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressBroadcast {
@@ -119,4 +123,5 @@ pub struct ProgressBroadcast {
 	pub cpfp_txid: Txid,
 	pub vtxo_id: VtxoId,
 }
-impl_slog!(ProgressBroadcast, INFO, "Broadcast progress transaction with CPFP");
+impl_slog_watchman!(ProgressBroadcast, INFO,
+	"Broadcast progress transaction with CPFP");

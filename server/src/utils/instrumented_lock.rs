@@ -41,7 +41,7 @@ impl<T> InstrumentedLock<T> {
 		let started = Instant::now();
 		let guard = self.inner.lock().await;
 		let waited = started.elapsed();
-		slog!(LockAcquired, name: self.name.clone(), waited);
+		slog!(LockAcquired, name: self.name.clone(), wait_duration: waited);
 		InstrumentedLockGuard {
 			name: self.name.clone(),
 			held_since: Instant::now(),
@@ -54,7 +54,7 @@ impl<T> InstrumentedLock<T> {
 		let started = Instant::now();
 		let guard = self.inner.clone().lock_owned().await;
 		let waited = started.elapsed();
-		slog!(LockAcquired, name: self.name.clone(), waited);
+		slog!(LockAcquired, name: self.name.clone(), wait_duration: waited);
 		InstrumentedOwnedLockGuard {
 			name: self.name.clone(),
 			held_since: Instant::now(),
@@ -85,7 +85,7 @@ impl<'a, T> DerefMut for InstrumentedLockGuard<'a, T> {
 impl<'a, T> Drop for InstrumentedLockGuard<'a, T> {
 	fn drop(&mut self) {
 		let held = self.held_since.elapsed();
-		slog!(LockReleased, name: self.name.clone(), held);
+		slog!(LockReleased, name: self.name.clone(), held_duration: held);
 	}
 }
 
@@ -111,6 +111,6 @@ impl<T> DerefMut for InstrumentedOwnedLockGuard<T> {
 impl<T> Drop for InstrumentedOwnedLockGuard<T> {
 	fn drop(&mut self) {
 		let held = self.held_since.elapsed();
-		slog!(LockReleased, name: self.name.clone(), held);
+		slog!(LockReleased, name: self.name.clone(), held_duration: held);
 	}
 }

@@ -9,6 +9,35 @@ use ark::rounds::RoundSeq;
 use ark::vtxo::VtxoPolicyKind;
 use bitcoin_ext::BlockHeight;
 
+use crate::LogMsg;
+
+
+/// Marker trait for events in the `rounds` subsystem. Every implementor carries
+/// a `round_seq: RoundSeq` field; the [`impl_slog_round!`] macro generates the
+/// impl and enforces this at compile time. Events that don't have a round_seq
+/// (e.g. cleanup jobs, hArk-level events) use plain `impl_slog!` with
+/// `subsystem = "rounds"` instead.
+pub trait RoundLogMsg: LogMsg {
+	fn round_seq(&self) -> RoundSeq;
+}
+
+/// Round events that happen during a numbered attempt within a round. Every
+/// implementor carries an `attempt_seq: usize` field; the per-operation macros
+/// (`impl_slog_round_register!`, `_sign!`, `_finalize!`) generate the impl and
+/// enforce the field at compile time.
+pub trait RoundAttemptLogMsg: RoundLogMsg {
+	fn attempt_seq(&self) -> usize;
+}
+
+/// Round events in the `finalize` phase. In addition to what
+/// [`RoundAttemptLogMsg`] requires, every finalize event carries a
+/// `server_duration: Duration` field; [`impl_slog_round_finalize!`] generates
+/// the impl and enforces this at compile time.
+pub trait RoundFinalizeLogMsg: RoundAttemptLogMsg {
+	fn server_duration(&self) -> Duration;
+}
+
+
 // ****************************************************************************
 // * Round start
 // ****************************************************************************
@@ -17,7 +46,7 @@ use bitcoin_ext::BlockHeight;
 pub struct RoundStarted {
 	pub round_seq: RoundSeq,
 }
-impl_slog!(RoundStarted, INFO, "Round started");
+impl_slog_round_start!(RoundStarted, INFO, "Round started");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptingRound {
@@ -28,10 +57,10 @@ pub struct AttemptingRound {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(AttemptingRound, DEBUG, "Initiating a round attempt");
+impl_slog_round_start!(AttemptingRound, DEBUG, "Initiating a round attempt");
 
 // ****************************************************************************
-// * Round start
+// * Payment registration
 // ****************************************************************************
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,57 +71,63 @@ pub struct RoundPaymentRegistrationFailed {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundPaymentRegistrationFailed, TRACE, "Participant failed to register a payment");
+impl_slog_round_register!(RoundPaymentRegistrationFailed, TRACE,
+	"Participant failed to register a payment");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoDuplicateInput {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub vtxo: VtxoId,
+	pub vtxo_id: VtxoId,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserVtxoDuplicateInput, TRACE, "user attempted to spend same input vtxo twice");
+impl_slog_round_register!(RoundUserVtxoDuplicateInput, TRACE,
+	"user attempted to spend same input vtxo twice");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoAlreadyRegistered {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub vtxo: VtxoId,
+	pub vtxo_id: VtxoId,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserVtxoAlreadyRegistered, TRACE, "user attempted to spend vtxo already registered in round");
+impl_slog_round_register!(RoundUserVtxoAlreadyRegistered, TRACE,
+	"user attempted to spend vtxo already registered in round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoNotAllowed {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub vtxo: VtxoId,
+	pub vtxo_id: VtxoId,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserVtxoNotAllowed, TRACE, "user attempted to spend vtxo not allowed in this round");
+impl_slog_round_register!(RoundUserVtxoNotAllowed, TRACE,
+	"user attempted to spend vtxo not allowed in this round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoInFlux {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub vtxo: VtxoId,
+	pub vtxo_id: VtxoId,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserVtxoInFlux, TRACE, "user attempted to submit vtxo already in flux to round");
+impl_slog_round_register!(RoundUserVtxoInFlux, TRACE,
+	"user attempted to submit vtxo already in flux to round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserVtxoUnknown {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub vtxo: Option<VtxoId>,
+	pub vtxo_id: Option<VtxoId>,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserVtxoUnknown, TRACE, "user attempted to spend unknown vtxo");
+impl_slog_round_register!(RoundUserVtxoUnknown, TRACE,
+	"user attempted to spend unknown vtxo");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserDuplicateCosignPubkey {
@@ -102,9 +137,8 @@ pub struct RoundUserDuplicateCosignPubkey {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserDuplicateCosignPubkey, TRACE,
-	"user attempted to register two payments with the same cosign pubkey",
-);
+impl_slog_round_register!(RoundUserDuplicateCosignPubkey, TRACE,
+	"user attempted to register two payments with the same cosign pubkey");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserBadNbNonces {
@@ -114,9 +148,8 @@ pub struct RoundUserBadNbNonces {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserBadNbNonces, TRACE,
-	"user attempted to register output vtxo with incorrect number of cosign nonces",
-);
+impl_slog_round_register!(RoundUserBadNbNonces, TRACE,
+	"user attempted to register output vtxo with incorrect number of cosign nonces");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundUserBadOutputAmount {
@@ -127,78 +160,80 @@ pub struct RoundUserBadOutputAmount {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundUserBadOutputAmount, TRACE,
-	"user requested an output with an amount exceeding maximum vtxo amount",
-);
+impl_slog_round_register!(RoundUserBadOutputAmount, TRACE,
+	"user requested an output with an amount exceeding maximum vtxo amount");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundPaymentRegistered {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub nb_inputs: usize,
-	pub nb_outputs: usize,
+	pub nb_input_vtxo_ids: usize,
+	pub nb_output_vtxo_ids: usize,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 	pub unlock_hash: UnlockHash,
 }
-impl_slog!(RoundPaymentRegistered, TRACE, "Registered payment from a participant");
+impl_slog_round_register!(RoundPaymentRegistered, TRACE,
+	"Registered payment from a participant");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegatedRoundParticipationRegistered {
-	pub input_vtxos: Vec<VtxoId>,
+	pub input_vtxo_ids: Vec<VtxoId>,
 	pub unlock_hash: UnlockHash,
 }
-impl_slog!(DelegatedRoundParticipationRegistered, TRACE,
-	"Registered a non-interactive (delegated) round participation",
-);
+impl_slog_round_register_misc!(DelegatedRoundParticipationRegistered, TRACE,
+	"Registered a non-interactive (delegated) round participation");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullRound {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub nb_outputs: usize,
+	pub nb_output_vtxo_ids: usize,
 	pub max_output_vtxos: usize,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(FullRound, INFO, "Round is full, no longer adding payments");
+impl_slog_round_register!(FullRound, INFO,
+	"Round is full, no longer adding payments");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoRoundPayments {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
 	#[serde(with = "crate::serde_utils::duration_millis")]
-	pub max_round_submit_time: Duration,
+	pub max_round_submit_duration: Duration,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(NoRoundPayments, INFO, "Nothing to do this round, sitting it out...");
+impl_slog_round_register!(NoRoundPayments, INFO,
+	"Nothing to do this round, sitting it out...");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceivedRoundPayments {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
-	pub input_volume: Amount,
-	pub input_count: usize,
-	pub output_count: usize,
+	pub total_input_amount: Amount,
+	pub nb_input_vtxo_ids: usize,
+	pub nb_output_vtxo_ids: usize,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 	#[serde(with = "crate::serde_utils::duration_millis")]
-	pub max_round_submit_time: Duration,
+	pub max_round_submit_duration: Duration,
 }
-impl_slog!(ReceivedRoundPayments, INFO, "Finished collecting round payments");
+impl_slog_round_register!(ReceivedRoundPayments, INFO,
+	"Finished collecting round payments");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NeedNewRound {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
 	#[serde(with = "crate::serde_utils::duration_millis")]
-	pub max_round_sign_time: Duration,
+	pub max_round_sign_duration: Duration,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(NeedNewRound, INFO, "New round is required...");
+impl_slog_round_register!(NeedNewRound, INFO, "New round is required...");
 
 // ****************************************************************************
 // * VTXO signatures
@@ -208,12 +243,13 @@ impl_slog!(NeedNewRound, INFO, "New round is required...");
 pub struct ConstructingRoundVtxoTree {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub tip_block_height: BlockHeight,
-	pub vtxo_expiry_block_height: BlockHeight,
+	pub block_height: BlockHeight,
+	pub expiry_block_height: BlockHeight,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(ConstructingRoundVtxoTree, DEBUG, "Beginning VTXO tree construction and signing");
+impl_slog_round_sign!(ConstructingRoundVtxoTree, DEBUG,
+	"Beginning VTXO tree construction and signing");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendVtxoProposal {
@@ -222,17 +258,19 @@ pub struct SendVtxoProposal {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(SendVtxoProposal, DEBUG, "Sending VTXO tree propsals to participants");
+impl_slog_round_sign!(SendVtxoProposal, DEBUG,
+	"Sending VTXO tree propsals to participants");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DroppingLateVtxoSignatureVtxos {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
-	pub disallowed_vtxos: Vec<VtxoId>,
+	pub disallowed_vtxo_ids: Vec<VtxoId>,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(DroppingLateVtxoSignatureVtxos, TRACE, "Dropping VTXOs from the round because we didn't receive the participants VTXO tree signature in time");
+impl_slog_round_sign!(DroppingLateVtxoSignatureVtxos, TRACE,
+	"Dropping VTXOs from the round because we didn't receive the participants VTXO tree signature in time");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VtxoSignatureRegistrationFailed {
@@ -242,7 +280,8 @@ pub struct VtxoSignatureRegistrationFailed {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(VtxoSignatureRegistrationFailed, INFO, "Participant failed to provide a valid VTXO tree signature");
+impl_slog_round_sign!(VtxoSignatureRegistrationFailed, INFO,
+	"Participant failed to provide a valid VTXO tree signature");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundVtxoSignaturesRegistered {
@@ -253,7 +292,8 @@ pub struct RoundVtxoSignaturesRegistered {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub client_duration: Duration,
 }
-impl_slog!(RoundVtxoSignaturesRegistered, TRACE, "Registered VTXO tree signatures from a participant");
+impl_slog_round_sign!(RoundVtxoSignaturesRegistered, TRACE,
+	"Registered VTXO tree signatures from a participant");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceivedRoundVtxoSignatures {
@@ -262,9 +302,10 @@ pub struct ReceivedRoundVtxoSignatures {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 	#[serde(with = "crate::serde_utils::duration_millis")]
-	pub max_round_sign_time: Duration,
+	pub max_round_sign_duration: Duration,
 }
-impl_slog!(ReceivedRoundVtxoSignatures, DEBUG, "Finished receiving VTXO tree signatures");
+impl_slog_round_sign!(ReceivedRoundVtxoSignatures, DEBUG,
+	"Finished receiving VTXO tree signatures");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatedSignedVtxoTree {
@@ -274,7 +315,8 @@ pub struct CreatedSignedVtxoTree {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(CreatedSignedVtxoTree, DEBUG, "Created the final signed VTXO tree, ready to broadcast to participants");
+impl_slog_round_sign!(CreatedSignedVtxoTree, DEBUG,
+	"Created the final signed VTXO tree, ready to broadcast to participants");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestartMissingVtxoSigs {
@@ -283,7 +325,8 @@ pub struct RestartMissingVtxoSigs {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(RestartMissingVtxoSigs, DEBUG, "Restarting round because of missing VTXO tree signatures");
+impl_slog_round_sign!(RestartMissingVtxoSigs, DEBUG,
+	"Restarting round because of missing VTXO tree signatures");
 
 // ****************************************************************************
 // * Round end
@@ -299,9 +342,8 @@ pub struct BroadcastRoundFundingTx {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(BroadcastRoundFundingTx, INFO,
-	"Broadcasted round transaction to the network and all participants"
-);
+impl_slog_round_finalize!(BroadcastRoundFundingTx, INFO,
+	"Broadcasted round transaction to the network and all participants");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundVtxoCreated {
@@ -312,19 +354,19 @@ pub struct RoundVtxoCreated {
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(RoundVtxoCreated, DEBUG, "New VTXO created in round");
+impl_slog_round_finalize!(RoundVtxoCreated, DEBUG, "New VTXO created in round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundFinished {
 	pub round_seq: RoundSeq,
 	pub attempt_seq: usize,
 	pub txid: Txid,
-	pub vtxo_expiry_block_height: BlockHeight,
+	pub expiry_block_height: BlockHeight,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
-	pub nb_input_vtxos: usize,
+	pub nb_input_vtxo_ids: usize,
 }
-impl_slog!(RoundFinished, INFO, "Round finished");
+impl_slog_round_finalize!(RoundFinished, INFO, "Round finished");
 
 // ****************************************************************************
 // * hArk leaf and forfeit signing
@@ -335,7 +377,7 @@ pub struct HarkLeafSigned {
 	pub vtxo_id: VtxoId,
 	pub funding_txid: Txid,
 }
-impl_slog!(HarkLeafSigned, TRACE, "signed hArk leaf output");
+impl_slog_round_hark!(HarkLeafSigned, TRACE, "signed hArk leaf output");
 
 // ****************
 // * general hArk *
@@ -346,7 +388,8 @@ pub struct RoundParticipationRejected {
 	pub unlock_hash: UnlockHash,
 	pub reason: String,
 }
-impl_slog!(RoundParticipationRejected, DEBUG, "rejected hArk participation for round");
+impl_slog_round_hark!(RoundParticipationRejected, DEBUG,
+	"rejected hArk participation for round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundForfeitNonceCleanup {
@@ -354,7 +397,8 @@ pub struct RoundForfeitNonceCleanup {
 	pub removed_unfinished: usize,
 	pub remaining: usize,
 }
-impl_slog!(RoundForfeitNonceCleanup, DEBUG, "cleaned up hArk round forfeit nonce sessions");
+impl_slog_round_hark!(RoundForfeitNonceCleanup, DEBUG,
+	"cleaned up hArk round forfeit nonce sessions");
 
 // ****************************************************************************
 // * general round
@@ -365,13 +409,13 @@ pub struct RoundError {
 	pub round_seq: RoundSeq,
 	pub error: String,
 }
-impl_slog!(RoundError, ERROR, "error during round, restarting");
+impl_slog_round!(RoundError, ERROR, "error during round, restarting");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundSyncError {
 	pub error: String,
 }
-impl_slog!(RoundSyncError, WARN, "onchain wallet sync failed during round");
+impl_slog_round_misc!(RoundSyncError, WARN, "onchain wallet sync failed during round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FatalStoringRound {
@@ -382,11 +426,11 @@ pub struct FatalStoringRound {
 	pub unsigned_funding_tx: Vec<u8>,
 	#[serde(with = "crate::serde_utils::hex")]
 	pub vtxo_tree: Vec<u8>,
-	pub input_vtxos: Vec<VtxoId>,
+	pub input_vtxo_ids: Vec<VtxoId>,
 	#[serde(with = "crate::serde_utils::duration_millis")]
 	pub server_duration: Duration,
 }
-impl_slog!(FatalStoringRound, ERROR, "failed to store finished and signed round");
+impl_slog_round!(FatalStoringRound, ERROR, "failed to store finished and signed round");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoundFundingTxBuilt {
@@ -394,6 +438,6 @@ pub struct RoundFundingTxBuilt {
 	pub total_output_amount: Amount,
 	pub pinned_input: OutPoint,
 	#[serde(with = "crate::serde_utils::duration_millis")]
-	pub build_time: Duration,
+	pub build_duration: Duration,
 }
-impl_slog!(RoundFundingTxBuilt, TRACE, "Round funding tx built");
+impl_slog_round_misc!(RoundFundingTxBuilt, TRACE, "Round funding tx built");

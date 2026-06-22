@@ -6,20 +6,32 @@ use ark::{VtxoId, VtxoPolicy, VtxoRequest};
 use ark::lightning::{PaymentHash, Preimage};
 use bitcoin_ext::BlockHeight;
 
+use crate::LogMsg;
+
+
+/// Marker trait for events in the `lightning` subsystem. Every implementor
+/// carries a `payment_hash: PaymentHash` field; the [`impl_slog_lightning!`]
+/// macro generates the impl and enforces this at compile time.
+pub trait LightningLogMsg: LogMsg {
+	fn payment_hash(&self) -> PaymentHash;
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningPayHtlcsRequested {
 	pub payment_hash: PaymentHash,
-	pub expiry: BlockHeight,
+	pub expiry_block_height: BlockHeight,
 }
-impl_slog!(LightningPayHtlcsRequested, INFO, "requested HTLCs for lightning payment");
+impl_slog_lightning_send!(LightningPayHtlcsRequested, INFO,
+	"requested HTLCs for lightning payment");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningPaymentInitRequested {
 	pub payment_hash: PaymentHash,
 	pub htlc_vtxo_ids: Vec<VtxoId>,
 }
-impl_slog!(LightningPaymentInitRequested, TRACE, "requested lightning payment initiation");
+impl_slog_lightning_send!(LightningPaymentInitRequested, TRACE,
+	"requested lightning payment initiation");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningPaymentInitiated {
@@ -27,16 +39,18 @@ pub struct LightningPaymentInitiated {
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
 	pub amount: Amount,
 	pub fee: Amount,
-	pub min_expiry: BlockHeight,
+	pub min_expiry_block_height: BlockHeight,
 }
-impl_slog!(LightningPaymentInitiated, INFO, "initiated lightning payment");
+impl_slog_lightning_send!(LightningPaymentInitiated, INFO,
+	"initiated lightning payment");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningPayHtlcsRevocationRequested {
 	pub payment_hash: PaymentHash,
 	pub htlc_vtxo_ids: Vec<VtxoId>,
 }
-impl_slog!(LightningPayHtlcsRevocationRequested, TRACE, "requested htlc revocation");
+impl_slog_lightning_send!(LightningPayHtlcsRevocationRequested, TRACE,
+	"requested htlc revocation");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningPayHtlcsRevoked {
@@ -44,15 +58,17 @@ pub struct LightningPayHtlcsRevoked {
 	pub htlc_vtxo_ids: Vec<VtxoId>,
 	pub new_vtxo_ids: Vec<VtxoId>,
 }
-impl_slog!(LightningPayHtlcsRevoked, INFO, "revoked HTLCs for lightning payment");
+impl_slog_lightning_send!(LightningPayHtlcsRevoked, INFO,
+	"revoked HTLCs for lightning payment");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceivePrepareRequested {
 	pub payment_hash: PaymentHash,
 	pub user_pubkey: PublicKey,
-	pub htlc_recv_expiry: BlockHeight,
+	pub expiry_block_height: BlockHeight,
 }
-impl_slog!(LightningReceivePrepareRequested, TRACE, "requested lightning receive HTLCs preparation");
+impl_slog_lightning_recv!(LightningReceivePrepareRequested, TRACE,
+	"requested lightning receive HTLCs preparation");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceivePrepared {
@@ -61,30 +77,34 @@ pub struct LightningReceivePrepared {
 	pub htlc_amount: Amount,
 	pub fee: Amount,
 }
-impl_slog!(LightningReceivePrepared, INFO, "prepared HTLC VTXOs for lightning receive");
+impl_slog_lightning_recv!(LightningReceivePrepared, INFO,
+	"prepared HTLC VTXOs for lightning receive");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LightningReceiveCanceled {
 	pub payment_hash: PaymentHash,
 }
-impl_slog!(LightningReceiveCanceled, INFO, "canceled lightning receive");
+impl_slog_lightning_recv!(LightningReceiveCanceled, INFO,
+	"canceled lightning receive");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceiveClaimRequested {
 	pub payment_hash: PaymentHash,
-	pub payment_preimage: Preimage,
+	pub preimage: Preimage,
 	#[serde(with = "ark::encode::serde")]
 	pub vtxo_policy: VtxoPolicy,
 }
-impl_slog!(LightningReceiveClaimRequested, TRACE, "requested lightning receive claim");
+impl_slog_lightning_recv!(LightningReceiveClaimRequested, TRACE,
+	"requested lightning receive claim");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightningReceiveClaimed {
 	pub payment_hash: PaymentHash,
-	pub payment_preimage: Preimage,
+	pub preimage: Preimage,
 	pub vtxo_request: VtxoRequest,
 }
-impl_slog!(LightningReceiveClaimed, INFO, "claimed lightning receive");
+impl_slog_lightning_recv!(LightningReceiveClaimed, INFO,
+	"claimed lightning receive");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XpayStarted {
@@ -92,14 +112,14 @@ pub struct XpayStarted {
 	pub created_index: u64,
 	pub updated_index: u64,
 }
-impl_slog!(XpayStarted, INFO, "Start managing xpay");
+impl_slog_lightning_misc!(XpayStarted, INFO, "Start managing xpay");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XpayStopped {
 	pub node_id: i64,
 	pub error: String,
 }
-impl_slog!(XpayStopped, ERROR, "Xpay exited with error");
+impl_slog_lightning_misc!(XpayStopped, ERROR, "Xpay exited with error");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XpayRpcCalled {
@@ -111,7 +131,7 @@ pub struct XpayRpcCalled {
 	#[serde(with = "bitcoin::amount::serde::as_sat")]
 	pub max_routing_fee: Amount,
 }
-impl_slog!(XpayRpcCalled, DEBUG, "Calling xpay gRPC");
+impl_slog_lightning_send!(XpayRpcCalled, DEBUG, "Calling xpay gRPC");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XpayRpcReturned {
@@ -119,26 +139,11 @@ pub struct XpayRpcReturned {
 	pub preimage: Option<Preimage>,
 	pub error: Option<String>,
 }
-impl_slog!(XpayRpcReturned, DEBUG, "Xpay gRPC returned");
+impl_slog_lightning_send!(XpayRpcReturned, DEBUG, "Xpay gRPC returned");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct HtlcSettled {
 	pub payment_hash: PaymentHash,
 	pub preimage: Preimage,
 }
-impl_slog!(HtlcSettled, DEBUG, "an HTLC was settled");
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VtxoBucketPruned {
-	pub threshold: BlockHeight,
-	pub expiration_height: BlockHeight,
-}
-impl_slog!(VtxoBucketPruned, DEBUG, "Pruning vtxo bucket");
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MustIssueVtxos {
-	pub target_amount: Amount,
-	pub current_count: usize,
-	pub target_count: usize,
-}
-impl_slog!(MustIssueVtxos, DEBUG, "Must issue vtxos for target");
+impl_slog_lightning!(HtlcSettled, DEBUG, "an HTLC was settled");

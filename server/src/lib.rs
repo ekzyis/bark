@@ -773,7 +773,7 @@ impl Server {
 
 		let confirmations = tx_info.confirmations.unwrap_or(0) as usize;
 		if confirmations < self.config.required_board_confirmations {
-			slog!(UnconfirmedBoardRegisterAttempt, vtxo: vtxo.id(), confirmations);
+			slog!(UnconfirmedBoardRegisterAttempt, vtxo_id: vtxo.id(), confirmations);
 			return badarg!(
 				"funding tx has {confirmations} confirmations, requires {}: {}",
 				self.config.required_board_confirmations, vtxo.id(),
@@ -787,7 +787,7 @@ impl Server {
 			let res = list.check_tx(&funding_tx).await;
 			if !res.is_ok() {
 				if let Some(addr) = res.violating_address() {
-					slog!(BoardAttemptBlockedAddress, vtxo: vtxo.id(), amount: vtxo.amount(),
+					slog!(BoardAttemptBlockedAddress, vtxo_id: vtxo.id(), amount: vtxo.amount(),
 						address: addr.as_unchecked().clone(),
 					);
 				}
@@ -832,7 +832,7 @@ impl Server {
 
 		slog!(RegisteredBoard,
 			onchain_utxo: vtxo.chain_anchor(),
-			vtxo: vtxo.point(),
+			vtxo_utxo: vtxo.point(),
 			amount: vtxo.amount(),
 		);
 

@@ -91,8 +91,8 @@ async fn watchman_sweeps_boards() {
 	println!("Board sweep: {:#?}", msg);
 	assert_eq!(1, msg.vtxo_ids.len());
 	// rounds didnt' expire yet
-	assert_eq!(100_000, msg.total_input_value.to_sat());
-	assert_eq!(99_093, msg.total_output_value.to_sat());
+	assert_eq!(100_000, msg.total_input_amount.to_sat());
+	assert_eq!(99_093, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]
@@ -135,8 +135,8 @@ async fn watchman_sweeps_round_vtxos() {
 	failures.assert_empty();
 	println!("Round vtxo sweep: {:#?}", msg);
 	assert_eq!(3, msg.vtxo_ids.len());
-	assert_eq!(800_000, msg.total_input_value.to_sat());
-	assert_eq!(798_029, msg.total_output_value.to_sat());
+	assert_eq!(800_000, msg.total_input_amount.to_sat());
+	assert_eq!(798_029, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]
@@ -181,8 +181,8 @@ async fn watchman_sweeps_arkoor_vtxos_sender_exit() {
 	println!("arkoor vtxo sweep: {:#?}", msg);
 	// 1 boards and 1 change
 	assert_eq!(2, msg.vtxo_ids.len());
-	assert_eq!(350_000, msg.total_input_value.to_sat());
-	assert_eq!(348_561, msg.total_output_value.to_sat());
+	assert_eq!(350_000, msg.total_input_amount.to_sat());
+	assert_eq!(348_561, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]
@@ -227,8 +227,8 @@ async fn watchman_sweeps_arkoor_vtxos_receiver_exit() {
 	println!("arkoor vtxo sweep: {:#?}", msg);
 	// only change
 	assert_eq!(1, msg.vtxo_ids.len());
-	assert_eq!(250_000, msg.total_input_value.to_sat());
-	assert_eq!(249_093, msg.total_output_value.to_sat());
+	assert_eq!(250_000, msg.total_input_amount.to_sat());
+	assert_eq!(249_093, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]
@@ -280,8 +280,8 @@ async fn watchman_sweeps_lightning_vtxos() {
 	println!("Lightning vtxo sweep: {:#?}", msg);
 	// 2 boards and 1 vtxopool root
 	assert_eq!(3, msg.vtxo_ids.len());
-	assert_eq!(700_000, msg.total_input_value.to_sat());
-	assert_eq!(698_029, msg.total_output_value.to_sat());
+	assert_eq!(700_000, msg.total_input_amount.to_sat());
+	assert_eq!(698_029, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]
@@ -366,7 +366,7 @@ async fn watchman_sweeps_round_leftovers_after_exits() {
 			"missing funding txid {} in sweep", txid,
 		);
 	}
-	assert_eq!(3_600_000, msg.total_input_value.to_sat());
+	assert_eq!(3_600_000, msg.total_input_amount.to_sat());
 }
 
 #[tokio::test]
@@ -437,8 +437,8 @@ async fn watchman_sweeps_vtxopool_with_exit() {
 	let msg = log_claim.recv().wait_millis(10000).await.expect("no claim log");
 	failures.assert_empty();
 	println!("Lightning vtxo sweep: {:#?}", msg);
-	assert_eq!(300_099_000, msg.total_input_value.to_sat());
-	assert_eq!(300_094_905, msg.total_output_value.to_sat());
+	assert_eq!(300_099_000, msg.total_input_amount.to_sat());
+	assert_eq!(300_094_905, msg.total_output_amount.to_sat());
 }
 
 #[tokio::test]

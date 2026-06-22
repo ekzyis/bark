@@ -87,10 +87,10 @@ impl VtxosInFlux {
 			}
 		}
 		if let Some(id) = conflict {
-			slog!(VtxoFluxConflict, vtxo: id);
+			slog!(VtxoFluxConflict, vtxo_id: id);
 			return Err(VtxoAlreadyInFluxError { id });
 		}
-		slog!(VtxosAddedToFlux, vtxos: buf);
+		slog!(VtxosAddedToFlux, vtxo_ids: buf);
 		Ok(())
 	}
 
@@ -103,7 +103,7 @@ impl VtxosInFlux {
 				removed.push(*id.borrow());
 			}
 		}
-		slog!(VtxosRemovedFromFlux, vtxos: removed);
+		slog!(VtxosRemovedFromFlux, vtxo_ids: removed);
 	}
 
 	#[cfg(test)]

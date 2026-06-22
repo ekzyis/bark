@@ -104,7 +104,7 @@ impl FundingTxSpec {
 		slog!(RoundFundingTxBuilt,
 			total_output_amount,
 			pinned_input: pinned_input.utxo(),
-			build_time: start.elapsed(),
+			build_duration: start.elapsed(),
 		);
 		Ok(UnsignedFundingTx { psbt, txid, pinned_input, _extra_inputs })
 	}

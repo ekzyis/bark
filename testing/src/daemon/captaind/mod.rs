@@ -117,7 +117,7 @@ impl SlogHandler for Arc<parking_lot::Mutex<State>> {
 
 		if log.is::<SyncedToHeight>() {
 			let sth = log.try_as::<SyncedToHeight>().unwrap();
-			self.lock().sync_height = sth.height;
+			self.lock().sync_height = sth.block_height;
 		}
 
 		false
