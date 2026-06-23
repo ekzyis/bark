@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use bitcoin::consensus::Decodable;
 use bitcoin::hex::DisplayHex;
 use bitcoin::{Amount, Network, Transaction};
@@ -109,7 +110,7 @@ pub struct LightningDHelper {
 	name: String,
 	config: LightningdConfig,
 	bitcoind: Arc<Bitcoind>,
-	state: Arc<Mutex<LightningDHelperState>>
+	state: Arc<Mutex<LightningDHelperState>>,
 }
 
 pub struct GrpcDetails {
@@ -350,7 +351,7 @@ impl Lightningd {
 			name: name.as_ref().to_owned(),
 			config,
 			bitcoind,
-			state: Arc::new(Mutex::new(LightningDHelperState::default()))
+			state: Arc::new(Mutex::new(LightningDHelperState::default())),
 		};
 		Daemon::wrap(inner)
 	}
@@ -559,6 +560,54 @@ impl Lightningd {
 
 	pub async fn pay_bolt11(&self, bolt11: impl AsRef<str>) {
 		self.try_pay_bolt11(bolt11).await.unwrap()
+	}
+
+	/// Fetch a bolt12 invoice for the given offer and pay it.
+	pub async fn try_pay_bolt12_offer(
+		&self,
+		offer: impl AsRef<str>,
+		amount: Option<Amount>,
+	) -> anyhow::Result<()> {
+		let mut client = self.grpc_client().await;
+
+		let resp = client.fetch_invoice(cln_rpc::FetchinvoiceRequest {
+			offer: offer.as_ref().to_string(),
+			amount_msat: amount.map(|a| cln_rpc::Amount { msat: a.to_msat() }),
+			quantity: None,
+			recurrence_counter: None,
+			recurrence_start: None,
+			recurrence_label: None,
+			timeout: None,
+			payer_note: None,
+			payer_metadata: None,
+			bip353: None,
+		}).await.context("fetchinvoice failed")?.into_inner();
+
+		client.pay(cln_rpc::PayRequest {
+			bolt11: resp.invoice,
+			amount_msat: None,
+			label: None,
+			maxfeepercent: None,
+			maxfee: None,
+			retry_for: None,
+			maxdelay: None,
+			exemptfee: None,
+			riskfactor: None,
+			exclude: vec![],
+			description: None,
+			localinvreqid: None,
+			partial_msat: None,
+		}).await.context("pay failed")?;
+
+		Ok(())
+	}
+
+	pub async fn pay_bolt12_offer(
+		&self,
+		offer: impl AsRef<str>,
+		amount: Option<Amount>,
+	) {
+		self.try_pay_bolt12_offer(offer, amount).await.unwrap()
 	}
 
 	pub async fn wait_for_gossip(&self, min_channels: usize) {

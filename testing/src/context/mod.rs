@@ -415,7 +415,7 @@ impl TestContext {
 			max_track_all_delay: Duration::from_secs(60),
 			htlc_expiry_delta: 6,
 			htlc_send_expiry_delta: 258,
-			max_user_invoice_cltv_delta: 58,
+			max_user_invoice_cltv_delta: 100,
 			invoice_expiry: Duration::from_secs(10 * 60),
 			receive_htlc_forward_timeout: Duration::from_secs(30),
 			min_board_amount: Amount::from_sat(20_000),

@@ -1714,3 +1714,269 @@ async fn bark_completes_lightning_receive_after_transient_claim_failures() {
 	assert!(counter.load(Ordering::Relaxed) <= 0,
 		"proxy should have served at least the failure budget");
 }
+
+/// End-to-end BOLT 12 receive: bark registers an offer whose blinded path
+/// points at the server's CLN node, an external node fetches an invoice for
+/// the offer (intercepted by the hold plugin and round-tripped through bark's
+/// mailbox), pays it, and bark claims the resulting HTLC-recv VTXOs.
+///
+/// NB: requires the hold plugin that implements the `OnionMessages` hook.
+/// Both CLN nodes run with the offers plugin ENABLED, matching production: the
+/// hold hook is ordered before offers, so a Resolve on a recognized
+/// invoice_request suppresses CLN's offers plugin while every other onion
+/// message (including bolt12-send invoice replies) still falls through to it.
+#[tokio::test]
+async fn bark_can_receive_bolt12_offer() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_offer").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register an any-amount bolt12 offer.
+	let offer_info = bark.bolt12_offer(Some("test offer"), None).await;
+	assert!(!offer_info.offer.is_empty(), "offer should not be empty");
+	info!("Registered offer: {}", offer_info.offer);
+
+	// Run the mailbox subscription in the background so bark answers the
+	// invoice request and claims the incoming HTLC.
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// The sender fetches an invoice for the offer and pays it. The hold
+	// invoice settles once bark reveals the preimage while claiming, so run
+	// the payment concurrently with the claim.
+	let offer_str = offer_info.offer.clone();
+	let external = Arc::new(lightning.external);
+	let external_clone = external.clone();
+	let pay_handle = tokio::spawn(async move {
+		external_clone.try_pay_bolt12_offer(&offer_str, Some(sat(500_000))).await
+	});
+
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	pay_handle.ready().await.unwrap().expect("bolt12 payment failed");
+
+	assert_eq!(bark.spendable_balance().await, board_amount + sat(500_000));
+}
+
+/// Intra-server BOLT 12 receive: a sender bark pays a receiver bark's offer on
+/// the same server. The server detects the offer is locally registered and
+/// short-circuits via `fetch_bolt12_invoice_local` — delivering the invoice
+/// request through the receiver's mailbox and getting the invoice back over a
+/// oneshot channel, with no CLN onion messages involved. This exercises the
+/// `InvoiceReplyPath::Local` path, which the external-payer test does not.
+#[tokio::test]
+async fn bark_can_pay_bolt12_intra_server() {
+	let ctx = TestContext::new("lightningd/bark_can_pay_bolt12_intra_server").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark_receiver = Arc::new(ctx.bark("bark-receiver", &srv).funded(btc(5)).create().await);
+	let bark_sender = Arc::new(ctx.bark("bark-sender", &srv).funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark_receiver.board_and_confirm_and_register(&ctx, board_amount).await;
+	bark_sender.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	let offer_info = bark_receiver.bolt12_offer(Some("intra-server offer"), None).await;
+	info!("Registered offer: {}", offer_info.offer);
+
+	// Receiver runs its mailbox subscription so it answers the invoice request.
+	let bark_client = bark_receiver.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	let pay_amount = sat(500_000);
+
+	// For intra-ark, the sender's pay blocks until the receiver claims (which
+	// settles the invoice), so run the pay and the claim concurrently.
+	let sender = bark_sender.clone();
+	let offer = offer_info.offer.clone();
+	let pay_handle = tokio::spawn(async move {
+		sender.pay_lightning_wait(offer, Some(pay_amount)).await;
+	});
+
+	tokio::time::sleep(Duration::from_secs(2)).await;
+	bark_receiver.lightning_receive_all().wait_millis(15_000).await;
+
+	pay_handle.await.unwrap();
+
+	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
+}
+
+/// A bolt12 offer with a fixed amount: the payer fetches and pays without
+/// specifying an amount, and the offer's own amount is used for the receive.
+#[tokio::test]
+async fn bark_can_receive_bolt12_fixed_amount_offer() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_fixed_amount_offer").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register a bolt12 offer with a fixed amount.
+	let pay_amount = sat(500_000);
+	let offer_info = bark.bolt12_offer(Some("fixed amount"), Some(pay_amount)).await;
+	info!("Registered fixed-amount offer: {}", offer_info.offer);
+
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// The sender pays without specifying an amount; the offer's amount is used.
+	let offer_str = offer_info.offer.clone();
+	let external = Arc::new(lightning.external);
+	let external_clone = external.clone();
+	let pay_handle = tokio::spawn(async move {
+		external_clone.try_pay_bolt12_offer(&offer_str, None).await
+	});
+
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	bark.lightning_receive_all().wait_millis(10_000).await;
+	pay_handle.ready().await.unwrap().expect("fixed-amount bolt12 payment failed");
+
+	assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
+}
+
+/// A single wallet registers two distinct offers (via `--new`) and the server
+/// routes invoice requests for each back to the same mailbox, so both pay out.
+#[tokio::test]
+async fn bark_can_receive_multiple_bolt12_offers() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_multiple_bolt12_offers").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Register two distinct offers. `bolt12_offer_new` forces a fresh offer
+	// rather than reusing the wallet's existing one.
+	let offer_1 = bark.bolt12_offer_new(Some("offer one"), None).await;
+	let offer_2 = bark.bolt12_offer_new(Some("offer two"), None).await;
+	assert_ne!(offer_1.offer, offer_2.offer, "offers should be different");
+	info!("Registered offer 1: {}", offer_1.offer);
+	info!("Registered offer 2: {}", offer_2.offer);
+
+	// One mailbox subscription handles the invoice requests for both offers.
+	let bark_client = bark.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	let pay_amount = sat(500_000);
+	let external = Arc::new(lightning.external);
+
+	// Pay offer 1.
+	{
+		let offer_str = offer_1.offer.clone();
+		let external_clone = external.clone();
+		let pay_handle = tokio::spawn(async move {
+			external_clone.try_pay_bolt12_offer(&offer_str, Some(pay_amount)).await
+		});
+
+		tokio::time::sleep(Duration::from_secs(1)).await;
+		bark.lightning_receive_all().wait_millis(10_000).await;
+		pay_handle.ready().await.unwrap().expect("payment to offer 1 failed");
+
+		assert_eq!(bark.spendable_balance().await, board_amount + pay_amount);
+	}
+
+	// Pay offer 2.
+	{
+		let offer_str = offer_2.offer.clone();
+		let external_clone = external.clone();
+		let pay_handle = tokio::spawn(async move {
+			external_clone.try_pay_bolt12_offer(&offer_str, Some(pay_amount)).await
+		});
+
+		tokio::time::sleep(Duration::from_secs(1)).await;
+		bark.lightning_receive_all().wait_millis(10_000).await;
+		pay_handle.ready().await.unwrap().expect("payment to offer 2 failed");
+
+		assert_eq!(bark.spendable_balance().await, board_amount + pay_amount + pay_amount);
+	}
+}
+
+/// Inter-ark bolt12 receive: a sender bark on one server pays a receiver bark's
+/// offer on a *different* server. The sender's server has no local record of the
+/// offer, so it fetches the invoice over real CLN onion messages (the
+/// `InvoiceReplyPath::Onion` path), unlike the intra-server short-circuit.
+#[tokio::test]
+async fn bark_can_receive_bolt12_inter_ark() {
+	let ctx = TestContext::new("lightningd/bark_can_receive_bolt12_inter_ark").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+
+	// Two separate Ark servers, each linked to its own CLN node (channelled by
+	// new_lightning_setup).
+	let srv1 = ctx.captaind("server_receiver")
+		.lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let srv2 = ctx.captaind("server_sender")
+		.lightningd(&lightning.external).funded(btc(10)).create().await;
+
+	let bark_receiver = Arc::new(ctx.bark("bark-receiver", &srv1)
+		.funded(btc(5)).create().await);
+	let bark_sender = Arc::new(ctx.bark("bark-sender", &srv2)
+		.funded(btc(5)).create().await);
+
+	let board_amount = btc(3);
+	bark_receiver.board_and_confirm_and_register(&ctx, board_amount).await;
+	bark_sender.board_and_confirm_and_register(&ctx, board_amount).await;
+
+	// Receiver registers an offer and subscribes to its mailbox.
+	let offer_info = bark_receiver.bolt12_offer(Some("inter-ark offer"), None).await;
+	info!("Registered offer: {}", offer_info.offer);
+
+	let bark_client = bark_receiver.client().await;
+	tokio::spawn(async move {
+		let shutdown = tokio_util::sync::CancellationToken::new();
+		let _ = bark_client.subscribe_process_mailbox_messages(None, shutdown).await;
+	});
+	tokio::time::sleep(Duration::from_secs(2)).await;
+
+	// Make sure the receiver's server has a ready vtxopool before the payment
+	// so the claim doesn't wait on issuance during the flow.
+	srv1.wait_for_vtxopool(&ctx).await;
+
+	// The sender pays across the two servers: onion round trip for fetchinvoice,
+	// then a CLN payment over the channel, then the claim.
+	let pay_amount = sat(500_000);
+	let sender = bark_sender.clone();
+	let offer_str = offer_info.offer.clone();
+	let pay_handle = tokio::spawn(async move {
+		sender.pay_lightning_wait(offer_str, Some(pay_amount)).await;
+	});
+
+	// The inter-ark round trip is longer than the intra-server short-circuit.
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	bark_receiver.lightning_receive_all().wait_millis(15_000).await;
+
+	pay_handle.await.unwrap();
+
+	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
+}

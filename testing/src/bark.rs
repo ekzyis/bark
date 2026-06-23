@@ -27,7 +27,7 @@ use bark::persist::BarkPersister;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bark::persist::adaptor::filestore::FileStorageAdaptor;
 use bark::persist::sqlite::SqliteClient;
-use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, RoundStatus};
+use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, OfferInfo, RoundStatus};
 use bark_json::primitives::{UtxoInfo, WalletVtxoInfo};
 use bitcoin_ext::{BlockHeight, FeeRateExt};
 
@@ -614,6 +614,49 @@ impl Bark {
 	) -> InvoiceInfo {
 		self.try_bolt11_invoice_with_description(amount, Some(description)).await
 			.expect("bolt11 invoice command failed")
+	}
+
+	pub async fn bolt12_offer(
+		&self,
+		description: Option<&str>,
+		amount: Option<Amount>,
+	) -> OfferInfo {
+		self.bolt12_offer_inner(description, amount, false).await
+	}
+
+	/// Like [`Bark::bolt12_offer`] but always registers a fresh offer (`--new`)
+	/// instead of reusing the wallet's existing one.
+	pub async fn bolt12_offer_new(
+		&self,
+		description: Option<&str>,
+		amount: Option<Amount>,
+	) -> OfferInfo {
+		self.bolt12_offer_inner(description, amount, true).await
+	}
+
+	async fn bolt12_offer_inner(
+		&self,
+		description: Option<&str>,
+		amount: Option<Amount>,
+		new: bool,
+	) -> OfferInfo {
+		let mut args = vec![
+			"lightning".to_string(),
+			"bolt12-offer".to_string(),
+		];
+		if let Some(desc) = description {
+			args.push("--description".to_string());
+			args.push(desc.to_string());
+		}
+		if let Some(amt) = amount {
+			args.push("--amount".to_string());
+			args.push(amt.to_string());
+		}
+		if new {
+			args.push("--new".to_string());
+		}
+		let res = self.run(args.iter().map(|s| s.as_str()).collect::<Vec<_>>()).await;
+		serde_json::from_str(&res).expect("json error")
 	}
 
 	pub async fn try_lightning_receive(&self, invoice: &str) -> anyhow::Result<()> {
