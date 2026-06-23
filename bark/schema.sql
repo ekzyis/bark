@@ -219,3 +219,10 @@ CREATE TABLE bark_paid_invoice (
 				preimage     TEXT NOT NULL,
 				paid_at      DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
 			);
+CREATE TABLE bark_bolt12_offer (
+				offer_id       TEXT PRIMARY KEY,
+				offer          BLOB NOT NULL,
+				nonce          BLOB NOT NULL,
+				signing_pubkey TEXT NOT NULL UNIQUE,
+				created_at     DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+			);

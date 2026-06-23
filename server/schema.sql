@@ -50,7 +50,8 @@ CREATE TYPE public.mailbox_type AS ENUM (
     'round-participation-completed',
     'ln-recv-pending',
     'recovery-vtxo-id',
-    'ln-send-finished'
+    'ln-send-finished',
+    'invoice-request'
 );
 
 
@@ -492,6 +493,38 @@ ALTER TABLE public.bitcoin_transaction ALTER COLUMN id ADD GENERATED ALWAYS AS I
     NO MAXVALUE
     CACHE 1
 );
+
+
+--
+-- Name: bolt12_offer; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bolt12_offer (
+    id bigint NOT NULL,
+    offer_id text NOT NULL,
+    issuer_signing_pubkey text NOT NULL,
+    mailbox_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: bolt12_offer_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bolt12_offer_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bolt12_offer_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bolt12_offer_id_seq OWNED BY public.bolt12_offer.id;
 
 
 --
@@ -1010,7 +1043,8 @@ CREATE TABLE public.mailbox (
     mailbox_type public.mailbox_type NOT NULL,
     payment_hash text,
     unlock_hash text,
-    preimage text
+    preimage text,
+    invoice_request bytea
 );
 
 
@@ -1392,6 +1426,13 @@ ALTER TABLE ONLY public.arkoor_mailbox ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
+-- Name: bolt12_offer id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bolt12_offer ALTER COLUMN id SET DEFAULT nextval('public.bolt12_offer_id_seq'::regclass);
+
+
+--
 -- Name: ephemeral_tweak id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1539,6 +1580,30 @@ ALTER TABLE ONLY public.bitcoin_transaction
 
 ALTER TABLE ONLY public.bitcoin_transaction
     ADD CONSTRAINT bitcoin_transaction_txid_key UNIQUE (txid);
+
+
+--
+-- Name: bolt12_offer bolt12_offer_issuer_signing_pubkey_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bolt12_offer
+    ADD CONSTRAINT bolt12_offer_issuer_signing_pubkey_key UNIQUE (issuer_signing_pubkey);
+
+
+--
+-- Name: bolt12_offer bolt12_offer_offer_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bolt12_offer
+    ADD CONSTRAINT bolt12_offer_offer_id_key UNIQUE (offer_id);
+
+
+--
+-- Name: bolt12_offer bolt12_offer_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bolt12_offer
+    ADD CONSTRAINT bolt12_offer_pkey PRIMARY KEY (id);
 
 
 --

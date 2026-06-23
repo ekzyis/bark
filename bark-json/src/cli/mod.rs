@@ -383,6 +383,13 @@ pub struct LightningReceiveInfo {
 	pub htlc_vtxos: Vec<WalletVtxoInfo>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct OfferInfo {
+	/// The BOLT12 offer string
+	pub offer: String,
+}
+
 impl From<bark::persist::models::LightningReceive> for LightningReceiveInfo {
 	fn from(v: bark::persist::models::LightningReceive) -> Self {
 		LightningReceiveInfo {
@@ -393,7 +400,7 @@ impl From<bark::persist::models::LightningReceive> for LightningReceiveInfo {
 			htlc_vtxos: v.htlc_vtxos.iter()
 				.map(crate::primitives::WalletVtxoInfo::from)
 				.collect(),
-			amount: v.invoice.amount_milli_satoshis().map(Amount::from_msat_floor)
+			amount: v.invoice.amount_msat().map(Amount::from_msat_floor)
 				.unwrap_or(Amount::ZERO),
 			finished_at: v.finished_at,
 		}
@@ -461,6 +468,7 @@ mod test {
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,
 				fees: j.fees.into(),
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
+				cln_node_id: None,
 			}
 		}
 	}

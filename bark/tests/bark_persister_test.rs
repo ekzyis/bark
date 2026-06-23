@@ -19,7 +19,7 @@ use lightning_invoice::Bolt11Invoice;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, Nonce, Offer, PaymentHash, Preimage};
 use bitcoin_ext::{BlockDelta, BlockRef};
 
 use bark::{WalletProperties, WalletVtxo};
@@ -31,7 +31,7 @@ use bark::movement::{
 };
 use bark::persist::BarkPersister;
 use bark::persist::models::{
-	LightningReceive, PaidInvoice, PendingBoard, StoredExit, StoredRoundState, Unlocked,
+	LightningReceive, PaidInvoice, PendingBoard, StoredExit, StoredOffer, StoredRoundState, Unlocked,
 	RoundStateId, SerdeRoundState, PendingOffboard,
 };
 use bark::round::RoundState;
@@ -207,7 +207,7 @@ impl BarkPersister for Dummy {
 		&self,
 		_payment_hash: PaymentHash,
 		_preimage: Preimage,
-		_invoice: &Bolt11Invoice,
+		_invoice: &Invoice,
 		_htlc_recv_cltv_delta: BlockDelta,
 	) -> anyhow::Result<()> {
 		Ok(())
@@ -330,6 +330,26 @@ impl BarkPersister for Dummy {
 		Ok(())
 	}
 
+	async fn store_bolt12_offer(
+		&self,
+		_offer: &Offer,
+		_nonce: Nonce,
+		_signing_pubkey: bitcoin::secp256k1::PublicKey,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	async fn get_bolt12_offers(&self) -> anyhow::Result<Vec<StoredOffer>> {
+		Ok(Vec::new())
+	}
+
+	async fn get_bolt12_offer_by_signing_pubkey(
+		&self,
+		_pubkey: bitcoin::secp256k1::PublicKey,
+	) -> anyhow::Result<Option<StoredOffer>> {
+		Ok(None)
+	}
+
 	async fn store_round_state(&self, _round_state: &RoundState) -> anyhow::Result<RoundStateId> {
 		Ok(RoundStateId(5))
 	}
@@ -391,7 +411,7 @@ fn dummy_lightning_receive() -> LightningReceive {
 	LightningReceive {
 		payment_hash: PaymentHash::from_slice(&[]).unwrap(),
 		payment_preimage: Preimage::from_slice(&[]).unwrap(),
-		invoice: Bolt11Invoice::from_str("bob").unwrap(),
+		invoice: Bolt11Invoice::from_str("bob").unwrap().into(),
 		preimage_revealed_at: None,
 		htlc_vtxos: vec![],
 		htlc_recv_cltv_delta: 0,

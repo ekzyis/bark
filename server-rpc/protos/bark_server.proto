@@ -56,6 +56,11 @@ service ArkService {
 	rpc ClaimLightningReceive(ClaimLightningReceiveRequest) returns (ArkoorPackageCosignResponse) {}
 	rpc CancelLightningReceive(CancelLightningReceiveRequest) returns (core.Empty) {}
 
+	// * BOLT12 OFFERS *
+
+	rpc RegisterBolt12Offer(RegisterBolt12OfferRequest) returns (core.Empty) {}
+	rpc StartBolt12LightningReceive(StartBolt12LightningReceiveRequest) returns (core.Empty) {}
+
 	// * OFFBOARDS
 
 	rpc PrepareOffboard(PrepareOffboardRequest) returns (PrepareOffboardResponse) {}
@@ -113,7 +118,10 @@ message ArkInfo {
 	FeeSchedule fees = 18;
 	uint32 max_vtxo_exit_depth = 19;
 
-	// last index: 19
+	// The CLN node public key, if a lightning node is connected
+	optional bytes cln_node_id = 20;
+
+	// last index: 20
 }
 
 message OffboardFeeRateResponse {
@@ -359,6 +367,27 @@ message ClaimLightningReceiveRequest {
 
 message CancelLightningReceiveRequest {
 	bytes payment_hash = 1;
+}
+
+// bolt12 offers
+
+message RegisterBolt12OfferRequest {
+	// Hex-encoded offer id (32 bytes)
+	string offer_id = 1;
+	// The issuer signing pubkey the offer advertises
+	bytes issuer_signing_pubkey = 2;
+	// The mailbox identifier for delivering invoice requests
+	bytes mailbox_id = 3;
+	// Signed proof the caller controls mailbox_id, so offers can only be
+	// registered against a mailbox the registrant owns.
+	bytes authorization = 4;
+}
+
+message StartBolt12LightningReceiveRequest {
+	// The bolt12 invoice the client built and signed for the request
+	bytes bolt12 = 1;
+	// The payer's signing pubkey, parsed from the invoice request
+	bytes payer_pubkey = 2;
 }
 
 enum LightningReceiveStatus {

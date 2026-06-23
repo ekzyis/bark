@@ -13,13 +13,12 @@ use std::fmt;
 
 use bitcoin::{Amount, Transaction};
 use bitcoin::secp256k1::{Keypair, PublicKey};
-use lightning_invoice::Bolt11Invoice;
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::Full;
 use ark::mailbox::MailboxIdentifier;
 use ark::tree::signed::{UnlockHash, VtxoTreeSpec};
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, Nonce, Offer, PaymentHash, Preimage};
 use ark::rounds::RoundSeq;
 use bitcoin_ext::BlockDelta;
 
@@ -206,7 +205,7 @@ pub struct PaidInvoice {
 pub struct LightningReceive {
 	pub payment_hash: PaymentHash,
 	pub payment_preimage: Preimage,
-	pub invoice: Bolt11Invoice,
+	pub invoice: Invoice,
 	pub preimage_revealed_at: Option<chrono::DateTime<chrono::Local>>,
 	pub htlc_vtxos: Vec<WalletVtxo>,
 	pub htlc_recv_cltv_delta: BlockDelta,
@@ -230,6 +229,13 @@ pub struct StoredExit {
 	/// The movement that records this exit. `None` for exits created before
 	/// movement tracking was wired up.
 	pub movement_id: Option<MovementId>,
+}
+
+/// Persisted representation of a BOLT12 offer.
+pub struct StoredOffer {
+	pub offer: Offer,
+	pub nonce: Nonce,
+	pub signing_pubkey: PublicKey,
 }
 
 impl StoredExit {

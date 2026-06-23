@@ -26,7 +26,7 @@ use ark::{musig, ProtocolEncoding, Vtxo, VtxoId};
 use ark::arkoor::package::ArkoorPackageCosignRequest;
 use ark::mailbox::MailboxIdentifier;
 use ark::forfeit::HashLockedForfeitBundle;
-use ark::lightning::{Bolt12InvoiceExt, Invoice, Offer, OfferAmountExt, PaymentHash, Preimage};
+use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, OfferAmountExt, PaymentHash, Preimage};
 use ark::tree::signed::{LeafVtxoCosignRequest, UnlockHash, UnlockPreimage};
 use ark::rounds::RoundId;
 use ark::vtxo::Full;
@@ -429,6 +429,29 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(resp))
 	}
 
+	#[tracing::instrument(skip(self, req), fields(
+		payer_pubkey = ?req.get_ref().payer_pubkey
+	))]
+	async fn start_bolt12_lightning_receive(
+		&self,
+		req: tonic::Request<protos::StartBolt12LightningReceiveRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let req = req.into_inner();
+
+		let bolt12 = match Bolt12Invoice::from_bytes(&req.bolt12[..]) {
+			Ok(bolt12) => bolt12,
+			Err(e) => { macros::badarg!("invalid bolt12 invoice: {:?}", e); }
+		};
+
+		let payer_pubkey = PublicKey::from_bytes(&req.payer_pubkey)
+			.badarg("invalid payer pubkey")?;
+
+		self.start_bolt12_lightning_receive(bolt12, payer_pubkey)
+			.await.to_status()?;
+
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
 	#[tracing::instrument(skip(self, req))]
 	async fn check_lightning_receive(
 		&self,
@@ -818,6 +841,43 @@ impl rpc::server::ArkService for Server {
 		Ok(tonic::Response::new(protos::FinishOffboardResponse {
 			signed_offboard_tx: serialize(&tx),
 		}))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn register_bolt12_offer(
+		&self,
+		req: tonic::Request<protos::RegisterBolt12OfferRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let req = req.into_inner();
+
+		let pubkey = PublicKey::from_bytes(&req.issuer_signing_pubkey)?;
+
+		let mailbox_id = MailboxIdentifier::deserialize(&req.mailbox_id)
+			.badarg("invalid mailbox id")?;
+
+		// Require proof the caller controls the mailbox before mapping an offer
+		// to it. Without this, anyone could register offers against any mailbox
+		// (spam) or point a victim's offer pubkey at a mailbox they don't own.
+		let auth = ark::mailbox::MailboxAuthorization::deserialize(&req.authorization)
+			.badarg("invalid mailbox authorization")?;
+		if !auth.verify() {
+			macros::badarg!("invalid mailbox authorization signature");
+		}
+		if auth.is_expired() {
+			macros::badarg!("mailbox authorization expired");
+		}
+		if auth.mailbox() != mailbox_id {
+			macros::badarg!("authorization doesn't match mailbox id");
+		}
+
+		self.db.store_bolt12_offer(
+			&req.offer_id,
+			&pubkey.to_string(),
+			&mailbox_id.to_string(),
+		).await.to_status()?;
+
+		info!("Registered bolt12 offer: {}", req.offer_id);
+		Ok(tonic::Response::new(protos::Empty {}))
 	}
 }
 

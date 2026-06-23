@@ -159,6 +159,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
+			cln_node_id: v.cln_node_id.map(|pk| pk.serialize().to_vec()),
 		}
 	}
 }
@@ -193,6 +194,10 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			fees: v.fees.ok_or("missing fees")?.try_into()?,
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
 				.map_err(|_| "invalid max_vtxo_exit_depth")?,
+			cln_node_id: v.cln_node_id
+				.map(|b| PublicKey::from_slice(&b))
+				.transpose()
+				.map_err(|_| "invalid cln_node_id")?,
 		})
 	}
 }
@@ -795,6 +800,7 @@ mod test {
 			offboard_feerate_sat_vkb: 1000,
 			fees: None,
 			max_vtxo_exit_depth: 5,
+			cln_node_id: None,
 		}
 	}
 

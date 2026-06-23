@@ -38,6 +38,7 @@ message MailboxMessage {
 		IncomingLightningPaymentMessage incoming_lightning_payment = 5;
 		RecoveryVtxoIdsMessage recovery_vtxo_ids = 6;
 		LightningSendFinishedMessage lightning_send_finished = 7;
+		InvoiceRequestMessage invoice_request = 8;
 	}
 	// Strictly ascending time based number.
 	uint64 checkpoint = 2;
@@ -68,6 +69,11 @@ message LightningSendFinishedMessage {
 	// The preimage, present only on success (proves payment was made).
 	// Absent when payment failed.
 	optional bytes preimage = 2;
+}
+
+message InvoiceRequestMessage {
+	// The raw bolt12 invoice request bytes
+	bytes invoice_request = 1;
 }
 
 message MailboxMessages {

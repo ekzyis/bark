@@ -19,6 +19,7 @@ pub enum MailboxType {
 	LnRecvPendingPayment,
 	RecoveryVtxoId,
 	LnSendFinished,
+	InvoiceRequest,
 }
 
 impl MailboxType {
@@ -30,6 +31,7 @@ impl MailboxType {
 			MailboxType::LnRecvPendingPayment => "ln-recv-pending",
 			MailboxType::RecoveryVtxoId => "recovery-vtxo-id",
 			MailboxType::LnSendFinished => "ln-send-finished",
+			MailboxType::InvoiceRequest => "invoice-request",
 		}
 	}
 
@@ -51,6 +53,7 @@ impl TryFrom<u32> for MailboxType {
 			2 => Ok(MailboxType::LnRecvPendingPayment),
 			3 => Ok(MailboxType::RecoveryVtxoId),
 			4 => Ok(MailboxType::LnSendFinished),
+			5 => Ok(MailboxType::InvoiceRequest),
 			_ => Err("invalid mailbox type"),
 		}
 	}
@@ -64,6 +67,7 @@ impl From<MailboxType> for u32 {
 			MailboxType::LnRecvPendingPayment => 2,
 			MailboxType::RecoveryVtxoId => 3,
 			MailboxType::LnSendFinished => 4,
+			MailboxType::InvoiceRequest => 5,
 		}
 	}
 }
@@ -84,6 +88,7 @@ impl FromStr for MailboxType {
 			v if v == MailboxType::LnRecvPendingPayment.as_str() => Ok(MailboxType::LnRecvPendingPayment),
 			v if v == MailboxType::RecoveryVtxoId.as_str() => Ok(MailboxType::RecoveryVtxoId),
 			v if v == MailboxType::LnSendFinished.as_str() => Ok(MailboxType::LnSendFinished),
+			v if v == MailboxType::InvoiceRequest.as_str() => Ok(MailboxType::InvoiceRequest),
 			_ => Err("invalid mailbox type"),
 		}
 	}
@@ -367,6 +372,7 @@ mod test {
 		let ln = MailboxType::LnRecvPendingPayment;
 		let rvi = MailboxType::RecoveryVtxoId;
 		let lsf = MailboxType::LnSendFinished;
+		let ir = MailboxType::InvoiceRequest;
 
 		let cases = [
 			(ar, u32::from(ar), ar.as_str()),
@@ -374,6 +380,7 @@ mod test {
 			(ln, u32::from(ln), ln.as_str()),
 			(rvi, u32::from(rvi), rvi.as_str()),
 			(lsf, u32::from(lsf), lsf.as_str()),
+			(ir, u32::from(ir), ir.as_str()),
 		];
 
 		let mut seen_u32 = std::collections::HashSet::new();

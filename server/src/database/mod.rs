@@ -6,6 +6,7 @@ mod embedded {
 
 mod ban;
 pub mod block;
+pub mod bolt12;
 pub mod data_migrations;
 pub mod watchman;
 pub mod intman;
@@ -92,6 +93,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => MailboxType::LnRecvPendingPayment,
 			MailboxPayload::RecoveryVtxoIds { .. } => MailboxType::RecoveryVtxoId,
 			MailboxPayload::LightningSendFinished { .. } => MailboxType::LnSendFinished,
+			MailboxPayload::InvoiceRequest { .. } => MailboxType::InvoiceRequest,
 		}
 	}
 
@@ -103,6 +105,7 @@ impl MailboxEntry {
 			MailboxPayload::LightningReceive { .. } => 1,
 			MailboxPayload::RecoveryVtxoIds { vtxo_ids } => vtxo_ids.len(),
 			MailboxPayload::LightningSendFinished { .. } => 1,
+			MailboxPayload::InvoiceRequest { .. } => 1,
 		}
 	}
 }
@@ -126,6 +129,12 @@ pub enum MailboxPayload {
 		payment_hash: PaymentHash,
 		/// The preimage, present only on success.
 		preimage: Option<Preimage>,
+	},
+	/// A BOLT 12 payer has requested an invoice for one of the user's offers.
+	/// Carries the raw invoice request bytes; the client parses it, builds and
+	/// signs the invoice, and returns it via `StartBolt12LightningReceive`.
+	InvoiceRequest {
+		invoice_request: Vec<u8>,
 	},
 }
 
@@ -482,7 +491,7 @@ impl<'t> Tx<'t> {
 		let statement = self.prepare(&format!("
 			SELECT
 				m.vtxo_id, m.vtxo, m.payment_hash, m.unlock_hash, m.preimage,
-				m.checkpoint, m.mailbox_type::TEXT AS entry_type,
+				m.checkpoint, m.invoice_request, m.mailbox_type::TEXT AS entry_type,
 				lhs.final_amount_msat AS ln_recv_amount_msat
 			FROM mailbox m
 			-- Resolve the amount for ln-recv-pending rows from the originating
@@ -579,6 +588,18 @@ impl<'t> Tx<'t> {
 					telemetry::set_mailbox_get_metric(mailbox_type, 1);
 					continue;
 				},
+				MailboxType::InvoiceRequest => {
+					ensure!(res.last().map(|e| e.checkpoint) != Some(cp),
+						"corrupt db: incorrect checkpoint {}", cp,
+					);
+					let invoice_request = row.get::<_, Vec<u8>>("invoice_request");
+					res.push(MailboxEntry {
+						checkpoint: cp,
+						payload: MailboxPayload::InvoiceRequest { invoice_request },
+					});
+					telemetry::set_mailbox_get_metric(mailbox_type, 1);
+					continue;
+				},
 				MailboxType::ArkoorReceive |
 					MailboxType::RecoveryVtxoId => {},
 			}
@@ -594,7 +615,8 @@ impl<'t> Tx<'t> {
 					},
 					MailboxType::RoundParticipationCompleted
 						| MailboxType::LnRecvPendingPayment
-						| MailboxType::LnSendFinished =>
+						| MailboxType::LnSendFinished
+						| MailboxType::InvoiceRequest =>
 					{
 						unreachable!("continued in match above");
 					},
@@ -620,7 +642,8 @@ impl<'t> Tx<'t> {
 				}
 				MailboxPayload::RoundParticipationCompleted { .. }
 					| MailboxPayload::LightningReceive { .. }
-					| MailboxPayload::LightningSendFinished { .. } =>
+					| MailboxPayload::LightningSendFinished { .. }
+					| MailboxPayload::InvoiceRequest { .. } =>
 				{
 					unreachable!("continued in match above");
 				}
@@ -743,6 +766,39 @@ impl<'t> Tx<'t> {
 		} else {
 			Ok(None)
 		}
+	}
+
+	/// Store a BOLT 12 invoice-request notification in the mailbox.
+	///
+	/// Carries the raw invoice request bytes for the client to build and sign
+	/// the invoice. Each invoice request is distinct, so no deduplication is
+	/// performed.
+	pub async fn store_invoice_request_in_mailbox(
+		&self,
+		mailbox_id: MailboxIdentifier,
+		invoice_request: &[u8],
+	) -> anyhow::Result<Checkpoint> {
+		// Acquire advisory lock to serialize all mailbox writes so checkpoints
+		// are committed in order. Released when the transaction completes.
+		self.execute(
+			&format!("SELECT pg_advisory_xact_lock({})", AdvisoryLock::MailboxWrite as i64), &[],
+		).await?;
+
+		let checkpoint: i64 = self.query_one("SELECT next_checkpoint()", &[]).await?.get(0);
+		let mailbox_type_str = String::from(MailboxType::InvoiceRequest);
+
+		let statement = self.prepare("
+			INSERT INTO mailbox (unblinded_mailbox_id, invoice_request, checkpoint, mailbox_type, created_at)
+			VALUES ($1, $2, $3, $4::TEXT::mailbox_type, NOW());
+		").await?;
+		self.execute(&statement, &[
+			&mailbox_id.to_string(),
+			&invoice_request,
+			&checkpoint,
+			&mailbox_type_str,
+		]).await?;
+
+		Ok(checkpoint as u64)
 	}
 
 	pub async fn store_vtxo_ids_in_mailbox(

@@ -19,12 +19,11 @@ use anyhow::Context;
 use bitcoin::Txid;
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
-use lightning_invoice::Bolt11Invoice;
 use log::debug;
 use rusqlite::Connection;
 
 use ark::{Vtxo, VtxoId};
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, Nonce, Offer, PaymentHash, Preimage};
 use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
 
@@ -34,7 +33,7 @@ use crate::exit::ExitTxOrigin;
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::persist::{BarkPersister, RoundStateId, StoredRoundState, Unlocked};
 use crate::persist::models::{
-	LightningReceive, PaidInvoice, PendingBoard, PendingOffboard, StoredExit,
+	LightningReceive, PaidInvoice, PendingBoard, PendingOffboard, StoredExit, StoredOffer,
 };
 use crate::round::RoundState;
 use crate::vtxo::{VtxoState, VtxoStateKind, WalletVtxo};
@@ -295,7 +294,7 @@ impl BarkPersister for SqliteClient {
 		&self,
 		payment_hash: PaymentHash,
 		preimage: Preimage,
-		invoice: &Bolt11Invoice,
+		invoice: &Invoice,
 		htlc_recv_cltv_delta: BlockDelta,
 	) -> anyhow::Result<()> {
 		let conn = self.connect()?;
@@ -303,6 +302,29 @@ impl BarkPersister for SqliteClient {
 			&conn, payment_hash, preimage, invoice, htlc_recv_cltv_delta,
 		)?;
 		Ok(())
+	}
+
+	async fn store_bolt12_offer(
+		&self,
+		offer: &Offer,
+		nonce: Nonce,
+		signing_pubkey: PublicKey,
+	) -> anyhow::Result<()> {
+		let conn = self.connect()?;
+		query::store_bolt12_offer(&conn, offer, nonce, signing_pubkey)
+	}
+
+	async fn get_bolt12_offers(&self) -> anyhow::Result<Vec<StoredOffer>> {
+		let conn = self.connect()?;
+		query::get_bolt12_offers(&conn)
+	}
+
+	async fn get_bolt12_offer_by_signing_pubkey(
+		&self,
+		pubkey: PublicKey,
+	) -> anyhow::Result<Option<StoredOffer>> {
+		let conn = self.connect()?;
+		query::get_bolt12_offer_by_signing_pubkey(&conn, pubkey)
 	}
 
 	async fn upsert_wallet_action_checkpoint(

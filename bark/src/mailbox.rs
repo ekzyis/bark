@@ -19,7 +19,7 @@ use log::{debug, error, info, trace, warn};
 use tokio_util::sync::CancellationToken;
 
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{InvoiceRequest, PaymentHash, Preimage};
 use ark::mailbox::{MailboxAuthorization, MailboxIdentifier};
 use ark::vtxo::Full;
 use server_rpc::protos;
@@ -341,6 +341,20 @@ impl Wallet {
 			Some(Message::LightningSendFinished(msg)) => {
 				if let Err(e) = self.handle_lightning_send_finished(msg, mailbox_msg.checkpoint).await {
 					error!("Error handling lightning send finished notification: {:#}", e);
+				}
+				true
+			}
+			Some(Message::InvoiceRequest(ir_msg)) => {
+				match InvoiceRequest::try_from(ir_msg.invoice_request) {
+					Ok(invoice_request) => {
+						info!("Received bolt12 invoice request via mailbox");
+						if let Err(e) = self.handle_bolt12_invoice_request(invoice_request).await {
+							error!("Error handling bolt12 invoice request: {:#}", e);
+						}
+					}
+					Err(e) => {
+						error!("Invalid invoice request in mailbox message: {:?}", e);
+					}
 				}
 				true
 			}

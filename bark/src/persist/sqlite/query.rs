@@ -8,11 +8,11 @@ use bitcoin::bip32::Fingerprint;
 use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
-use lightning_invoice::Bolt11Invoice;
+use lightning::util::ser::Writeable;
 use rusqlite::{self, named_params, params, Connection, Row, ToSql, Transaction};
 
 use ark::{ProtocolEncoding, Vtxo};
-use ark::lightning::{PaymentHash, Preimage};
+use ark::lightning::{Invoice, Nonce, Offer, PaymentHash, Preimage};
 use ark::vtxo::Full;
 use bitcoin_ext::BlockDelta;
 
@@ -22,8 +22,8 @@ use crate::exit::{ExitState, ExitTxOrigin};
 use crate::movement::{Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod};
 use crate::persist::{RoundStateId, StoredRoundState};
 use crate::persist::models::{
-	LightningReceive, PaidInvoice, PendingBoard, SerdeRoundState, StoredExit, Unlocked,
-	PendingOffboard,
+	LightningReceive, PaidInvoice, PendingBoard, SerdeRoundState, StoredExit, StoredOffer,
+	Unlocked, PendingOffboard,
 };
 use crate::persist::sqlite::convert::{row_to_movement, row_to_wallet_vtxo, rows_to_wallet_vtxos};
 use crate::round::RoundState;
@@ -818,7 +818,7 @@ pub fn store_lightning_receive(
 	conn: &Connection,
 	payment_hash: PaymentHash,
 	preimage: Preimage,
-	invoice: &Bolt11Invoice,
+	invoice: &Invoice,
 	htlc_recv_cltv_delta: BlockDelta,
 ) -> anyhow::Result<()> {
 	let query = "
@@ -872,7 +872,8 @@ pub fn get_all_pending_lightning_receives<'a>(
 			payment_preimage: Preimage::from_str(&row.get::<_, String>("preimage")?)?,
 			preimage_revealed_at: row.get::<_, Option<DateTime<chrono::Utc>>>("preimage_revealed_at")?
 				.map(|ts| ts.with_timezone(&chrono::Local)),
-			invoice: Bolt11Invoice::from_str(&row.get::<_, String>("invoice")?)?,
+			invoice: Invoice::from_str(&row.get::<_, String>("invoice")?)
+				.context("invalid invoice in pending lightning receive")?,
 			htlc_recv_cltv_delta: row.get::<_, BlockDelta>("htlc_recv_cltv_delta")?,
 			htlc_vtxos: get_htlc_vtxos(conn, &row)?,
 			movement_id: row.get::<_, Option<u32>>("movement_id")?.map(MovementId::new),
@@ -959,7 +960,8 @@ pub fn fetch_lightning_receive_by_payment_hash(
 		payment_preimage: Preimage::from_str(&row.get::<_, String>("preimage")?)?,
 		preimage_revealed_at: row.get::<_, Option<DateTime<chrono::Utc>>>("preimage_revealed_at")?
 			.map(|ts| ts.with_timezone(&chrono::Local)),
-		invoice: Bolt11Invoice::from_str(&row.get::<_, String>("invoice")?)?,
+		invoice: Invoice::from_str(&row.get::<_, String>("invoice")?)
+			.context("invalid invoice in pending lightning receive")?,
 		htlc_recv_cltv_delta: row.get::<_, BlockDelta>("htlc_recv_cltv_delta")?,
 		htlc_vtxos: get_htlc_vtxos(conn, &row)?,
 		movement_id: row.get::<_, Option<u32>>("movement_id")?.map(MovementId::new),
@@ -1168,6 +1170,81 @@ pub fn get_paid_invoice(
 		.context("invalid preimage hex in bark_paid_invoice")?;
 	let paid_at: chrono::DateTime<chrono::Local> = row.get("paid_at")?;
 	Ok(Some(PaidInvoice { payment_hash, preimage, paid_at }))
+}
+
+pub fn store_bolt12_offer(
+	conn: &Connection,
+	offer: &Offer,
+	nonce: Nonce,
+	signing_pubkey: PublicKey,
+) -> anyhow::Result<()> {
+	let offer_id = {
+		let id_bytes = offer.id().0;
+		id_bytes.iter().map(|b| format!("{:02x}", b)).collect::<String>()
+	};
+	let offer_bytes = {
+		let mut buf = Vec::new();
+		offer.write(&mut buf).expect("writing to vec");
+		buf
+	};
+
+	let query = "
+		INSERT INTO bark_bolt12_offer (offer_id, offer, nonce, signing_pubkey)
+		VALUES (:offer_id, :offer, :nonce, :signing_pubkey)";
+	let mut statement = conn.prepare(query)?;
+	statement.execute(named_params! {
+		":offer_id": offer_id,
+		":offer": offer_bytes,
+		":nonce": nonce.as_slice(),
+		":signing_pubkey": signing_pubkey.to_string(),
+	})?;
+
+	Ok(())
+}
+
+pub fn get_bolt12_offers(conn: &Connection) -> anyhow::Result<Vec<StoredOffer>> {
+	let query = "SELECT offer, nonce, signing_pubkey FROM bark_bolt12_offer
+		ORDER BY created_at ASC";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query([])?;
+
+	let mut offers = Vec::new();
+	while let Some(row) = rows.next()? {
+		offers.push(row_to_stored_offer(row)?);
+	}
+	Ok(offers)
+}
+
+pub fn get_bolt12_offer_by_signing_pubkey(
+	conn: &Connection,
+	pubkey: PublicKey,
+) -> anyhow::Result<Option<StoredOffer>> {
+	let query = "SELECT offer, nonce, signing_pubkey FROM bark_bolt12_offer
+		WHERE signing_pubkey = :pubkey";
+	let mut statement = conn.prepare(query)?;
+	let mut rows = statement.query(named_params! {
+		":pubkey": pubkey.to_string(),
+	})?;
+
+	match rows.next()? {
+		Some(row) => Ok(Some(row_to_stored_offer(row)?)),
+		None => Ok(None),
+	}
+}
+
+fn row_to_stored_offer(row: &Row<'_>) -> anyhow::Result<StoredOffer> {
+	let offer_bytes = row.get::<_, Vec<u8>>("offer")?;
+	let offer = Offer::try_from(offer_bytes)
+		.map_err(|e| anyhow::anyhow!("invalid offer: {:?}", e))?;
+
+	let nonce_bytes = row.get::<_, Vec<u8>>("nonce")?;
+	let nonce = Nonce::try_from(nonce_bytes.as_slice())
+		.map_err(|_| anyhow::anyhow!("invalid nonce length"))?;
+
+	let signing_pubkey = PublicKey::from_str(&row.get::<_, String>("signing_pubkey")?)
+		.context("invalid signing pubkey")?;
+
+	Ok(StoredOffer { offer, nonce, signing_pubkey })
 }
 
 

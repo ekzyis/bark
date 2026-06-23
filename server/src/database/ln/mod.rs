@@ -432,12 +432,30 @@ impl<'t> Tx<'t> {
 		Ok((id, updated_at))
 	}
 
+	/// Store a bolt12 invoice and create an HTLC subscription for it.
+	///
+	/// Similar to [Self::store_generated_lightning_receive] but accepts a raw
+	/// invoice string and payment hash instead of a Bolt11Invoice.
+	pub async fn store_bolt12_lightning_invoice(
+		&self,
+		node_id: LightningNodeId,
+		invoice_str: &str,
+		payment_hash: PaymentHash,
+		amount_msat: u64,
+	) -> anyhow::Result<()> {
+		self.inner_store_lightning_htlc_subscription(
+			node_id, &payment_hash.to_string(), invoice_str, Some(amount_msat), None,
+		).await?;
+
+		Ok(())
+	}
+
 	/// Stores a htlc subscription for lightning receive in the database
 	pub async fn store_lightning_htlc_subscription(
 		&self,
 		node_id: LightningNodeId,
 		payment_hash: PaymentHash,
-		invoice: &Bolt11Invoice,
+		invoice: &Invoice,
 	) -> anyhow::Result<()> {
 		self.inner_store_lightning_htlc_subscription(
 			node_id, &payment_hash.to_string(), &invoice.to_string(), None, None,
