@@ -526,6 +526,19 @@ impl Bark {
 		self.try_send_onchain(destination, amount).await.unwrap()
 	}
 
+	/// Use bark wallet to send entire offchain balance onchain
+	pub async fn try_send_onchain_all(
+		&self,
+		destination: impl fmt::Display,
+	) -> anyhow::Result<json::cli::OffboardResult> {
+		let destination = destination.to_string();
+		self.try_run_json(["send-onchain", &destination, "--all", "--verbose"]).await
+	}
+
+	pub async fn send_onchain_all(&self, destination: impl fmt::Display) -> json::cli::OffboardResult {
+		self.try_send_onchain_all(destination).await.unwrap()
+	}
+
 	pub async fn try_send_oor(&self, dest: impl fmt::Display, amount: Amount, sync: bool) -> anyhow::Result<()> {
 		let dest = dest.to_string();
 		let amount = amount.to_string();

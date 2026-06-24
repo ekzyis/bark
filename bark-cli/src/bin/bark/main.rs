@@ -12,7 +12,7 @@ use std::{env, process};
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::Context;
+use anyhow::{anyhow, Context};
 use bark::movement::PaymentMethod;
 use bark_cli::VERSION_DIRTY;
 use bitcoin::{Amount};
@@ -238,10 +238,14 @@ enum Command {
 	SendOnchain {
 		/// The bitcoin address to which money will be sent
 		destination: String,
-		/// Amount to send.
+		/// Amount to send. Either this or --all should be provided
 		///
 		/// Provided value must match format `<amount> <unit>`, where unit can be any amount denomination. Example: `250000 sats`.
-		amount: Amount,
+		amount: Option<Amount>,
+		/// Send your entire offchain balance onchain, acting as a proxy for `offboard --all`.
+		/// Either this or an amount should be provided
+		#[arg(long)]
+		all: bool,
 		/// Skip syncing wallet
 		#[arg(long)]
 		no_sync: bool,
@@ -525,7 +529,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				);
 			}
 		},
-		Command::SendOnchain { destination, amount, no_sync } => {
+		Command::SendOnchain { destination, amount, all, no_sync } => {
 			if let Ok(addr) = bitcoin::Address::from_str(&destination) {
 				let addr = addr.require_network(net).with_context(|| {
 					format!("address is not valid for configured network {}", net)
@@ -536,8 +540,19 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 					wallet.sync().await;
 				}
 
-				info!("Sending on-chain payment of {} to {}", amount, addr);
-				let offboard_txid = wallet.send_onchain(addr, amount).await?;
+				let offboard_txid = if all {
+					if amount.is_some() {
+						bail!("an amount and --all cannot both be provided");
+					}
+					info!("Sending entire offchain balance on-chain to {}", addr);
+					wallet.offboard_all(addr).await?
+				} else {
+					let amount = amount.ok_or_else(|| anyhow!(
+						"an amount is required unless --all is provided",
+					))?;
+					info!("Sending on-chain payment of {} to {}", amount, addr);
+					wallet.send_onchain(addr, amount).await?
+				};
 				output_json(&json::cli::OffboardResult { offboard_txid });
 			} else {
 				bail!("Invalid destination");
