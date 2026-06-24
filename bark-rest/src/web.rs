@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::ServerState;
 use crate::api;
+use crate::auth::authed_router;
 
 #[derive(RustEmbed)]
 #[folder = "web-dist/"]
@@ -43,9 +44,15 @@ pub(crate) fn attach_web_routes(
 	router: axum::Router<ServerState>,
 	state: &ServerState,
 ) -> axum::Router<ServerState> {
+	let authed = authed_router(
+		state,
+		axum::Router::new()
+			.route("/api/config", get(config_handler))
+			.route("/api/logs", get(logs_handler)),
+	);
+
 	router
-		.route("/api/config", get(config_handler))
-		.route("/api/logs", get(logs_handler))
+		.merge(authed)
 		.nest("/api/barkd/api/v1", api::v1::router(state))
 		.nest("/barkd-ws/api/v1", api::v1::router(state))
 		.fallback(spa_fallback)
