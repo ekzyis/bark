@@ -589,12 +589,20 @@ pub async fn send(
 
 	let amount = body.amount_sat.map(|a| Amount::from_sat(a));
 
-	if let Ok(addr) = ark::Address::from_str(&body.destination) {
-		let amount = amount.context("amount missing")?;
+	match ark::Address::from_str(&body.destination) {
+		Ok(addr) => {
+			let amount = amount.context("amount missing")?;
 
-		info!("Sending arkoor payment of {} to address {}", amount, addr);
-		wallet.send_arkoor_payment(&addr, amount).await?;
-	} else if let Ok(inv) = Bolt11Invoice::from_str(&body.destination) {
+			info!("Sending arkoor payment of {} to address {}", amount, addr);
+			wallet.send_arkoor_payment(&addr, amount).await?;
+		},
+		// Explicitly handle Arkade addresses
+		Err(ark::address::ParseAddressError::Arkade) => badarg!("Arkade addresses are not supported"),
+		// Ignore other errors, we want to check payment methods below
+		Err(_) => {}
+	};
+
+	if let Ok(inv) = Bolt11Invoice::from_str(&body.destination) {
 		if body.comment.is_some() {
 			badarg!("comment is not supported for BOLT-11 invoices");
 		}
@@ -619,7 +627,7 @@ pub async fn send(
 		return Err(anyhow!("offboards are temporarily disabled").into());
 	} else {
 		badarg!("Argument is not a valid destination. Supported are: \
-			VTXO pubkeys, bolt11 invoices, bolt12 offers and lightning addresses");
+			bark addresses, bolt11 invoices, bolt12 offers and lightning addresses");
 	}
 
 	Ok(axum::Json(bark_json::web::SendResponse {

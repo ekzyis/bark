@@ -1,0 +1,5 @@
+- Reject Arkade addresses with an explicit error
+  The wallet send endpoint now returns a clear "Arkade addresses are not
+  supported" error when an Arkade address is passed as `destination`, instead
+  of treating it as an unknown destination.
+  [#2220](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2220)
