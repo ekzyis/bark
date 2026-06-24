@@ -595,6 +595,9 @@ pub async fn send(
 
 			info!("Sending arkoor payment of {} to address {}", amount, addr);
 			wallet.send_arkoor_payment(&addr, amount).await?;
+			return Ok(axum::Json(bark_json::web::SendResponse {
+				message: "Payment sent successfully".to_string(),
+			}));
 		},
 		// Explicitly handle Arkade addresses
 		Err(ark::address::ParseAddressError::Arkade) => badarg!("Arkade addresses are not supported"),
