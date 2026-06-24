@@ -142,8 +142,8 @@ struct ClnHoldProcess {
 }
 
 impl ClnHoldProcess {
-	fn notifier(&self) -> super::PaymentAttemptNotifier<'_> {
-		super::PaymentAttemptNotifier::new(&self.db, &self.mailbox_manager, &self.payment_update_tx)
+	fn notifier(&self) -> crate::ln::notifier::PaymentAttemptNotifier<'_> {
+		crate::ln::notifier::PaymentAttemptNotifier::new(&self.db, &self.mailbox_manager, &self.payment_update_tx)
 	}
 
 	/// For each subscription, verifies if incoming HTLCs have been accepted.

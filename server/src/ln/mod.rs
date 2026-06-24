@@ -1,6 +1,7 @@
 pub mod node_manager;
 
 pub mod cln;
+pub mod notifier;
 pub mod settler;
 
 
