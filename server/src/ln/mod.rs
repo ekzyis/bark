@@ -188,6 +188,10 @@ impl Server {
 		//TODO(stevenroose) validate vtxo generally (based on input)
 		let invoice_payment_hash = invoice.payment_hash();
 
+		let guard = self.vtxos_in_flux.try_lock(&htlc_vtxo_ids).map_err(|e| {
+			anyhow::anyhow!("some VTXO is already locked by another process: {}", e.id)
+		})?;
+
 		// Keep the endpoint idempotent: if a payment is already in progress for
 		// this invoice, return without kicking off a second payment.
 		if self.has_ongoing_lightning_payment(invoice_payment_hash, None).await? {
@@ -282,6 +286,10 @@ impl Server {
 			htlc_vtxo_ids,
 		).await?;
 
+		// pay_invoice registers the payment attempt before sending the payment to CLN,
+		// so we can unlock the vtxos here safely.
+		drop(guard);
+
 		slog!(LightningPaymentInitiated, invoice_payment_hash, amount: payment_amount, fee,
 			min_expiry: min_expiry_height,
 		);
@@ -360,6 +368,10 @@ impl Server {
 		let builder = self.validate_cosign_request(validation, cosign_request)
 			.badarg("invalid cosign request")?;
 
+		let guard = self.vtxos_in_flux.try_lock(&htlc_vtxo_ids).map_err(|e| {
+			anyhow::anyhow!("some VTXO is already locked by another process: {}", e.id)
+		})?;
+
 		// Reject revocation while the payment is still in flight. An expired
 		// attempt is revocable, so `has_ongoing_lightning_payment` returns
 		// false for it and we fall through to the per-status handling below.
@@ -402,6 +414,9 @@ impl Server {
 			.insert_unregistered_vtxos(builder.build_unsigned_vtxos().map(ServerVtxo::from))
 			.mark_vtxos_oor_spent(builder.input_spend_info());
 		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
+
+		// we marked the vtxos as spent, so we can unlock them
+		drop(guard);
 
 		let new_vtxo_ids = builder.build_unsigned_vtxos().map(|v| v.id()).collect::<Vec<_>>();
 
