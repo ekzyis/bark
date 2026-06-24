@@ -1,0 +1,5 @@
+- Add `--all` option to `send-onchain`
+  You can now run `send-onchain <address> --all` to send your entire offchain
+  balance onchain, instead of having to discover and use the separate
+  `offboard --all` command.
+  [#2219](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2219)
