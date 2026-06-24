@@ -500,6 +500,7 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 					info!("Sending arkoor payment of {} to address {}", amount, addr);
 					wallet.send_arkoor_payment(&addr, amount).await?;
 					info!("Payment sent successfully!");
+					return Ok(());
 				},
 				// Explicitly handle Arkade addresses
 				Err(ark::address::ParseAddressError::Arkade) => bail!("Arkade addresses are not supported"),
