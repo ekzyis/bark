@@ -70,18 +70,21 @@ async fn logs_handler(State(state): State<ServerState>) -> Response {
 	};
 
 	let path = web.datadir.join("debug.log");
-	match tokio::fs::read(&path).await {
-		Ok(bytes) => (
-			[
-				(header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
-				(
-					header::CONTENT_DISPOSITION,
-					format!("attachment; filename=\"{}\"", LOG_DOWNLOAD_NAME),
-				),
-			],
-			bytes,
-		)
-			.into_response(),
+	match tokio::fs::File::open(&path).await {
+		Ok(file) => {
+			let stream = tokio_util::io::ReaderStream::new(file);
+			(
+				[
+					(header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+					(
+						header::CONTENT_DISPOSITION,
+						format!("attachment; filename=\"{}\"", LOG_DOWNLOAD_NAME),
+					),
+				],
+				axum::body::Body::from_stream(stream),
+			)
+				.into_response()
+		},
 		Err(_) => (StatusCode::NOT_FOUND, "log_unavailable").into_response(),
 	}
 }
