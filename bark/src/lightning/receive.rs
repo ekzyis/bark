@@ -9,9 +9,9 @@ use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
 use futures::StreamExt;
 use lightning::blinded_path::message::BlindedMessagePath;
-use lightning::blinded_path::payment::{BlindedPaymentPath, Bolt12OfferContext, PaymentConstraints, PaymentContext, UnauthenticatedReceiveTlvs};
+use lightning::blinded_path::payment::{BlindedPaymentPath, Bolt12OfferContext, PaymentConstraints, PaymentContext, ReceiveTlvs};
 use lightning::ln::inbound_payment::ExpandedKey;
-use lightning::offers::invoice_request::InvoiceRequest;
+use lightning::offers::invoice_request::{InvoiceRequest, InvoiceRequestVerifiedFromOffer};
 use lightning::offers::offer::OfferBuilder;
 use lightning_invoice::{Bolt11Invoice, PaymentSecret};
 use log::{trace, debug, info, warn};
@@ -804,8 +804,8 @@ impl Wallet {
 		let entropy_source = LightningEntropySource;
 
 		let message_path = BlindedMessagePath::one_hop_cln_compatible(
-			cln_node_id, &entropy_source,
-		)?;
+			cln_node_id, entropy_source,
+		);
 
 		let network = self.network().await?;
 		let nonce = Nonce::from_entropy_source(&entropy_source);
@@ -964,13 +964,21 @@ impl Wallet {
 		let keypair = self.inner.seed.master.private_key;
 
 		let xkey = ExpandedKey::new(keypair.secret_bytes());
-		let verified = invoice_request.verify_using_recipient_data(nonce, &xkey, &SECP)
-			.map_err(|e| anyhow::anyhow!("Failed to verify invoice request: {:?}", e))?;
+		let verified = match invoice_request.verify_using_recipient_data(nonce, &xkey, &SECP)
+			.map_err(|e| anyhow::anyhow!("Failed to verify invoice request: {:?}", e))?
+		{
+			InvoiceRequestVerifiedFromOffer::DerivedKeys(verified) => verified,
+			// Our offers are always built with `deriving_signing_pubkey`, so a
+			// verified request must carry derived keys. Explicit keys would mean
+			// the offer wasn't one we can sign for.
+			InvoiceRequestVerifiedFromOffer::ExplicitKeys(_) =>
+				anyhow::bail!("invoice request verified with explicit (non-derived) keys"),
+		};
 
 		let preimage = Preimage::random();
 		let payment_hash = preimage.compute_payment_hash();
 
-		let tlvs = UnauthenticatedReceiveTlvs {
+		let tlvs = ReceiveTlvs {
 			payment_secret: PaymentSecret(rand::random()),
 			payment_constraints: PaymentConstraints {
 				max_cltv_expiry: 0xffffffff,
@@ -979,16 +987,21 @@ impl Wallet {
 			payment_context: PaymentContext::Bolt12Offer(Bolt12OfferContext {
 				offer_id: offer.id(),
 				invoice_request: verified.fields(),
+				payment_metadata: None,
 			}),
 		};
 
-		let payment_path = BlindedPaymentPath::new(
+		// new_for_external_recipient builds a standard BOLT-4 payee hop with no
+		// ReceiveAuthKey, so the server's CLN node can decrypt the recipient
+		// data and hold the HTLC. This mirrors the message-path constructor in
+		// ark::lightning; LDK's authenticated payment paths are not CLN-decryptable.
+		let payment_path = BlindedPaymentPath::new_for_external_recipient(
 			&[],
 			cln_node_id,
-			tlvs.authenticate(nonce, &xkey),
+			tlvs,
 			ark_info.max_vtxo_amount.unwrap_or(Amount::MAX).to_msat(),
 			min_final_cltv_expiry_delta as u16,
-			&entropy_source,
+			entropy_source,
 			&SECP,
 		).map_err(|e| anyhow::anyhow!("Failed to build blinded payment path: {:?}", e))?;
 

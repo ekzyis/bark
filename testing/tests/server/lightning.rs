@@ -2,7 +2,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::Keypair;
 use log::{info, trace};
@@ -316,7 +315,7 @@ async fn server_generated_invoice_has_configured_expiry() {
 
 	let invoice_info = bark.bolt11_invoice(btc(1)).await;
 	let invoice = Bolt11Invoice::from_str(&invoice_info.invoice).unwrap();
-	let payment_hash = invoice.payment_hash().to_byte_array().to_vec();
+	let payment_hash = invoice.payment_hash().0.to_vec();
 
 	// Wait for the invoice to expire and for the server to process the cancellation
 	tokio::time::sleep(cfg_invoice_expiry + srv.config().invoice_check_interval).await;

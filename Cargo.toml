@@ -45,8 +45,11 @@ lto = true
 # * EXPORTED (ECOSYSTEM)
 
 bitcoin = { version = "0.32.7", features = [ "serde", "rand", "rand-std" ] }
-lightning-invoice = { version = "0.34.0", features = [ "std", "serde" ] }
-lightning = { version = "0.2.0", default-features = false, features = [ "std" ] }
+# TODO(2026-06): temporarily pinned to dunxen's LDK fork for the
+# `BlindedMessagePath::new_for_external_recipient` constructor (CLN-compatible
+# BOLT12 receive). Revert to the crates.io release once the PR lands upstream.
+lightning-invoice = { git = "https://github.com/dunxen/rust-lightning", branch = "2026-06-blinded-msg-path-extern-recipient", features = [ "std", "serde" ] }
+lightning = { git = "https://github.com/dunxen/rust-lightning", branch = "2026-06-blinded-msg-path-extern-recipient", default-features = false, features = [ "std" ] }
 lnurl-rs = { version = "0.10.0", features = [ "async", "async-https-rustls" ], default-features = false }
 anyhow = { version = "1.0", features = [ "backtrace" ] }
 thiserror = { version = "2.0.12" }

@@ -13,8 +13,11 @@ path = "src/lib.rs"
 
 [dependencies]
 bitcoin = "0.32"
-lightning-invoice = { version = "0.34.0", default-features = false }
-lightning = { version = "0.2.0", default-features = false }
+# See workspace root: temporarily pinned to dunxen's LDK fork. Using the
+# workspace deps keeps a single LDK version across the tree so bip321's public
+# `Offer`/`Bolt11Invoice` types stay compatible with the rest of the workspace.
+lightning-invoice.workspace = true
+lightning.workspace = true
 
 percent-encoding = "2.3"
 thiserror = "2"

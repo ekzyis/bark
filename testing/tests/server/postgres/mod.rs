@@ -1326,7 +1326,7 @@ async fn lightning_payment_attempt_lifecycle() {
 	).await).await.unwrap().expect("should find attempt");
 
 	// Verify attempt has correct payment hash
-	assert_eq!(attempt.payment_hash.to_vec(), bolt11.payment_hash().to_byte_array().to_vec());
+	assert_eq!(attempt.payment_hash.to_vec(), bolt11.payment_hash().0.to_vec());
 	assert_eq!(attempt.final_amount_msat, None);
 
 	// Update attempt status to Submitted

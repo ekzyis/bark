@@ -72,7 +72,7 @@ impl From<lightning::types::payment::PaymentHash> for PaymentHash {
 
 impl<'a> From<&'a Bolt11Invoice> for PaymentHash {
 	fn from(i: &'a Bolt11Invoice) -> Self {
-		(*i.payment_hash()).into()
+		i.payment_hash().into()
 	}
 }
 
@@ -105,7 +105,7 @@ impl AsPaymentHash for Preimage {
 }
 
 impl AsPaymentHash for Bolt11Invoice {
-	fn as_payment_hash(&self) -> PaymentHash { PaymentHash::from(*self.payment_hash()) }
+	fn as_payment_hash(&self) -> PaymentHash { PaymentHash::from(self.payment_hash()) }
 }
 
 impl AsPaymentHash for Bolt12Invoice {
@@ -239,7 +239,7 @@ impl Invoice {
 
 	pub fn payment_hash(&self) -> PaymentHash {
 		match self {
-			Invoice::Bolt11(invoice) => PaymentHash::from(*invoice.payment_hash().as_byte_array()),
+			Invoice::Bolt11(invoice) => PaymentHash::from(invoice.payment_hash()),
 			Invoice::Bolt12(invoice) => PaymentHash::from(invoice.payment_hash()),
 		}
 	}
@@ -469,6 +469,7 @@ impl OfferAmountExt for OfferAmount {}
 
 /// An [EntropySource] backed by the secp256k1 RNG, for use with rust-lightning
 /// offer and blinded-path builders.
+#[derive(Clone, Copy)]
 pub struct LightningEntropySource;
 
 impl EntropySource for LightningEntropySource {
@@ -492,96 +493,33 @@ pub trait Bolt12InvoiceRequestExt: Borrow<InvoiceRequest> {
 
 impl Bolt12InvoiceRequestExt for InvoiceRequest {}
 
-#[derive(Debug, thiserror::Error)]
-#[error("failed to build blinded message path: {0}")]
-pub struct BlindedMessagePathParseError(pub String);
-
 /// Extension trait for the [BlindedMessagePath] type.
 pub trait BlindedMessagePathExt: Borrow<BlindedMessagePath> {
 	/// Build a single-hop blinded message path that CLN can decrypt and
 	/// dispatch to its `onion_message_recv` hook.
 	///
-	/// The hop's encrypted payload is empty (no `path_id`), so CLN forwards the
-	/// message to the plugin hook rather than treating it as a self-generated
-	/// path (`onion_message_recv_secret`). Bark stores the offer nonce locally
-	/// for invoice_request verification instead of embedding it in the path.
+	/// [`BlindedMessagePath::new_for_external_recipient`] builds a standard
+	/// BOLT-4 blinded hop with no `ReceiveAuthKey` and no `MessageContext`, so a
+	/// non-LDK node (CLN) can decrypt it. LDK's other constructors authenticate
+	/// the recipient hop with a `ReceiveAuthKey` folded into the Poly1305 tag
+	/// (non-standard framing), which a standard BOLT-4 decryptor cannot verify.
 	///
-	/// # Why this is hand-rolled rather than using LDK's builder
+	/// `compact_padding = true` leaves the (empty, context-less) recipient
+	/// payload unpadded, so the encrypted_data carries no `path_id` and CLN
+	/// dispatches the message to its `onion_message_recv` hook rather than
+	/// treating it as a self-generated path (`onion_message_recv_secret`). Bark
+	/// stores the offer nonce locally for invoice_request verification instead
+	/// of embedding it in the path.
 	///
-	/// LDK's public `BlindedMessagePath::{new, one_hop}` constructors force a
-	/// `MessageContext` and a `ReceiveAuthKey`, and unconditionally encrypt the
-	/// recipient hop via `chachapoly_encrypt_with_swapped_aad` (the auth key is
-	/// folded into the Poly1305 tag with non-standard framing). A standard
-	/// BOLT-4 decryptor — i.e. CLN — computes a different tag for any key value
-	/// and drops the message before the hook fires, so that builder cannot
-	/// target a non-LDK recipient. The lower-level blinding primitives are
-	/// `pub(crate)`. So we construct the standard BOLT-4 blinded hop directly
-	/// (ECDH -> `rho`/`blinded_node_id` HMACs -> ChaCha20Poly1305 over an empty
-	/// payload, empty AAD, zero nonce — the nonce is single-use per BOLT-4).
-	///
-	/// This produces exactly what CLN expects; the round-trip is pinned by
+	/// The CLN-compatible byte layout is pinned by
 	/// `one_hop_cln_compatible_round_trip` in the tests below.
 	fn one_hop_cln_compatible(
 		recipient_node_id: PublicKey,
-		entropy_source: &impl EntropySource,
-	) -> Result<BlindedMessagePath, BlindedMessagePathParseError> {
-		use bitcoin::hashes::{sha256, Hash, HashEngine, hmac::{Hmac, HmacEngine}};
-		use bitcoin::secp256k1::SecretKey;
-		use lightning::blinded_path::BlindedHop;
-
-		// BOLT #4: E(i) = random scalar (session key for the path)
-		let blinding_bytes = entropy_source.get_secure_random_bytes();
-		let blinding_secret = SecretKey::from_slice(&blinding_bytes)
-			.map_err(|e| BlindedMessagePathParseError(e.to_string()))?;
-		let blinding_point = blinding_secret.public_key(&SECP);
-
-		// BOLT #4: ss(i) = ECDH(e(i), N(i))
-		let ss = bitcoin::secp256k1::ecdh::SharedSecret::new(
-			&recipient_node_id, &blinding_secret,
-		);
-
-		// BOLT #4: rho(i) = HMAC-SHA256("rho", ss(i))
-		let rho = {
-			let mut hmac = HmacEngine::<sha256::Hash>::new(b"rho");
-			hmac.input(ss.as_ref());
-			Hmac::from_engine(hmac).to_byte_array()
-		};
-
-		// Empty encrypted_data_tlv for the final hop — no path_id means CLN
-		// dispatches to onion_message_recv (not _secret).
-		let tlv_bytes: Vec<u8> = Vec::new();
-
-		// BOLT #4: encrypt with ChaCha20-Poly1305(rho, nonce=0, no AAD)
-		let encrypted_payload = {
-			use chacha20poly1305::{ChaCha20Poly1305, KeyInit, AeadInPlace};
-			let nonce = [0u8; 12];
-			let cipher = ChaCha20Poly1305::new(&rho.into());
-			let mut payload = tlv_bytes;
-			let tag = cipher.encrypt_in_place_detached(&nonce.into(), &[], &mut payload)
-				.map_err(|e| BlindedMessagePathParseError(e.to_string()))?;
-			payload.extend_from_slice(&tag);
-			payload
-		};
-
-		// BOLT #4: B(i) = HMAC-SHA256("blinded_node_id", ss(i)) * N(i)
-		let blinded_node_id = {
-			let mut hmac = HmacEngine::<sha256::Hash>::new(b"blinded_node_id");
-			hmac.input(ss.as_ref());
-			let tweak_bytes = Hmac::from_engine(hmac).to_byte_array();
-			let tweak = bitcoin::secp256k1::Scalar::from_be_bytes(tweak_bytes)
-				.map_err(|_| BlindedMessagePathParseError("invalid scalar for blinded_node_id".to_string()))?;
-			recipient_node_id.mul_tweak(&SECP, &tweak)
-				.map_err(|e| BlindedMessagePathParseError(e.to_string()))?
-		};
-
-		let hop = BlindedHop {
-			blinded_node_id,
-			encrypted_payload,
-		};
-
-		Ok(BlindedMessagePath::from_blinded_path(
-			recipient_node_id, blinding_point, vec![hop],
-		))
+		entropy_source: impl EntropySource,
+	) -> BlindedMessagePath {
+		BlindedMessagePath::new_for_external_recipient(
+			&[], recipient_node_id, true, entropy_source, &SECP,
+		)
 	}
 }
 
@@ -788,8 +726,8 @@ mod test {
 		let recipient_node_id = recipient_secret.public_key(&secp);
 
 		let path = BlindedMessagePath::one_hop_cln_compatible(
-			recipient_node_id, &FixedEntropy,
-		).unwrap();
+			recipient_node_id, FixedEntropy,
+		);
 
 		// One hop, introduction == recipient.
 		assert_eq!(path.blinded_hops().len(), 1);
