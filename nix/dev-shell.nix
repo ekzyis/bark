@@ -3,7 +3,13 @@
 let
 	bitcoinVersion = "31.0";
 	lightningVersion = "26.04.1";
-	holdPluginVersion = "0.3.3";
+	# Pinned to an unreleased hold commit ("feat: set order of hooks", 2026-04-29)
+	# for the onion-message hook ordering fix: it registers onion_message_recv
+	# before CLN's offers plugin so captaind's Resolve suppresses the offers
+	# plugin's "Unknown offer" reply. Required for BOLT12 receive. Move back to a
+	# release tag once this lands in one (the latest tag, v0.3.3, predates it).
+	holdPluginVersion = "0.3.3-unstable-2026-04-29";
+	holdPluginRev = "294668aaf65d13be789befed1a6d73ae8008baf4";
 	esploraElectrsRevision = "5852c0cf49380bed575d69d364d3cc0a47f00375";
 	mempoolElectrsRevision = "v3.3.0";
 
@@ -126,8 +132,8 @@ let
 		src = pkgs.fetchFromGitHub {
 			owner = "BoltzExchange";
 			repo = "hold";
-			rev = "v${holdPluginVersion}";
-			hash = "sha256-AIqYN1z91oUfCxM2MALUpduviEzX4mj87GcdFkXnNdQ=";
+			rev = holdPluginRev;
+			hash = "sha256-WQ0BCwkIJQL5ZKr1y6ySlVnB20DYP02adMkCAPAgK8Q=";
 		};
 		nativeBuildInputs = [ rustBuildToolchain pkgs.protobuf rustPlatform.bindgenHook pkgs.go pkgs.git pkgs.perl ];
 		buildInputs = [
