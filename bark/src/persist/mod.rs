@@ -750,6 +750,11 @@ pub trait BarkPersister: Send + Sync + 'static {
 
 	/// Delete a stored BOLT12 offer by its signing pubkey.
 	async fn delete_bolt12_offer(&self, signing_pubkey: PublicKey) -> anyhow::Result<()>;
+
+	/// Atomically allocate the next monotonic BOLT12 offer index. The counter
+	/// only ever increases (never reused), so derived per-offer nonces are
+	/// unique.
+	async fn next_bolt12_offer_index(&self) -> anyhow::Result<u32>;
 }
 
 /// Return the recommended [`BarkPersister`] backend for the current

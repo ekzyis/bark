@@ -357,6 +357,10 @@ impl BarkPersister for Dummy {
 		Ok(())
 	}
 
+	async fn next_bolt12_offer_index(&self) -> anyhow::Result<u32> {
+		Ok(0)
+	}
+
 	async fn store_round_state(&self, _round_state: &RoundState) -> anyhow::Result<RoundStateId> {
 		Ok(RoundStateId(5))
 	}

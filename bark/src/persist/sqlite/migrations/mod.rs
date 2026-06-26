@@ -35,6 +35,7 @@ mod m0034_unlock_failed_movement_vtxos;
 mod m0035_exit_vtxo_pending;
 mod m0036_pending_exit_movements;
 mod m0037_bolt12_offers;
+mod m0038_bolt12_offer_index;
 
 use anyhow::Context;
 use log::debug;
@@ -77,6 +78,7 @@ use m0034_unlock_failed_movement_vtxos::Migration0034;
 use m0035_exit_vtxo_pending::Migration0035;
 use m0036_pending_exit_movements::Migration0036;
 use m0037_bolt12_offers::Migration0037;
+use m0038_bolt12_offer_index::Migration0038;
 
 pub struct MigrationContext {}
 
@@ -131,6 +133,7 @@ impl MigrationContext {
 		self.try_migration(conn, &Migration0035{})?;
 		self.try_migration(conn, &Migration0036{})?;
 		self.try_migration(conn, &Migration0037{})?;
+		self.try_migration(conn, &Migration0038{})?;
 
 		Ok(())
 	}

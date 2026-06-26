@@ -32,6 +32,37 @@ use crate::persist::models::LightningReceive;
 
 const LIGHTNING_RECEIVE_LOCK_PREFIX: &str = "lightning_receive";
 
+/// Domain-separation tag for deriving BOLT12 offer nonces from the wallet seed.
+const BOLT12_OFFER_NONCE_HMAC_TAG: &[u8] = b"bark/bolt12-offer-nonce";
+
+/// How many seed-derived offer nonces to scan when recovering the offer for an
+/// incoming invoice request that isn't in the local DB (e.g. after a restore
+/// from seed). Bounds the per-request work on a cache miss.
+const BOLT12_OFFER_SCAN_LIMIT: u32 = 1000;
+
+/// Derive the deterministic BOLT12 offer nonce for `index` from the wallet
+/// master secret: `HMAC(HMAC(master, tag), index)` truncated to [`Nonce::LENGTH`].
+///
+/// Distinct indices give distinct nonces (and thus distinct offer keys); the
+/// same `(secret, index)` always reproduces the same nonce, which is what makes
+/// offers recoverable from seed. The nonce is key-derivation material, not a
+/// signing nonce, so determinism is safe.
+fn offer_nonce_for_index(master_secret: &[u8; 32], index: u32) -> Nonce {
+	use bitcoin::hashes::{Hash, HashEngine, sha256, hmac::{Hmac, HmacEngine}};
+
+	let root = {
+		let mut engine = HmacEngine::<sha256::Hash>::new(master_secret);
+		engine.input(BOLT12_OFFER_NONCE_HMAC_TAG);
+		Hmac::from_engine(engine).to_byte_array()
+	};
+	let bytes = {
+		let mut engine = HmacEngine::<sha256::Hash>::new(&root);
+		engine.input(&index.to_le_bytes());
+		Hmac::from_engine(engine).to_byte_array()
+	};
+	Nonce::try_from(&bytes[..Nonce::LENGTH]).expect("Nonce::LENGTH bytes")
+}
+
 /// Leniency delta to allow claim when blocks were mined between htlc
 /// receive and claim preparation
 const LIGHTNING_PREPARE_CLAIM_DELTA: BlockDelta = 2;
@@ -808,7 +839,14 @@ impl Wallet {
 		);
 
 		let network = self.network().await?;
-		let nonce = Nonce::from_entropy_source(&entropy_source);
+
+		// Derive the offer nonce deterministically from the seed and a monotonic
+		// index, so the offer's signing key is recoverable from the seed alone
+		// (the index counter only ever increases, so each offer gets a unique
+		// nonce). The nonce is a key-derivation salt, not a signing nonce, so
+		// determinism here is safe; see `derive_offer_nonce`.
+		let index = self.inner.db.next_bolt12_offer_index().await?;
+		let nonce = self.derive_offer_nonce(index);
 
 		// Use deriving_signing_pubkey so each offer gets a unique signing pubkey
 		// derived from the nonce + expanded key. When .path() is set, LDK
@@ -909,6 +947,34 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Derive the deterministic, seed-recoverable nonce for offer `index`.
+	///
+	/// This nonce salts LDK's per-offer key derivation; it is **not** an
+	/// ECDSA/Schnorr signing nonce (invoices are signed by secp256k1 with a
+	/// per-message BIP340 nonce), so deriving it deterministically cannot leak a
+	/// key. It is computed from the wallet seed and the offer index via HMAC,
+	/// domain-separated from LDK's `ExpandedKey`, so the offer's signing key can
+	/// be re-derived after a restore from seed. The index is monotonic and never
+	/// reused, so two offers never share a nonce.
+	fn derive_offer_nonce(&self, index: u32) -> Nonce {
+		offer_nonce_for_index(&self.inner.seed.master.private_key.secret_bytes(), index)
+	}
+
+	/// Recover the offer nonce for an incoming invoice request that isn't in the
+	/// local DB (e.g. after a restore from seed) by scanning the seed-derived
+	/// nonce space and returning the one the request verifies against.
+	fn recover_offer_nonce(&self, invoice_request: &InvoiceRequest) -> anyhow::Result<Nonce> {
+		let xkey = ExpandedKey::new(self.inner.seed.master.private_key.secret_bytes());
+		for index in 1..=BOLT12_OFFER_SCAN_LIMIT {
+			let nonce = self.derive_offer_nonce(index);
+			if invoice_request.clone().verify_using_recipient_data(nonce, &xkey, &SECP).is_ok() {
+				return Ok(nonce);
+			}
+		}
+		bail!("could not recover offer for invoice request after scanning {} indices; \
+			the offer may not belong to this wallet", BOLT12_OFFER_SCAN_LIMIT);
+	}
+
 	/// Handle an incoming BOLT12 invoice request: build a bolt12 invoice, store
 	/// a pending lightning receive, and submit the invoice to the server (which
 	/// injects it into the hold plugin and sends the onion reply to the payer).
@@ -947,13 +1013,16 @@ impl Wallet {
 			.context("invoice request has no issuer signing pubkey")?;
 		let payer_pubkey = invoice_request.payer_signing_pubkey();
 
-		let stored = self.inner.db.get_bolt12_offer_by_signing_pubkey(issuer_pubkey).await?
-			.context("no stored offer found for issuer signing pubkey")?;
+		let nonce = match self.inner.db.get_bolt12_offer_by_signing_pubkey(issuer_pubkey).await? {
+			Some(stored) => stored.nonce,
+			// Not in the local DB (e.g. after a restore-from-seed): recover the
+			// deterministic nonce by scanning the seed-derived nonce space.
+			None => self.recover_offer_nonce(&invoice_request)?,
+		};
 
 		let (bolt12_invoice, preimage) = self.build_invoice_for_request(
 			ark_info,
-			stored.nonce,
-			stored.offer.clone(),
+			nonce,
 			invoice_request,
 			invoice_cltv_delta,
 		).await?;
@@ -986,7 +1055,6 @@ impl Wallet {
 		&self,
 		ark_info: ArkInfo,
 		nonce: Nonce,
-		offer: Offer,
 		invoice_request: InvoiceRequest,
 		min_final_cltv_expiry_delta: BlockDelta,
 	) -> anyhow::Result<(Bolt12Invoice, Preimage)> {
@@ -1018,7 +1086,7 @@ impl Wallet {
 				htlc_minimum_msat: 1,
 			},
 			payment_context: PaymentContext::Bolt12Offer(Bolt12OfferContext {
-				offer_id: offer.id(),
+				offer_id: verified.offer_id,
 				invoice_request: verified.fields(),
 				payment_metadata: None,
 			}),
@@ -1082,6 +1150,30 @@ mod tests {
 		assert!(
 			err.to_string().contains("returned invoice with payment hash"),
 			"{err:?}",
+		);
+	}
+
+	#[test]
+	fn offer_nonce_is_deterministic_and_unique() {
+		let secret = [7u8; 32];
+
+		// Same seed + index always reproduces the same nonce (seed-recoverable).
+		assert_eq!(
+			offer_nonce_for_index(&secret, 1).as_slice(),
+			offer_nonce_for_index(&secret, 1).as_slice(),
+		);
+
+		// Distinct indices give distinct nonces, so two offers never collide.
+		let mut seen = std::collections::HashSet::new();
+		for index in 1..=64 {
+			assert!(seen.insert(offer_nonce_for_index(&secret, index).as_slice().to_vec()),
+				"nonce collision at index {}", index);
+		}
+
+		// A different seed gives a different nonce for the same index.
+		assert_ne!(
+			offer_nonce_for_index(&secret, 1).as_slice(),
+			offer_nonce_for_index(&[8u8; 32], 1).as_slice(),
 		);
 	}
 }

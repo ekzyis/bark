@@ -332,6 +332,11 @@ impl BarkPersister for SqliteClient {
 		query::delete_bolt12_offer(&conn, signing_pubkey)
 	}
 
+	async fn next_bolt12_offer_index(&self) -> anyhow::Result<u32> {
+		let conn = self.connect()?;
+		query::next_bolt12_offer_index(&conn)
+	}
+
 	async fn upsert_wallet_action_checkpoint(
 		&self,
 		id: &WalletActionId,

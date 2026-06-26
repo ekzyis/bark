@@ -1244,6 +1244,19 @@ pub fn delete_bolt12_offer(
 	Ok(())
 }
 
+/// Atomically allocate the next monotonic bolt12 offer index (1-based). The
+/// counter only ever increases, so two offers never share an index (and thus
+/// never share a derived nonce), even after offers are removed.
+pub fn next_bolt12_offer_index(conn: &Connection) -> anyhow::Result<u32> {
+	let next: i64 = conn.query_row(
+		"UPDATE bark_properties SET next_bolt12_offer_index = next_bolt12_offer_index + 1
+			RETURNING next_bolt12_offer_index",
+		[],
+		|row| row.get(0),
+	)?;
+	Ok(next as u32)
+}
+
 fn row_to_stored_offer(row: &Row<'_>) -> anyhow::Result<StoredOffer> {
 	let offer_bytes = row.get::<_, Vec<u8>>("offer")?;
 	let offer = Offer::try_from(offer_bytes)

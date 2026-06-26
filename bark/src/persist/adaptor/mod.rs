@@ -1163,6 +1163,10 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		self.inner.write().await.delete(partition::BOLT12_OFFER, &pk).await?;
 		Ok(())
 	}
+
+	async fn next_bolt12_offer_index(&self) -> anyhow::Result<u32> {
+		self.inner.write().await.incremental_id(partition::BOLT12_OFFER).await
+	}
 }
 
 #[derive(Serialize, Deserialize)]

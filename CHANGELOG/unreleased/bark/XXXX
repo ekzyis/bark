@@ -6,3 +6,5 @@
   [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
   - Add `Wallet::register_new_offer` and `Wallet::get_or_create_offer`
   - Add `Wallet::list_offers` and `Wallet::remove_offer` to manage offers
+  - Offer signing keys use seed-derived nonces, so offers are recoverable from
+    the wallet seed
