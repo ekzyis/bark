@@ -1628,9 +1628,14 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 		async { bark.try_refresh_all_no_retry().await.unwrap_err().to_alt_string() },
 		srv.trigger_round(),
 	);
-	assert!(err.contains(&format!(
-		"bad user input: vtxo {} is dead on-chain by tx", vtxo_a.id,
-	)), "err: {err:#}");
+	// The round path wraps `check_spendable` failures into a generic
+	// "input vtxo(s) not spendable" with the offending ids in the gRPC
+	// `identifiers` metadata rather than propagating the per-vtxo
+	// `is dead on-chain by tx` message verbatim.
+	assert!(
+		err.contains("not spendable") && err.contains(&vtxo_a.id.to_string()),
+		"err: {err:#}",
+	);
 }
 
 
