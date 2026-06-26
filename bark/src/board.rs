@@ -5,7 +5,7 @@ use bitcoin::{Address, OutPoint, Psbt};
 use log::{debug, error, info, trace, warn};
 
 use ark::{ProtocolEncoding, VtxoId};
-use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
+use ark::board::BoardBuilder;
 use ark::fees::validate_and_subtract_fee;
 use bitcoin_ext::{BlockHeight, TxStatus};
 use server_rpc::protos;
@@ -205,8 +205,39 @@ impl Wallet {
 	/// Board a [Vtxo] using a signed funding PSBT.
 	///
 	/// The PSBT must be signed and send funds to the address returned by
-	/// [Wallet::board_funding_address] at output index [BOARD_FUNDING_TX_VTXO_VOUT].
+	/// [Wallet::board_funding_address] at output index [ark::board::BOARD_FUNDING_TX_VTXO_VOUT].
 	pub async fn board_tx(
+		&self,
+		board_psbt: Psbt,
+		user_keypair: Keypair,
+		expiry_height: BlockHeight,
+	) -> anyhow::Result<PendingBoard> {
+		let pending = self.cosign_and_store_board(board_psbt, user_keypair, expiry_height).await?;
+
+		let tx = pending.funding_tx.clone();
+		trace!("Broadcasting board tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
+		self.inner.chain.broadcast_tx(&tx).await?;
+
+		info!("Board broadcasted");
+		Ok(pending)
+	}
+
+	/// Cosign and persist a board without broadcasting its funding transaction.
+	///
+	/// This is the cosign-without-broadcast primitive for board funding txs that
+	/// are constructed externally (e.g. by a payjoin sender). Unlike [Wallet::board_tx],
+	/// it does NOT assume the board output sits at [ark::board::BOARD_FUNDING_TX_VTXO_VOUT]: the funding
+	/// transaction may contain change and other outputs at arbitrary indices, so the board
+	/// output is located by matching the [BoardBuilder] funding script-pubkey for this
+	/// `user_keypair` + `expiry_height`. After cosigning with the server and storing the
+	/// resulting VTXO/pending board, the caller is responsible for broadcasting the tx
+	/// (e.g. by finalizing the payjoin exchange).
+	///
+	/// A [Psbt] is taken rather than a raw [bitcoin::Transaction] because the onchain fee
+	/// accounting (via [Psbt::fee]) needs the input UTXO data carried by the PSBT, which a
+	/// finalized transaction no longer exposes; this is also the form a payjoin proposal
+	/// yields most naturally.
+	pub async fn cosign_and_store_board(
 		&self,
 		board_psbt: Psbt,
 		user_keypair: Keypair,
@@ -221,13 +252,15 @@ impl Wallet {
 			ark_info.vtxo_exit_delta,
 		);
 
-		let board_output = board_psbt.unsigned_tx.output.get(BOARD_FUNDING_TX_VTXO_VOUT as usize)
-			.context("PSBT does not have output at board funding vout index")?;
+		// Locate the board output by matching the funding script-pubkey, rather than
+		// assuming a fixed vout: in a payjoin flow the board output can sit at an
+		// arbitrary index inside a sender-constructed tx with change/other outputs.
 		let expected_script = builder.funding_script_pubkey();
-		ensure!(
-			board_output.script_pubkey == expected_script,
-			"PSBT output does not pay to the expected board funding address",
-		);
+		let vout = board_psbt.unsigned_tx.output.iter()
+			.position(|o| o.script_pubkey == expected_script)
+			.context("PSBT has no output paying to the expected board funding address")?
+			as u32;
+		let board_output = &board_psbt.unsigned_tx.output[vout as usize];
 
 		let amount = board_output.value;
 		ensure!(amount >= ark_info.min_board_amount,
@@ -237,7 +270,7 @@ impl Wallet {
 		let fee = ark_info.fees.board.calculate(amount).context("fee overflowed")?;
 		validate_and_subtract_fee(amount, fee)?;
 
-		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), BOARD_FUNDING_TX_VTXO_VOUT);
+		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), vout);
 		let builder = builder
 			.set_funding_details(amount, fee, utxo)
 			.context("error setting funding details for board")?
@@ -278,10 +311,6 @@ impl Wallet {
 		let tx = board_psbt.extract_tx()?;
 		self.inner.db.store_pending_board(&vtxo, &tx, movement_id).await?;
 
-		trace!("Broadcasting board tx: {}", bitcoin::consensus::encode::serialize_hex(&tx));
-		self.inner.chain.broadcast_tx(&tx).await?;
-
-		info!("Board broadcasted");
 		Ok(self.inner.db.get_pending_board_by_vtxo_id(vtxo.id()).await?.expect("board should be stored"))
 	}
 
