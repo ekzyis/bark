@@ -1157,6 +1157,12 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			None => Ok(None),
 		}
 	}
+
+	async fn delete_bolt12_offer(&self, signing_pubkey: PublicKey) -> anyhow::Result<()> {
+		let pk = signing_pubkey.serialize().to_vec();
+		self.inner.write().await.delete(partition::BOLT12_OFFER, &pk).await?;
+		Ok(())
+	}
 }
 
 #[derive(Serialize, Deserialize)]

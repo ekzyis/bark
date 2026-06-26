@@ -59,6 +59,7 @@ service ArkService {
 	// * BOLT12 OFFERS *
 
 	rpc RegisterBolt12Offer(RegisterBolt12OfferRequest) returns (core.Empty) {}
+	rpc DeregisterBolt12Offer(DeregisterBolt12OfferRequest) returns (core.Empty) {}
 	rpc StartBolt12LightningReceive(StartBolt12LightningReceiveRequest) returns (core.Empty) {}
 
 	// * OFFBOARDS
@@ -381,6 +382,16 @@ message RegisterBolt12OfferRequest {
 	// Signed proof the caller controls mailbox_id, so offers can only be
 	// registered against a mailbox the registrant owns.
 	bytes authorization = 4;
+}
+
+message DeregisterBolt12OfferRequest {
+	// Hex-encoded offer id (32 bytes) to remove
+	string offer_id = 1;
+	// The mailbox identifier the offer is registered against
+	bytes mailbox_id = 2;
+	// Signed proof the caller controls mailbox_id, so an offer can only be
+	// deregistered by the owner of the mailbox it maps to.
+	bytes authorization = 3;
 }
 
 message StartBolt12LightningReceiveRequest {

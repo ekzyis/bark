@@ -876,6 +876,39 @@ impl Wallet {
 		self.register_new_offer(description, amount).await
 	}
 
+	/// List all BOLT12 offers the wallet has registered.
+	pub async fn list_offers(&self) -> anyhow::Result<Vec<Offer>> {
+		Ok(self.inner.db.get_bolt12_offers().await?
+			.into_iter().map(|stored| stored.offer).collect())
+	}
+
+	/// Remove a registered BOLT12 offer by its hex-encoded offer id: deregister
+	/// it from the server and delete it locally. The offer can no longer receive
+	/// payments afterwards.
+	///
+	/// The server is deregistered first; if that fails the local offer is kept so
+	/// it keeps working. A leftover local row after a successful deregister is a
+	/// harmless orphan (the server no longer routes to it).
+	pub async fn remove_offer(&self, offer_id: &str) -> anyhow::Result<()> {
+		let stored = self.inner.db.get_bolt12_offers().await?
+			.into_iter()
+			.find(|s| s.offer.id().0.to_lower_hex_string() == offer_id)
+			.with_context(|| format!("no registered offer with id {}", offer_id))?;
+
+		let (mut srv, _) = self.require_server().await?;
+		let auth_expiry = chrono::Local::now() + std::time::Duration::from_secs(60);
+		let authorization = self.mailbox_authorization(auth_expiry).serialize();
+		srv.client.deregister_bolt12_offer(protos::DeregisterBolt12OfferRequest {
+			offer_id: offer_id.to_string(),
+			mailbox_id: self.mailbox_identifier().serialize().to_vec(),
+			authorization,
+		}).await.context("failed to deregister offer on server")?;
+
+		self.inner.db.delete_bolt12_offer(stored.signing_pubkey).await?;
+		info!("Removed BOLT12 offer {}", offer_id);
+		Ok(())
+	}
+
 	/// Handle an incoming BOLT12 invoice request: build a bolt12 invoice, store
 	/// a pending lightning receive, and submit the invoice to the server (which
 	/// injects it into the hold plugin and sends the onion reply to the payer).

@@ -659,6 +659,17 @@ impl Bark {
 		serde_json::from_str(&res).expect("json error")
 	}
 
+	/// List the wallet's registered BOLT12 offers.
+	pub async fn bolt12_offers(&self) -> Vec<OfferInfo> {
+		let res = self.run(["lightning", "bolt12-offers"]).await;
+		serde_json::from_str(&res).expect("json error")
+	}
+
+	/// Remove a registered BOLT12 offer by its offer id.
+	pub async fn remove_bolt12_offer(&self, offer_id: &str) {
+		self.run(["lightning", "remove-bolt12-offer", offer_id]).await;
+	}
+
 	pub async fn try_lightning_receive(&self, invoice: &str) -> anyhow::Result<()> {
 		self.try_run(["lightning", "claim", invoice, "--wait", "--verbose", "--no-sync"]).await?;
 		Ok(())

@@ -52,6 +52,22 @@ pub async fn get_bolt12_offer_by_issuer_signing_pubkey<T: GenericClient>(
 	}))
 }
 
+/// Delete the offer with `offer_id` registered against `mailbox_id`. Returns the
+/// number of rows removed (0 if no such offer is mapped to that mailbox).
+pub async fn delete_bolt12_offer<T: GenericClient>(
+	client: &T,
+	offer_id: &str,
+	mailbox_id: &str,
+) -> anyhow::Result<u64> {
+	let stmt = client.prepare_typed("
+		DELETE FROM bolt12_offer
+		WHERE offer_id = $1 AND mailbox_id = $2
+	", &[Type::TEXT, Type::TEXT]).await?;
+
+	client.execute(&stmt, &[&offer_id, &mailbox_id]).await
+		.context("failed to delete bolt12 offer")
+}
+
 impl Db {
 	pub async fn store_bolt12_offer(
 		&self,
@@ -69,5 +85,14 @@ impl Db {
 	) -> anyhow::Result<Option<StoredBolt12Offer>> {
 		let conn = self.get_conn().await?;
 		get_bolt12_offer_by_issuer_signing_pubkey(&*conn, issuer_signing_pubkey).await
+	}
+
+	pub async fn delete_bolt12_offer(
+		&self,
+		offer_id: &str,
+		mailbox_id: &str,
+	) -> anyhow::Result<u64> {
+		let conn = self.get_conn().await?;
+		delete_bolt12_offer(&*conn, offer_id, mailbox_id).await
 	}
 }

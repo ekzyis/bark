@@ -1232,6 +1232,18 @@ pub fn get_bolt12_offer_by_signing_pubkey(
 	}
 }
 
+pub fn delete_bolt12_offer(
+	conn: &Connection,
+	signing_pubkey: PublicKey,
+) -> anyhow::Result<()> {
+	let query = "DELETE FROM bark_bolt12_offer WHERE signing_pubkey = :pubkey";
+	let mut statement = conn.prepare(query)?;
+	statement.execute(named_params! {
+		":pubkey": signing_pubkey.to_string(),
+	})?;
+	Ok(())
+}
+
 fn row_to_stored_offer(row: &Row<'_>) -> anyhow::Result<StoredOffer> {
 	let offer_bytes = row.get::<_, Vec<u8>>("offer")?;
 	let offer = Offer::try_from(offer_bytes)

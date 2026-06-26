@@ -19,6 +19,20 @@ use bark_json::cli::{InvoiceInfo, LightningReceiveInfo, OfferInfo};
 
 use bark_cli::util::output_json;
 
+/// Build the JSON view of an offer, decoding its id, description and amount.
+fn offer_info(offer: &Offer) -> OfferInfo {
+	let amount_msat = match offer.amount() {
+		Some(lightning::offers::offer::Amount::Bitcoin { amount_msats }) => Some(amount_msats),
+		_ => None,
+	};
+	OfferInfo {
+		offer: offer.to_string(),
+		offer_id: offer.id().0.to_lower_hex_string(),
+		description: offer.description().map(|d| d.to_string()),
+		amount_msat,
+	}
+}
+
 #[derive(Serialize)]
 struct LightningSendStatus {
 	payment_hash: String,
@@ -103,6 +117,15 @@ pub enum LightningCommand {
 		/// Always register a new offer instead of reusing an existing one
 		#[arg(long)]
 		new: bool,
+	},
+	/// List all of the wallet's registered BOLT12 offers
+	#[command()]
+	Bolt12Offers,
+	/// Remove a registered BOLT12 offer by its offer id
+	#[command()]
+	RemoveBolt12Offer {
+		/// Hex-encoded offer id (as shown by `bolt12-offers`)
+		offer_id: String,
 	},
 	/// Claim the receipt of an invoice
 	#[command()]
@@ -223,7 +246,14 @@ pub async fn execute_lightning_command(
 			} else {
 				wallet.get_or_create_offer(description, amount).await?
 			};
-			output_json(&OfferInfo { offer: offer.to_string() });
+			output_json(&offer_info(&offer));
+		},
+		LightningCommand::Bolt12Offers => {
+			let offers = wallet.list_offers().await?;
+			output_json(&offers.iter().map(offer_info).collect::<Vec<_>>());
+		},
+		LightningCommand::RemoveBolt12Offer { offer_id } => {
+			wallet.remove_offer(&offer_id).await?;
 		},
 		LightningCommand::Claim { payment, wait, no_sync, token } => {
 			if !no_sync {

@@ -879,6 +879,40 @@ impl rpc::server::ArkService for Server {
 		info!("Registered bolt12 offer: {}", req.offer_id);
 		Ok(tonic::Response::new(protos::Empty {}))
 	}
+
+	async fn deregister_bolt12_offer(
+		&self,
+		req: tonic::Request<protos::DeregisterBolt12OfferRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let req = req.into_inner();
+
+		let mailbox_id = MailboxIdentifier::deserialize(&req.mailbox_id)
+			.badarg("invalid mailbox id")?;
+
+		// Require proof the caller controls the mailbox the offer maps to, so an
+		// offer can only be removed by the owner of its mailbox.
+		let auth = ark::mailbox::MailboxAuthorization::deserialize(&req.authorization)
+			.badarg("invalid mailbox authorization")?;
+		if !auth.verify() {
+			macros::badarg!("invalid mailbox authorization signature");
+		}
+		if auth.is_expired() {
+			macros::badarg!("mailbox authorization expired");
+		}
+		if auth.mailbox() != mailbox_id {
+			macros::badarg!("authorization doesn't match mailbox id");
+		}
+
+		// Idempotent: removing an offer that isn't mapped (drift, double-remove)
+		// is not an error, so the client can always finish cleaning up locally.
+		let removed = self.db.delete_bolt12_offer(
+			&req.offer_id,
+			&mailbox_id.to_string(),
+		).await.to_status()?;
+
+		info!("Deregistered bolt12 offer: {} ({} row(s) removed)", req.offer_id, removed);
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
 }
 
 /// Run the public gRPC endpoint.

@@ -120,6 +120,14 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.register_bolt12_offer(req).await?.into_inner())
 	}
 
+	async fn deregister_bolt12_offer(
+		&self,
+		upstream: &mut ArkClient,
+		req: protos::DeregisterBolt12OfferRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.deregister_bolt12_offer(req).await?.into_inner())
+	}
+
 	async fn check_lightning_receive(
 		&self,
 		upstream: &mut ArkClient,
@@ -413,6 +421,14 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		Ok(tonic::Response::new(ArkRpcProxy::register_bolt12_offer(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
+	}
+
+	async fn deregister_bolt12_offer(
+		&self,
+		req: tonic::Request<protos::DeregisterBolt12OfferRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::deregister_bolt12_offer(&self.proxy, &mut self.upstream.clone(), req.into_inner()).await?))
 	}
 
 	async fn check_lightning_receive(

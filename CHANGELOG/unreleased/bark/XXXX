@@ -5,3 +5,4 @@
   mailbox. Incoming payments reuse the existing lightning-receive claim flow.
   [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
   - Add `Wallet::register_new_offer` and `Wallet::get_or_create_offer`
+  - Add `Wallet::list_offers` and `Wallet::remove_offer` to manage offers

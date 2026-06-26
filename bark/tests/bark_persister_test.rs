@@ -350,6 +350,13 @@ impl BarkPersister for Dummy {
 		Ok(None)
 	}
 
+	async fn delete_bolt12_offer(
+		&self,
+		_signing_pubkey: bitcoin::secp256k1::PublicKey,
+	) -> anyhow::Result<()> {
+		Ok(())
+	}
+
 	async fn store_round_state(&self, _round_state: &RoundState) -> anyhow::Result<RoundStateId> {
 		Ok(RoundStateId(5))
 	}

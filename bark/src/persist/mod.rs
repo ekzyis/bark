@@ -747,6 +747,9 @@ pub trait BarkPersister: Send + Sync + 'static {
 		&self,
 		pubkey: PublicKey,
 	) -> anyhow::Result<Option<StoredOffer>>;
+
+	/// Delete a stored BOLT12 offer by its signing pubkey.
+	async fn delete_bolt12_offer(&self, signing_pubkey: PublicKey) -> anyhow::Result<()>;
 }
 
 /// Return the recommended [`BarkPersister`] backend for the current

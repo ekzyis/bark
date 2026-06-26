@@ -3,5 +3,5 @@
   registered, relays them to the owning wallet over the mailbox, holds the
   resulting HTLC, and returns the wallet-signed invoice to the payer. Payments
   between two wallets on the same server are short-circuited without onion
-  messaging.
+  messaging. Offers can be deregistered by their owner.
   [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)

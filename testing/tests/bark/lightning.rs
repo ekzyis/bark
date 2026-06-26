@@ -1980,3 +1980,40 @@ async fn bark_can_receive_bolt12_inter_ark() {
 
 	assert_eq!(bark_receiver.spendable_balance().await, board_amount + pay_amount);
 }
+
+/// Offer management: a wallet can list its registered offers with their decoded
+/// fields (id, description, amount) and remove one by id.
+#[tokio::test]
+async fn bark_can_list_and_remove_bolt12_offers() {
+	let ctx = TestContext::new("lightningd/bark_can_list_and_remove_bolt12_offers").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("srv").lightningd(&lightning.internal).funded(btc(10)).create().await;
+	let bark = Arc::new(ctx.bark("bark", &srv).funded(btc(5)).create().await);
+	bark.board_and_confirm_and_register(&ctx, btc(3)).await;
+
+	// Register two distinct offers: one any-amount, one fixed-amount.
+	let any = bark.bolt12_offer_new(Some("any amount"), None).await;
+	let fixed = bark.bolt12_offer_new(Some("fixed"), Some(sat(250_000))).await;
+	assert_ne!(any.offer_id, fixed.offer_id);
+
+	// List returns both, with decoded fields.
+	let offers = bark.bolt12_offers().await;
+	assert_eq!(offers.len(), 2);
+
+	let fixed_listed = offers.iter().find(|o| o.offer_id == fixed.offer_id)
+		.expect("fixed offer listed");
+	assert_eq!(fixed_listed.description.as_deref(), Some("fixed"));
+	assert_eq!(fixed_listed.amount_msat, Some(sat(250_000).to_sat() * 1000));
+
+	let any_listed = offers.iter().find(|o| o.offer_id == any.offer_id)
+		.expect("any-amount offer listed");
+	assert_eq!(any_listed.description.as_deref(), Some("any amount"));
+	assert_eq!(any_listed.amount_msat, None);
+
+	// Remove one; only the other remains.
+	bark.remove_bolt12_offer(&any.offer_id).await;
+	let remaining = bark.bolt12_offers().await;
+	assert_eq!(remaining.len(), 1);
+	assert_eq!(remaining[0].offer_id, fixed.offer_id);
+}

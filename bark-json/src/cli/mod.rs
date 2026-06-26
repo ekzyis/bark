@@ -388,6 +388,12 @@ pub struct LightningReceiveInfo {
 pub struct OfferInfo {
 	/// The BOLT12 offer string
 	pub offer: String,
+	/// Hex-encoded offer id
+	pub offer_id: String,
+	/// The offer description, if one was set
+	pub description: Option<String>,
+	/// The offer's fixed amount in millisatoshi, if one was set
+	pub amount_msat: Option<u64>,
 }
 
 impl From<bark::persist::models::LightningReceive> for LightningReceiveInfo {
