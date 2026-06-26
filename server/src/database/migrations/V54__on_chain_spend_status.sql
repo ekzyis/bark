@@ -131,23 +131,28 @@ WHERE onchain_spent_txid IS NOT NULL
 -- skipped (their descendants are alive on the new continuation tx).
 -- Depth guard mirrors CASCADE_HARD_LIMIT and prevents pathological
 -- chains (or cycles in malformed data) from looping.
-WITH RECURSIVE dead_chain(id, oor_spent_txid, dead_by, depth) AS (
-	SELECT child.id, child.oor_spent_txid, root.onchain_spent_txid, 1
+--
+-- The frontier is tracked by txid, not by individual vtxo row, so each
+-- forfeit-tx subtree is traversed exactly once even when many sibling
+-- inputs share the same oor_spent_txid (a forfeit tx that consumed
+-- multiple inputs). The final UPDATE expands each frontier txid to all
+-- vtxos sharing that vtxo_txid.
+WITH RECURSIVE dead_chain(txid, dead_by, depth) AS (
+	SELECT DISTINCT root.oor_spent_txid, root.onchain_spent_txid, 1
 	FROM vtxo root
-	JOIN vtxo child ON child.vtxo_txid = root.oor_spent_txid
 	WHERE root.onchain_spent_txid IS NOT NULL
 		AND root.oor_spent_txid IS NOT NULL
 		AND root.oor_spent_txid IS DISTINCT FROM root.onchain_spent_txid
 	UNION ALL
-	SELECT grand.id, grand.oor_spent_txid, dc.dead_by, dc.depth + 1
+	SELECT DISTINCT child.oor_spent_txid, dc.dead_by, dc.depth + 1
 	FROM dead_chain dc
-	JOIN vtxo grand ON grand.vtxo_txid = dc.oor_spent_txid
-	WHERE dc.oor_spent_txid IS NOT NULL
+	JOIN vtxo child ON child.vtxo_txid = dc.txid
+	WHERE child.oor_spent_txid IS NOT NULL
 		AND dc.depth < 1000
 )
 UPDATE vtxo
 SET onchain_dead_by_txid = dc.dead_by,
 	updated_at = NOW()
 FROM dead_chain dc
-WHERE vtxo.id = dc.id
+WHERE vtxo.vtxo_txid = dc.txid
 	AND vtxo.onchain_dead_by_txid IS NULL;
