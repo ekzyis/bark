@@ -243,13 +243,17 @@ impl Wallet {
 			.context("error setting funding details for board")?
 			.generate_user_nonces();
 
-		let cosign_resp = srv.client.request_board_cosign(protos::BoardCosignRequest {
-			amount: amount.to_sat(),
-			utxo: bitcoin::consensus::serialize(&utxo), //TODO(stevenroose) change to own
-			expiry_height,
-			user_pubkey: user_keypair.public_key().serialize().to_vec(),
-			pub_nonce: builder.user_pub_nonce().serialize().to_vec(),
-		}).await.context("error requesting board cosign")?
+		let cosign_resp = tokio::time::timeout(
+			std::time::Duration::from_secs(10),
+			srv.client.request_board_cosign(protos::BoardCosignRequest {
+				amount: amount.to_sat(),
+				utxo: bitcoin::consensus::serialize(&utxo), //TODO(stevenroose) change to own
+				expiry_height,
+				user_pubkey: user_keypair.public_key().serialize().to_vec(),
+				pub_nonce: builder.user_pub_nonce().serialize().to_vec(),
+			}),
+		).await.context("board cosign request timed out after 10s")?
+			.context("error requesting board cosign")?
 			.into_inner().try_into().context("invalid cosign response from server")?;
 
 		ensure!(builder.verify_cosign_response(&cosign_resp),
