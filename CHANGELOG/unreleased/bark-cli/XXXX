@@ -1,0 +1,5 @@
+- Add `bark lightning bolt12-offer` to create and show a reusable BOLT 12 offer
+  Prints the offer string to share for receiving over lightning. `--new` mints a
+  fresh offer instead of reusing the wallet's existing one; `--description` and
+  `--amount` set the offer metadata.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)

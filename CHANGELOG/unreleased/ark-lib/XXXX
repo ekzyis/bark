@@ -1,0 +1,6 @@
+- Add BOLT 12 receive helpers and offer/invoice-request types
+  Shared types and helpers for building offers, verifying invoice requests, and
+  building CLN-compatible blinded message paths.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
+  - Add `MailboxType::InvoiceRequest`
+  - **BREAKING:** add `cln_node_id` field to `ArkInfo`

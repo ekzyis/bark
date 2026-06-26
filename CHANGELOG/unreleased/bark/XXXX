@@ -1,0 +1,7 @@
+- Receive lightning payments with a reusable BOLT 12 offer
+  A wallet can register a reusable BOLT 12 offer and be paid to it repeatedly.
+  The wallet owns the offer signing key and builds every invoice itself; the
+  server is the network endpoint and relays each invoice request over the
+  mailbox. Incoming payments reuse the existing lightning-receive claim flow.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
+  - Add `Wallet::register_new_offer` and `Wallet::get_or_create_offer`
