@@ -1013,6 +1013,38 @@ impl LightningManagerProcess {
 								node.set_state(new_state);
 							},
 						}
+					// check if the onion message monitor is still running. It only
+					// exists when the node has a hold rpc; a dead one silently
+					// disables BOLT12 receive, so down the node and let the
+					// reconnect restart all monitors.
+					} else if rt.onion_monitor.as_ref().is_some_and(|m| !m.is_running()) {
+						match rt.onion_monitor.take().unwrap().wait().await {
+							Ok(Err(e)) => {
+								let new_state = NodeState::error(format!("{:?}", e));
+								telemetry::set_lightning_node_state(
+									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+								);
+								node.set_state(new_state)
+							},
+							Ok(Ok(())) => {
+								error!("OnionMessageMonitor for {uri} unexpectedly exited without error");
+								let new_state = NodeState::Offline;
+								telemetry::set_lightning_node_state(
+									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+								);
+								node.set_state(new_state);
+							},
+							Err(e) => {
+								if e.is_panic() {
+									error!("OnionMessageMonitor for {uri} thread paniced!");
+								}
+								let new_state = NodeState::error(e);
+								telemetry::set_lightning_node_state(
+									uri.clone(), Some(rt.id), Some(rt.pubkey), new_state.kind(),
+								);
+								node.set_state(new_state);
+							},
+						}
 					}
 				},
 				NodeState::Offline | NodeState::Error { .. } => {

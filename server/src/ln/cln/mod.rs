@@ -70,7 +70,9 @@ pub struct ClnNodeOnlineState {
 	// option so we can take() when marking as down
 	pub(crate) monitor: Option<ClnHold>,
 	pub(crate) xpay: Option<ClnXpay>,
-	pub(crate) _onion_monitor: Option<OnionMessageMonitor>,
+	// None when the node has no hold rpc (BOLT12 receive disabled); otherwise
+	// liveness is observed by check_nodes like monitor/xpay.
+	pub(crate) onion_monitor: Option<OnionMessageMonitor>,
 }
 
 impl ClnNodeOnlineState {
@@ -182,7 +184,7 @@ impl ClnNodeInfo {
 			id, pubkey, rpc, hold_rpc,
 			monitor: Some(monitor),
 			xpay: Some(xpay),
-			_onion_monitor: onion_monitor,
+			onion_monitor,
 		};
 		let new_state = NodeState::Online(online);
 		telemetry::set_lightning_node_state(

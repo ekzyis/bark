@@ -48,9 +48,15 @@ impl OnionMessageMonitor {
 		OnionMessageMonitor { ctrl_tx, jh }
 	}
 
-	#[allow(unused)]
 	pub fn is_running(&self) -> bool {
 		!self.jh.is_finished()
+	}
+
+	/// Wait for the monitor task to end. Mirrors [`super::hold::ClnHold::wait`]
+	/// so `check_nodes` can observe an onion-monitor death the same way it
+	/// observes the hold and xpay monitors.
+	pub async fn wait(self) -> Result<anyhow::Result<()>, tokio::task::JoinError> {
+		self.jh.await
 	}
 
 	#[allow(unused)]
