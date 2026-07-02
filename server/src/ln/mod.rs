@@ -74,6 +74,35 @@ fn validate_htlc_recv_expiry(
 
 
 impl Server {
+	/// Returns whether a lightning payment for `payment_hash` is currently in
+	/// flight, i.e. there is an open (non-final) payment attempt for it.
+	///
+	/// When `htlc_expiry` is given, an open attempt whose HTLC has already
+	/// expired is *not* considered ongoing: its HTLCs are eligible for
+	/// revocation. Pass `None` to treat any open attempt as ongoing.
+	async fn has_ongoing_lightning_payment(
+		&self,
+		payment_hash: PaymentHash,
+		htlc_expiry: Option<BlockHeight>,
+	) -> anyhow::Result<bool> {
+		let is_open = self.db.read(async |t|
+			t.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await
+		).await?.is_some();
+
+		if !is_open {
+			return Ok(false);
+		}
+
+		// An expired open attempt is revocable, so it no longer blocks.
+		if let Some(expiry) = htlc_expiry {
+			if self.chain_tip().height > expiry {
+				return Ok(false);
+			}
+		}
+
+		Ok(true)
+	}
+
 	#[tracing::instrument(skip(self, request))]
 	pub async fn request_lightning_pay_htlc_cosign(
 		&self,
@@ -118,10 +147,7 @@ impl Server {
 			);
 		}
 
-		if self.db.read(async |t| t.get_open_lightning_payment_attempt_by_payment_hash(
-			payment_hash,
-		).await).await?.is_some()
-		{
+		if self.has_ongoing_lightning_payment(payment_hash, None).await? {
 			return badarg!("payment already in progress for this invoice");
 		}
 
@@ -161,6 +187,18 @@ impl Server {
 	) -> anyhow::Result<()> {
 		//TODO(stevenroose) validate vtxo generally (based on input)
 		let invoice_payment_hash = invoice.payment_hash();
+
+		let guard = self.vtxos_in_flux.try_lock(&htlc_vtxo_ids).map_err(|e| {
+			anyhow::anyhow!("some VTXO is already locked by another process: {}", e.id)
+		})?;
+
+		// Keep the endpoint idempotent: if a payment is already in progress for
+		// this invoice, return without kicking off a second payment.
+		if self.has_ongoing_lightning_payment(invoice_payment_hash, None).await? {
+			trace!("Lightning payment already in progress for payment hash {}, \
+				skipping", invoice_payment_hash);
+			return Ok(());
+		}
 
 		let htlc_vtxos = self.db.read(async |t| t.get_user_vtxos_by_id(&htlc_vtxo_ids).await).await?;
 
@@ -248,6 +286,10 @@ impl Server {
 			htlc_vtxo_ids,
 		).await?;
 
+		// pay_invoice registers the payment attempt before sending the payment to CLN,
+		// so we can unlock the vtxos here safely.
+		drop(guard);
+
 		slog!(LightningPaymentInitiated, invoice_payment_hash, amount: payment_amount, fee,
 			min_expiry: min_expiry_height,
 		);
@@ -285,7 +327,6 @@ impl Server {
 		&self,
 		cosign_request: ArkoorPackageCosignRequest<VtxoId>,
 	) -> anyhow::Result<ArkoorPackageCosignResponse> {
-		let tip = self.chain_tip().height as BlockHeight;
 		let db = self.db.clone();
 
 		let requested_policy = cosign_request.all_outputs()
@@ -327,6 +368,19 @@ impl Server {
 		let builder = self.validate_cosign_request(validation, cosign_request)
 			.badarg("invalid cosign request")?;
 
+		let guard = self.vtxos_in_flux.try_lock(&htlc_vtxo_ids).map_err(|e| {
+			anyhow::anyhow!("some VTXO is already locked by another process: {}", e.id)
+		})?;
+
+		// Reject revocation while the payment is still in flight. An expired
+		// attempt is revocable, so `has_ongoing_lightning_payment` returns
+		// false for it and we fall through to the per-status handling below.
+		if self.has_ongoing_lightning_payment(
+			invoice_payment_hash, Some(input_policy.htlc_expiry),
+		).await? {
+			return badarg!("This lightning payment is not eligible for revocation yet");
+		}
+
 		let attempt = db.read(async |t|
 			t.get_latest_payment_attempt_by_payment_hash(invoice_payment_hash).await
 		).await?;
@@ -338,15 +392,16 @@ impl Server {
 				LightningPaymentStatus::Succeeded => {
 					error!("This lightning payment has completed, but no preimage found. Accepting revocation");
 				},
-				_ if tip > input_policy.htlc_expiry => {
-					// Check one last time to see if it completed
+				// Any open attempt reaching this point is expired (otherwise the
+				// guard above would have bailed): check once more that it didn't
+				// complete late before allowing revocation.
+				_ => {
 					let res = self.cln.get_payment_status(invoice_payment_hash, false).await;
 					if let Ok(PaymentStatus::Success(preimage)) = res {
 						return badarg!("This lightning payment has completed. preimage: {}",
 							preimage.as_hex());
 					}
 				},
-				_ => return badarg!("This lightning payment is not eligible for revocation yet")
 			}
 		}
 
@@ -359,6 +414,9 @@ impl Server {
 			.insert_unregistered_vtxos(builder.build_unsigned_vtxos().map(ServerVtxo::from))
 			.mark_vtxos_oor_spent(builder.input_spend_info());
 		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
+
+		// we marked the vtxos as spent, so we can unlock them
+		drop(guard);
 
 		let new_vtxo_ids = builder.build_unsigned_vtxos().map(|v| v.id()).collect::<Vec<_>>();
 
