@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use bdk_wallet::error::CreateTxError;
 use bitcoin::{Amount, FeeRate, OutPoint, Psbt, ScriptBuf, Transaction, Txid};
 use bitcoin::secp256k1::Keypair;
 use tracing::{error, warn};
@@ -202,7 +203,12 @@ impl Server {
 
 		let mut wallet_guard = self.rounds_wallet.lock().await;
 		let offboard_tx = {
-			let unavailable = wallet_guard.unavailable_outputs(self.config.min_trusted_confs);
+			// Unlike our other txs, the offboard tx is also broadcast by the
+			// client, on a node that might not know our unconfirmed txs.
+			let unavailable = wallet_guard.unavailable_outputs(self.config.min_trusted_confs)
+				.into_iter()
+				.chain(wallet_guard.unconfirmed_outputs())
+				.collect::<Vec<_>>();
 			let mut b = wallet_guard.build_tx();
 			b.ordering(bdk_wallet::TxOrdering::Untouched);
 			b.current_height(tip);
@@ -211,7 +217,16 @@ impl Server {
 			b.add_recipient(request.script_pubkey, net_amount);
 			b.add_recipient(connector_spk, connector_amt);
 			b.fee_rate(request.fee_rate);
-			b.finish().context("bdk failed to create offboard tx")?
+			match b.finish() {
+				Ok(psbt) => psbt,
+				// NB not a badarg: this is a transient server-side condition (usually pending our
+				// own change confirming), and clients should feel free to retry.
+				Err(CreateTxError::CoinSelection(e)) => bail!(
+					"not enough confirmed funds available to fund the offboard, \
+					please try again later: {}", e,
+				),
+				Err(e) => return Err(e).context("bdk failed to create offboard tx"),
+			}
 		};
 		// we need to lock the inputs
 		let wallet_input_guard = wallet_guard.lock_wallet_utxos(

@@ -261,6 +261,13 @@ impl PersistedWallet {
 			.collect::<Vec<_>>()
 	}
 
+	pub fn unconfirmed_outputs(&self) -> Vec<OutPoint> {
+		self.list_unspent()
+			.filter(|u| !u.chain_position.is_confirmed())
+			.map(|u| u.outpoint)
+			.collect()
+	}
+
 	pub fn lock_wallet_utxo(
 		&self,
 		utxo: OutPoint,
