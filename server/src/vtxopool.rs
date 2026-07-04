@@ -591,10 +591,8 @@ impl Process {
 
 		slog!(FinishedPoolIssuance, txid: funding_txid, total_count: requests.len(), total_amount);
 
-		self.srv.tx_nursery.broadcast_tx(tx).await
+		self.srv.tx_nursery.broadcast_tx(tx, self.srv.nursery_confirm_deadline()).await
 			.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
-
-		//TODO(stevenroose) should ensure tx gets confirmed
 
 		Ok(())
 	}
