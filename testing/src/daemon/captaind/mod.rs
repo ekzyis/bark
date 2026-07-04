@@ -58,6 +58,7 @@ pub type WalletAdminClient = rpc::admin::WalletAdminServiceClient<tonic::transpo
 pub type RoundAdminClient = rpc::admin::RoundAdminServiceClient<tonic::transport::Channel>;
 pub type SweepAdminClient = rpc::admin::SweepAdminServiceClient<tonic::transport::Channel>;
 pub type BanAdminClient = rpc::admin::BanAdminServiceClient<tonic::transport::Channel>;
+pub type NurseryAdminClient = rpc::admin::NurseryAdminServiceClient<tonic::transport::Channel>;
 pub type HealthClient = tonic_health::pb::health_client::HealthClient<tonic::transport::Channel>;
 
 
@@ -246,6 +247,18 @@ impl Captaind {
 
 	pub async fn get_ban_rpc(&self) -> BanAdminClient {
 		BanAdminClient::connect(self.inner.admin_url()).await.expect("can't connect server ban rpc")
+	}
+
+	pub async fn get_nursery_rpc(&self) -> NurseryAdminClient {
+		NurseryAdminClient::connect(self.inner.admin_url()).await
+			.expect("can't connect server nursery rpc")
+	}
+
+	pub async fn admit_defeat(&self, txid: bitcoin::Txid) -> Result<(), tonic::Status> {
+		self.get_nursery_rpc().await
+			.admit_defeat(protos::AdmitDefeatRequest {
+				txid: txid.to_string(),
+			}).await.map(|_| ())
 	}
 
 	pub async fn ban_vtxo(&self, vtxo_id: ark::VtxoId, ban_blocks: u32) {
