@@ -161,6 +161,8 @@ async fn bark_send_onchain() {
 
 #[tokio::test]
 async fn bark_send_onchain_all() {
+	require_bark_version!(> "0.2.3");
+
 	let ctx = TestContext::new("bark/bark_send_onchain_all").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
@@ -211,6 +213,8 @@ async fn bark_send_onchain_all() {
 
 #[tokio::test]
 async fn bark_send_onchain_all_rejects_amount() {
+	require_bark_version!(> "0.2.3");
+
 	let ctx = TestContext::new("bark/bark_send_onchain_all_rejects_amount").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
