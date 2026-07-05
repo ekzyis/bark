@@ -51,6 +51,10 @@ async fn nursery_warns_until_defeat_is_admitted() {
 		cfg.round_interval = Duration::from_secs(3600);
 		// warn quickly after the round tx fails to confirm
 		cfg.nursery_confirm_deadline_blocks = 2;
+		// Don't top up the watchman wallet after the round: the top-up tx
+		// spends the round tx's change, so it would get stuck alongside it
+		// and emit missed-deadline warnings of its own.
+		cfg.watchman_min_balance = sat(0);
 	}).create().await;
 
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
@@ -67,8 +71,10 @@ async fn nursery_warns_until_defeat_is_admitted() {
 	info!("Round finished with funding txid: {}", funding_txid);
 
 	// Keep the funding tx out of new blocks so it misses its deadline.
-	srv.bitcoind().await_transaction(funding_txid).await;
-	srv.bitcoind().sync_client().call::<bool>("prioritisetransaction", &[
+	// Blocks are mined by the central bitcoind and prioritisetransaction
+	// is node-local, so the tx must be deprioritized on that node.
+	ctx.bitcoind().await_transaction(funding_txid).await;
+	ctx.bitcoind().sync_client().call::<bool>("prioritisetransaction", &[
 		json!(funding_txid.to_string()), json!(0), json!(-10_000_000_000i64),
 	]).expect("prioritisetransaction failed");
 
