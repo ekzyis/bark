@@ -13,6 +13,8 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{self, schnorr, PublicKey, XOnlyPublicKey};
 use secp256k1_musig::musig;
 
+use bitcoin_ext::TemplateHash;
+
 
 /// Maximum size, in bytes, of a vector we are allowed to decode
 pub const MAX_VEC_SIZE: usize = 4_000_000;
@@ -373,6 +375,18 @@ impl ProtocolEncoding for sha256::Hash {
 		let mut buf = [0; sha256::Hash::LEN];
 		r.read_exact(&mut buf[..])?;
 		Ok(sha256::Hash::from_byte_array(buf))
+	}
+}
+
+impl ProtocolEncoding for TemplateHash {
+	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
+		w.emit_slice(&self[..])
+	}
+
+	fn decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, ProtocolDecodingError> {
+		let mut buf = [0; TemplateHash::LEN];
+		r.read_exact(&mut buf[..])?;
+		Ok(TemplateHash::from_byte_array(buf))
 	}
 }
 

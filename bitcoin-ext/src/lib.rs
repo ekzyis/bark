@@ -15,7 +15,7 @@ pub mod serde;
 
 pub use mbitcoin::{
 	AddressExt, AmountExt, FeeRateExt, NonStandardOutput, TaprootSpendInfoExt, KeypairExt,
-	TransactionExt, TxOutExt,
+	TemplateHash, TransactionExt, TxOutExt, OP_TEMPLATEHASH,
 };
 
 #[path = "bitcoin.rs"]

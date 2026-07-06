@@ -2,6 +2,10 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
+use bitcoin::consensus::Encodable;
+use bitcoin::consensus::encode::VarInt;
+use bitcoin::hashes::{sha256, sha256t_hash_newtype, Hash, HashEngine};
+use bitcoin::opcodes::{self, Opcode};
 use bitcoin::{
 	taproot, Address, AddressType, Amount, Denomination, FeeRate, OutPoint, ScriptBuf, TapNodeHash, Transaction, TxOut, Weight
 };
@@ -9,6 +13,21 @@ use bitcoin::taproot::ControlBlock;
 use bitcoin::secp256k1::{self, Keypair, Secp256k1};
 
 use crate::{fee, P2PKH_DUST, P2SH_DUST, P2TR_DUST, P2WPKH_DUST, P2WSH_DUST};
+
+
+/// The OP_TEMPLATEHASH opcode as proposed in BIP-446.
+///
+/// It redefines OP_SUCCESS206 (0xce) in the Tapscript execution context.
+pub const OP_TEMPLATEHASH: Opcode = opcodes::all::OP_RETURN_206;
+
+sha256t_hash_newtype! {
+	/// The tag used for [TemplateHash].
+	pub struct TemplateHashTag = hash_str("TemplateHash");
+
+	/// BIP-446 OP_TEMPLATEHASH template hash.
+	#[hash_newtype(forward)]
+	pub struct TemplateHash(_);
+}
 
 /// Extension trait for [Keypair].
 pub trait KeypairExt: Borrow<Keypair> {
@@ -110,6 +129,55 @@ pub trait TransactionExt: Borrow<Transaction> {
 	/// Returns total output value of the transaction.
 	fn output_value(&self) -> Amount {
 		self.borrow().output.iter().map(|o| o.value).sum()
+	}
+
+	/// Calculate the BIP-446 OP_TEMPLATEHASH template hash for this tx
+	/// at the given input.
+	///
+	/// The annex commitment is taken from the input's current witness
+	/// (per the BIP-341 annex rules), so the witness should be in its
+	/// final state with respect to annex presence.
+	///
+	/// Panics if `input_index` is out of range.
+	fn template_hash(&self, input_index: usize) -> TemplateHash {
+		let tx = self.borrow();
+		let input = tx.input.get(input_index).expect("template_hash: input index out of range");
+
+		let sha_sequences = {
+			let mut eng = sha256::Hash::engine();
+			for txin in &tx.input {
+				txin.sequence.consensus_encode(&mut eng).expect("engines don't error");
+			}
+			sha256::Hash::from_engine(eng)
+		};
+		let sha_outputs = {
+			let mut eng = sha256::Hash::engine();
+			for txout in &tx.output {
+				txout.consensus_encode(&mut eng).expect("engines don't error");
+			}
+			sha256::Hash::from_engine(eng)
+		};
+		let annex = input.witness.taproot_annex();
+
+		let mut eng = TemplateHash::engine();
+		tx.version.consensus_encode(&mut eng).expect("engines don't error");
+		tx.lock_time.consensus_encode(&mut eng).expect("engines don't error");
+		eng.input(sha_sequences.as_byte_array());
+		eng.input(sha_outputs.as_byte_array());
+		eng.input(&[annex.is_some() as u8]);
+		eng.input(&(input_index as u32).to_le_bytes());
+		if let Some(annex) = annex {
+			// sha_annex per BIP-341: the SHA256 of (compact_size(size of
+			// annex) || annex), where the annex includes its 0x50 prefix
+			let sha_annex = {
+				let mut eng = sha256::Hash::engine();
+				VarInt::from(annex.len()).consensus_encode(&mut eng).expect("engines don't error");
+				eng.input(annex);
+				sha256::Hash::from_engine(eng)
+			};
+			eng.input(sha_annex.as_byte_array());
+		}
+		TemplateHash::from_engine(eng)
 	}
 
 	/// Returns an iterator over all input and output UTXOs related to this tx.
@@ -225,6 +293,10 @@ impl FeeRateExt for FeeRate {}
 mod test {
 	use super::*;
 
+	use bitcoin::{absolute, transaction, Sequence, Txid, TxIn, Witness};
+	use bitcoin::consensus::encode::deserialize_hex;
+	use bitcoin::script::Instruction;
+
 	/// A 34-byte P2TR scriptPubkey template (`OP_1 <32 zero bytes>`),
 	/// recognised as P2TR without needing a real key setup.
 	fn p2tr_script() -> ScriptBuf {
@@ -287,6 +359,171 @@ mod test {
 			script_pubkey: ScriptBuf::from(bytes),
 		};
 		assert_eq!(out.check_standard(), Err(NonStandardOutput::Script));
+	}
+
+	/// A simple two-input, one-output transaction to exercise the
+	/// template hash calculation.
+	fn template_hash_dummy_tx() -> Transaction {
+		Transaction {
+			version: transaction::Version::TWO,
+			lock_time: absolute::LockTime::ZERO,
+			input: vec![
+				TxIn {
+					previous_output: OutPoint::new(Txid::from_byte_array([1; 32]), 0),
+					script_sig: ScriptBuf::new(),
+					sequence: Sequence::ZERO,
+					witness: Witness::new(),
+				},
+				TxIn {
+					previous_output: OutPoint::new(Txid::from_byte_array([2; 32]), 1),
+					script_sig: ScriptBuf::new(),
+					sequence: Sequence::MAX,
+					witness: Witness::new(),
+				},
+			],
+			output: vec![
+				TxOut { value: Amount::from_sat(10_000), script_pubkey: p2tr_script() },
+			],
+		}
+	}
+
+	#[test]
+	fn template_hash_tag_construction() {
+		//! Guard that [TemplateHash] is the BIP-340 style tagged hash with
+		//! tag "TemplateHash" over the message defined in BIP-446.
+		let tx = template_hash_dummy_tx();
+
+		let mut msg = Vec::new();
+		msg.extend_from_slice(&tx.version.0.to_le_bytes());
+		msg.extend_from_slice(&tx.lock_time.to_consensus_u32().to_le_bytes());
+		msg.extend_from_slice(sha256::Hash::hash(
+			&tx.input.iter().flat_map(|i| i.sequence.0.to_le_bytes()).collect::<Vec<_>>(),
+		).as_byte_array());
+		msg.extend_from_slice(sha256::Hash::hash(
+			&tx.output.iter().flat_map(|o| bitcoin::consensus::serialize(o)).collect::<Vec<_>>(),
+		).as_byte_array());
+		msg.push(0); // annex_present
+		msg.extend_from_slice(&0u32.to_le_bytes()); // input_index
+		assert_eq!(msg.len(), 77);
+
+		let tag = sha256::Hash::hash(b"TemplateHash");
+		let mut eng = sha256::Hash::engine();
+		eng.input(tag.as_byte_array());
+		eng.input(tag.as_byte_array());
+		eng.input(&msg);
+		let expected = sha256::Hash::from_engine(eng);
+
+		assert_eq!(tx.template_hash(0).to_byte_array(), expected.to_byte_array());
+	}
+
+	#[test]
+	fn template_hash_field_commitments() {
+		let tx = template_hash_dummy_tx();
+		let base = tx.template_hash(0);
+
+		// the input index is committed
+		assert_ne!(tx.template_hash(1), base);
+
+		// prevouts, scriptSigs and (non-annex) witnesses are not committed
+		{
+			let mut tx = tx.clone();
+			tx.input[0].previous_output = OutPoint::new(Txid::from_byte_array([3; 32]), 7);
+			tx.input[1].script_sig = ScriptBuf::from(vec![0x00]);
+			tx.input[0].witness = Witness::from_slice(&[&[0xab; 64][..]]);
+			assert_eq!(tx.template_hash(0), base);
+		}
+
+		// a single 0x50-prefixed witness element is not an annex (BIP-341
+		// requires at least two witness elements)
+		{
+			let mut tx = tx.clone();
+			tx.input[0].witness = Witness::from_slice(&[&[0x50, 0x01][..]]);
+			assert_eq!(tx.template_hash(0), base);
+		}
+
+		// version, locktime, sequences and outputs are committed
+		{
+			let mut tx = tx.clone();
+			tx.version = transaction::Version::non_standard(3);
+			assert_ne!(tx.template_hash(0), base);
+		}
+		{
+			let mut tx = tx.clone();
+			tx.lock_time = absolute::LockTime::from_consensus(42);
+			assert_ne!(tx.template_hash(0), base);
+		}
+		{
+			// including sequences of other inputs
+			let mut tx = tx.clone();
+			tx.input[1].sequence = Sequence::from_consensus(42);
+			assert_ne!(tx.template_hash(0), base);
+		}
+		{
+			let mut tx = tx.clone();
+			tx.output[0].value = Amount::from_sat(10_001);
+			assert_ne!(tx.template_hash(0), base);
+		}
+		{
+			let mut tx = tx.clone();
+			tx.output.push(fee::fee_anchor());
+			assert_ne!(tx.template_hash(0), base);
+		}
+
+		// the presence and content of an annex is committed, but only
+		// for the input in context
+		{
+			let mut tx = tx.clone();
+			tx.input[0].witness = Witness::from_slice(&[&[0xab; 64][..], &[0x50, 0x01][..]]);
+			let with_annex = tx.template_hash(0);
+			assert_ne!(with_annex, base);
+			assert_eq!(tx.template_hash(1), template_hash_dummy_tx().template_hash(1));
+
+			tx.input[0].witness = Witness::from_slice(&[&[0xab; 64][..], &[0x50, 0x02][..]]);
+			assert_ne!(tx.template_hash(0), with_annex);
+			assert_ne!(tx.template_hash(0), base);
+		}
+	}
+
+	#[test]
+	fn template_hash_bip446_vectors() {
+		//! Test vectors from BIP-446 (bip-0446/basics.json).
+		//!
+		//! Each vector script-spends an output whose tapscript is
+		//! `<template hash> OP_TEMPLATEHASH OP_EQUAL`, so the spend is
+		//! valid iff the template hash of the spending tx at the given
+		//! input matches the hash pushed in the script.
+		#[derive(Deserialize)]
+		struct Vector {
+			spending_tx: String,
+			input_index: usize,
+			valid: bool,
+			comment: String,
+		}
+
+		let json = include_str!("../testdata/bip446-basics.json");
+		let vectors: Vec<Vector> = serde_json::from_str(json).unwrap();
+		assert_eq!(vectors.len(), 19);
+
+		for v in vectors {
+			let tx = deserialize_hex::<Transaction>(&v.spending_tx).unwrap();
+			let leaf = tx.input[v.input_index].witness.taproot_leaf_script().unwrap();
+			assert_eq!(leaf.version, taproot::LeafVersion::TapScript);
+
+			let mut instructions = leaf.script.instructions();
+			let committed = match instructions.next() {
+				Some(Ok(Instruction::PushBytes(push))) => {
+					TemplateHash::from_slice(push.as_bytes()).unwrap()
+				},
+				other => panic!("unexpected script in vector: {:?}", other),
+			};
+			// this also pins the OP_TEMPLATEHASH opcode byte to the vectors
+			assert_eq!(instructions.next().unwrap().unwrap(), Instruction::Op(OP_TEMPLATEHASH));
+			assert_eq!(instructions.next().unwrap().unwrap(), Instruction::Op(opcodes::all::OP_EQUAL));
+			assert_eq!(instructions.next(), None);
+
+			let matches = tx.template_hash(v.input_index) == committed;
+			assert_eq!(matches, v.valid, "{}", v.comment);
+		}
 	}
 
 	#[test]
