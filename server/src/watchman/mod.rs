@@ -343,7 +343,7 @@ impl Watchman {
 		for chunk in vtxos.chunks(self.config.claim_chunksize.get()) {
 			if let Err(e) = self.build_and_broadcast_claim(chunk, feerate).await {
 				slog!(ClaimChunkBroadcastFailure, error: e.to_string(),
-					vtxos: chunk.iter().map(|v| v.id()).collect(),
+					vtxo_ids: chunk.iter().map(|v| v.id()).collect(),
 				);
 
 				// retry each claim individually to find the culprit
@@ -448,8 +448,8 @@ impl Watchman {
 		let total_input_value = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
 		let fee = total_input_value.checked_sub(total_output_value)
 			.context("output larger than input amount")?;
-		slog!(ClaimBroadcast, txid, fee_rate, total_output_value, fee,
-			total_input_value, vtxo_ids: vtxos.iter().map(|v| v.id()).collect(),
+		slog!(ClaimBroadcast, txid, fee_rate, total_output_amount: total_output_value, fee,
+			total_input_amount: total_input_value, vtxo_ids: vtxos.iter().map(|v| v.id()).collect(),
 		);
 
 		let claim = MempoolSpend {
@@ -511,7 +511,7 @@ impl Watchman {
 			}
 
 			slog!(PreparingVtxoClaim, vtxo_id: vtxo.id(), policy: vtxo.policy().policy_type(),
-				value: vtxo.amount(),
+				amount: vtxo.amount(),
 			);
 		}
 

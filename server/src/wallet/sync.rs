@@ -113,8 +113,8 @@ impl ChainEventListener for InstrumentedLock<PersistedWallet> {
 			))?;
 
 		let new_height = wallet.latest_checkpoint().height();
-		slog!(WalletSyncComplete, wallet: wallet_name.into(), sync_time: started.elapsed(),
-			new_block_height: new_height, previous_block_height: prev_height,
+		slog!(WalletSyncComplete, wallet: wallet_name.into(), sync_duration: started.elapsed(),
+			block_height: new_height, old_block_height: prev_height,
 			next_address: wallet.next_unused_address(KEYCHAIN).address.into_unchecked(),
 		);
 

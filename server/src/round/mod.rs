@@ -334,7 +334,7 @@ impl CollectingPayments {
 		if self.all_outputs.len() + nb_outputs > self.round_data.max_output_vtxos {
 			warn!("Got payment we don't have space for, dropping");
 			server_rslog!(FullRound, self.round_step,
-				nb_outputs: self.all_outputs.len(),
+				nb_output_vtxo_ids: self.all_outputs.len(),
 				max_output_vtxos: self.round_data.max_output_vtxos,
 			);
 			bail!("not enough outputs left in this round, try next round");
@@ -343,11 +343,11 @@ impl CollectingPayments {
 		let mut unique_inputs = HashSet::with_capacity(inputs.len());
 		for input in inputs {
 			if !unique_inputs.insert(input) {
-				client_rslog!(RoundUserVtxoDuplicateInput, self.round_step, vtxo: input.vtxo_id);
+				client_rslog!(RoundUserVtxoDuplicateInput, self.round_step, vtxo_id: input.vtxo_id);
 				bail!("user provided duplicate inputs");
 			}
 			if self.all_inputs.contains_key(&input.vtxo_id) {
-				client_rslog!(RoundUserVtxoAlreadyRegistered, self.round_step, vtxo: input.vtxo_id);
+				client_rslog!(RoundUserVtxoAlreadyRegistered, self.round_step, vtxo_id: input.vtxo_id);
 				bail!("vtxo {} already registered", input.vtxo_id);
 			}
 		}
@@ -355,7 +355,7 @@ impl CollectingPayments {
 		if let Some(ref allowed) = self.allowed_inputs {
 			// This means we're not trying first time and we filter inputs.
 			if let Some(bad) = inputs.iter().find(|i| !allowed.contains(&i.vtxo_id)) {
-				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo: bad.vtxo_id);
+				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo_id: bad.vtxo_id);
 				bail!("input vtxo {} has been banned for this round", bad.vtxo_id);
 			}
 		}
@@ -399,7 +399,7 @@ impl CollectingPayments {
 				if let Some(nf) = e.downcast_ref::<NotFound>() {
 					for id in nf.identifiers() {
 						client_rslog!(RoundUserVtxoUnknown, self.round_step,
-							vtxo: Some(VtxoId::from_str(id).expect("should be a valid vtxoid")),
+							vtxo_id: Some(VtxoId::from_str(id).expect("should be a valid vtxoid")),
 						);
 					}
 				}
@@ -417,8 +417,8 @@ impl CollectingPayments {
 	) {
 		let unlock_hash = sha256::Hash::hash(&unlock_preimage);
 		client_rslog!(RoundPaymentRegistered, self.round_step, unlock_hash,
-			nb_inputs: inputs.len(),
-			nb_outputs: vtxo_requests.len(),
+			nb_input_vtxo_ids: inputs.len(),
+			nb_output_vtxo_ids: vtxo_requests.len(),
 		);
 
 		self.locked_inputs.absorb(flux_guard);
@@ -448,7 +448,7 @@ impl CollectingPayments {
 		// Check whether our round is full.
 		if self.all_outputs.len() == self.round_data.max_output_vtxos {
 			server_rslog!(FullRound, self.round_step,
-				nb_outputs: self.all_outputs.len(),
+				nb_output_vtxo_ids: self.all_outputs.len(),
 				max_output_vtxos: self.round_data.max_output_vtxos,
 			);
 			self.proceed = true;
@@ -470,8 +470,8 @@ impl CollectingPayments {
 		unlock_hash: UnlockHash,
 	) {
 		client_rslog!(RoundPaymentRegistered, self.round_step, unlock_hash,
-			nb_inputs: inputs.len(),
-			nb_outputs: outputs.len(),
+			nb_input_vtxo_ids: inputs.len(),
+			nb_output_vtxo_ids: outputs.len(),
 		);
 
 		self.locked_inputs.absorb(flux_guard);
@@ -494,7 +494,7 @@ impl CollectingPayments {
 		// Check whether our round is full.
 		if self.all_outputs.len() == self.round_data.max_output_vtxos {
 			server_rslog!(FullRound, self.round_step,
-				nb_outputs: self.all_outputs.len(),
+				nb_output_vtxo_ids: self.all_outputs.len(),
 				max_output_vtxos: self.round_data.max_output_vtxos,
 			);
 			self.proceed = true;
@@ -523,7 +523,7 @@ impl CollectingPayments {
 
 		let input_ids = inputs.iter().map(|i| i.vtxo_id).collect::<Vec<_>>();
 		let flux_guard = srv.vtxos_in_flux.try_lock(&input_ids)
-			.map_err(|e| { client_rslog!(RoundUserVtxoInFlux, self.round_step, vtxo: e.id); e })
+			.map_err(|e| { client_rslog!(RoundUserVtxoInFlux, self.round_step, vtxo_id: e.id); e })
 			.badarg("input VTXO already locked")?;
 
 		// Check if the input vtxos exist and are unspent.
@@ -531,7 +531,7 @@ impl CollectingPayments {
 			Ok(i) => i,
 			Err(e) => {
 				let ret = if let Some(id) = e.downcast_ref::<VtxoId>().cloned() {
-					client_rslog!(RoundUserVtxoUnknown, self.round_step, vtxo: Some(id));
+					client_rslog!(RoundUserVtxoUnknown, self.round_step, vtxo_id: Some(id));
 					Err(e).not_found([id], "input vtxo does not exist")
 				} else {
 					Err(e)
@@ -613,7 +613,7 @@ impl CollectingPayments {
 		if self.all_outputs.len() + nb_outputs > self.round_data.max_output_vtxos {
 			warn!("Got payment we don't have space for, dropping");
 			server_rslog!(FullRound, self.round_step,
-				nb_outputs: self.all_outputs.len(),
+				nb_output_vtxo_ids: self.all_outputs.len(),
 				max_output_vtxos: self.round_data.max_output_vtxos,
 			);
 			return Err(ProcessHarkParticipationError::RoundFull);
@@ -624,7 +624,7 @@ impl CollectingPayments {
 			Ok(l) => l,
 			Err(e) => {
 				client_rslog!(RoundUserVtxoInFlux, self.round_step,
-					vtxo: e.id,
+					vtxo_id: e.id,
 				);
 				return Err(ProcessHarkParticipationError::BadParticipation(
 					badarg_err!("VTXO already in use by another process: {e:#}")
@@ -635,7 +635,7 @@ impl CollectingPayments {
 		for input in &participation.inputs {
 			if self.all_inputs.contains_key(&input.vtxo_id) {
 				client_rslog!(RoundUserVtxoAlreadyRegistered, self.round_step,
-					vtxo: input.vtxo_id,
+					vtxo_id: input.vtxo_id,
 				);
 				return Err(ProcessHarkParticipationError::BadParticipation(
 					anyhow!("vtxo {} already registered", input.vtxo_id)
@@ -646,7 +646,7 @@ impl CollectingPayments {
 		if let Some(ref allowed) = self.allowed_inputs {
 			// This means we're not trying first time and we filter inputs.
 			if let Some(bad) = input_ids.iter().find(|i| !allowed.contains(&i)) {
-				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo: *bad);
+				client_rslog!(RoundUserVtxoNotAllowed, self.round_step, vtxo_id: *bad);
 				return Err(ProcessHarkParticipationError::BadParticipation(
 					anyhow!("input vtxo {} has been banned for this round", bad)
 				));
@@ -857,8 +857,8 @@ impl CollectingPayments {
 		};
 
 		server_rslog!(ConstructingRoundVtxoTree, round_step,
-			tip_block_height: tip,
-			vtxo_expiry_block_height: expiry_height,
+			block_height: tip,
+			expiry_block_height: expiry_height,
 		);
 		telemetry::set_round_step_duration(round_step);
 
@@ -1014,7 +1014,7 @@ impl SigningVtxoTree {
 			if !self.cosign_part_sigs.contains_key(pk) {
 				// Disallow all inputs by this cosigner.
 				server_rslog!(DroppingLateVtxoSignatureVtxos, self.round_step,
-					disallowed_vtxos: vtxos.clone(),
+					disallowed_vtxo_ids: vtxos.clone(),
 				);
 				for id in vtxos {
 					allowed_inputs.remove(id);
@@ -1241,15 +1241,15 @@ async fn persist_round(
 			error: format!("{:?}", e),
 			unsigned_funding_tx: serialize(unsigned_funding_tx),
 			vtxo_tree: signed_vtxos.spec.serialize(),
-			input_vtxos: state.all_inputs.keys().copied().collect(),
+			input_vtxo_ids: state.all_inputs.keys().copied().collect(),
 		);
 
 		Err(RoundError::Fatal(e))
 	} else {
 		server_rslog!(RoundFinished, round_step,
 			txid: state.funding_tx.txid(),
-			vtxo_expiry_block_height: state.expiry_height,
-			nb_input_vtxos: state.all_inputs.len(),
+			expiry_block_height: state.expiry_height,
+			nb_input_vtxo_ids: state.all_inputs.len(),
 		);
 
 		Ok(())
@@ -1518,16 +1518,16 @@ async fn receive_payments(
 	telemetry::set_round_metrics(input_volume, input_count, output_count);
 
 	if !state.have_payments() {
-		server_rslog!(NoRoundPayments, round_step, max_round_submit_time: srv.config.round_submit_time);
+		server_rslog!(NoRoundPayments, round_step, max_round_submit_duration: srv.config.round_submit_time);
 
 		return ReceivePaymentsResult::Empty;
 	}
 
 	server_rslog!(ReceivedRoundPayments, round_step,
-		max_round_submit_time: srv.config.round_submit_time,
-		input_volume,
-		input_count,
-		output_count,
+		max_round_submit_duration: srv.config.round_submit_time,
+		total_input_amount: input_volume,
+		nb_input_vtxo_ids: input_count,
+		nb_output_vtxo_ids: output_count,
 	);
 
 	ReceivePaymentsResult::Proceed
@@ -1565,7 +1565,7 @@ async fn receive_vtxo_signatures(
 
 				if need_new_round {
 					server_rslog!(NeedNewRound, round_step,
-						max_round_sign_time: srv.config.round_sign_time,
+						max_round_sign_duration: srv.config.round_sign_time,
 					);
 
 					let old_state = std::mem::replace(round_state, RoundState::Finished(RoundResult::Empty));
@@ -1610,7 +1610,7 @@ async fn receive_vtxo_signatures(
 	}
 
 	server_rslog!(ReceivedRoundVtxoSignatures, round_step,
-		max_round_sign_time: srv.config.round_sign_time,
+		max_round_sign_duration: srv.config.round_sign_time,
 	);
 	telemetry::set_round_step_duration(round_step);
 
@@ -1861,7 +1861,7 @@ impl Server {
 		}).await?;
 
 		slog!(DelegatedRoundParticipationRegistered,
-			input_vtxos: input_ids, unlock_hash,
+			input_vtxo_ids: input_ids, unlock_hash,
 		);
 
 		Ok(unlock_hash)

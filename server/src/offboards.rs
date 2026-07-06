@@ -52,7 +52,7 @@ impl Server {
 			if let Some(removed) = opt {
 				let utxos = removed.wallet_input_guard.utxos().to_vec();
 				let vtxos = removed.input_vtxos_guard.vtxos().to_vec();
-				slog!(OffboardSessionTimeout, offboard_txid, utxos, vtxos);
+				slog!(OffboardSessionTimeout, offboard_txid, utxos, vtxo_ids: vtxos);
 			}
 		}
 	}
@@ -257,7 +257,7 @@ impl Server {
 		};
 
 		let offboard_txid = offboard_tx.unsigned_tx.compute_txid();
-		slog!(PreparedOffboard, offboard_txid, input_vtxos, net_amount, gross_amount,
+		slog!(PreparedOffboard, offboard_txid, input_vtxo_ids: input_vtxos, net_amount, gross_amount,
 			fee_rate: request.fee_rate, wallet_utxos: wallet_input_guard.utxos().to_vec(),
 		);
 
@@ -375,7 +375,7 @@ impl Server {
 		let [mempool_accept] = bcd::test_mempool_accept(&self.bitcoind, &[&signed_tx]).await
 			.context("bitcoin node down")?.try_into().unwrap();
 		if !mempool_accept.allowed {
-			slog!(OffboardTxRejected, offboard_txid, input_vtxos: input_vtxos.to_vec(),
+			slog!(OffboardTxRejected, offboard_txid, input_vtxo_ids: input_vtxos.to_vec(),
 				raw_offboardtx: bitcoin::consensus::serialize(&signed_tx),
 				wallet_utxos: state.wallet_input_guard.utxos().to_vec(),
 				reject_reason: mempool_accept.reject_reason.clone().unwrap_or_default(),
@@ -386,7 +386,7 @@ impl Server {
 		// now we will first persist this offboard in our db, then commit and
 		// broadcast the tx and then mark the offboard as committed
 
-		slog!(SignedOffboard, offboard_txid, input_vtxos: input_vtxos.to_vec(),
+		slog!(SignedOffboard, offboard_txid, input_vtxo_ids: input_vtxos.to_vec(),
 			wallet_utxos: state.wallet_input_guard.utxos().to_vec(),
 		);
 
@@ -407,7 +407,7 @@ impl Server {
 		if let Err(e) = self.commit_offboard(&mut wallet_guard, &signed_tx, offboard_txid).await {
 			// we will later retry
 			slog!(CommitOffboardFailed, offboard_txid, error: format!("{:#}", e),
-				input_vtxos: input_vtxos.to_vec(),
+				input_vtxo_ids: input_vtxos.to_vec(),
 				raw_offboardtx: bitcoin::consensus::serialize(&signed_tx),
 				wallet_utxos: state.wallet_input_guard.utxos().to_vec(),
 			);

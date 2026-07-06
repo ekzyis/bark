@@ -178,7 +178,7 @@ async fn second_round_attempt() {
 	info!("Checking bark1 succeeded...");
 	res1.expect("bark1 should have refreshed successfully");
 	// check that bark2 was kicked with the correct log message
-	assert_eq!(log_not_allowed.recv().ready().await.unwrap().vtxo, bark2_vtxo);
+	assert_eq!(log_not_allowed.recv().ready().await.unwrap().vtxo_id, bark2_vtxo);
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn bark_can_sign_up_to_round_during_signup_phase() {
 
 	// Verify the round finished successfully with our vtxo
 	let finished = log_round_finished.recv().wait(Duration::from_secs(30)).await.unwrap();
-	assert_eq!(finished.nb_input_vtxos, 1);
+	assert_eq!(finished.nb_input_vtxo_ids, 1);
 }
 
 #[tokio::test]
@@ -351,7 +351,7 @@ async fn delegated_refresh_must_not_leave_server_trace_on_failure() {
 			let finished = log_round_finished.recv().wait(secs(30)).await
 				.expect("a successful delegated refresh should produce a round");
 			assert_eq!(
-				finished.nb_input_vtxos, 1,
+				finished.nb_input_vtxo_ids, 1,
 				"a successful delegated refresh round should forfeit our vtxo",
 			);
 		},
@@ -421,7 +421,7 @@ async fn delegated_refresh_then_unsynced_spend_is_rejected() {
 	srv.trigger_round().await;
 	let finished = log_round_finished.recv().wait(secs(30)).await
 		.expect("server should complete the delegated refresh in a round");
-	assert!(finished.nb_input_vtxos >= 1, "the delegated refresh should forfeit our input VTXO");
+	assert!(finished.nb_input_vtxo_ids >= 1, "the delegated refresh should forfeit our input VTXO");
 
 	// The wallet never synced, so it still thinks the old VTXO is spendable.
 	// Spending it must be rejected by the server.

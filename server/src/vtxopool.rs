@@ -179,7 +179,7 @@ impl Data {
 		self.pool.retain(|expiration_height, _vtxo_map| {
 			let prune = *expiration_height > threshold;
 			if prune {
-				slog!(VtxoBucketPruned, threshold, expiration_height: *expiration_height);
+				slog!(VtxoBucketPruned, threshold_block_height: threshold, expiry_block_height: *expiration_height);
 			}
 			prune
 		 });
@@ -360,7 +360,7 @@ impl VtxoPool {
 		}).await?;
 
 		for input in inputs {
-			slog!(SpentPoolVtxo, vtxo: input.0, amount: input.2, destination: dest.clone());
+			slog!(SpentPoolVtxo, vtxo_id: input.0, amount: input.2, destination: dest.clone());
 		}
 
 		// Forget the input keys now the vtxo has been arkoored to its new owner.
@@ -380,7 +380,7 @@ impl VtxoPool {
 				warn!("Failed to store change from a vtxopool spend: {:#}", e);
 			} else {
 				self.data.lock().insert_vtxos(&[new.clone()]);
-				slog!(ChangePoolVtxo, vtxo: new.id(), amount: new.amount());
+				slog!(ChangePoolVtxo, vtxo_id: new.id(), amount: new.amount());
 			}
 		}
 
@@ -618,7 +618,7 @@ impl Process {
 
 			if count * 100 < target.count * self.config.vtxo_target_issue_threshold as usize {
 				slog!(MustIssueVtxos, target_amount: target.amount,
-					target_count: target.count, current_count: count);
+					nb_target_vtxos: target.count, nb_current_vtxos: count);
 				must_issue = true;
 			}
 		}

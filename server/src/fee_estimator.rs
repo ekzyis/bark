@@ -220,7 +220,7 @@ impl Process {
 		let (rates, using_fallback) = match self.fetch_fee_rates().await {
 			Ok(rates) => (rates, false),
 			Err(e) => {
-				slog!(FeeEstimateFallback, err: e.to_string());
+				slog!(FeeEstimateFallback, error: e.to_string());
 				(self.config.fallback_fee_rates(), true)
 			}
 		};
@@ -248,9 +248,9 @@ impl Process {
 		// Slog when the rates are updated
 		if latest != current {
 			slog!(FeeRatesUpdated,
-				new_fast: current.fast,
-				new_regular: current.regular,
-				new_slow: current.slow,
+				fast: current.fast,
+				regular: current.regular,
+				slow: current.slow,
 				old_fast: latest.fast,
 				old_regular: latest.regular,
 				old_slow: latest.slow,

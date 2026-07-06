@@ -73,7 +73,7 @@ impl VtxoExitFrontier {
 				Ok(())
 			}).await?;
 
-			slog!(WatchmanAddedVtxo, id: vtxo_id);
+			slog!(WatchmanAddedVtxo, vtxo_id);
 		}
 
 		Ok(())

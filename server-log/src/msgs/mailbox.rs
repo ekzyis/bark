@@ -8,4 +8,5 @@ pub struct MailboxAuthorizationExpired {
 	pub now: DateTime<Local>,
 	pub late_by_secs: i64,
 }
-impl_slog!(MailboxAuthorizationExpired, TRACE, "mailbox authorization expired");
+impl_slog_mailbox!(MailboxAuthorizationExpired, TRACE,
+	"mailbox authorization expired");

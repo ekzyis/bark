@@ -112,7 +112,7 @@ impl Server {
 		builder: ArkoorPackageBuilder<ServerCanCosign>,
 	) -> anyhow::Result<(ArkoorPackageBuilder<ServerSigned>, u64)> {
 		let vtxo_guard = self.vtxos_in_flux.try_lock(builder.input_ids()).map_err(|e| {
-			slog!(ArkoorInputAlreadyInFlux, vtxo: e.id);
+			slog!(ArkoorInputAlreadyInFlux, vtxo_id: e.id);
 			badarg_err!("some VTXO is already locked by another process: {}", e.id)
 		})?;
 
@@ -178,8 +178,8 @@ impl Server {
 
 		let (builder, inserted) = self.cosign_oor_with_builder(builder).await?;
 
-		slog!(ArkoorCosign, input_ids: input_vtxo_ids,
-			output_ids: builder.build_unsigned_vtxos().into_iter().map(|v| v.id()).collect(),
+		slog!(ArkoorCosign, input_vtxo_ids,
+			output_vtxo_ids: builder.build_unsigned_vtxos().into_iter().map(|v| v.id()).collect(),
 		);
 
 		// inserted == 0 means the tree update collapsed onto rows that already

@@ -120,7 +120,7 @@ async fn maintenance_refresh_auto_barkd() {
 
 	let finished = log_round_finished.recv().wait(Duration::from_secs(60)).await.unwrap();
 	assert!(
-		finished.nb_input_vtxos >= 1,
+		finished.nb_input_vtxo_ids >= 1,
 		"round should include at least one input vtxo from the auto refresh",
 	);
 
