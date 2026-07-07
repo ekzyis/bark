@@ -1100,7 +1100,8 @@ impl SigningVtxoTree {
 		}
 
 		// Broadcast the transaction.
-		if let Err(e) = srv.tx_nursery.broadcast_tx(signed_round_tx.tx).await {
+		let deadline = srv.nursery_confirm_deadline();
+		if let Err(e) = srv.tx_nursery.broadcast_tx(signed_round_tx.tx, deadline).await {
 			warn!("Failed to broadcast round tx: {:?}", e);
 		}
 

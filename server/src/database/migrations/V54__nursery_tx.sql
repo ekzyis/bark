@@ -1,0 +1,18 @@
+-- Transactions that have been handed to the TxNursery for broadcast.
+--
+-- Every tx in here is expected to confirm before
+-- must_confirm_before_height. The nursery keeps rebroadcasting it and
+-- warns the operator when the deadline passes without a confirmation.
+-- The operator can silence the warnings by admitting defeat, which sets
+-- abandoned_at and makes the nursery give up on the tx.
+
+CREATE TABLE nursery_tx (
+	id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+	txid TEXT UNIQUE NOT NULL,
+	tx bytea NOT NULL,
+	must_confirm_before_height INTEGER NOT NULL,
+	confirmed_at_height INTEGER,
+	abandoned_at timestamp with time zone,
+	created_at timestamp with time zone NOT NULL,
+	updated_at timestamp with time zone NOT NULL
+);

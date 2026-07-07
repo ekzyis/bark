@@ -607,6 +607,18 @@ service BanAdminService {
 	rpc ListBannedVtxos(core.Empty) returns (ListBannedVtxosResponse) {}
 }
 
+service NurseryAdminService {
+	// Admit defeat on a nursery tx that can no longer make it onchain.
+	//
+	// The nursery stops following up on the tx and stops emitting the
+	// missed-deadline warning for it.
+	rpc AdmitDefeat(AdmitDefeatRequest) returns (core.Empty) {}
+}
+
+message AdmitDefeatRequest {
+	string txid = 1;
+}
+
 message BanVtxoRequest {
 	bytes vtxo_id = 1;
 	uint32 ban_blocks = 2;
