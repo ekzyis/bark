@@ -7,8 +7,8 @@ description = "CLI for the bitcoin Ark protocol built by Second"
 authors = [ "Team Second <hello@second.tech>" ]
 
 [[bin]]
-name = "bark"
-path = "src/bin/bark/main.rs"
+name = "bark-inproc"
+path = "src/bin/bark-inproc/main.rs"
 
 [[bin]]
 name = "barkd"
