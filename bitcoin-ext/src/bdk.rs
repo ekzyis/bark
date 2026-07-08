@@ -243,6 +243,32 @@ pub trait WalletExt: BorrowMut<Wallet> {
 			.collect()
 	}
 
+	/// Return all UTXOs whose creating transaction has fewer than `min_confs`
+	/// confirmations.
+	///
+	/// Unlike [`WalletExt::untrusted_utxos`], this does NOT honor the "own
+	/// unconfirmed change is trusted" rule: an output we created ourselves but
+	/// whose tx is not yet confirmed is returned here. Use this when building a
+	/// transaction that a third party will independently broadcast on a
+	/// different bitcoin node, where an unconfirmed ancestor may not have
+	/// propagated yet and would make the tx an orphan.
+	fn unconfirmed_utxos(&self, min_confs: u32) -> Vec<OutPoint> {
+		let w = self.borrow();
+		let tip = w.latest_checkpoint().height();
+		// min_confs here only feeds the (unused) trust verdict, so pass 0.
+		TrustedCanonicalization::from_wallet(w, 0)
+			.list_unspent()
+			.filter(|u| {
+				let nb_confs = match u.chain_position.confirmation_height_upper_bound() {
+					Some(h) => tip.saturating_sub(h) + 1,
+					None => 0,
+				};
+				nb_confs < min_confs
+			})
+			.map(|u| u.outpoint)
+			.collect()
+	}
+
 	/// Check if a transaction is fully owned by the wallet (all inputs spend
 	/// wallet-owned outputs).
 	fn is_fully_owned_tx(&self, txid: Txid) -> bool {
