@@ -65,9 +65,8 @@ pub use self::genesis::TransitionKind;
 
 pub use self::policy::{
 	PubkeyVtxoPolicy, CheckpointVtxoPolicy, ExpiryVtxoPolicy, HarkLeafVtxoPolicy,
-	HarkLeaf_v0_VtxoPolicy,
-	ServerHtlcRecv_v0_VtxoPolicy, ServerHtlcSend_v0_VtxoPolicy, ServerHtlcRecvVtxoPolicy,
-	ServerHtlcSendVtxoPolicy,
+	HarkLeaf_v0_VtxoPolicy, ServerHtlcRecv_v0_VtxoPolicy, ServerHtlcSend_v0_VtxoPolicy,
+	ServerHtlcRecvVtxoPolicy, ServerHtlcSendVtxoPolicy, TemplateHashExpiryVtxoPolicy,
 };
 pub use self::policy::clause::{
 	VtxoClause, DelayedSignClause, DelayedTimelockSignClause, HashDelaySignClause,
@@ -90,7 +89,7 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{schnorr, PublicKey, XOnlyPublicKey};
 use bitcoin::taproot::TapTweakHash;
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, NonStandardOutput, TxOutExt, P2TR_DUST, P2TR_DUST_SAT};
+use bitcoin_ext::{fee, BlockDelta, BlockHeight, NonStandardOutput, TemplateHash, TxOutExt, P2TR_DUST, P2TR_DUST_SAT};
 
 use crate::vtxo::policy::{
 	check_block_delta, check_block_height, HarkForfeitVtxoPolicy, HarkForfeit_v0_VtxoPolicy,
@@ -1041,6 +1040,9 @@ const VTXO_POLICY_HARK_LEAF: u8 = 0x0a;
 /// The byte used to encode the [ServerVtxoPolicy::HarkForfeit] output type.
 const VTXO_POLICY_HARK_FORFEIT: u8 = 0x0b;
 
+/// The byte used to encode the [ServerVtxoPolicy::TemplateHashExpiry] output type.
+const VTXO_POLICY_TEMPLATE_HASH_NODE: u8 = 0x0c;
+
 impl ProtocolEncoding for VtxoPolicy {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		match self {
@@ -1182,6 +1184,10 @@ impl ProtocolEncoding for ServerVtxoPolicy {
 				user_pubkey.encode(w)?;
 				unlock_hash.encode(w)?;
 			},
+			Self::TemplateHashExpiry(TemplateHashExpiryVtxoPolicy { template_hash }) => {
+				w.emit_u8(VTXO_POLICY_TEMPLATE_HASH_NODE)?;
+				template_hash.encode(w)?;
+			},
 		}
 		Ok(())
 	}
@@ -1223,6 +1229,10 @@ impl ProtocolEncoding for ServerVtxoPolicy {
 				let unlock_hash = sha256::Hash::decode(r)?;
 				Ok(Self::HarkForfeit_v0(HarkForfeit_v0_VtxoPolicy { user_pubkey, unlock_hash }))
 			},
+			VTXO_POLICY_TEMPLATE_HASH_NODE => {
+				let template_hash = TemplateHash::decode(r)?;
+				Ok(Self::TemplateHashExpiry(TemplateHashExpiryVtxoPolicy { template_hash }))
+			},
 			v => Err(ProtocolDecodingError::invalid(format_args!(
 				"invalid ServerVtxoPolicy type byte: {v:#x}",
 			))),
@@ -1241,6 +1251,9 @@ const GENESIS_TRANSITION_TYPE_HASH_LOCKED_COSIGNED_V0: u8 = 3;
 
 /// The byte used to encode the [GenesisTransition::HashLockedCosigned] gen transition type.
 const GENESIS_TRANSITION_TYPE_HASH_LOCKED_COSIGNED: u8 = 4;
+
+/// The byte used to encode the [GenesisTransition::TemplateHash] gen transition type.
+const GENESIS_TRANSITION_TYPE_TEMPLATE_HASH: u8 = 5;
 
 impl ProtocolEncoding for GenesisTransition {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
@@ -1285,6 +1298,10 @@ impl ProtocolEncoding for GenesisTransition {
 				LengthPrefixedVector::new(&t.client_cosigners).encode(w)?;
 				t.tap_tweak.encode(w)?;
 				t.signature.encode(w)?;
+			},
+			Self::TemplateHash(t) => {
+				w.emit_u8(GENESIS_TRANSITION_TYPE_TEMPLATE_HASH)?;
+				t.template_hash.encode(w)?;
 			},
 		}
 		Ok(())
@@ -1340,6 +1357,10 @@ impl ProtocolEncoding for GenesisTransition {
 				}
 				let signature = Option::<schnorr::Signature>::decode(r)?;
 				Ok(Self::new_arkoor(cosigners, taptweak, signature))
+			},
+			GENESIS_TRANSITION_TYPE_TEMPLATE_HASH => {
+				let template_hash = TemplateHash::decode(r)?;
+				Ok(Self::new_templatehash(template_hash))
 			},
 			v => Err(ProtocolDecodingError::invalid(format_args!(
 				"invalid GenesisTransistion type byte: {v:#x}",

@@ -7,13 +7,14 @@ use bitcoin::key::TweakedPublicKey;
 use bitcoin::sighash;
 use bitcoin::taproot::{self, TapLeafHash, LeafVersion, TapTweakHash};
 
-use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt};
+use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt, TemplateHash, TransactionExt};
 
 use crate::SECP;
 use crate::musig;
 use crate::tree::signed::{
 	cosign_taproot, leaf_cosign_taproot, leaf_cosign_taproot_v0, unlock_clause, unlock_clause_v0,
 };
+use crate::tree::templatehash::{covenant_spend_witness, covenant_taproot};
 use crate::vtxo::MaybePreimage;
 
 /// Represents the kind of [GenesisTransition]
@@ -23,6 +24,7 @@ pub enum TransitionKind {
 	#[allow(non_camel_case_types)]
 	HashLockedCosigned_v0,
 	Arkoor,
+	TemplateHash,
 }
 
 impl TransitionKind {
@@ -32,6 +34,7 @@ impl TransitionKind {
 			Self::HashLockedCosigned => "hash-locked-cosigned-v1",
 			Self::HashLockedCosigned_v0 => "hash-locked-cosigned",
 			Self::Arkoor => "arkoor",
+			Self::TemplateHash => "template-hash",
 		}
 	}
 }
@@ -59,7 +62,6 @@ pub struct CosignedGenesis {
 }
 
 impl CosignedGenesis {
-
 	/// Taproot that this transition is satisfying.
 	pub fn input_taproot(
 		&self,
@@ -237,7 +239,6 @@ impl HashLockedCosignedGenesis {
 		}
 	}
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(non_camel_case_types)]
@@ -424,6 +425,55 @@ impl ArkoorGenesis {
 	}
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateHashGenesis {
+	/// The template hash of the transaction this transition commits to.
+	pub template_hash: TemplateHash,
+}
+
+impl TemplateHashGenesis {
+	/// Taproot that this transition is satisfying.
+	pub fn input_taproot(
+		&self,
+		server_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+	) -> taproot::TaprootSpendInfo {
+		covenant_taproot(self.template_hash, server_pubkey, expiry_height)
+	}
+
+	pub fn input_txout(
+		&self,
+		amount: Amount,
+		server_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+	) -> TxOut {
+		TxOut {
+			value: amount,
+			script_pubkey: self.input_taproot(server_pubkey, expiry_height).script_pubkey(),
+		}
+	}
+
+	pub fn witness(
+		&self,
+		server_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+	) -> Witness {
+		covenant_spend_witness(self.template_hash, server_pubkey, expiry_height)
+	}
+
+	/// Validate that the covenant commits to the given transaction.
+	///
+	/// This is the covenant counterpart of the `validate_sigs` methods of
+	/// the signature-based transitions, except that it is a structural
+	/// check that doesn't involve any signatures.
+	pub fn validate_covenant(&self, tx: &Transaction) -> Result<(), &'static str> {
+		if tx.template_hash(0) != self.template_hash {
+			return Err("transaction doesn't match committed template hash");
+		}
+		Ok(())
+	}
+}
+
 /// A transition from one genesis tx to the next.
 ///
 /// See private module-level documentation for more info.
@@ -451,6 +501,8 @@ pub enum GenesisTransition {
 	HashLockedCosigned_v0(HashLockedCosignedGenesis_v0),
 	/// A regular arkoor spend, using the co-signed p2tr key-spend path.
 	Arkoor(ArkoorGenesis),
+	/// A covenant-bounded transition using OP_TEMPLATEHASH
+	TemplateHash(TemplateHashGenesis),
 }
 
 impl GenesisTransition {
@@ -478,13 +530,16 @@ impl GenesisTransition {
 		)
 	}
 
-
 	pub fn new_arkoor(
 		cosigners: Vec<PublicKey>,
 		tap_tweak: TapTweakHash,
 		signature: Option<schnorr::Signature>
 	) -> Self {
 		Self::Arkoor(ArkoorGenesis { client_cosigners: cosigners, tap_tweak, signature })
+	}
+
+	pub fn new_templatehash(template_hash: TemplateHash) -> Self {
+		Self::TemplateHash(TemplateHashGenesis { template_hash })
 	}
 
 	/// Output that this transition is spending.
@@ -500,6 +555,7 @@ impl GenesisTransition {
 			Self::HashLockedCosigned(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 			Self::HashLockedCosigned_v0(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 			Self::Arkoor(inner) => inner.input_txout(amount, server_pubkey),
+			Self::TemplateHash(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 		}
 	}
 
@@ -514,9 +570,9 @@ impl GenesisTransition {
 			Self::HashLockedCosigned(inner) => inner.witness(server_pubkey, expiry_height),
 			Self::HashLockedCosigned_v0(inner) => inner.witness(server_pubkey, expiry_height),
 			Self::Arkoor(inner) => inner.witness(),
+			Self::TemplateHash(inner) => inner.witness(server_pubkey, expiry_height),
 		}
 	}
-
 
 	/// Whether the transition is fully signed
 	pub fn has_all_witnesses(&self) -> bool {
@@ -525,6 +581,7 @@ impl GenesisTransition {
 			Self::HashLockedCosigned(inner) => inner.has_all_witnesses(),
 			Self::HashLockedCosigned_v0(inner) => inner.has_all_witnesses(),
 			Self::Arkoor(inner) => inner.has_all_witnesses(),
+			Self::TemplateHash { .. } => true,
 		}
 	}
 
@@ -535,6 +592,7 @@ impl GenesisTransition {
 			Self::HashLockedCosigned { .. } => TransitionKind::HashLockedCosigned,
 			Self::HashLockedCosigned_v0 { .. } => TransitionKind::HashLockedCosigned_v0,
 			Self::Arkoor { .. } => TransitionKind::Arkoor,
+			Self::TemplateHash { .. } => TransitionKind::TemplateHash,
 		}
 	}
 }

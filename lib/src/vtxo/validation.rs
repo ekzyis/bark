@@ -77,6 +77,12 @@ fn verify_transition<P: Policy>(
 	let prevout = OutPoint::new(prev_tx.compute_txid(), u32::try_from(prev_vout).expect("vout fits in u32"));
 	let tx = item.tx(prevout, next_output, vtxo.server_pubkey, vtxo.expiry_height);
 
+	// The covenant commitment is structural, not a signature,
+	// so we check it even when signatures are not checked.
+	if let GenesisTransition::TemplateHash(inner) = &item.transition {
+		inner.validate_covenant(&tx)?;
+	}
+
 	if check_signatures {
 		match &item.transition {
 			GenesisTransition::Cosigned(inner) => {
@@ -91,6 +97,8 @@ fn verify_transition<P: Policy>(
 			GenesisTransition::HashLockedCosigned_v0(inner) => {
 				inner.validate_sigs(&tx, 0, prev_txout, vtxo.server_pubkey, vtxo.expiry_height)?
 			}
+			// the covenant is validated above, regardless of signature checking
+			GenesisTransition::TemplateHash(_) => {},
 		};
 
 		#[cfg(test)]

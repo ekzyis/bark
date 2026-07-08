@@ -35,11 +35,12 @@ use std::str::FromStr;
 use bitcoin::{Amount, ScriptBuf, TxOut, taproot};
 use bitcoin::secp256k1::PublicKey;
 
-use bitcoin_ext::{BlockDelta, BlockHeight, TaprootSpendInfoExt};
+use bitcoin_ext::{BlockDelta, BlockHeight, TaprootSpendInfoExt, TemplateHash};
 
 use crate::{SECP, musig };
 use crate::lightning::PaymentHash;
 use crate::tree::signed::UnlockHash;
+use crate::tree::templatehash::covenant_taproot;
 use crate::vtxo::{HashDelaySignClause, TapScriptClause};
 use crate::vtxo::policy::clause::{
 	DelayedSignClause, DelayedTimelockSignClause, HashDelaySignClause_v0, HashSignClause,
@@ -175,6 +176,8 @@ pub enum VtxoPolicyKind {
 	/// hArk forfeit tx output policy
 	#[allow(non_camel_case_types)]
 	HarkForfeit_v0,
+	/// Fixed spending tx using a OP_TEMPLATEHASH covenant and an expiry clause
+	TemplateHashExpiry,
 }
 
 impl fmt::Display for VtxoPolicyKind {
@@ -192,6 +195,7 @@ impl fmt::Display for VtxoPolicyKind {
 			Self::HarkLeaf_v0 => f.write_str("hark-leaf"),
 			Self::HarkForfeit => f.write_str("hark-forfeit-v1"),
 			Self::HarkForfeit_v0 => f.write_str("hark-forfeit"),
+			Self::TemplateHashExpiry => f.write_str("template-hash-expiry"),
 		}
 	}
 }
@@ -212,6 +216,7 @@ impl FromStr for VtxoPolicyKind {
 			"hark-leaf" => Self::HarkLeaf_v0,
 			"hark-forfeit-v1" => Self::HarkForfeit,
 			"hark-forfeit" => Self::HarkForfeit_v0,
+			"template-hash-expiry" => Self::TemplateHashExpiry,
 			_ => return Err(format!("unknown VtxoPolicyKind: {}", s)),
 		})
 	}
@@ -374,6 +379,60 @@ impl ExpiryVtxoPolicy {
 		taproot::TaprootBuilder::new()
 			.add_leaf(0, server_sweeping_clause.tapscript()).unwrap()
 			.finalize(&SECP, self.internal_key).unwrap()
+	}
+}
+
+/// Fixed spending tx using a OP_TEMPLATEHASH covenant and an expiry clause
+///
+/// The output taproot has an unspendable (NUMS) internal key and two leaves:
+/// 1. A covenant clause enforcing that the output is spent by the exact
+///    transaction committed to by the template hash.
+/// 2. An expiry clause allowing the server to sweep after expiry.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TemplateHashExpiryVtxoPolicy {
+	pub template_hash: TemplateHash,
+}
+
+impl TemplateHashExpiryVtxoPolicy {
+	/// Creates a new template hash node policy with the given template hash.
+	pub fn new(template_hash: TemplateHash) -> Self {
+		Self { template_hash }
+	}
+
+	/// Allows Server to spend after expiry height.
+	pub fn server_sweeping_clause(
+		&self,
+		expiry_height: BlockHeight,
+		server_pubkey: PublicKey,
+	) -> TimelockSignClause {
+		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
+	}
+
+	/// Returns the clauses for this policy.
+	///
+	/// Note that this only includes the expiry clause: the covenant clause
+	/// needs no signatures so it is not relevant for signing purposes,
+	/// but it is part of the taproot.
+	pub fn clauses(
+		&self,
+		expiry_height: BlockHeight,
+		server_pubkey: PublicKey,
+	) -> Vec<VtxoClause> {
+		vec![self.server_sweeping_clause(expiry_height, server_pubkey).into()]
+	}
+
+	pub fn taproot(
+		&self,
+		server_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+	) -> taproot::TaprootSpendInfo {
+		covenant_taproot(self.template_hash, server_pubkey, expiry_height)
+	}
+}
+
+impl From<TemplateHashExpiryVtxoPolicy> for ServerVtxoPolicy {
+	fn from(p: TemplateHashExpiryVtxoPolicy) -> Self {
+		Self::TemplateHashExpiry(p)
 	}
 }
 
@@ -1154,6 +1213,8 @@ pub enum ServerVtxoPolicy {
 	/// hArk forfeit tx output policy
 	#[allow(non_camel_case_types)]
 	HarkForfeit_v0(HarkForfeit_v0_VtxoPolicy),
+	/// Internal node output policy of an OP_TEMPLATEHASH covenant VTXO tree.
+	TemplateHashExpiry(TemplateHashExpiryVtxoPolicy),
 }
 
 impl From<VtxoPolicy> for ServerVtxoPolicy {
@@ -1199,6 +1260,10 @@ impl ServerVtxoPolicy {
 		Self::HarkForfeit(HarkForfeitVtxoPolicy { user_pubkey, unlock_hash })
 	}
 
+	pub fn new_templatehash_expiry(template_hash: TemplateHash) -> Self {
+		Self::TemplateHashExpiry(TemplateHashExpiryVtxoPolicy { template_hash })
+	}
+
 	/// The policy type id.
 	pub fn policy_type(&self) -> VtxoPolicyKind {
 		match self {
@@ -1210,6 +1275,7 @@ impl ServerVtxoPolicy {
 			Self::HarkLeaf_v0 { .. } => VtxoPolicyKind::HarkLeaf_v0,
 			Self::HarkForfeit { .. } => VtxoPolicyKind::HarkForfeit,
 			Self::HarkForfeit_v0 { .. } => VtxoPolicyKind::HarkForfeit_v0,
+			Self::TemplateHashExpiry { .. } => VtxoPolicyKind::TemplateHashExpiry,
 		}
 	}
 
@@ -1224,6 +1290,7 @@ impl ServerVtxoPolicy {
 			Self::HarkLeaf_v0 { .. } => false,
 			Self::HarkForfeit { .. } => false,
 			Self::HarkForfeit_v0 { .. } => false,
+			Self::TemplateHashExpiry { .. } => false,
 		}
 	}
 
@@ -1238,6 +1305,7 @@ impl ServerVtxoPolicy {
 			Self::HarkLeaf_v0(HarkLeaf_v0_VtxoPolicy { user_pubkey, .. }) => Some(*user_pubkey),
 			Self::HarkForfeit(HarkForfeitVtxoPolicy { user_pubkey, .. }) => Some(*user_pubkey),
 			Self::HarkForfeit_v0(HarkForfeit_v0_VtxoPolicy { user_pubkey, .. }) => Some(*user_pubkey),
+			Self::TemplateHashExpiry { .. } => None,
 		}
 	}
 
@@ -1259,6 +1327,7 @@ impl ServerVtxoPolicy {
 			Self::HarkLeaf_v0(policy) => policy.taproot(server_pubkey, expiry_height),
 			Self::HarkForfeit(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::HarkForfeit_v0(policy) => policy.taproot(server_pubkey, exit_delta),
+			Self::TemplateHashExpiry(policy) => policy.taproot(server_pubkey, expiry_height),
 		}
 	}
 
@@ -1286,6 +1355,7 @@ impl ServerVtxoPolicy {
 			Self::HarkLeaf_v0(policy) => policy.clauses(expiry_height, server_pubkey),
 			Self::HarkForfeit(policy) => policy.clauses(exit_delta, server_pubkey),
 			Self::HarkForfeit_v0(policy) => policy.clauses(exit_delta, server_pubkey),
+			Self::TemplateHashExpiry(policy) => policy.clauses(expiry_height, server_pubkey),
 		}
 	}
 

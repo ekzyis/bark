@@ -1,5 +1,6 @@
 
 pub mod signed;
+pub mod templatehash;
 
 use std::cmp;
 
