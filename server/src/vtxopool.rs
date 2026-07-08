@@ -594,7 +594,13 @@ impl Process {
 		self.srv.tx_nursery.broadcast_tx(tx).await
 			.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
 
-		//TODO(stevenroose) should ensure tx gets confirmed
+		// This tx is broadcast on our own node and its change output is
+		// initially only in our node's mempool. Consumers that a client
+		// independently re-broadcasts on a different node (i.e. offboards) must
+		// not chain off that unconfirmed change, or the client's node may reject
+		// their tx as an orphan. That is enforced where such txs are built, by
+		// selecting confirmed wallet UTXOs only (see
+		// `unavailable_outputs_for_client_broadcast` in offboards.rs).
 
 		Ok(())
 	}

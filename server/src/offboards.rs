@@ -230,7 +230,14 @@ impl Server {
 
 		let mut wallet_guard = self.rounds_wallet.lock().await;
 		let offboard_tx = {
-			let unavailable = wallet_guard.unavailable_outputs(self.config.min_trusted_confs);
+			// The client re-broadcasts this tx on its own bitcoin node as a
+			// double-spend/liveness check, so it must not chain off our
+			// unconfirmed change (which may not have propagated there yet).
+			// Require at least one confirmation regardless of the configured
+			// trust threshold: only a mined input is guaranteed to have reached
+			// the client's node via block relay.
+			let min_confs = self.config.min_trusted_confs.max(1);
+			let unavailable = wallet_guard.unavailable_outputs_for_client_broadcast(min_confs);
 			let mut b = wallet_guard.build_tx();
 			b.ordering(bdk_wallet::TxOrdering::Untouched);
 			b.current_height(tip);

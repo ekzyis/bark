@@ -1,0 +1,8 @@
+- Build offboard transactions from confirmed wallet UTXOs only
+  The client re-broadcasts the server-built offboard tx on its own bitcoin node
+  as a double-spend/liveness check. When the offboard chained off the server's
+  unconfirmed change (e.g. vtxopool issuance change), that change had often not
+  propagated to the client's node yet, so the client's node rejected the tx as
+  `bad-txns-inputs-missingorspent`. Offboards now select only confirmed wallet
+  UTXOs, which are guaranteed to have reached every node via block relay.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)

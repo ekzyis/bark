@@ -261,6 +261,23 @@ impl PersistedWallet {
 			.collect::<Vec<_>>()
 	}
 
+	/// Like [`Self::unavailable_outputs`], but treats every UTXO with fewer
+	/// than `min_confs` confirmations as unavailable, regardless of our trust
+	/// model.
+	///
+	/// Our trust model considers our own unconfirmed change trusted (see
+	/// [`bitcoin_ext::bdk::TrustedCanonicalization`]), which is fine for txs we
+	/// broadcast ourselves. It is NOT safe for a tx that a client will
+	/// independently re-broadcast on a different bitcoin node: an unconfirmed
+	/// ancestor may not have propagated there yet, so the client's node would
+	/// reject the tx as an orphan (`bad-txns-inputs-missingorspent`). Use this
+	/// to build such client-broadcast txs from confirmed UTXOs only.
+	pub fn unavailable_outputs_for_client_broadcast(&self, min_confs: u32) -> Vec<OutPoint> {
+		self.unconfirmed_utxos(min_confs).into_iter()
+			.chain(self.locked_outputs.utxos())
+			.collect::<Vec<_>>()
+	}
+
 	pub fn lock_wallet_utxo(
 		&self,
 		utxo: OutPoint,
