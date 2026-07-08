@@ -29,6 +29,7 @@ pub struct CaptaindBuilder<'a> {
 	fund_amount: Option<Amount>,
 	lightningd: Option<&'a Lightningd>,
 	mod_cfg: Option<Box<dyn FnOnce(&mut server::Config)>>,
+	mod_watchmand_cfg: Option<Box<dyn FnOnce(&mut server::config::watchmand::Config)>>,
 }
 
 impl<'a> CaptaindBuilder<'a> {
@@ -40,6 +41,7 @@ impl<'a> CaptaindBuilder<'a> {
 			fund_amount: None,
 			lightningd: None,
 			mod_cfg: None,
+			mod_watchmand_cfg: None,
 		}
 	}
 
@@ -63,6 +65,15 @@ impl<'a> CaptaindBuilder<'a> {
 		self
 	}
 
+	/// Adjust the config of the watchmand that accompanies this captaind.
+	pub fn watchmand_cfg(
+		mut self,
+		f: impl FnOnce(&mut server::config::watchmand::Config) + 'static,
+	) -> Self {
+		self.mod_watchmand_cfg = Some(Box::new(f));
+		self
+	}
+
 	/// Create the server but do not register it as the main server for the test
 	pub async fn create_unregistered(self) -> Captaind {
 		let bitcoind = match self.bitcoind {
@@ -77,8 +88,17 @@ impl<'a> CaptaindBuilder<'a> {
 			mod_cfg(&mut cfg);
 		}
 
-		let ret = Captaind::new(&self.name, bitcoind, cfg);
+		let ret = Captaind::new(&self.name, bitcoind.clone(), cfg);
 		ret.start().await.unwrap();
+
+		// captaind can't run without a watchmand process,
+		// so we always accompany it with one, like in production
+		let mut watchmand = self.ctx.watchmand(format!("{}-watchmand", self.name))
+			.bitcoind(bitcoind);
+		if let Some(mod_cfg) = self.mod_watchmand_cfg {
+			watchmand = watchmand.cfg(mod_cfg);
+		}
+		ret.attach_watchmand(watchmand.create(&ret).await);
 
 		if let Some(amount) = self.fund_amount {
 			self.ctx.fund_captaind(&ret, amount).await;
