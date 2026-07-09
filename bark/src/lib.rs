@@ -388,6 +388,9 @@ compile_error!("features `wasm-web` does not support feature `socks5-proxy");
 #[cfg(all(feature = "wasm-web", feature = "bitcoind-rpc"))]
 compile_error!("`wasm-web` does not support the `bitcoind-rpc` feature");
 
+#[cfg(all(feature = "wasm-web", feature = "electrum"))]
+compile_error!("`wasm-web` does not support feature `electrum`");
+
 /// Derivation index for Bark usage
 const BARK_PURPOSE_INDEX: u32 = 350;
 /// Derivation index used to generate keypairs to sign VTXOs

@@ -9,7 +9,7 @@ edition = "2024"
 readme = "README.md"
 
 [features]
-default = ["rand", "sqlite", "native", "tls-native-roots", "bitcoind-rpc"]
+default = ["rand", "sqlite", "native", "tls-native-roots", "bitcoind-rpc", "electrum"]
 
 onchain-bdk = ["bdk_wallet", "bark-bitcoin-ext/bdk"]
 
@@ -33,6 +33,8 @@ tls-webpki-roots = ["bark-server-rpc/tls-webpki-roots"]
 # Native features
 native = ["bark-server-rpc/tonic-native"]
 socks5-proxy = ["bark-bitcoin-ext/rpc-socks5-proxy", "bark-server-rpc/socks5-proxy", "http"]
+# Electrum backend for the on-chain layer.
+electrum = ["dep:bdk_electrum", "dep:electrum-client"]
 
 # Web features
 wasm-web = [
@@ -83,8 +85,10 @@ config.workspace = true
 bip39.workspace = true
 bdk_core = { workspace = true }
 bdk_bitcoind_rpc = { workspace = true }
+bdk_electrum = { workspace = true, optional = true }
 bdk_esplora = { workspace = true }
 bitcoind-async-client = { workspace = true, optional = true }
+electrum-client = { workspace = true, optional = true }
 # crate used by bdk_esplora, first version with submit_package
 esplora-client = { workspace = true }
 lightning.workspace = true
