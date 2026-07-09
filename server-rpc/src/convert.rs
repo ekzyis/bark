@@ -165,6 +165,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
 			tos_link: v.tos_link,
+			covenant_rounds: v.covenant_rounds,
 		}
 	}
 }
@@ -208,6 +209,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
 				.map_err(|_| "invalid max_vtxo_exit_depth")?,
 			tos_link: v.tos_link,
+			covenant_rounds: v.covenant_rounds,
 		})
 	}
 }
@@ -832,6 +834,7 @@ mod test {
 			max_vtxo_exit_depth: 5,
 			max_offboard_inputs: 10,
 			tos_link: None,
+			covenant_rounds: false,
 		}
 	}
 

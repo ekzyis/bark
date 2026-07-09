@@ -296,6 +296,7 @@ impl Server {
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,
 			tos_link: self.config.tos_link.clone(),
+			covenant_rounds: self.config.covenant_rounds,
 		}
 	}
 

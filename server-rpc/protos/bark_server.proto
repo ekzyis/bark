@@ -125,7 +125,14 @@ message ArkInfo {
 	// Link to the server's terms of service, if any.
 	optional string tos_link = 22;
 
-	// last index: 22
+	// Whether this server runs covenant (OP_TEMPLATEHASH) rounds.
+	//
+	// When set, clients should participate in rounds non-interactively
+	// (SubmitRoundParticipation); their participations will be included
+	// in covenant rounds. Old servers don't set this field.
+	bool covenant_rounds = 23;
+
+	// last index: 23
 }
 
 message OffboardFeeRateResponse {

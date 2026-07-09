@@ -82,6 +82,9 @@ pub struct ArkInfo {
 	pub tos_link: Option<String>,
 	/// The maximum number of inputs for an offboard
 	pub max_offboard_inputs: usize,
+	/// Whether this server runs covenant (OP_TEMPLATEHASH) rounds,
+	/// in which clients participate non-interactively
+	pub covenant_rounds: bool,
 
 	/// The number of blocks a VTXO lives before it expires.
 	///
@@ -121,6 +124,7 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			max_vtxo_exit_depth: u16,
 			tos_link: Option<String>,
 			max_offboard_inputs: usize,
+			covenant_rounds: bool,
 			#[serde(default)]
 			vtxo_expiry_delta: BlockDelta,
 		}
@@ -157,6 +161,7 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			tos_link: v.tos_link,
 			max_offboard_inputs: v.max_offboard_inputs,
+			covenant_rounds: v.covenant_rounds,
 		})
 	}
 }
@@ -195,6 +200,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			max_offboard_inputs: v.max_offboard_inputs,
 			tos_link: v.tos_link.clone(),
+			covenant_rounds: v.covenant_rounds,
 		}
 	}
 }
@@ -669,6 +675,7 @@ mod test {
 			max_vtxo_exit_depth: 10,
 			tos_link: None,
 			max_offboard_inputs: 4,
+			covenant_rounds: true,
 		}
 	}
 
@@ -739,6 +746,7 @@ mod test {
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
 				max_offboard_inputs: j.max_offboard_inputs,
 				tos_link: j.tos_link,
+				covenant_rounds: j.covenant_rounds,
 			}
 		}
 	}

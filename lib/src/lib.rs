@@ -116,6 +116,13 @@ pub struct ArkInfo {
 
 	/// Link to the server's terms of service, if any.
 	pub tos_link: Option<String>,
+
+	/// Whether this server runs covenant (OP_TEMPLATEHASH) rounds.
+	///
+	/// When set, clients should participate in rounds non-interactively
+	/// (`SubmitRoundParticipation`); their participations will be included
+	/// in covenant rounds. Old servers never set this.
+	pub covenant_rounds: bool,
 }
 
 /// Request for the creation of an vtxo.
