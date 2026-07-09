@@ -552,6 +552,7 @@ impl TestContext {
 			} else {
 				None
 			},
+			electrum_address: None,
 			bitcoind_address: bitcoind.map(|b| b.rpc_url()),
 			bitcoind_cookiefile: bitcoind.map(|b| b.rpc_cookie()),
 			bitcoind_user: None,
