@@ -191,6 +191,17 @@ test-integration-mempool-codecov TEST="": docker-pull
 	CHAIN_SOURCE=mempool cargo nextest run --profile {{NEXTEST_PROFILE}} \
 		--package ark-testing {{TEST}}
 
+test-integration-electrum TEST="": ensure-build-bins docker-pull
+	CHAIN_SOURCE=electrum just int "{{TEST}}"
+alias int-electrum := test-integration-electrum
+
+test-integration-electrum-codecov TEST="": docker-pull
+	#!/usr/bin/env bash
+	set -euo pipefail
+	source <(cargo llvm-cov show-env --export-prefix)
+	CHAIN_SOURCE=electrum cargo nextest run --profile {{NEXTEST_PROFILE}} \
+		--package ark-testing {{TEST}}
+
 test-integration-all-codecov: docker-pull
 	just test-integration-codecov
 	just test-integration-mempool-codecov
@@ -199,7 +210,7 @@ alias int-all-cov := test-integration-all-codecov
 test-all-codecov:
 	just test-unit-codecov
 	just test-integration-all-codecov
-test: test-unit test-integration test-integration-esplora test-integration-mempool
+test: test-unit test-integration test-integration-esplora test-integration-mempool test-integration-electrum
 
 wasm-tests TEST="": ensure-build-bins docker-pull
 	CHAIN_SOURCE=esplora cargo run -p wasm-testing --bin wasm-test-suite --features=bin
