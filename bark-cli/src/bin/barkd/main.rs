@@ -257,6 +257,9 @@ fn wallet_create_request_to_create_opts(req: CreateWalletRequest) -> anyhow::Res
 			ChainSourceConfig::Esplora { url } => {
 				config.esplora = Some(url);
 			},
+			ChainSourceConfig::Electrum { url } => {
+				config.electrum = Some(url);
+			},
 			ChainSourceConfig::Bitcoind { bitcoind, bitcoind_auth } => {
 				config.bitcoind = Some(bitcoind);
 				match bitcoind_auth {

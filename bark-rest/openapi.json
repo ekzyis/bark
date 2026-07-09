@@ -3304,6 +3304,27 @@
                 }
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Use an electrum server",
+            "required": [
+              "electrum"
+            ],
+            "properties": {
+              "electrum": {
+                "type": "object",
+                "description": "Use an electrum server",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         ]
       },
