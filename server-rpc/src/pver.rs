@@ -37,3 +37,11 @@ pub const PROTOCOL_VERSION_BOARD_FUNDING_TX: u64 = 4;
 /// scripts, so the server rejects Lightning sends and receives and round
 /// participations from clients below this version with an upgrade error.
 pub const PROTOCOL_VERSION_HASHLOCK_CLAUSES: u64 = 5;
+
+/// Version that supports covenant (OP_TEMPLATEHASH) rounds.
+///
+/// Clients on this version understand the covenant round events and can
+/// decode covenant VTXOs. A server that builds covenant trees rejects round
+/// participation from older clients: they must never end up owning covenant
+/// VTXOs they cannot decode.
+pub const PROTOCOL_VERSION_COVENANT_ROUNDS: u64 = 6;

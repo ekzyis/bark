@@ -21,6 +21,7 @@ use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::BlindedMailboxIdentifier;
 use ark::offboard::OffboardRequest;
 use ark::rounds::{Challenge, RoundId};
+use ark::tree::templatehash;
 use ark::tree::signed::{LeafVtxoCosignRequest, LeafVtxoCosignResponse, VtxoTreeSpec};
 use ark::vtxo::{Bare, Full, VtxoRef};
 
@@ -394,6 +395,15 @@ impl<'a> From<&'a ark::rounds::RoundEvent> for protos::RoundEvent {
 						round_seq: (*round_seq).into(),
 					})
 				},
+				ark::rounds::RoundEvent::CovenantFinished(ark::rounds::CovenantRoundFinished {
+					round_seq, signed_round_tx, vtxos_spec,
+				}) => {
+					protos::round_event::Event::CovenantFinished(protos::CovenantRoundFinished {
+						round_seq: (*round_seq).into(),
+						signed_round_tx: bitcoin::consensus::serialize(&signed_round_tx),
+						vtxos_spec: vtxos_spec.serialize(),
+					})
+				},
 			})
 		}
 	}
@@ -441,6 +451,15 @@ impl TryFrom<protos::RoundEvent> for ark::rounds::RoundEvent {
 			protos::round_event::Event::Failed(m) => {
 				ark::rounds::RoundEvent::Failed(ark::rounds::RoundFailed {
 					round_seq: m.round_seq.into(),
+				})
+			},
+			protos::round_event::Event::CovenantFinished(m) => {
+				ark::rounds::RoundEvent::CovenantFinished(ark::rounds::CovenantRoundFinished {
+					round_seq: m.round_seq.into(),
+					signed_round_tx: bitcoin::consensus::deserialize(&m.signed_round_tx)
+						.map_err(|_| "invalid signed_round_tx")?,
+					vtxos_spec: templatehash::VtxoTreeSpec::deserialize(&m.vtxos_spec)
+						.map_err(|_| "invalid vtxos_spec")?,
 				})
 			},
 		})

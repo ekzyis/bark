@@ -437,12 +437,29 @@ message RoundFailed {
 	uint64 round_seq = 1;
 }
 
+// A covenant round finished.
+//
+// This is the only event covenant rounds emit: there is no interaction
+// at tree-construction time, and a failed covenant round is invisible
+// (the queued participations are simply retried in a next round).
+//
+// The event is self-contained: participants verify their leaf is in
+// the tree before forfeiting their inputs in the post-round swap.
+message CovenantRoundFinished {
+	uint64 round_seq = 1;
+	// The signed round funding tx.
+	bytes signed_round_tx = 2;
+	// The full covenant vtxo tree, with the funding utxo set.
+	bytes vtxos_spec = 3;
+}
+
 message RoundEvent {
 	oneof event {
 		RoundAttempt attempt = 1;
 		VtxoProposal vtxo_proposal = 2;
 		RoundFinished finished = 4;
 		RoundFailed failed = 5;
+		CovenantRoundFinished covenant_finished = 6;
 
 		// old variants:
 		//RoundProposal round_proposal = 3;

@@ -9,6 +9,7 @@ use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::schnorr;
 
 use crate::musig;
+use crate::tree::templatehash;
 use crate::tree::signed::VtxoTreeSpec;
 
 /// The output index of the vtxo tree root in the round tx.
@@ -166,12 +167,30 @@ pub struct RoundFailed {
 	pub round_seq: RoundSeq,
 }
 
+/// A covenant round finished.
+///
+/// This is the only event covenant rounds emit: there is no interaction
+/// at tree-construction time, and a failed covenant round is invisible
+/// (the queued participations are simply retried in a next round).
+///
+/// The event is self-contained: participants verify their leaf is in
+/// the tree before forfeiting their inputs in the post-round swap.
+#[derive(Debug, Clone)]
+pub struct CovenantRoundFinished {
+	pub round_seq: RoundSeq,
+	/// The signed round funding tx.
+	pub signed_round_tx: Transaction,
+	/// The full covenant vtxo tree, with the funding utxo set.
+	pub vtxos_spec: templatehash::VtxoTreeSpec,
+}
+
 #[derive(Debug, Clone)]
 pub enum RoundEvent {
 	Attempt(RoundAttempt),
 	VtxoProposal(VtxoProposal),
 	Finished(RoundFinished),
 	Failed(RoundFailed),
+	CovenantFinished(CovenantRoundFinished),
 }
 
 impl RoundEvent {
@@ -182,6 +201,7 @@ impl RoundEvent {
 			Self::VtxoProposal { .. } => "VtxoProposal",
 			Self::Finished { .. } => "Finished",
 			Self::Failed { .. } => "Failed",
+			Self::CovenantFinished { .. } => "CovenantRoundFinished",
 		}
 	}
 
@@ -191,6 +211,7 @@ impl RoundEvent {
 			Self::VtxoProposal(e) => e.round_seq,
 			Self::Finished(e) => e.round_seq,
 			Self::Failed(e) => e.round_seq,
+			Self::CovenantFinished(e) => e.round_seq,
 		}
 	}
 
@@ -200,6 +221,8 @@ impl RoundEvent {
 			Self::VtxoProposal(e) => e.attempt_seq,
 			Self::Finished(e) => e.attempt_seq,
 			Self::Failed(_) => 0,
+			// covenant rounds have no attempts
+			Self::CovenantFinished(_) => 0,
 		}
 	}
 }
@@ -234,6 +257,14 @@ impl fmt::Display for RoundEvent {
 			Self::Failed(RoundFailed { round_seq }) => {
 				f.debug_struct("Failed")
 					.field("round_seq", round_seq)
+					.finish()
+			},
+			Self::CovenantFinished(CovenantRoundFinished {
+				round_seq, signed_round_tx, ..
+			}) => {
+				f.debug_struct("CovenantRoundFinished")
+					.field("round_seq", round_seq)
+					.field("signed_round_txid", &signed_round_tx.compute_txid())
 					.finish()
 			},
 		}
