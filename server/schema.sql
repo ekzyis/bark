@@ -1071,10 +1071,12 @@ CREATE TABLE public.round (
     seq bigint NOT NULL,
     funding_txid text NOT NULL,
     funding_tx bytea NOT NULL,
-    signed_tree bytea NOT NULL,
+    signed_tree bytea,
     expiry integer NOT NULL,
     swept_at timestamp with time zone,
-    created_at timestamp with time zone NOT NULL
+    created_at timestamp with time zone NOT NULL,
+    covenant_tree bytea,
+    CONSTRAINT round_exactly_one_tree CHECK (((signed_tree IS NULL) <> (covenant_tree IS NULL)))
 );
 
 

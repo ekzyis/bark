@@ -339,7 +339,7 @@ async fn delegated_refresh_from_legacy_hashlock_round() {
 		let id = t.get_last_round_id().await?.expect("no round in db");
 		Ok(t.get_round(id).await?.expect("round not in db"))
 	}).await.unwrap();
-	assert_eq!(round.signed_tree.detect_hashlock_version(), Ok(HashlockVersion::V0));
+	assert_eq!(round.signed_tree.as_ref().unwrap().detect_hashlock_version(), Ok(HashlockVersion::V0));
 
 	// The upgrade: restart the server building rounds with the current clauses
 	srv.stop().await.unwrap();

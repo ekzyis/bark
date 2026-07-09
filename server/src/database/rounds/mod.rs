@@ -132,7 +132,7 @@ impl<'t> Tx<'t> {
 
 	pub async fn get_round(&self, id: RoundId) -> anyhow::Result<Option<StoredRound>> {
 		let statement = self.prepare("
-			SELECT id, seq, funding_txid, funding_tx, signed_tree,
+			SELECT id, seq, funding_txid, funding_tx, signed_tree, covenant_tree,
 				expiry, swept_at, created_at
 			FROM round
 			WHERE funding_txid = $1;

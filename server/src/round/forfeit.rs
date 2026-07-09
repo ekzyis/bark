@@ -184,7 +184,7 @@ impl Server {
 			// hashlock version has to be detected to build the correct vtxo ids
 			let tree = round.into_cached_tree()?;
 			let output_vtxo_ids = part.outputs.iter().map(|output| {
-				let idx = tree.spec.spec.leaf_idx_of_req(&output.vtxo_request)
+				let idx = tree.leaf_idx_of_req(&output.vtxo_request)
 					.with_context(|| format!("output req not in round {}", round_id))?;
 				Ok(tree.build_vtxo(idx).id())
 			}).collect::<anyhow::Result<Vec<_>>>()?;
