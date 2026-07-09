@@ -4,8 +4,141 @@ pub mod templatehash;
 
 use std::cmp;
 
+use bitcoin::{OutPoint, Transaction, Txid};
+
+use bitcoin_ext::BlockHeight;
+
+use crate::{ServerVtxo, Vtxo, VtxoId, VtxoRequest};
+use crate::vtxo::Full;
+
 /// The max radix of this tree is 4.
 const RADIX: usize = 4;
+
+/// A cached VTXO tree of either tree type.
+///
+/// Provides tree-type-agnostic access to a round's VTXO tree, for code
+/// that has to handle stored rounds of both types.
+pub enum GenericCachedTree {
+	Signed(signed::CachedSignedVtxoTree),
+	Covenant(templatehash::CachedVtxoTree),
+}
+
+impl GenericCachedTree {
+	/// The utxo that funds this tree.
+	pub fn utxo(&self) -> OutPoint {
+		match self {
+			Self::Signed(t) => t.spec.utxo,
+			Self::Covenant(t) => t.utxo(),
+		}
+	}
+
+	pub fn expiry_height(&self) -> BlockHeight {
+		match self {
+			Self::Signed(t) => t.spec.spec.expiry_height,
+			Self::Covenant(t) => t.spec.expiry_height,
+		}
+	}
+
+	pub fn nb_leaves(&self) -> usize {
+		match self {
+			Self::Signed(t) => t.nb_leaves(),
+			Self::Covenant(t) => t.nb_leaves(),
+		}
+	}
+
+	pub fn nb_nodes(&self) -> usize {
+		match self {
+			Self::Signed(t) => t.nb_nodes(),
+			Self::Covenant(t) => t.nb_nodes(),
+		}
+	}
+
+	/// The leaf index of the leaf with the given request, if any.
+	pub fn leaf_idx_of_req(&self, vtxo_request: &VtxoRequest) -> Option<usize> {
+		match self {
+			Self::Signed(t) => t.spec.spec.leaf_idx_of_req(vtxo_request),
+			Self::Covenant(t) => t.spec.leaf_idx_of_req(vtxo_request),
+		}
+	}
+
+	/// Construct the exit branch starting from the root ending in the leaf.
+	///
+	/// Panics if `leaf_idx` is out of range.
+	pub fn exit_branch(&self, leaf_idx: usize) -> Vec<&Transaction> {
+		match self {
+			Self::Signed(t) => t.exit_branch(leaf_idx),
+			Self::Covenant(t) => t.exit_branch(leaf_idx),
+		}
+	}
+
+	/// Get all final txs in this tree, starting with the leaves, towards the root.
+	pub fn all_final_txs(&self) -> &[Transaction] {
+		match self {
+			Self::Signed(t) => t.all_final_txs(),
+			Self::Covenant(t) => t.all_final_txs(),
+		}
+	}
+
+	/// Returns all leaf transactions
+	///
+	/// These transactions aren't signed (yet)
+	pub fn unsigned_leaf_txs(&self) -> &[Transaction] {
+		match self {
+			Self::Signed(t) => t.unsigned_leaf_txs(),
+			Self::Covenant(t) => t.unsigned_leaf_txs(),
+		}
+	}
+
+	/// Returns all internal node transactions
+	///
+	/// These transactions are final and valid without further signatures.
+	pub fn internal_node_txs(&self) -> &[Transaction] {
+		match self {
+			Self::Signed(t) => t.internal_node_txs(),
+			Self::Covenant(t) => t.internal_node_txs(),
+		}
+	}
+
+	/// Construct the VTXO at the given leaf index.
+	///
+	/// Panics if `leaf_idx` is out of range.
+	pub fn build_vtxo(&self, leaf_idx: usize) -> Vtxo<Full> {
+		match self {
+			Self::Signed(t) => t.build_vtxo(leaf_idx),
+			Self::Covenant(t) => t.build_vtxo(leaf_idx),
+		}
+	}
+
+	/// Construct all internal ServerVtxos, each paired with the txid
+	/// of the transaction that spends it.
+	pub fn internal_vtxos(&self) -> impl Iterator<Item = (ServerVtxo<Full>, Txid)> + '_ {
+		match self {
+			Self::Signed(t) => {
+				Box::new(t.internal_vtxos()) as Box<dyn Iterator<Item = _> + '_>
+			},
+			Self::Covenant(t) => Box::new(t.internal_vtxos()),
+		}
+	}
+
+	/// Construct all individual vtxos from this round.
+	pub fn output_vtxos(&self) -> impl Iterator<Item = Vtxo<Full>> + '_ {
+		match self {
+			Self::Signed(t) => {
+				Box::new(t.output_vtxos()) as Box<dyn Iterator<Item = _> + '_>
+			},
+			Self::Covenant(t) => Box::new(t.output_vtxos()),
+		}
+	}
+
+	pub fn spend_info(&self) -> impl Iterator<Item = (VtxoId, Txid)> + '_ {
+		match self {
+			Self::Signed(t) => {
+				Box::new(t.spend_info()) as Box<dyn Iterator<Item = _> + '_>
+			},
+			Self::Covenant(t) => Box::new(t.spend_info()),
+		}
+	}
+}
 
 #[derive(Debug, Clone)]
 pub struct Node {
