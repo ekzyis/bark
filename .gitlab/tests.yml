@@ -284,6 +284,33 @@ bark-mempool:
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
 
+bark-electrum:
+  interruptible: true
+  allow_failure: true
+  stage: test
+  tags:
+    - integration
+    - datastore
+  extends: .test-rules-no-tags
+  needs:
+    - check-commits
+    - build
+    - build-test-archives
+  variables:
+    CHAIN_SOURCE: electrum
+    TEST_DIRECTORY: ./test/electrum
+    NEXTEST_TEST_THREADS: "4"
+    BARK_COMMAND_TIMEOUT_MILLIS: "120000"
+    TX_PROPAGATION_TIMEOUT: "30000"
+  script:
+    - git log --oneline -1
+    - export RUN_DATETIME=$(cat RUN_DATETIME)
+    - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
+    - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
+    - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark
+    - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
+    - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
+
 bark-btc30:
   interruptible: true
   stage: test
@@ -557,6 +584,8 @@ tar-and-print-test-data:
     - job: bark-esplora
       optional: true
     - job: bark-mempool
+      optional: true
+    - job: bark-electrum
       optional: true
     - job: bark-btc30
       optional: true
