@@ -10,7 +10,7 @@ use bdk_core::{BlockId, CheckPoint};
 use bdk_esplora::esplora_client;
 use bitcoin::constants::genesis_block;
 use bitcoin::{
-	Amount, Block, BlockHash, FeeRate, Network, OutPoint, Transaction, Txid, Weight,
+	Amount, BlockHash, FeeRate, Network, OutPoint, Transaction, Txid, Weight,
 };
 use log::{debug, info, warn};
 use tokio::sync::RwLock;
@@ -381,22 +381,6 @@ impl ChainSource {
 			ChainSourceClient::Esplora(client) => {
 				let hash = client.get_block_hash(height).await?;
 				Ok(BlockRef { height, hash })
-			},
-		}
-	}
-
-	pub async fn block(&self, hash: BlockHash) -> anyhow::Result<Option<Block>> {
-		match self.inner() {
-			#[cfg(feature = "bitcoind-rpc")]
-			ChainSourceClient::Bitcoind { rpc, .. } => {
-				match rpc.get_block(&hash).await {
-					Ok(block) => Ok(Some(block)),
-					Err(e) if is_not_found(&e) => Ok(None),
-					Err(e) => Err(e.into()),
-				}
-			},
-			ChainSourceClient::Esplora(client) => {
-				Ok(client.get_block_by_hash(&hash).await?)
 			},
 		}
 	}

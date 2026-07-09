@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use bitcoin::{BlockHash, Network, OutPoint, ScriptBuf};
+use bitcoin::{Network, OutPoint, ScriptBuf};
 use bitcoin::hashes::Hash;
 use bitcoin::hashes::sha256::HashEngine;
 
@@ -116,38 +116,6 @@ async fn chain_source_block_ref() {
 	// Ensure network problems result in errors
 	drop(ctx);
 	chain_source.block_ref(start_height).await
-		.expect_err("We shouldn't be able to retrieve data");
-}
-
-#[tokio::test]
-async fn chain_source_block() {
-	let (ctx, chain_source) = setup_chain_source("chain_source/block").await;
-	let start_height = ctx.bitcoind().get_block_count().await as BlockHeight;
-	let start_hash = chain_source.block_ref(start_height).await.unwrap().hash;
-
-	// Ensure we can retrieve blocks by hash
-	chain_source.block(start_hash).await.expect("Hash should be valid");
-
-	// Ensure invalid hashes succeed with an empty result
-	let invalid_hash = BlockHash::from_engine(HashEngine::default());
-	let empty_result = chain_source.block(invalid_hash).await
-		.expect("Invalid hash should not error");
-	assert!(matches!(empty_result, None));
-
-	// Generating blocks shouldn't change results
-	let mut headers = HashSet::with_capacity(start_height as usize);
-	for i in 0..10 {
-		ctx.generate_blocks(1).await;
-		let block_ref = chain_source.block_ref(i).await.expect("Block Ref should be valid");
-		match chain_source.block(block_ref.hash).await.expect("Hash should be valid") {
-			None => panic!("Hash should not return an empty result"),
-			Some(block) => assert!(headers.insert(block.header)),
-		}
-	}
-
-	// Ensure network problems result in errors
-	drop(ctx);
-	chain_source.block(start_hash).await
 		.expect_err("We shouldn't be able to retrieve data");
 }
 
