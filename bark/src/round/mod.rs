@@ -308,6 +308,13 @@ impl RoundState {
 			RoundFlowState::InteractiveOngoing { round_seq, attempt_seq, ref mut state } => {
 				// here we catch the cases where we're in a wrong flow
 
+				// Covenant rounds have their own round_seq sequence, so their
+				// events must not trip the new-round detection below.
+				if let RoundEvent::CovenantFinished(_) = event {
+					trace!("Ignoring covenant round event during interactive round");
+					return false;
+				}
+
 				if let RoundEvent::Failed(e) = event && e.round_seq == round_seq {
 					warn!("Round {} failed by server", round_seq);
 					self.flow = RoundFlowState::Failed {
