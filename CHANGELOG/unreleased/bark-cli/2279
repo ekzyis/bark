@@ -1,0 +1,5 @@
+- Add an `--electrum` chain-source option
+  `bark create` accepts exactly one of `--esplora`, `--electrum` or
+  `--bitcoind`; the address is written to `config.toml` as `electrum_address`
+  (`ssl://` scheme by default).
+  [#2279](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2279)

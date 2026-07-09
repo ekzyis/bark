@@ -1,0 +1,13 @@
+- Add an Electrum chain source
+  bark can now use any Electrum server as its chain backend via the new
+  `electrum_address` config option (protocol >= 1.4). Package relay — and thus
+  unilateral exit — requires a server implementing the 1.6
+  `blockchain.transaction.broadcast_package` method, such as esplora-electrs.
+  Gated behind the new default `electrum` cargo feature (not available on
+  wasm).
+  [#2279](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2279)
+  - **BREAKING:** removed the unused `ChainSource::block`.
+- Add a `force_fallback_fee_rate` config option
+  Skips chain-source fee estimation and always uses `fallback_fee_rate`;
+  meant for deterministic test environments.
+  [#2279](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2279)
