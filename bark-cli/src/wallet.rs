@@ -99,13 +99,19 @@ pub struct ConfigOpts {
 
 	/// The address of the Esplora HTTP server to use.
 	///
-	/// Either this or the `bitcoind_address` field has to be provided.
+	/// One of this, `--electrum` or `--bitcoind` has to be provided.
 	#[arg(long)]
 	pub esplora: Option<String>,
 
+	/// The address of the electrum server to use (e.g. ssl://electrum.example.com:50002).
+	///
+	/// One of this, `--esplora` or `--bitcoind` has to be provided.
+	#[arg(long)]
+	pub electrum: Option<String>,
+
 	/// The address of the bitcoind RPC server to use.
 	///
-	/// Either this or the `esplora_address` field has to be provided.
+	/// One of this, `--esplora` or `--electrum` has to be provided.
 	#[arg(long)]
 	pub bitcoind: Option<String>,
 
@@ -134,20 +140,24 @@ pub struct ConfigOpts {
 }
 
 impl ConfigOpts {
+	fn has_chain_source(&self) -> bool {
+		self.esplora.is_some() || self.electrum.is_some() || self.bitcoind.is_some()
+	}
+
 	/// Fill the default required config fields based on network
 	fn fill_network_defaults(&mut self, net: BarkNetwork) {
 		// Fallback to our default mainnet
 		if net == BarkNetwork::Mainnet {
-			// Only do it when the user did *not* specify either --esplora or --bitcoind.
-			if self.esplora.is_none() && self.bitcoind.is_none() {
+			// Only do it when the user did *not* specify a chain source.
+			if !self.has_chain_source() {
 				self.esplora = Some("https://mempool.second.tech/api".to_owned());
 			}
 		}
 
 		// Fallback to our default signet
 		if net == BarkNetwork::Signet {
-			// Only do it when the user did *not* specify either --esplora or --bitcoind.
-			if self.esplora.is_none() && self.bitcoind.is_none() {
+			// Only do it when the user did *not* specify a chain source.
+			if !self.has_chain_source() {
 				self.esplora = Some("https://esplora.signet.2nd.dev/".to_owned());
 			}
 
@@ -157,16 +167,16 @@ impl ConfigOpts {
 		}
 
 		// Fallback to Mutinynet community Esplora
-		// Only do it when the user did *not* specify either --esplora or --bitcoind.
-		if net == BarkNetwork::Mutinynet && self.esplora.is_none() && self.bitcoind.is_none() {
+		// Only do it when the user did *not* specify a chain source.
+		if net == BarkNetwork::Mutinynet && !self.has_chain_source() {
 			self.esplora = Some("https://mutinynet.com/api".to_owned());
 		}
 	}
 
 	/// Validate the config options are sane
 	fn validate(&self) -> anyhow::Result<()> {
-		if self.esplora.is_none() && self.bitcoind.is_none() {
-			bail!("You need to provide a chain source using either --esplora or --bitcoind");
+		if !self.has_chain_source() {
+			bail!("You need to provide a chain source using --esplora, --electrum or --bitcoind");
 		}
 
 		match (
@@ -211,6 +221,10 @@ impl ConfigOpts {
 		if let Some(ref v) = self.esplora {
 			let url = util::default_scheme("https", v).context("invalid esplora URL")?;
 			writeln!(conf, "esplora_address = \"{}\"", url).unwrap();
+		}
+		if let Some(ref v) = self.electrum {
+			let url = util::default_scheme("ssl", v).context("invalid electrum URL")?;
+			writeln!(conf, "electrum_address = \"{}\"", url).unwrap();
 		}
 		if let Some(ref v) = self.bitcoind {
 			let url = util::default_scheme("http", v).context("invalid bitcoind URL")?;
@@ -403,8 +417,8 @@ async fn try_create_wallet(
 			if config.bitcoind_address.is_some() {
 				bail!("You need to set the --birthday-height field when recovering from mnemonic.");
 			}
-		} else if config.esplora_address.is_some() {
-			warn!("The given --birthday-height will be ignored because you're using Esplora.");
+		} else if config.esplora_address.is_some() || config.electrum_address.is_some() {
+			warn!("The given --birthday-height will be ignored because you're not using Bitcoin Core.");
 		}
 		warn!("Recovering from mnemonic currently only supports recovering on-chain funds!");
 	} else {
