@@ -333,6 +333,39 @@ pub struct RoundFinished {
 impl_slog!(RoundFinished, INFO, "Round finished");
 
 // ****************************************************************************
+// * Covenant rounds
+// ****************************************************************************
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CovenantRoundStarted {
+	pub round_seq: RoundSeq,
+}
+impl_slog!(CovenantRoundStarted, INFO, "Covenant round started");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CovenantRoundFinished {
+	pub round_seq: RoundSeq,
+	pub txid: Txid,
+	pub vtxo_expiry_block_height: BlockHeight,
+	pub nb_input_vtxos: usize,
+	pub nb_output_vtxos: usize,
+	#[serde(with = "bitcoin::amount::serde::as_sat")]
+	pub total_output_amount: Amount,
+	#[serde(with = "bitcoin::amount::serde::as_sat")]
+	pub round_tx_fee: Amount,
+}
+impl_slog!(CovenantRoundFinished, INFO, "Covenant round finished, funding tx broadcast");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CovenantRoundError {
+	pub round_seq: RoundSeq,
+	pub error: String,
+}
+impl_slog!(CovenantRoundError, ERROR,
+	"Covenant round failed; queued participations will be retried next round"
+);
+
+// ****************************************************************************
 // * hArk leaf and forfeit signing
 // ****************************************************************************
 

@@ -1,3 +1,4 @@
+pub mod covenant;
 pub mod forfeit;
 pub mod funding;
 
@@ -139,6 +140,16 @@ impl VtxoParticipant {
 			unblinded_mailbox_id,
 		}
 	}
+}
+
+lazy_static::lazy_static! {
+	/// Unspendable pubkey used for round tree padding outputs
+	/// 0x02 ++ sha256("unspendable1")
+	pub(crate) static ref UNSPENDABLE_PUBKEY: PublicKey =
+		"02dfa52f6690299d2d6a08323083e290597b56fee125063e5f4e2957731639c42c".parse().unwrap();
+	/// Unlock hash without known preimage, used for round tree padding outputs
+	pub(crate) static ref UNSPENDABLE_UNLOCK_HASH: sha256::Hash =
+		"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".parse().unwrap();
 }
 
 #[derive(Clone)]
@@ -790,22 +801,13 @@ impl CollectingPayments {
 		// In fact, because leaves now have different outputs than leaves,
 		// the single-output case is also annoying, so we require at least two.
 		while self.all_outputs.len() <= 1 {
-			lazy_static::lazy_static! {
-				/// Unspendable pubkey
-				/// 0x02 ++ sha256("unspendable1")
-				static ref UNSPENDABLE: PublicKey =
-					"02dfa52f6690299d2d6a08323083e290597b56fee125063e5f4e2957731639c42c".parse().unwrap();
-				/// hash without known preimage
-				static ref UNLOCK_HASH: sha256::Hash =
-					"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".parse().unwrap();
-			}
 			let req = VtxoLeafSpec {
 				vtxo: VtxoRequest {
-					policy: VtxoPolicy::new_pubkey(*UNSPENDABLE),
+					policy: VtxoPolicy::new_pubkey(*UNSPENDABLE_PUBKEY),
 					amount: P2WSH_DUST,
 				},
 				cosign_pubkey: None,
-				unlock_hash: *UNLOCK_HASH,
+				unlock_hash: *UNSPENDABLE_UNLOCK_HASH,
 			};
 			self.all_outputs.push(VtxoParticipant {
 				req: req.clone(),
@@ -1745,7 +1747,6 @@ pub async fn run_round_coordinator(
 		let epoch = UNIX_EPOCH + Duration::from_secs(1741015334);
 		RoundSeq::new(SystemTime::now().duration_since(epoch).unwrap().as_secs())
 	};
-
 	loop {
 		let time_to_next_round = {
 			let time = *srv.rounds.next_round_time.read();

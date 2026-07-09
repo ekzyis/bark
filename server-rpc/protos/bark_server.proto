@@ -60,7 +60,10 @@ service ArkService {
 
 	// * ARK ROUND INTERACTIONS *
 
-	// Subscribe to the round events
+	// The start time of the next signed (interactive) round.
+	//
+	// Covenant rounds are non-interactive and are not announced:
+	// clients don't need to be present when one happens.
 	rpc NextRoundTime(core.Empty) returns (NextRoundTimeResponse) {}
 	rpc SubscribeRounds(core.Empty) returns (stream RoundEvent) {}
 	// Get the last round event
@@ -401,7 +404,7 @@ message FinishOffboardResponse {
 // round
 
 message NextRoundTimeResponse {
-	// the next round start timestamp in seconds since unix epoch
+	// the next signed round start timestamp in seconds since unix epoch
 	uint64 timestamp = 1;
 }
 

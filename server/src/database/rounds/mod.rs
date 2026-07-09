@@ -16,6 +16,7 @@ use tracing::{debug, info, trace};
 use ark::{ServerVtxo, VtxoId};
 use ark::encode::ProtocolEncoding;
 use ark::rounds::{RoundId, RoundSeq};
+use ark::tree::templatehash;
 use ark::tree::signed::{CachedSignedVtxoTree, UnlockHash, UnlockPreimage};
 use bitcoin_ext::BlockHeight;
 
@@ -102,6 +103,62 @@ impl<'t> Tx<'t> {
 			.upsert_unsigned_tx(signed_tree.unsigned_leaf_txs().iter().map(Transaction::compute_txid))
 			.insert_oor_spent_vtxos(signed_tree.internal_vtxos())
 			.insert_unclaimed_vtxos(signed_tree.output_vtxos().map(ServerVtxo::from))
+			.mark_vtxos_round_spent(input_vtxos.into_iter().map(|id| (id, round_id)));
+		tree::execute_vtxo_tree_update(&self, update).await?;
+
+		// register the funding output vtxos directly into the frontier
+		self.add_funding_vtxos_to_frontier(funding_txid, None).await?;
+
+		Ok(())
+	}
+
+	/// Store a finished covenant round.
+	///
+	/// Unlike [Tx::finish_round], all participations already exist in the
+	/// database (covenant rounds are non-interactive; everything is queued
+	/// at submission), so they only need to be linked to the round.
+	#[tracing::instrument(skip(self, unsigned_funding_tx, input_vtxos, tree))]
+	pub async fn finish_covenant_round(
+		&self,
+		round_seq: RoundSeq,
+		unsigned_funding_tx: &Transaction,
+		input_vtxos: impl IntoIterator<Item = VtxoId>,
+		tree: &templatehash::CachedVtxoTree,
+	) -> anyhow::Result<()> {
+		let funding_txid = unsigned_funding_tx.compute_txid();
+		info!("Storing finished covenant round with funding txid {}", funding_txid);
+
+		// First, store the round itself.
+		let stmt = self.prepare_typed(
+			"INSERT INTO round (seq, funding_txid, funding_tx, covenant_tree, expiry, created_at)
+			VALUES ($1, $2, $3, $4, $5, NOW())
+			RETURNING id;",
+			&[Type::INT8, Type::TEXT, Type::BYTEA, Type::BYTEA, Type::INT4],
+		).await?;
+		let row = self.query_one(
+			&stmt,
+			&[
+				&(round_seq.inner() as i64),
+				&funding_txid.to_string(),
+				&serialize(&unsigned_funding_tx),
+				&tree.spec.serialize(),
+				&(tree.spec.expiry_height as i32)
+			]
+		).await?;
+		let round_id = row.get::<_, i64>("id");
+
+		// link the participations to this round
+		let unlock_hashes = tree.spec.vtxos.iter().map(|v| v.unlock_hash);
+		query::set_round_id_for_participations(&self, unlock_hashes, funding_txid).await?;
+
+		// Insert new vtxos and virtual transactions.
+		// The funding tx is not yet signed at this point.
+		let update = tree::VtxoTreeUpdate::new()
+			.upsert_unsigned_funding_tx(funding_txid)
+			.upsert_signed_tx(tree.internal_node_txs().iter().cloned())
+			.upsert_unsigned_tx(tree.unsigned_leaf_txs().iter().map(Transaction::compute_txid))
+			.insert_oor_spent_vtxos(tree.internal_vtxos())
+			.insert_unclaimed_vtxos(tree.output_vtxos().map(ServerVtxo::from))
 			.mark_vtxos_round_spent(input_vtxos.into_iter().map(|id| (id, round_id)));
 		tree::execute_vtxo_tree_update(&self, update).await?;
 

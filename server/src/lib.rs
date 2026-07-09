@@ -552,16 +552,26 @@ impl Server {
 
 		srv.clone().start_offboard_retry_task().await;
 
-		let srv2 = srv.clone();
-		tokio::spawn(async move {
-			let res = round::run_round_coordinator(
-				&srv2,
-				round_input_rx,
-				round_trigger_rx,
-			)
-				.await.context("error from round scheduler");
-			info!("Round coordinator exited with {:?}", res);
-		});
+		if cfg.signed_rounds {
+			let srv2 = srv.clone();
+			tokio::spawn(async move {
+				let res = round::run_round_coordinator(
+					&srv2,
+					round_input_rx,
+					round_trigger_rx,
+				).await.context("error from round scheduler");
+				info!("Signed round coordinator exited with {:?}", res);
+			});
+		}
+
+		if cfg.covenant_rounds {
+			let srv2 = srv.clone();
+			tokio::spawn(async move {
+				let res = round::covenant::run_covenant_round_coordinator(&srv2)
+					.await.context("error from covenant round scheduler");
+				info!("Covenant round coordinator exited with {:?}", res);
+			});
+		}
 
 		// VtxoPool
 		srv.vtxopool.start(srv.clone());
