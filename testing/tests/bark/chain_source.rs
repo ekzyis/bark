@@ -23,6 +23,9 @@ async fn setup_chain_source(name: impl AsRef<str>) -> (TestContext, ChainSource)
 		TestContextChainSource::ElectrsRest(_) => {
 			ctx.electrs.as_ref().expect("electrs is not started").chain_source()
 		}
+		TestContextChainSource::Electrum => {
+			ctx.electrs.as_ref().expect("electrs is not started").electrum_chain_source()
+		}
 	};
 	(ctx, ChainSource::new(chain_source, Network::Regtest, None, None).await
 		.expect("failed to create chain source client"))

@@ -46,6 +46,7 @@ const AUTH_TOKEN_FILE: &str = "auth_token";
 /// Chain source configuration for barkd.
 pub enum BarkdChainSource {
 	Esplora(String),
+	Electrum(String),
 	Bitcoind { url: String, cookie: PathBuf },
 }
 
