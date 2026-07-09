@@ -1300,6 +1300,15 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Whether the server runs covenant rounds, in which case we
+	/// participate in rounds non-interactively.
+	pub(crate) async fn server_covenant_rounds(&self) -> bool {
+		match self.require_server().await {
+			Ok((_, ark_info)) => ark_info.covenant_rounds,
+			Err(_) => false,
+		}
+	}
+
 	/// Returns the configured onchain wallet, if any.
 	pub fn onchain(&self) -> Option<Arc<tokio::sync::RwLock<dyn OnchainWalletTrait>>> {
 		self.inner.onchain.clone()
@@ -1657,7 +1666,7 @@ impl Wallet {
 		&self,
 		attempt: &RoundAttempt,
 	) -> anyhow::Result<Option<RoundStateId>> {
-		self.maintenance_refresh_retry_loop(|part| async move {
+		self.maintenance_refresh_retry_loop(HashSet::new(), |part| async move {
 			info!("Joining round {} for maintenance refresh ({} vtxos)",
 				attempt.round_seq, part.inputs.len());
 			Ok(Some(self.join_attempt_interactive(
@@ -1672,14 +1681,59 @@ impl Wallet {
 	/// ([Config::vtxo_refresh_expiry_threshold]) or those which
 	/// are uneconomical to exit due to onchain network conditions.
 	///
+	/// If the server runs covenant rounds, the refresh is scheduled for
+	/// those instead.
+	///
 	/// Returns a [RoundStateId] if a refresh is scheduled.
 	pub async fn maybe_schedule_maintenance_refresh_delegated(
 		&self,
 	) -> anyhow::Result<Option<RoundStateId>> {
-		self.maintenance_refresh_retry_loop(|part| async move {
+		if self.server_covenant_rounds().await {
+			return self.maybe_schedule_maintenance_refresh_covenant().await;
+		}
+
+		self.maintenance_refresh_retry_loop(HashSet::new(), |part| async move {
 			info!("Scheduling delegated maintenance refresh ({} vtxos)", part.inputs.len());
 			Ok(Some(self.join_next_round_delegated(part, Some(RoundMovement::Refresh)).await?.id()))
 		}).await.context("failed to schedule delegated maintenance refresh")
+	}
+
+	/// Checks VTXOs that are due to be refreshed, and queues a covenant round
+	/// refresh for them if any
+	///
+	/// This will include any VTXOs within the expiry threshold
+	/// ([Config::vtxo_refresh_expiry_threshold]) or those which
+	/// are uneconomical to exit due to onchain network conditions.
+	/// VTXOs already queued in a pending round participation are skipped,
+	/// so this is safe to call periodically.
+	///
+	/// Covenant round participation is non-interactive: the participation
+	/// executes in the next covenant round and progresses when the wallet
+	/// syncs.
+	///
+	/// Returns a [RoundStateId] if a refresh is scheduled.
+	pub(crate) async fn maybe_schedule_maintenance_refresh_covenant(
+		&self,
+	) -> anyhow::Result<Option<RoundStateId>> {
+		if !self.server_covenant_rounds().await {
+			bail!("server doesn't support covenant rounds");
+		}
+
+		// Inputs of pending participations are not locked, so exclude them
+		// explicitly to not submit them twice.
+		let pending = self.pending_round_input_vtxos().await?
+			.into_iter().map(|v| v.id()).collect::<HashSet<_>>();
+		let due = self.get_vtxos_to_refresh_with_excluded(pending.iter().copied()).await?;
+		if due.is_empty() {
+			return Ok(None);
+		}
+
+		self.maintenance_refresh_retry_loop(pending, |part| async move {
+			info!("Scheduling covenant maintenance refresh ({} vtxos)", part.inputs.len());
+			Ok(Some(self.join_next_round_noninteractive(
+				part, Some(RoundMovement::Refresh), None,
+			).await?.id()))
+		}).await.context("failed to schedule covenant maintenance refresh")
 	}
 
 	/// The retry loop shared by the interactive and delegated maintenance refreshes.
@@ -1691,13 +1745,13 @@ impl Wallet {
 	/// poisoning the batch forever; `attempt_refresh` is the only part that differs.
 	async fn maintenance_refresh_retry_loop<F, Fut>(
 		&self,
+		mut excluded: HashSet<VtxoId>,
 		attempt_refresh: F,
 	) -> anyhow::Result<Option<RoundStateId>>
 	where
 		F: Fn(RoundParticipation) -> Fut,
 		Fut: Future<Output = anyhow::Result<Option<RoundStateId>>>,
 	{
-		let mut excluded = HashSet::new();
 		for _ in 0..10 {
 			let vtxos = self.get_vtxos_to_refresh_with_excluded(excluded.iter().copied()).await?;
 			match (vtxos.is_empty(), excluded.is_empty()) {
@@ -1744,12 +1798,22 @@ impl Wallet {
 	///
 	/// Waits for a round to start, joins it, dropping any inputs the server rejects
 	/// as unusable and retries within the same attempt, then drives that round to
-	/// completion.
+	/// completion. If the server runs covenant rounds, the refresh happens in
+	/// a covenant round instead, blocking until the round has happened.
 	///
 	/// Returns a [RoundStatus] if a refresh occurs.
 	pub async fn maintenance_refresh(&self) -> anyhow::Result<Option<RoundStatus>> {
 		if self.get_vtxos_to_refresh().await?.is_empty() {
 			return Ok(None);
+		}
+
+		if self.server_covenant_rounds().await {
+			let state_id = match self.maybe_schedule_maintenance_refresh_covenant().await? {
+				Some(id) => id,
+				None => return Ok(None),
+			};
+			info!("Waiting for covenant round to perform maintenance refresh...");
+			return Ok(Some(self.drive_covenant_round_state(state_id).await?));
 		}
 
 		info!("Waiting for round to perform maintenance refresh...");
@@ -2057,6 +2121,9 @@ impl Wallet {
 
 	/// This will refresh all provided VTXOs in an interactive round and wait until end
 	///
+	/// If the server runs covenant rounds, the refresh happens in a covenant
+	/// round instead, waiting until the round has happened.
+	///
 	/// Returns the [RoundStatus] of the round if a successful refresh occurred.
 	/// It will return [None] if no [Vtxo] needed to be refreshed.
 	pub async fn refresh_vtxos<V: VtxoRef>(
@@ -2072,6 +2139,9 @@ impl Wallet {
 	}
 
 	/// This will refresh all provided VTXOs in delegated (non-interactive) mode
+	///
+	/// If the server runs covenant rounds, the refresh happens in a covenant
+	/// round instead.
 	///
 	/// Returns the [StoredRoundState] which can be used to track the round's
 	/// progress later by calling sync. It will return [None] if no [Vtxo]

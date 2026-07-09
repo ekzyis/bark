@@ -152,7 +152,9 @@ impl DaemonProcess {
 		// Do a refresh if you need to
 		match &event {
 			&RoundEvent::Attempt(attempt) => {
-				if attempt.attempt_seq == 0 {
+				// On covenant servers, maintenance refreshes are scheduled
+				// periodically instead of joining signed rounds interactively.
+				if attempt.attempt_seq == 0 && !wallet.server_covenant_rounds().await {
 					if let Err(err) = wallet.join_round_for_maintenance_refresh(attempt).await {
 						warn!("Failed to join round for maintenance refresh: {:#}", err);
 					}
@@ -293,6 +295,11 @@ impl DaemonProcess {
 
 					if let Err(e) = wallet.sync_pending_offboards().await {
 						warn!("An error occured while syncing pending offboards: {e:#}");
+					}
+
+					if let Err(e) = wallet.maybe_schedule_maintenance_refresh_covenant().await {
+						warn!("An error occurred while scheduling (covenant) \
+							maintenance refresh: {e:#}");
 					}
 				}
 

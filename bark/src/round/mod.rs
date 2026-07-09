@@ -20,7 +20,7 @@ use bitcoin::hex::DisplayHex;
 use bitcoin::key::Keypair;
 use bitcoin::secp256k1::{schnorr, PublicKey};
 use futures::future::join_all;
-use futures::{Stream, StreamExt};
+use futures::{FutureExt, Stream, StreamExt};
 use log::{debug, error, info, trace, warn};
 
 use ark::{ArkInfo, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoRequest};
@@ -47,6 +47,10 @@ const ROUND_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Blocks by which we let a round's VTXO expiry fall short of the full
 /// advertised lifetime when doing interactive rounds.
 const VTXO_EXPIRY_HEIGHT_BUFFER: BlockHeight = 6;
+
+/// How often [`Wallet::drive_covenant_round_state`] re-checks the round
+/// participation status when no relevant round event arrives.
+const COVENANT_ROUND_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 
 /// Struct to communicate your specific participation for an Ark round.
@@ -1525,7 +1529,22 @@ impl Wallet {
 	/// When `scheduled_height` is set, the server won't include the participation in a round
 	/// before the chain tip reaches it. When `None`, it is eligible for the next round (see
 	/// [Wallet::join_next_round_delegated]).
+	///
+	/// If the server runs covenant rounds, the participation is submitted
+	/// to those instead.
 	pub async fn join_delegated_round(
+		&self,
+		participation: RoundParticipation,
+		movement_kind: Option<RoundMovement>,
+		scheduled_height: Option<BlockHeight>,
+	) -> anyhow::Result<StoredRoundState<Unlocked>> {
+		self.join_next_round_noninteractive(participation, movement_kind, scheduled_height).await
+	}
+
+	/// The shared implementation of non-interactive round participation:
+	/// covenant rounds and their delegated (signed round) predecessor
+	/// work exactly the same way on the client side.
+	pub(crate) async fn join_next_round_noninteractive(
 		&self,
 		participation: RoundParticipation,
 		movement_kind: Option<RoundMovement>,
@@ -2018,12 +2037,67 @@ impl Wallet {
 		participation: RoundParticipation,
 		movement_kind: Option<RoundMovement>,
 	) -> anyhow::Result<RoundStatus> {
+		if self.server_covenant_rounds().await {
+			let state = self.join_next_round_noninteractive(participation, movement_kind, None).await?;
+
+			info!("Waiting for a covenant round...");
+			return self.drive_covenant_round_state(state.id()).await;
+		}
+
 		let state = self.join_next_round(participation, movement_kind).await?;
 
 		info!("Waiting for a round start...");
 		let mut events = self.subscribe_round_events().await?;
 
 		self.drive_round_state(state, &mut events).await
+	}
+
+	/// Drive a covenant round participation until the round it was included
+	/// in has happened, blocking.
+	///
+	/// Mirrors the return semantics of the interactive
+	/// [Wallet::drive_round_state]: returns as soon as the round status is no
+	/// longer pending; the remaining progress (funding tx confirmations and
+	/// the post-round swap) happens on later syncs.
+	pub(crate) async fn drive_covenant_round_state(
+		&self,
+		id: RoundStateId,
+	) -> anyhow::Result<RoundStatus> {
+		let mut state = self.lock_wait_round_state(id).await?
+			.context("covenant round state vanished after joining")?;
+		let unlock_hash = state.state().unlock_hash()
+			.context("covenant round state without unlock hash")?;
+		let mut events = self.subscribe_round_events().await?;
+
+		loop {
+			let status = state.state_mut().sync(self).await?;
+			self.inner.db.update_round_state(&state).await?;
+			match status {
+				RoundStatus::Failed { error } => bail!("round failed: {}", error),
+				RoundStatus::Canceled => bail!("round canceled"),
+				RoundStatus::Pending => {},
+				status => return Ok(status),
+			}
+
+			// Wait until a covenant round that includes us finishes; the
+			// timeout catches rounds we miss on the event stream.
+			loop {
+				futures::select! {
+					event = events.next().fuse() => {
+						let event = event.context("events stream broke")?
+							.context("error on event stream")?;
+						if let RoundEvent::CovenantFinished(e) = event {
+							let ours = e.vtxos_spec.vtxos.iter()
+								.any(|l| l.unlock_hash == unlock_hash);
+							if ours {
+								break;
+							}
+						}
+					},
+					() = tokio::time::sleep(COVENANT_ROUND_POLL_INTERVAL).fuse() => break,
+				}
+			}
+		}
 	}
 
 	/// Drive an already-joined round state to its final [RoundStatus], blocking
