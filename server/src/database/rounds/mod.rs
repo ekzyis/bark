@@ -79,6 +79,8 @@ impl<'t> Tx<'t> {
 				&self,
 				*unlock_hash,
 				part.unlock_preimage,
+				// interactive participants attend a signed round live
+				false,
 				&part.inputs,
 				&part.outputs,
 				None,
@@ -214,18 +216,22 @@ impl<'t> Tx<'t> {
 
 	/// Get all round participations not yet assigned to a round and
 	/// due at the given chain tip.
+	/// covenant rounds when `covenant` is true, signed rounds otherwise.
 	#[tracing::instrument(skip(self))]
 	pub async fn get_all_pending_round_participations(
 		&self,
 		chain_tip: BlockHeight,
+		covenant: bool,
 	) -> anyhow::Result<Vec<StoredRoundParticipation>> {
 		let parts = self.query(
 			"SELECT id, unlock_hash, unlock_preimage, round_id, forfeited_at, created_at, \
 				scheduled_height \
 			FROM round_participation \
 			WHERE round_id IS NULL \
-				AND (scheduled_height IS NULL OR scheduled_height <= $1)",
-			&[&(chain_tip as i32)],
+				AND (scheduled_height IS NULL OR scheduled_height <= $1) \
+				AND covenant = $2
+			ORDER BY id",
+			&[&(chain_tip as i32), &covenant],
 		).await?;
 
 		let mut ret = Vec::with_capacity(parts.len());
@@ -250,6 +256,7 @@ impl<'t> Tx<'t> {
 		&self,
 		chain_tip: BlockHeight,
 		unlock_preimage: UnlockPreimage,
+		covenant: bool,
 		inputs: &[VtxoId],
 		outputs: impl IntoIterator<Item = &StoredRoundOutput>,
 		scheduled_height: Option<BlockHeight>,
@@ -272,7 +279,7 @@ impl<'t> Tx<'t> {
 		}
 
 		query::store_round_participation(
-			&self, unlock_hash, unlock_preimage, inputs, outputs, scheduled_height,
+			&self, unlock_hash, unlock_preimage, covenant, inputs, outputs, scheduled_height,
 		).await?;
 
 		Ok(())

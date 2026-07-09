@@ -547,6 +547,11 @@ impl rpc::server::ArkService for Server {
 		req: tonic::Request<protos::SubmitPaymentRequest>,
 	) -> Result<tonic::Response<protos::SubmitPaymentResponse>, tonic::Status> {
 		let pver = req.pver()?;
+		if !self.config.signed_rounds {
+			macros::badarg!("this server does not run signed rounds; \
+				submit a round participation instead");
+		}
+
 		let req = req.into_inner();
 
 		if pver < server_rpc::pver::PROTOCOL_VERSION_HASHLOCK_CLAUSES {
@@ -601,6 +606,10 @@ impl rpc::server::ArkService for Server {
 		&self,
 		req: tonic::Request<protos::VtxoSignaturesRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		if !self.config.signed_rounds {
+			macros::badarg!("this server does not run signed rounds");
+		}
+
 		let pver = req.pver()?;
 		let req = req.into_inner();
 
@@ -634,6 +643,17 @@ impl rpc::server::ArkService for Server {
 		req: tonic::Request<protos::RoundParticipationRequest>,
 	) -> Result<tonic::Response<protos::RoundParticipationResponse>, tonic::Status> {
 		let pver = req.pver()?;
+
+		// The client's protocol version decides which round type the
+		// participation goes into: covenant rounds require clients that
+		// can decode covenant VTXOs.
+		let covenant_capable = pver >= rpc::pver::PROTOCOL_VERSION_COVENANT_ROUNDS;
+		if !self.config.signed_rounds && !covenant_capable {
+			macros::badarg!("this server only runs covenant rounds; \
+				please upgrade your client to participate");
+		}
+		let covenant = self.config.covenant_rounds && covenant_capable;
+
 		let req = req.into_inner();
 
 		if pver < server_rpc::pver::PROTOCOL_VERSION_HASHLOCK_CLAUSES {
@@ -663,7 +683,7 @@ impl rpc::server::ArkService for Server {
 		}
 
 		let unlock_hash = self.register_delegated_round_participation(
-			inputs, outputs, req.scheduled_height,
+			covenant, inputs, outputs, req.scheduled_height,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::RoundParticipationResponse {

@@ -329,6 +329,25 @@ pub struct Config {
 	#[serde(with = "utils::serde::duration")]
 	pub round_forfeit_nonces_timeout: Duration,
 
+	/// Whether this server runs signed (musig) rounds.
+	///
+	/// Both round types can be enabled at the same time; queued round
+	/// participations are then routed by the protocol version the client
+	/// used to submit them.
+	pub signed_rounds: bool,
+	/// Whether this server runs covenant (OP_TEMPLATEHASH) rounds.
+	///
+	/// Covenant rounds run on the same interval as signed rounds, offset
+	/// by half the interval so the two types intersperse.
+	pub covenant_rounds: bool,
+	/// The maximum number of output vtxos in a covenant round.
+	///
+	/// Covenant trees have no nonce-derived size bound like signed trees
+	/// (`4 ^ nb_round_nonces`), so the cap is explicit. The default matches
+	/// the default cap of signed rounds.
+	#[serde(default = "round_defaults::round_max_output_vtxos")]
+	pub round_max_output_vtxos: usize,
+
 	/// Whether or not to add full error information to RPC internal errors.
 	pub rpc_rich_errors: bool,
 
@@ -522,6 +541,12 @@ pub struct Config {
 	pub round_legacy_hashlock_clauses: bool,
 }
 
+mod round_defaults {
+	/// Matches the default cap of signed rounds: `4 ^ nb_round_nonces`
+	/// with the default of 8 nonces.
+	pub fn round_max_output_vtxos() -> usize { 65_536 }
+}
+
 impl Config {
 	fn load_with_custom_env(
 		config_file: impl AsRef<Path>,
@@ -591,6 +616,10 @@ impl Config {
 
 		if self.network == bitcoin::Network::Bitcoin && self.round_legacy_hashlock_clauses {
 			bail!("Cannot turn on round_legacy_hashlock_clauses on mainnet");
+		}
+
+		if !self.signed_rounds && !self.covenant_rounds {
+			bail!("at least one of signed_rounds and covenant_rounds must be enabled");
 		}
 
 		Ok(())

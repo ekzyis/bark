@@ -162,21 +162,23 @@ pub async fn store_round_participation(
 	tx: &PgTransaction<'_>,
 	unlock_hash: UnlockHash,
 	unlock_preimage: UnlockPreimage,
+	covenant: bool,
 	inputs: &[VtxoId],
 	outputs: impl IntoIterator<Item = &StoredRoundOutput>,
 	scheduled_height: Option<BlockHeight>,
 ) -> anyhow::Result<()> {
 	let part_stmt = tx.prepare_typed(
 		"INSERT INTO round_participation \
-			(unlock_hash, unlock_preimage, scheduled_height, created_at) \
-		VALUES ($1, $2, $3, NOW()) RETURNING id",
-		&[Type::TEXT, Type::TEXT, Type::INT4]
+			(unlock_hash, unlock_preimage, scheduled_height, covenant, created_at) \
+		VALUES ($1, $2, $3, $4, NOW()) RETURNING id",
+		&[Type::TEXT, Type::TEXT, Type::INT4, Type::BOOL]
 	).await?;
 
 	let part_row = tx.query_one(&part_stmt, &[
 		&unlock_hash.to_string(),
 		&unlock_preimage.to_lower_hex_string(),
 		&scheduled_height.map(|h| h as i32),
+		&covenant,
 	]).await?;
 
 	let part_id = part_row.get::<_, i64>("id");

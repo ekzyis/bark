@@ -714,7 +714,7 @@ impl CollectingPayments {
 	) {
 		//TODO(stevenroose) do this streamingly to avoid allocation
 		let tip = srv.sync_manager.chain_tip().height;
-		let parts = match srv.db.read(async |t| t.get_all_pending_round_participations(tip).await).await {
+		let parts = match srv.db.read(async |t| t.get_all_pending_round_participations(tip, false).await).await {
 			Ok(p) => p,
 			Err(e) => {
 				error!("Error loading pending hArk participations: {}", e);
@@ -1833,6 +1833,7 @@ impl Server {
 	)]
 	pub async fn register_delegated_round_participation(
 		&self,
+		covenant: bool,
 		inputs: Vec<DelegatedInput>,
 		outputs: Vec<StoredRoundOutput>,
 		scheduled_height: Option<BlockHeight>,
@@ -1895,7 +1896,7 @@ impl Server {
 
 		self.db.write(async |t| {
 			t.try_store_round_participation(
-				chain_tip, unlock_preimage, &input_ids, &outputs, scheduled_height,
+				chain_tip, unlock_preimage, covenant, &input_ids, &outputs, scheduled_height,
 			).await
 		}).await?;
 
