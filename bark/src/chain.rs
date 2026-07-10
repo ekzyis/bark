@@ -959,20 +959,30 @@ impl ChainSource {
 	/// The fallback path overwrites the cached rates but deliberately does
 	/// not advance the cache timestamp, so the next call retries the backend
 	/// instead of serving the fallback for another full TTL.
-	pub async fn update_fee_rates(&self, fallback_fee: Option<FeeRate>) -> anyhow::Result<()> {
+	pub async fn update_fee_rates(
+		&self,
+		fallback_fee: Option<FeeRate>,
+		force_fallback: bool,
+	) -> anyhow::Result<()> {
 		if let Some(fetched_at) = *self.fee_rates_fetched_at.read().await {
 			if fetched_at.elapsed() < FEE_RATES_CACHE_TTL {
 				return Ok(());
 			}
 		}
-		let (fee_rates, used_fallback) = match (self.fetch_fee_rates().await, fallback_fee) {
-			(Ok(fee_rates), _) => (fee_rates, false),
-			(Err(e), None) => return Err(e),
-			(Err(e), Some(fallback)) => {
-				warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
-					fallback.to_btc_per_kvb(), e,
-				);
-				(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
+		let (fee_rates, used_fallback) = if force_fallback {
+			let fallback = fallback_fee
+				.ok_or_else(|| anyhow!("force_fallback_fee_rate requires fallback_fee_rate"))?;
+			(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
+		} else {
+			match (self.fetch_fee_rates().await, fallback_fee) {
+				(Ok(fee_rates), _) => (fee_rates, false),
+				(Err(e), None) => return Err(e),
+				(Err(e), Some(fallback)) => {
+					warn!("Error getting fee rates, falling back to {} sat/kvB: {}",
+						fallback.to_btc_per_kvb(), e,
+					);
+					(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
+				}
 			}
 		};
 

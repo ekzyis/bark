@@ -1704,7 +1704,10 @@ impl Wallet {
 			async {
 				// NB: order matters here, if syncing call fails,
 				// we still want to update the fee rates
-				if let Err(e) = self.inner.chain.update_fee_rates(self.inner.config.fallback_fee_rate).await {
+				if let Err(e) = self.inner.chain.update_fee_rates(
+					self.inner.config.fallback_fee_rate,
+					self.inner.config.force_fallback_fee_rate,
+				).await {
 					warn!("Error updating fee rates: {:#}", e);
 				}
 			},

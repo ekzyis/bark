@@ -172,6 +172,11 @@ pub struct Config {
 	/// Example for 1 sat/vB: --fallback-fee-rate 250
 	pub fallback_fee_rate: Option<FeeRate>,
 
+	/// Always use [Config::fallback_fee_rate] instead of asking the chain source
+	/// for fee estimates. Meant for deterministic test environments.
+	#[serde(default)]
+	pub force_fallback_fee_rate: bool,
+
 	/// The number of confirmations required before considering a round tx
 	/// fully confirmed
 	///
@@ -224,6 +229,7 @@ impl Config {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(2)),
+			force_fallback_fee_rate: false,
 			round_tx_required_confirmations: 1,
 			offboard_required_confirmations: 2,
 			daemon_sync_interval_secs: 60,
