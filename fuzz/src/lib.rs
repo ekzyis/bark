@@ -198,6 +198,60 @@ pub mod harness {
 	}
 }
 
+/// Splice fuzzer bytes into a baseline, varying its **length** as well as its
+/// content.
+///
+/// An in-place overwrite alone can never change a decoded structure's *shape*:
+/// [`ProtocolEncoding::deserialize`](ark::encode::ProtocolEncoding) rejects
+/// trailing bytes, so growing a length prefix hits EOF and shrinking one leaves
+/// a trailing tail — both refused. The insert and delete modes let the fuzzer
+/// actually add or remove a genesis transition, tree leaf, signature, etc., so
+/// fixture-plus-mutator targets can reach shapes deeper (or shallower) than the
+/// baseline.
+///
+/// `payload` layout: `[mode][offset][len][bytes..]`. `mode % 3` selects
+/// overwrite / insert / delete; `offset` and `len` are reduced modulo the
+/// relevant bound. Returns `None` when there is nothing to splice.
+pub fn splice(original: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+	if payload.len() < 3 || original.is_empty() {
+		return None;
+	}
+	let mode = payload[0] % 3;
+	let offset = (payload[1] as usize) % original.len();
+	let want_len = payload[2] as usize;
+	let bytes = &payload[3..];
+
+	let mut out = original.to_vec();
+	match mode {
+		// Overwrite in place (length-preserving, the original behaviour).
+		0 => {
+			let len = want_len.min(bytes.len()).min(original.len() - offset);
+			if len == 0 {
+				return None;
+			}
+			out[offset..offset + len].copy_from_slice(&bytes[..len]);
+		}
+		// Insert new bytes at offset (grows the buffer).
+		1 => {
+			let len = want_len.min(bytes.len());
+			if len == 0 {
+				return None;
+			}
+			out.splice(offset..offset, bytes[..len].iter().copied());
+		}
+		// Delete a run at offset (shrinks the buffer).
+		2 => {
+			let len = want_len.min(original.len() - offset);
+			if len == 0 {
+				return None;
+			}
+			out.drain(offset..offset + len);
+		}
+		_ => unreachable!(),
+	}
+	Some(out)
+}
+
 /// `assert!` that reports through the oracle channel (see
 /// [`harness::oracle_fail`]).
 #[macro_export]
