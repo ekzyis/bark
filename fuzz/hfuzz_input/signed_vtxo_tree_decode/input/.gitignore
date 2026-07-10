@@ -1,0 +1,5 @@
+# Curated decode seeds written by examples/gen_fixtures.rs. Ignore any
+# runtime-written corpus units; track only the committed seeds by name.
+*
+!.gitignore
+!signed
