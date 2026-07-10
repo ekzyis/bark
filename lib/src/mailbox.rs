@@ -361,6 +361,34 @@ mod test {
 	}
 
 	#[test]
+	fn mailbox_authorization_binding() {
+		// Any single-bit mutation that still verifies must be byte-identical —
+		// except the negated (opposite-parity) key, which shares the x-only key
+		// verify() checks but is not a bark identity. Exhaustive over every bit.
+		let mailbox_key = Keypair::from_seckey_slice(&SECP, &[0x11; 32]).unwrap();
+		let expiry = chrono::DateTime::from_timestamp(4102444800, 0).unwrap()
+			.with_timezone(&chrono::Local);
+		let auth = MailboxAuthorization::new(&mailbox_key, expiry);
+		assert!(auth.verify());
+		let baseline = auth.serialize();
+		let negated = auth.mailbox().as_pubkey().negate(&SECP);
+
+		for byte in 0..baseline.len() {
+			for bit in 0..8u8 {
+				let mut m = baseline.clone();
+				m[byte] ^= 1 << bit;
+				let Ok(mutated) = MailboxAuthorization::deserialize(&m) else { continue };
+				if mutated.verify() {
+					let identical = mutated.serialize() == baseline;
+					let is_negated = mutated.mailbox().as_pubkey() == negated;
+					assert!(identical || is_negated,
+						"mutated auth verified (byte {byte} bit {bit}) but differs from baseline");
+				}
+			}
+		}
+	}
+
+	#[test]
 	fn mailbox_type_round_trip() {
 		let ar = MailboxType::ArkoorReceive;
 		let rpc = MailboxType::RoundParticipationCompleted;

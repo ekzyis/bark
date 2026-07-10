@@ -446,4 +446,30 @@ mod test {
 		println!("verifying hard-coded forfeits");
 		verify_hark_forfeits(vtxo, unlock_preimage, server_sec_nonce, &server_pub_nonce, bundle);
 	}
+
+	#[test]
+	fn forfeit_bundle_binding() {
+		// Any single-bit mutation that still verifies against the same
+		// (vtxo, server_nonce) must be byte-identical. Exhaustive over every bit.
+		let vtxo = &VTXO_VECTORS.arkoor3_vtxo;
+		let (_sec, server_pub_nonce) = musig::nonce_pair(&VTXO_VECTORS.server_key);
+		let unlock_hash = UnlockHash::hash(&[0x33u8; 32]);
+		let bundle = HashLockedForfeitBundle::new(
+			vtxo, unlock_hash, &VTXO_VECTORS.arkoor3_user_key, &server_pub_nonce,
+		);
+		assert_eq!(Ok(()), bundle.verify(vtxo, &server_pub_nonce));
+		let baseline = bundle.serialize();
+
+		for byte in 0..baseline.len() {
+			for bit in 0..8u8 {
+				let mut m = baseline.clone();
+				m[byte] ^= 1 << bit;
+				let Ok(mutated) = HashLockedForfeitBundle::deserialize(&m) else { continue };
+				if mutated.verify(vtxo, &server_pub_nonce).is_ok() {
+					assert_eq!(mutated.serialize(), baseline,
+						"mutated bundle verified (byte {byte} bit {bit}) but differs from baseline");
+				}
+			}
+		}
+	}
 }
