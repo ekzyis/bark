@@ -1,0 +1,7 @@
+# Only the curated BOLT11/BOLT12 test-vector seeds (bolt11_*/bolt12_*) are
+# tracked. honggfuzz writes coverage-grown corpus units (*.honggfuzz.cov) back
+# into this dir at runtime via `fuzz.sh -f` — keep that churn out of git.
+*
+!.gitignore
+!bolt11_*
+!bolt12_*
