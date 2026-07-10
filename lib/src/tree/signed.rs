@@ -1671,7 +1671,7 @@ mod test {
 
 	use bitcoin::hashes::{siphash24, sha256, Hash, HashEngine};
 	use bitcoin::key::rand::Rng;
-	use bitcoin::secp256k1::{self, rand, Keypair};
+	use bitcoin::secp256k1::{self, rand, schnorr, Keypair};
 	use bitcoin::{absolute, transaction};
 	use rand::SeedableRng;
 
@@ -1911,6 +1911,76 @@ mod test {
 				}
 			}
 		}
+	}
+
+	#[test]
+	fn test_verify_cosign_sigs() {
+		// Build a real signed tree via the cosign ceremony, then exercise
+		// `verify_cosign_sigs` against the valid vector and three corruptions
+		// (truncated, mutated, trailing-extra sigs).
+		let expiry = 100_000;
+		let exit_delta = 24;
+		let unlock_preimage = rand::random::<UnlockPreimage>();
+
+		let user_cosign_key = Keypair::from_str(
+			"5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a").unwrap();
+		let server_key = Keypair::from_str(
+			"1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426").unwrap();
+		let server_cosign_key = Keypair::from_str(
+			"52a506fbae3b725749d2486afd4761841ec685b841c2967e30f24182c4b02eed").unwrap();
+		let policy = VtxoPolicy::new_pubkey(
+			Keypair::from_str("985247fb0ef008f8043b6be28add87710d42d482433ef287235bfe041ee6cc11")
+				.unwrap().public_key());
+
+		// 5 leaves so there is more than one internal node (hence >1 sig).
+		let vtxos = (0..5u64).map(|i| VtxoRequest {
+			amount: Amount::from_sat(1_000 * (i + 1)),
+			policy: policy.clone(),
+		}).collect::<Vec<_>>();
+
+		let builder = SignedTreeBuilder::new(
+			vtxos.iter().cloned(), user_cosign_key.public_key(), unlock_preimage, expiry,
+			server_key.public_key(), server_cosign_key.public_key(), exit_delta,
+		).unwrap();
+		let funding_tx = Transaction {
+			version: transaction::Version::TWO,
+			lock_time: absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![builder.funding_txout()],
+		};
+		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
+		let builder = builder.set_utxo(utxo).generate_user_nonces(&user_cosign_key);
+		let cosign = SignedTreeBuilder::new_for_cosign(
+			vtxos.iter().cloned(), user_cosign_key.public_key(), unlock_preimage, expiry,
+			server_key.public_key(), server_cosign_key.public_key(), exit_delta, utxo,
+			builder.user_pub_nonces().to_vec(),
+		).unwrap().server_cosign(&server_cosign_key);
+		let signed = builder.build_tree(&cosign, &user_cosign_key).unwrap();
+
+		let sigs = signed.cosign_sigs.clone();
+		assert!(sigs.len() > 1, "need a multi-internal-node tree");
+		let unsigned = signed.spec.clone().into_unsigned_tree(signed.utxo);
+
+		// Valid vector verifies.
+		unsigned.verify_cosign_sigs(&sigs).expect("valid cosign sigs must verify");
+
+		// A missing signature is rejected (indexing a node returns None -> Err).
+		let mut short = sigs.clone();
+		short.pop();
+		assert!(unsigned.verify_cosign_sigs(&short).is_err(), "truncated vector must fail");
+
+		// A mutated signature is rejected.
+		let mut mutated = sigs.clone();
+		let mut bytes = mutated[0].serialize();
+		bytes[10] ^= 0xff;
+		mutated[0] = schnorr::Signature::from_slice(&bytes).unwrap();
+		assert!(unsigned.verify_cosign_sigs(&mutated).is_err(), "mutated sig must fail");
+
+		// Trailing extra signatures are silently ignored: verify indexes sigs by
+		// internal-node index, so anything past the node count is never read.
+		let mut extra = sigs.clone();
+		extra.push(sigs[0]);
+		unsigned.verify_cosign_sigs(&extra).expect("trailing extra sigs are ignored");
 	}
 
 	#[test]
