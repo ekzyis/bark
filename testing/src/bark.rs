@@ -620,6 +620,32 @@ impl Bark {
 			.expect("bolt11 invoice command failed")
 	}
 
+	pub async fn try_bolt11_invoice_for_address(
+		&self,
+		address: impl fmt::Display,
+		amount: Amount,
+	) -> anyhow::Result<InvoiceInfo> {
+		let address = address.to_string();
+		let amount = amount.to_string();
+		let res = self.try_run([
+			"lightning",
+			"invoice-for-address",
+			&address,
+			&amount,
+			"--verbose",
+		]).await?;
+		Ok(serde_json::from_str(&res).expect("json error"))
+	}
+
+	pub async fn bolt11_invoice_for_address(
+		&self,
+		address: impl fmt::Display,
+		amount: Amount,
+	) -> InvoiceInfo {
+		self.try_bolt11_invoice_for_address(address, amount).await
+			.expect("bolt11 invoice-for-address command failed")
+	}
+
 	pub async fn try_lightning_receive(&self, invoice: &str) -> anyhow::Result<()> {
 		self.try_run(["lightning", "claim", invoice, "--wait", "--verbose", "--no-sync"]).await?;
 		Ok(())

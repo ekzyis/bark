@@ -434,6 +434,8 @@ impl From<&LightningReceive> for LightningReceiveInfo {
 			ReceiveProgress::AwaitingPayment => ("awaiting-payment", vec![]),
 			ReceiveProgress::HtlcsReady(htlcs) => ("htlcs-ready", htlcs.vtxo_ids.clone()),
 			ReceiveProgress::PreimageRevealed(htlcs) => ("preimage-revealed", htlcs.vtxo_ids.clone()),
+			// The HTLCs are spent once the claim outputs await delivery.
+			ReceiveProgress::Delivering(_) => ("delivering", vec![]),
 		};
 		LightningReceiveInfo {
 			payment_hash: recv.payment_hash,
