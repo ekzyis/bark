@@ -27,6 +27,10 @@ sqlite-bundled = ["bark-wallet/sqlite-bundled"]
 
 barkd-swagger-ui = ["bark-rest/swagger-ui"]
 
+# Experimental: client-side Lightning pathfinding (route over an RGS-synced graph
+# and hand a finished onion to the server's gateway). See docs/lightning-client-pathfinding.md.
+client-pathfinding = ["bark-wallet/client-pathfinding"]
+
 [dependencies]
 ark-lib = { version = "0.6.0", path = "../lib" }
 bark-json = { version = "0.6.0", path = "../bark-json" }
