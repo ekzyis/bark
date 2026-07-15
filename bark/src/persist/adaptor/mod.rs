@@ -117,6 +117,9 @@ pub mod partition {
 	/// An index from [WalletActionId] to the movement that action owns, so a
 	/// re-driven action step reuses its movement instead of duplicating it.
 	pub const MOVEMENT_ACTION: u8 = 17;
+	/// Single-record store for the serialized client-pathfinding Lightning gossip
+	/// graph.
+	pub const LIGHTNING_GOSSIP: u8 = 18;
 
 	pub const LAST_IDS: u8 = u8::MAX;
 }
@@ -928,6 +931,27 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			&[],
 			None,
 			&checkpoint,
+		)?;
+		lock.put(record).await?;
+		Ok(())
+	}
+
+	async fn load_lightning_gossip_graph(&self) -> anyhow::Result<Option<Vec<u8>>> {
+		match self.inner.read().await
+			.get(partition::LIGHTNING_GOSSIP, &[]).await?
+		{
+			Some(record) => Ok(Some(record.to_data::<Vec<u8>>()?)),
+			None => Ok(None),
+		}
+	}
+
+	async fn store_lightning_gossip_graph(&self, graph: &[u8]) -> anyhow::Result<()> {
+		let mut lock = self.inner.write().await;
+		let record = Record::from_data(
+			partition::LIGHTNING_GOSSIP,
+			&[],
+			None,
+			&graph,
 		)?;
 		lock.put(record).await?;
 		Ok(())

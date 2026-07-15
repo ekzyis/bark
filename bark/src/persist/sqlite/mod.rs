@@ -292,6 +292,18 @@ impl BarkPersister for SqliteClient {
 		Ok(())
 	}
 
+	async fn load_lightning_gossip_graph(&self) -> anyhow::Result<Option<Vec<u8>>> {
+		let conn = self.connect()?;
+		query::load_lightning_gossip_graph(&conn)
+	}
+
+	async fn store_lightning_gossip_graph(&self, graph: &[u8]) -> anyhow::Result<()> {
+		let conn = self.connect()?;
+		query::store_lightning_gossip_graph(&conn, graph)?;
+		Ok(())
+	}
+
+
 	async fn upsert_wallet_action_checkpoint(
 		&self,
 		id: &WalletActionId,

@@ -161,6 +161,31 @@ pub struct Config {
 	#[cfg(feature = "socks5-proxy")]
 	pub socks5_proxy: Option<String>,
 
+	/// Master switch for client-side Lightning pathfinding: sync the RGS graph,
+	/// pathfind sends locally, and submit the finished onion to the server's
+	/// `InitiateClientPathfoundLightningPayment`.
+	/// Off by default (experimental) even with the `client-pathfinding` feature built.
+	#[cfg(feature = "client-pathfinding")]
+	#[serde(default)]
+	pub enable_local_ln_pathfinding: bool,
+
+	/// With local pathfinding on, allow falling back to server-side pathfinding (which
+	/// reveals the invoice to the server) when no local route can be built. Off by
+	/// default: a send that can't be pathfound locally fails rather than silently
+	/// leaking. Ignored when local pathfinding is disabled.
+	#[cfg(feature = "client-pathfinding")]
+	#[serde(default)]
+	pub allow_ln_pathfinding_fallback: bool,
+
+	/// Rapid Gossip Sync server for client-side pathfinding (incremental fetches
+	/// append `/{last_sync_timestamp}`). Defaults to the official LDK server on
+	/// mainnet (see [`Config::network_default`]), unset elsewhere.
+	///
+	/// Example: `https://rgs.example.com/snapshot`
+	#[cfg(feature = "client-pathfinding")]
+	#[serde(default)]
+	pub rgs_url: Option<String>,
+
 	/// A fallback fee rate to use in sat/kWu when we fail to retrieve a fee rate from the
 	/// configured bitcoind/esplora connection.
 	///
@@ -221,6 +246,17 @@ impl Config {
 			bitcoind_pass: None,
 			#[cfg(feature = "socks5-proxy")]
 			socks5_proxy: None,
+			#[cfg(feature = "client-pathfinding")]
+			enable_local_ln_pathfinding: false,
+			#[cfg(feature = "client-pathfinding")]
+			allow_ln_pathfinding_fallback: false,
+			// The official LDK-run RGS server only serves the mainnet graph;
+			// other networks have no public RGS server, so leave it unset there.
+			#[cfg(feature = "client-pathfinding")]
+			rgs_url: match network {
+				Network::Bitcoin => Some("https://rapidsync.lightningdevkit.org/snapshot".to_owned()),
+				_ => None,
+			},
 			vtxo_refresh_expiry_threshold: 144,
 			vtxo_exit_margin: 12,
 			htlc_recv_claim_delta: 18,
