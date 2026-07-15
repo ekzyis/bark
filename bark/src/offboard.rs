@@ -4,7 +4,7 @@ use bitcoin::{Amount, SignedAmount, Transaction, Txid};
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::Keypair;
-use log::{info, trace, warn};
+use log::{info, error, trace, warn};
 
 use ark::{musig, ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::arkoor::ArkoorDestination;
@@ -325,8 +325,15 @@ impl Wallet {
 		};
 		let vtxo_keys = vec![offboard_pubkey; vtxos.len()];
 
-		let signed_offboard_tx = self.offboard_inner(&mut srv, &vtxos, &vtxo_keys, &req).await
-			.context("error performing offboard")?;
+		let signed_offboard_tx = match self.offboard_inner(&mut srv, &vtxos, &vtxo_keys, &req).await {
+			Ok(tx) => tx,
+			Err(e) => {
+				if let Err(unlock_err) = self.unlock_vtxos(&vtxos).await {
+					error!("failed to unlock VTXOs after offboard failure: {:#}", unlock_err);
+				}
+				return Err(e.context("error performing offboard"));
+			}
+		};
 
 		movement.apply_update(MovementUpdate::new()
 			.metadata(OffboardMovement::metadata(&signed_offboard_tx))

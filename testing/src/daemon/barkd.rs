@@ -497,6 +497,30 @@ impl Barkd {
 		lightning_api::list_receive_statuses(&config).await
 			.expect("failed to list pending lightning receives via barkd")
 	}
+
+	/// Send the specified amount to an on-chain address using off-chain balance.
+	pub async fn send_onchain(&self, destination: &str, amount: Amount) -> bark_json::cli::OffboardResult {
+		self.try_send_onchain(destination, amount).await
+			.expect("barkd send_onchain failed")
+	}
+
+	/// Try to send the specified amount on-chain, returning an error on failure.
+	pub async fn try_send_onchain(&self, destination: &str, amount: Amount) -> anyhow::Result<bark_json::cli::OffboardResult> {
+		let config = self.client_config();
+		let req = bark_json::web::SendOnchainRequest {
+			destination: destination.to_string(),
+			amount_sat: amount.to_sat(),
+		};
+		wallet_api::send_onchain(&config, req).await
+			.context("barkd send_onchain request failed")
+	}
+
+	/// Return the full movement history.
+	pub async fn history(&self) -> Vec<bark_json::movements::Movement> {
+		let config = self.client_config();
+		wallet_api::history(&config).await
+			.expect("failed to get barkd history")
+	}
 }
 
 #[async_trait]

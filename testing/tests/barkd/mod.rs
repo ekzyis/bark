@@ -7,6 +7,7 @@ mod history;
 mod lightning;
 mod mnemonic;
 mod notifications;
+mod offboard;
 mod onchain;
 mod rounds;
 mod vtxo;
