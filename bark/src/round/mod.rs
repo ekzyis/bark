@@ -2,6 +2,7 @@
 //! Round State Machine
 //!
 
+use crate::persist::BarkPersisterExt;
 use std::collections::HashMap;
 use std::iter;
 use std::borrow::Cow;
@@ -1360,7 +1361,7 @@ impl Wallet {
 			id, self.fingerprint(),
 		))?;
 
-		if let Some(state) = self.inner.db.get_round_state_by_id(id).await? {
+		if let Some(state) = self.inner.db.read(async |dbtx| dbtx.get_round_state_by_id(id).await).await? {
 			return Ok(Some(state.lock(guard)));
 		}
 
@@ -1405,7 +1406,7 @@ impl Wallet {
 			.context("failed to lock input VTXOs")?;
 
 		match (async || {
-			let id = self.inner.db.store_round_state(&state).await?;
+			let id = self.inner.db.write(async |dbtx| dbtx.store_round_state(&state).await).await?;
 			Ok(self.lock_wait_round_state(id).await?
 				.context("failed to lock fresh round state")?)
 		})().await {
@@ -1516,7 +1517,7 @@ impl Wallet {
 			(and has sufficient confirmations).",
 		);
 
-		let id = self.inner.db.store_round_state(&state).await?;
+		let id = self.inner.db.write(async |dbtx| dbtx.store_round_state(&state).await).await?;
 		Ok(StoredRoundState::new(id, state))
 	}
 
@@ -1585,21 +1586,21 @@ impl Wallet {
 			state: attempt_state,
 		};
 
-		let id = self.inner.db.store_round_state(&state).await?;
+		let id = self.inner.db.write(async |dbtx| dbtx.store_round_state(&state).await).await?;
 		Ok(StoredRoundState::new(id, state))
 	}
 
 	/// Get all pending round states
 	pub async fn pending_round_state_ids(&self) -> anyhow::Result<Vec<RoundStateId>> {
-		self.inner.db.get_pending_round_state_ids().await
+		self.inner.db.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await
 	}
 
 	/// Get all pending round states
 	pub async fn pending_round_states(&self) -> anyhow::Result<Vec<StoredRoundState<Unlocked>>> {
-		let ids = self.inner.db.get_pending_round_state_ids().await?;
+		let ids = self.inner.db.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await?;
 		let mut states = Vec::with_capacity(ids.len());
 		for id in ids {
-			if let Some(state) = self.inner.db.get_round_state_by_id(id).await? {
+			if let Some(state) = self.inner.db.read(async |dbtx| dbtx.get_round_state_by_id(id).await).await? {
 				states.push(state);
 			}
 		}
@@ -1671,30 +1672,30 @@ impl Wallet {
 				match status {
 					RoundStatus::Confirmed { funding_txid } => {
 						info!("Round confirmed. Funding tx {}", funding_txid);
-						if let Err(e) = self.inner.db.remove_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await {
 							warn!("Error removing confirmed round state from db: {:#}", e);
 						}
 					},
 					RoundStatus::Unconfirmed { funding_txid } => {
 						info!("Waiting for confirmations for round funding tx {}", funding_txid);
-						if let Err(e) = self.inner.db.update_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_round_state(&state).await).await {
 							warn!("Error updating pending round state in db: {:#}", e);
 						}
 					},
 					RoundStatus::Pending => {
-						if let Err(e) = self.inner.db.update_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_round_state(&state).await).await {
 							warn!("Error updating pending round state in db: {:#}", e);
 						}
 					},
 					RoundStatus::Failed { ref error } => {
 						error!("Round failed: {}", error);
-						if let Err(e) = self.inner.db.remove_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await {
 							warn!("Error removing failed round state from db: {:#}", e);
 						}
 					},
 					RoundStatus::Canceled => {
 						error!("Round canceled");
-						if let Err(e) = self.inner.db.remove_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await {
 							warn!("Error removing canceled round state from db: {:#}", e);
 						}
 					},
@@ -1721,7 +1722,7 @@ impl Wallet {
 		if let Some(event) = event && state.state().ongoing_participation() {
 			let updated = state.state_mut().process_event(self, &event).await;
 			if updated {
-				if let Err(e) = self.inner.db.update_round_state(&state).await {
+				if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_round_state(&state).await).await {
 					error!("Error storing round state #{} after progress: {:#}", state.id(), e);
 				}
 			}
@@ -1731,13 +1732,13 @@ impl Wallet {
 			Err(e) => warn!("Error syncing round #{}: {:#}", state.id(), e),
 			Ok(s) if s.is_final() => {
 				info!("Round #{} finished with result: {:?}", state.id(), s);
-				if let Err(e) = self.inner.db.remove_round_state(&state).await {
+				if let Err(e) = self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await {
 					warn!("Failed to remove finished round #{} from db: {:#}", state.id(), e);
 				}
 			},
 			Ok(s) => {
 				trace!("Round state #{} is now in state {:?}", state.id(), s);
-				if let Err(e) = self.inner.db.update_round_state(&state).await {
+				if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_round_state(&state).await).await {
 					warn!("Error storing round state #{}: {:#}", state.id(), e);
 				}
 			},
@@ -1847,7 +1848,7 @@ impl Wallet {
 	/// as well as rounds where we have not yet signed any forfeit txs.
 	pub async fn cancel_all_pending_rounds(&self) -> anyhow::Result<()> {
 		// initial load to get all pending round states ids
-		let state_ids = self.inner.db.get_pending_round_state_ids().await?;
+		let state_ids = self.inner.db.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await?;
 
 		let futures = state_ids.into_iter().map(|state_id| {
 			async move {
@@ -1860,7 +1861,7 @@ impl Wallet {
 
 				match state.state_mut().try_cancel(self).await {
 					Ok(true) => {
-						if let Err(e) = self.inner.db.remove_round_state(&state).await {
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await {
 							warn!("Error removing canceled round state from db: {:#}", e);
 						}
 					},
@@ -1881,7 +1882,7 @@ impl Wallet {
 			.context("round state not found")?;
 
 		if state.state_mut().try_cancel(self).await.context("failed to cancel round")? {
-			self.inner.db.remove_round_state(&state).await
+			self.inner.db.write(async |dbtx| dbtx.remove_round_state(&state).await).await
 				.context("error removing canceled round state from db")?;
 		} else {
 			bail!("failed to cancel round");
@@ -1938,7 +1939,7 @@ impl Wallet {
 				.context("events stream broke")?
 				.context("error on event stream")?;
 			if state.state_mut().process_event(self, &event).await {
-				self.inner.db.update_round_state(&state).await?;
+				self.inner.db.write(async |dbtx| dbtx.update_round_state(&state).await).await?;
 			}
 		}
 	}

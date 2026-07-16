@@ -1,3 +1,4 @@
+use crate::persist::BarkPersisterExt;
 use anyhow::Context;
 use bitcoin::{Amount, NetworkKind};
 use bitcoin::hex::DisplayHex;
@@ -120,7 +121,7 @@ impl Wallet {
 		// Hydrate the inputs to their full form: the arkoor builder needs
 		// the genesis chain and the server registration call sends the
 		// full bytes over the wire.
-		let inputs = self.inner.db.get_full_vtxos(&input_ids).await
+		let inputs = self.inner.db.read(async |dbtx| dbtx.get_full_vtxos(&input_ids).await).await
 			.context("failed to hydrate arkoor input vtxos")?;
 
 		// Pre-register the input chains so the post-cosign register call
@@ -198,14 +199,14 @@ impl Wallet {
 		// something to drive on restart; otherwise a crash between this point and
 		// `drive_action` leaves vtxos locked under an action id that has no
 		// checkpoint row.
-		self.inner.db.upsert_wallet_action_checkpoint(&action.id, &action.clone().into()).await?;
+		self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&action.id, &action.clone().into()).await).await?;
 
 		self.drive_action(action, DriveMode::UntilDone).await
 	}
 
 	/// Returns every in-progress arkoor send checkpoint.
 	pub async fn pending_arkoor_sends(&self) -> anyhow::Result<Vec<ArkoorSend>> {
-		Ok(self.inner.db.get_all_wallet_action_checkpoints().await?
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await?
 			.into_iter()
 			.filter_map(|cp| cp.into_arkoor_send())
 			.collect())

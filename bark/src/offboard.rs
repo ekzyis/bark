@@ -1,4 +1,5 @@
 
+use crate::persist::BarkPersisterExt;
 use anyhow::Context;
 use bitcoin::{Amount, SignedAmount, Transaction, Txid};
 use bitcoin::hashes::Hash;
@@ -31,7 +32,7 @@ impl Wallet {
 	/// - On `NotFound`: wait at least 1 hour before canceling, in case the chain backend is slow.
 	/// - On error (e.g. network drop): log and keep waiting — don't cancel due to transient failures.
 	pub async fn sync_pending_offboards(&self) -> anyhow::Result<()> {
-		let pending_offboards: Vec<PendingOffboard> = self.inner.db.get_pending_offboards().await?;
+		let pending_offboards: Vec<PendingOffboard> = self.inner.db.read(async |dbtx| dbtx.get_pending_offboards().await).await?;
 
 		if pending_offboards.is_empty() {
 			return Ok(());
@@ -63,11 +64,11 @@ impl Wallet {
 
 					// Mark VTXOs as spent
 					for vtxo_id in &pending.vtxo_ids {
-						if let Err(e) = self.inner.db.update_vtxo_state_checked(
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 							*vtxo_id,
 							VtxoState::Spent,
 							&[VtxoStateKind::Locked],
-						).await {
+						).await).await {
 							warn!("Failed to mark vtxo {} as spent: {:#}", vtxo_id, e);
 						}
 					}
@@ -80,7 +81,7 @@ impl Wallet {
 						warn!("Failed to finish movement {}: {:#}", pending.movement_id, e);
 					}
 
-					self.inner.db.remove_pending_offboard(pending.movement_id).await?;
+					self.inner.db.write(async |dbtx| dbtx.remove_pending_offboard(pending.movement_id).await).await?;
 				}
 				Ok(TxStatus::Mempool) => {
 					if required_confs == 0 {
@@ -92,11 +93,11 @@ impl Wallet {
 
 						// Mark VTXOs as spent
 						for vtxo_id in &pending.vtxo_ids {
-							if let Err(e) = self.inner.db.update_vtxo_state_checked(
+							if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 								*vtxo_id,
 								VtxoState::Spent,
 								&[VtxoStateKind::Locked],
-							).await {
+							).await).await {
 								warn!("Failed to mark vtxo {} as spent: {:#}", vtxo_id, e);
 							}
 						}
@@ -109,7 +110,7 @@ impl Wallet {
 							warn!("Failed to finish movement {}: {:#}", pending.movement_id, e);
 						}
 
-						self.inner.db.remove_pending_offboard(pending.movement_id).await?;
+						self.inner.db.write(async |dbtx| dbtx.remove_pending_offboard(pending.movement_id).await).await?;
 					} else {
 						trace!(
 							"Offboard tx {} still in mempool, waiting...",
@@ -137,11 +138,11 @@ impl Wallet {
 
 					// Restore VTXOs to spendable
 					for vtxo_id in &pending.vtxo_ids {
-						if let Err(e) = self.inner.db.update_vtxo_state_checked(
+						if let Err(e) = self.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 							*vtxo_id,
 							VtxoState::Spendable,
 							&[VtxoStateKind::Locked],
-						).await {
+						).await).await {
 							warn!("Failed to restore vtxo {} to spendable: {:#}", vtxo_id, e);
 						}
 					}
@@ -154,7 +155,7 @@ impl Wallet {
 						warn!("Failed to fail movement {}: {:#}", pending.movement_id, e);
 					}
 
-					self.inner.db.remove_pending_offboard(pending.movement_id).await?;
+					self.inner.db.write(async |dbtx| dbtx.remove_pending_offboard(pending.movement_id).await).await?;
 				}
 				Err(e) => {
 					warn!(
@@ -279,7 +280,7 @@ impl Wallet {
 			offboard_dest, vtxos.into_iter(), change_keypair,
 		).await.context("error trying to prepare offboard VTXOs with an arkoor tx")?;
 		if !arkoor.change.is_empty() {
-			self.inner.db.store_vtxo_key(change_key_index, change_keypair.public_key()).await
+			self.inner.db.write(async |dbtx| dbtx.store_vtxo_key(change_key_index, change_keypair.public_key()).await).await
 				.context("failed to store arkoor change keypair")?;
 		}
 
@@ -335,25 +336,25 @@ impl Wallet {
 		if self.inner.config.offboard_required_confirmations == 0 {
 			// No confirmation required — mark VTXOs as spent and succeed immediately
 			for vtxo in &vtxos {
-				self.inner.db.update_vtxo_state_checked(
+				self.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 					vtxo.id(),
 					VtxoState::Spent,
 					&[crate::vtxo::VtxoStateKind::Locked],
-				).await.context("error marking vtxo as spent")?;
+				).await).await.context("error marking vtxo as spent")?;
 			}
 			movement.success().await
 				.context("error finishing movement")?;
 		} else {
 			// Store as pending offboard — don't mark success until confirmed on chain
 			let vtxo_ids = vtxos.iter().map(|v| v.id()).collect::<Vec<_>>();
-			self.inner.db.store_pending_offboard(&PendingOffboard {
+			self.inner.db.write(async |dbtx| dbtx.store_pending_offboard(&PendingOffboard {
 				movement_id: movement.id(),
 				offboard_txid: signed_offboard_tx.compute_txid(),
 				offboard_tx: signed_offboard_tx.clone(),
 				vtxo_ids,
 				destination: destination.to_string(),
 				created_at: chrono::Local::now(),
-			}).await.context("error storing pending offboard")?;
+			}).await).await.context("error storing pending offboard")?;
 
 			// Disarm the guard so it doesn't auto-fail the movement on drop
 			movement.stop();
@@ -398,7 +399,7 @@ impl Wallet {
 		// Hydrate the inputs to their full form: offboard_inner needs the
 		// genesis chain to register and forfeit them with the server.
 		let input_ids = vtxos.iter().map(|v| v.id()).collect::<Vec<_>>();
-		let full_inputs = self.inner.db.get_full_vtxos(&input_ids).await
+		let full_inputs = self.inner.db.read(async |dbtx| dbtx.get_full_vtxos(&input_ids).await).await
 			.context("failed to hydrate offboard input vtxos")?;
 		let signed_offboard_tx = self.offboard_inner(&mut srv, &full_inputs, &vtxo_keys, &req).await
 			.context("error performing offboard")?;
@@ -425,11 +426,11 @@ impl Wallet {
 		if self.inner.config.offboard_required_confirmations == 0 {
 			// No confirmation required — mark VTXOs as spent and succeed immediately
 			for vtxo in &vtxos {
-				self.inner.db.update_vtxo_state_checked(
+				self.inner.db.write(async |dbtx| dbtx.update_vtxo_state_checked(
 					vtxo.vtxo_id(),
 					VtxoState::Spent,
 					&[crate::vtxo::VtxoStateKind::Locked],
-				).await.context("error marking vtxo as spent")?;
+				).await).await.context("error marking vtxo as spent")?;
 			}
 			self.inner.movements.finish_movement(
 				movement_id,
@@ -437,14 +438,14 @@ impl Wallet {
 			).await.context("error finishing movement")?;
 		} else {
 			// Store as pending offboard — wait for on-chain confirmation
-			self.inner.db.store_pending_offboard(&PendingOffboard {
+			self.inner.db.write(async |dbtx| dbtx.store_pending_offboard(&PendingOffboard {
 				movement_id,
 				offboard_txid: signed_offboard_tx.compute_txid(),
 				offboard_tx: signed_offboard_tx.clone(),
 				vtxo_ids,
 				destination: destination_str,
 				created_at: chrono::Local::now(),
-			}).await.context("error storing pending offboard")?
+			}).await).await.context("error storing pending offboard")?
 		}
 
 		Ok(signed_offboard_tx.compute_txid())
@@ -465,7 +466,7 @@ impl Wallet {
 		let mut input_vtxos = vec![];
 		for v in vtxos {
 			let id = v.vtxo_id();
-			let vtxo = match self.inner.db.get_wallet_vtxo(id).await? {
+			let vtxo = match self.inner.db.read(async |dbtx| dbtx.get_wallet_vtxo(id).await).await? {
 				Some(vtxo) => vtxo,
 				_ => bail!("cannot find requested vtxo: {}", id),
 			};

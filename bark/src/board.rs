@@ -13,6 +13,7 @@ use crate::{Wallet, WalletVtxo};
 use crate::actions::DriveMode;
 use crate::actions::board::{Board, Progress, board_action_id};
 use crate::movement::update::MovementUpdate;
+use crate::persist::BarkPersisterExt;
 use crate::persist::models::PendingBoard;
 use crate::subsystem::{BoardMovement, Subsystem};
 use crate::vtxo::VtxoStateKind;
@@ -50,7 +51,7 @@ impl Wallet {
 
 	/// Returns every in-progress board checkpoint.
 	async fn boards_in_progress(&self) -> anyhow::Result<Vec<Board>> {
-		Ok(self.inner.db.get_all_wallet_action_checkpoints().await?
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_all_wallet_action_checkpoints().await).await?
 			.into_iter()
 			.filter_map(|cp| cp.into_board())
 			.collect())
@@ -145,7 +146,7 @@ impl Wallet {
 		user_keypair: &Keypair,
 	) -> anyhow::Result<(Address, BlockHeight)> {
 		let (_, ark_info) = self.require_server().await?;
-		let properties = self.inner.db.read_properties().await?.context("Missing config")?;
+		let properties = self.inner.db.read(async |dbtx| dbtx.read_properties().await).await?.context("Missing config")?;
 		let current_height = self.inner.chain.tip().await?;
 
 		let expiry_height = current_height + ark_info.vtxo_expiry_delta as BlockHeight;
@@ -253,7 +254,7 @@ impl Wallet {
 		// Persist the checkpoint before any vtxo lock so a crash between here and
 		// `drive_action` leaves something to resume (the action stores the vtxo
 		// and broadcasts), rather than an orphaned lock.
-		self.inner.db.upsert_wallet_action_checkpoint(&board.id, &board.clone().into()).await?;
+		self.inner.db.write(async |dbtx| dbtx.upsert_wallet_action_checkpoint(&board.id, &board.clone().into()).await).await?;
 
 		let pending = PendingBoard {
 			funding_tx: board.funding_tx.clone(),

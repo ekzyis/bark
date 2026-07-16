@@ -70,7 +70,7 @@ use crate::movement::{
 	Movement, MovementId, MovementStatus, MovementSubsystem, PaymentMethod,
 };
 use crate::movement::update::MovementUpdate;
-use crate::persist::BarkPersister;
+use crate::persist::{BarkPersister, BoxPersisterTransaction, PersisterTransaction};
 use crate::persist::models::{
 	PaidInvoice, PendingOffboard,
 	RoundStateId, SerdeExitChildTx, SerdeRoundState, SerdeVtxo, SerdeVtxoKey,
@@ -351,6 +351,37 @@ pub trait StorageAdaptor: Send + Sync + 'static {
 		self.put(record).await?;
 		Ok(next_partition_id)
 	}
+
+	/// Begin a transaction, taking a checkpoint that [`rollback_transaction`]
+	/// can restore.
+	///
+	/// The default is a no-op, meaning the adaptor offers no rollback (each
+	/// mutation is applied immediately). Backends that can checkpoint their
+	/// state override these three methods to provide atomic transactions.
+	///
+	/// NB: the [StorageAdaptorWrapper] releases its lock between operations, so
+	/// these checkpoints are not isolated from concurrent writers — they assume
+	/// the serial, single-wallet access pattern bark actually uses.
+	///
+	/// [`rollback_transaction`]: Self::rollback_transaction
+	async fn begin_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	/// Commit the current transaction, discarding the rollback checkpoint.
+	///
+	/// Default no-op; see [`begin_transaction`](Self::begin_transaction).
+	async fn commit_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
+
+	/// Roll back to the checkpoint taken by [`begin_transaction`], discarding
+	/// every mutation made since.
+	///
+	/// Default no-op; see [`begin_transaction`](Self::begin_transaction).
+	async fn rollback_transaction(&mut self) -> anyhow::Result<()> {
+		Ok(())
+	}
 }
 
 async fn get_vtxo<S: StorageAdaptor>(adaptor: &S, id: VtxoId) -> anyhow::Result<Option<SerdeVtxo>> {
@@ -415,75 +446,25 @@ impl<S: StorageAdaptor> StorageAdaptorWrapper<S> {
 	}
 }
 
-/// Blanket implementation of `BarkPersister` for any type implementing `StorageAdaptor`.
+/// A key-value backed [PersisterTransaction].
+///
+/// A write transaction checkpoints the adaptor via
+/// [`StorageAdaptor::begin_transaction`] when opened, and commits or rolls back
+/// the checkpoint on [`commit`](Self::commit) / [`rollback`](Self::rollback).
+/// Atomicity therefore depends on the adaptor implementing those hooks (memory
+/// and file-store do; the default is a no-op).
+///
+/// Individual operations still take the wrapper's lock per call rather than
+/// holding it for the whole transaction, so concurrent writers are not isolated
+/// from an in-flight transaction — see [`StorageAdaptor::begin_transaction`].
+pub struct StorageAdaptorTransaction<'a, S: StorageAdaptor> {
+	wrapper: &'a StorageAdaptorWrapper<S>,
+	read_only: bool,
+}
+
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
-	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
-		let record = Record::from_data(
-			partition::PROPERTIES,
-			// NB: a single set of properties is stored, so no need for primary key
-			&[],
-			None,
-			properties,
-		)?;
-		self.inner.write().await.put(record).await
-	}
-
-	async fn read_properties(&self) -> anyhow::Result<Option<WalletProperties>> {
-		match self.inner.read().await.get(partition::PROPERTIES, &[]).await? {
-			Some(record) => Ok(Some(record.to_data()?)),
-			None => Ok(None),
-		}
-	}
-
-	async fn set_server_pubkey(&self, server_pubkey: PublicKey) -> anyhow::Result<()> {
-		let mut properties = match self.read_properties().await? {
-			Some(properties) => properties,
-			None => bail!("wallet not initialized"),
-		};
-
-		properties.server_pubkey = Some(server_pubkey);
-
-		let record = Record::from_data(partition::PROPERTIES, &[], None, &properties)?;
-		self.inner.write().await.put(record).await
-	}
-
-	async fn set_server_mailbox_pubkey(&self, server_mailbox_pubkey: PublicKey) -> anyhow::Result<()> {
-		let mut properties = match self.read_properties().await? {
-			Some(properties) => properties,
-			None => bail!("wallet not initialized"),
-		};
-
-		properties.server_mailbox_pubkey = Some(server_mailbox_pubkey);
-
-		let record = Record::from_data(partition::PROPERTIES, &[], None, &properties)?;
-		self.inner.write().await.put(record).await
-	}
-
-	#[cfg(feature = "onchain-bdk")]
-	async fn initialize_bdk_wallet(&self) -> anyhow::Result<ChangeSet> {
-		match self.inner.read().await.get(partition::BDK_CHANGESET, &[]).await? {
-			Some(record) => record.to_data(),
-			None => Ok(ChangeSet::default()),
-		}
-	}
-
-	#[cfg(feature = "onchain-bdk")]
-	async fn store_bdk_wallet_changeset(&self, changeset: &ChangeSet) -> anyhow::Result<()> {
-		let mut current = self.initialize_bdk_wallet().await?;
-		current.merge(changeset.clone());
-
-		let record = Record::from_data(
-			partition::BDK_CHANGESET,
-			// NB: a single changeset is stored, so no need for primary key
-			&[],
-			None,
-			&current,
-		)?;
-		self.inner.write().await.put(record).await
-	}
-
+impl<'a, S: StorageAdaptor> PersisterTransaction for StorageAdaptorTransaction<'a, S> {
 	async fn create_new_movement(
 		&self,
 		status: MovementStatus,
@@ -491,7 +472,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		time: DateTime<Local>,
 		action_id: Option<&str>,
 	) -> anyhow::Result<MovementId> {
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 
 		let id = MovementId(lock.incremental_id(partition::MOVEMENT).await?);
 		let movement = Movement::new(id, status, subsystem, time);
@@ -525,7 +506,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		action_id: &str,
 		update: MovementUpdate,
 	) -> anyhow::Result<(MovementId, bool)> {
-		let mut guard = self.inner.write().await;
+		let mut guard = self.wrapper.inner.write().await;
 
 		// Reuse the movement already owned by this action, if any.
 		if let Some(rec) = guard.get(partition::MOVEMENT_ACTION, action_id.as_bytes()).await? {
@@ -552,19 +533,19 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn update_movement(&self, movement: &Movement) -> anyhow::Result<()> {
-		let mut guard = self.inner.write().await;
+		let mut guard = self.wrapper.inner.write().await;
 		write_movement_records(&mut *guard, movement).await
 	}
 
 	async fn get_movement_by_id(&self, movement_id: MovementId) -> anyhow::Result<Movement> {
-		self.inner.read().await.get(partition::MOVEMENT, &movement_id.to_bytes())
+		self.wrapper.inner.read().await.get(partition::MOVEMENT, &movement_id.to_bytes())
 			.await?
 			.context("movement not found")?
 			.to_data()
 	}
 
 	async fn get_all_movements(&self) -> anyhow::Result<Vec<Movement>> {
-		let records = self.inner.read().await
+		let records = self.wrapper.inner.read().await
 			.query_sorted(Query::new_full_range(partition::MOVEMENT)).await?;
 		records.into_iter().map(|r| r.to_data()).collect()
 	}
@@ -576,7 +557,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		let pm_bytes = serialize_payment_method(payment_method);
 		let sort_key = SortKey::from_bytes(pm_bytes);
 
-		let guard = self.inner.read().await;
+		let guard = self.wrapper.inner.read().await;
 		let idx_recs = guard.query_sorted(Query::new(
 			partition::MOVEMENT_PAYMENT_METHOD,
 			sort_key.clone()..=sort_key,
@@ -597,8 +578,50 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		Ok(ret)
 	}
 
+	async fn read_properties(&self) -> anyhow::Result<Option<WalletProperties>> {
+		match self.wrapper.inner.read().await.get(partition::PROPERTIES, &[]).await? {
+			Some(record) => Ok(Some(record.to_data()?)),
+			None => Ok(None),
+		}
+	}
+
+	async fn init_wallet(&self, properties: &WalletProperties) -> anyhow::Result<()> {
+		let record = Record::from_data(
+			partition::PROPERTIES,
+			// NB: a single set of properties is stored, so no need for primary key
+			&[],
+			None,
+			properties,
+		)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
+	async fn set_server_pubkey(&self, server_pubkey: PublicKey) -> anyhow::Result<()> {
+		let mut properties = match self.read_properties().await? {
+			Some(properties) => properties,
+			None => bail!("wallet not initialized"),
+		};
+
+		properties.server_pubkey = Some(server_pubkey);
+
+		let record = Record::from_data(partition::PROPERTIES, &[], None, &properties)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
+	async fn set_server_mailbox_pubkey(&self, server_mailbox_pubkey: PublicKey) -> anyhow::Result<()> {
+		let mut properties = match self.read_properties().await? {
+			Some(properties) => properties,
+			None => bail!("wallet not initialized"),
+		};
+
+		properties.server_mailbox_pubkey = Some(server_mailbox_pubkey);
+
+		let record = Record::from_data(partition::PROPERTIES, &[], None, &properties)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
 	async fn store_round_state(&self, round_state: &RoundState) -> anyhow::Result<RoundStateId> {
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 
 		let id = RoundStateId(lock.incremental_id(partition::ROUND_STATE).await?);
 		let serde_state = SerdeRoundState::from(round_state);
@@ -621,18 +644,18 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			Some(sort::SortKey::u32_asc(round_state.id().0)),
 			&serde_state,
 		)?;
-		self.inner.write().await.put(record).await
+		self.wrapper.inner.write().await.put(record).await
 	}
 
 	async fn remove_round_state(&self, round_state: &StoredRoundState) -> anyhow::Result<()> {
-		self.inner.write().await
+		self.wrapper.inner.write().await
 			.delete(partition::ROUND_STATE, &round_state.id().to_bytes()).await?;
 		Ok(())
 	}
 
-	async fn get_round_state_by_id(&self, _id: RoundStateId) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
-		let record = self.inner.read().await
-			.get(partition::ROUND_STATE, &_id.to_bytes()).await?;
+	async fn get_round_state_by_id(&self, id: RoundStateId) -> anyhow::Result<Option<StoredRoundState<Unlocked>>> {
+		let record = self.wrapper.inner.read().await
+			.get(partition::ROUND_STATE, &id.to_bytes()).await?;
 		match record {
 			Some(r) => {
 				let pk_slice: [u8; 4] = r.pk[..4].try_into().expect("4 bytes shouldn't fail");
@@ -645,7 +668,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn get_pending_round_state_ids(&self) -> anyhow::Result<Vec<RoundStateId>> {
-		let records = self.inner.read().await
+		let records = self.wrapper.inner.read().await
 			.get_all(partition::ROUND_STATE).await?;
 		records.into_iter()
 			.map(|r| {
@@ -655,8 +678,128 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			.collect()
 	}
 
+	async fn store_pending_offboard(&self, pending: &PendingOffboard) -> anyhow::Result<()> {
+		let record = Record::from_data(
+			partition::PENDING_OFFBOARD,
+			&pending.movement_id.to_bytes(),
+			None,
+			pending,
+		)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
+	async fn get_pending_offboards(&self) -> anyhow::Result<Vec<PendingOffboard>> {
+		let records = self.wrapper.inner.read().await
+			.get_all(partition::PENDING_OFFBOARD).await?;
+		records.into_iter().map(|r| r.to_data()).collect()
+	}
+
+	async fn remove_pending_offboard(&self, movement_id: MovementId) -> anyhow::Result<()> {
+		self.wrapper.inner.write().await
+			.delete(partition::PENDING_OFFBOARD, &movement_id.to_bytes()).await?;
+		Ok(())
+	}
+
+	async fn store_vtxo_key(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()> {
+		let vtxo_key = SerdeVtxoKey { index, public_key };
+		let record = Record::from_data(
+			partition::PUBLIC_KEY,
+			&public_key.serialize()[..],
+			Some(sort::SortKey::u64_desc(index as u64)),
+			&vtxo_key,
+		)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
+	async fn get_last_vtxo_key_index(&self) -> anyhow::Result<Option<u32>> {
+		// pks are sorted descending, so the first one is the highest index
+		let query = Query::new_full_range(partition::PUBLIC_KEY).limit(1);
+		let records = self.wrapper.inner.read().await.query_sorted(query).await?;
+
+		match records.into_iter().next() {
+			Some(record) => {
+				let vtxo_key = record.to_data::<SerdeVtxoKey>()?;
+				Ok(Some(vtxo_key.index))
+			}
+			None => Ok(None),
+		}
+	}
+
+	async fn get_public_key_idx(&self, public_key: &PublicKey) -> anyhow::Result<Option<u32>> {
+		match self.wrapper.inner.read().await
+			.get(partition::PUBLIC_KEY, &public_key.serialize()[..]).await?
+		{
+			Some(record) => {
+				let vtxo_key = record.to_data::<SerdeVtxoKey>()?;
+				Ok(Some(vtxo_key.index))
+			}
+			None => Ok(None),
+		}
+	}
+
+	async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64> {
+		match self.wrapper.inner.read().await
+			.get(partition::MAILBOX_CHECKPOINT, &[]).await?
+		{
+			Some(record) => Ok(record.to_data::<u64>()?),
+			None => Ok(0),
+		}
+	}
+
+	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()> {
+		let mut lock = self.wrapper.inner.write().await;
+		let record = Record::from_data(
+			partition::MAILBOX_CHECKPOINT,
+			&[],
+			None,
+			&checkpoint,
+		)?;
+		lock.put(record).await?;
+		Ok(())
+	}
+
+	async fn upsert_wallet_action_checkpoint(
+		&self,
+		id: &WalletActionId,
+		checkpoint: &WalletActionCheckpoint,
+	) -> anyhow::Result<()> {
+		let record = Record::from_data(
+			partition::WALLET_ACTION_CHECKPOINT,
+			id.as_bytes(),
+			None,
+			checkpoint,
+		)?;
+		self.wrapper.inner.write().await.put(record).await
+	}
+
+	async fn get_wallet_action_checkpoint(
+		&self,
+		id: &WalletActionId,
+	) -> anyhow::Result<Option<WalletActionCheckpoint>> {
+		match self.wrapper.inner.read().await
+			.get(partition::WALLET_ACTION_CHECKPOINT, id.as_bytes()).await?
+		{
+			Some(record) => Ok(Some(record.to_data()?)),
+			None => Ok(None),
+		}
+	}
+
+	async fn get_all_wallet_action_checkpoints(
+		&self,
+	) -> anyhow::Result<Vec<WalletActionCheckpoint>> {
+		let records = self.wrapper.inner.read().await
+			.get_all(partition::WALLET_ACTION_CHECKPOINT).await?;
+		records.into_iter().map(|r| r.to_data()).collect()
+	}
+
+	async fn remove_wallet_action_checkpoint(&self, id: &WalletActionId) -> anyhow::Result<()> {
+		self.wrapper.inner.write().await
+			.delete(partition::WALLET_ACTION_CHECKPOINT, id.as_bytes()).await?;
+		Ok(())
+	}
+
 	async fn store_vtxos(&self, vtxos: &[(&Vtxo<Full>, &VtxoState)]) -> anyhow::Result<()> {
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 
 		for (vtxo, state) in vtxos {
 			let serde_vtxo = SerdeVtxo {
@@ -679,7 +822,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn get_wallet_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<WalletVtxo>> {
-		let lock = self.inner.read().await;
+		let lock = self.wrapper.inner.read().await;
 		match get_vtxo(&*lock, id).await? {
 			Some(serde_vtxo) => {
 				let state = serde_vtxo.current_state()
@@ -691,7 +834,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn get_all_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		let records = self.inner.read().await
+		let records = self.wrapper.inner.read().await
 			.query_sorted(Query::new_full_range(partition::VTXO)).await?;
 
 		records
@@ -711,7 +854,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		&self,
 		states: &[VtxoStateKind],
 	) -> anyhow::Result<Vec<WalletVtxo>> {
-		let lock = self.inner.read().await;
+		let lock = self.wrapper.inner.read().await;
 
 		let range = |state: VtxoStateKind| {
 			let start = sort::vtxo_sort_key(state, u32::MIN, Amount::ZERO);
@@ -745,12 +888,12 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn get_full_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
-		let lock = self.inner.read().await;
+		let lock = self.wrapper.inner.read().await;
 		Ok(get_vtxo(&*lock, id).await?.map(|s| s.vtxo))
 	}
 
 	async fn get_full_vtxos(&self, ids: &[VtxoId]) -> anyhow::Result<Vec<Vtxo<Full>>> {
-		let lock = self.inner.read().await;
+		let lock = self.wrapper.inner.read().await;
 		let mut out = Vec::with_capacity(ids.len());
 		for id in ids {
 			let serde_vtxo = get_vtxo(&*lock, *id).await?
@@ -761,7 +904,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn remove_vtxo(&self, id: VtxoId) -> anyhow::Result<Option<Vtxo<Full>>> {
-		match self.inner.write().await.delete(partition::VTXO, &id.to_bytes()).await? {
+		match self.wrapper.inner.write().await.delete(partition::VTXO, &id.to_bytes()).await? {
 			Some(record) => Ok(Some(record.to_data::<SerdeVtxo>()?.vtxo)),
 			None => Ok(None),
 		}
@@ -780,7 +923,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		new_state: VtxoState,
 		allowed_old_states: &[VtxoStateKind],
 	) -> anyhow::Result<WalletVtxo> {
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 		update_vtxo_state_checked(&mut *lock, vtxo_id, new_state, allowed_old_states).await
 	}
 
@@ -790,7 +933,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		new_state: VtxoState,
 		allowed_old_states: &[VtxoStateKind],
 	) -> anyhow::Result<()> {
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 		// Validate every vtxo before mutating anything, so a state-kind
 		// mismatch can't leave the batch half-applied. Concurrent batches
 		// are serialized by the write lock above. Storage errors during
@@ -805,107 +948,6 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		Ok(())
 	}
 
-	async fn store_vtxo_key(&self, index: u32, public_key: PublicKey) -> anyhow::Result<()> {
-		let vtxo_key = SerdeVtxoKey { index, public_key };
-		let record = Record::from_data(
-			partition::PUBLIC_KEY,
-			&public_key.serialize()[..],
-			Some(sort::SortKey::u64_desc(index as u64)),
-			&vtxo_key,
-		)?;
-		self.inner.write().await.put(record).await
-	}
-
-	async fn get_last_vtxo_key_index(&self) -> anyhow::Result<Option<u32>> {
-		// pks are sorted descending, so the first one is the highest index
-		let query = Query::new_full_range(partition::PUBLIC_KEY).limit(1);
-		let records = self.inner.read().await.query_sorted(query).await?;
-
-		match records.into_iter().next() {
-			Some(record) => {
-				let vtxo_key = record.to_data::<SerdeVtxoKey>()?;
-				Ok(Some(vtxo_key.index))
-			}
-			None => Ok(None),
-		}
-	}
-
-	async fn get_public_key_idx(&self, public_key: &PublicKey) -> anyhow::Result<Option<u32>> {
-		match self.inner.read().await
-			.get(partition::PUBLIC_KEY, &public_key.serialize()[..]).await?
-		{
-			Some(record) => {
-				let vtxo_key = record.to_data::<SerdeVtxoKey>()?;
-				Ok(Some(vtxo_key.index))
-			}
-			None => Ok(None),
-		}
-	}
-
-	async fn get_mailbox_checkpoint(&self) -> anyhow::Result<u64> {
-		match self.inner.read().await
-			.get(partition::MAILBOX_CHECKPOINT, &[]).await?
-		{
-			Some(record) => Ok(record.to_data::<u64>()?),
-			None => Ok(0),
-		}
-	}
-
-	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()> {
-		let mut lock = self.inner.write().await;
-		let record = Record::from_data(
-			partition::MAILBOX_CHECKPOINT,
-			&[],
-			None,
-			&checkpoint,
-		)?;
-		lock.put(record).await?;
-		Ok(())
-	}
-
-	async fn upsert_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-		checkpoint: &WalletActionCheckpoint,
-	) -> anyhow::Result<()> {
-		let record = Record::from_data(
-			partition::WALLET_ACTION_CHECKPOINT,
-			id.as_bytes(),
-			None,
-			checkpoint,
-		)?;
-		self.inner.write().await.put(record).await
-	}
-
-	async fn get_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-	) -> anyhow::Result<Option<WalletActionCheckpoint>> {
-		match self.inner.read().await
-			.get(partition::WALLET_ACTION_CHECKPOINT, id.as_bytes()).await?
-		{
-			Some(record) => Ok(Some(record.to_data()?)),
-			None => Ok(None),
-		}
-	}
-
-	async fn get_all_wallet_action_checkpoints(
-		&self,
-	) -> anyhow::Result<Vec<WalletActionCheckpoint>> {
-		let records = self.inner.read().await
-			.get_all(partition::WALLET_ACTION_CHECKPOINT).await?;
-		records.into_iter().map(|r| r.to_data()).collect()
-	}
-
-	async fn remove_wallet_action_checkpoint(
-		&self,
-		id: &WalletActionId,
-	) -> anyhow::Result<()> {
-		self.inner.write().await
-			.delete(partition::WALLET_ACTION_CHECKPOINT, id.as_bytes()).await?;
-		Ok(())
-	}
-
 	async fn record_paid_invoice(
 		&self,
 		payment_hash: PaymentHash,
@@ -913,7 +955,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	) -> anyhow::Result<()> {
 		let key = payment_hash.to_byte_array();
 		// Idempotent: preserve the original paid_at across retries.
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 		if lock.get(partition::PAID_INVOICE, &key).await?.is_some() {
 			return Ok(());
 		}
@@ -930,7 +972,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		&self,
 		payment_hash: PaymentHash,
 	) -> anyhow::Result<Option<PaidInvoice>> {
-		match self.inner.read().await
+		match self.wrapper.inner.read().await
 			.get(partition::PAID_INVOICE, &payment_hash.to_byte_array()).await?
 		{
 			Some(record) => Ok(Some(record.to_data()?)),
@@ -947,7 +989,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	) -> anyhow::Result<()> {
 		let key = payment_hash.to_byte_array();
 
-		let mut lock = self.inner.write().await;
+		let mut lock = self.wrapper.inner.write().await;
 		if lock.get(partition::SETTLED_LIGHTNING_RECEIVE, &key).await?.is_some() {
 			return Ok(());
 		}
@@ -966,35 +1008,12 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 		&self,
 		payment_hash: PaymentHash,
 	) -> anyhow::Result<Option<SettledLightningReceive>> {
-		match self.inner.read().await
+		match self.wrapper.inner.read().await
 			.get(partition::SETTLED_LIGHTNING_RECEIVE, &payment_hash.to_byte_array()).await?
 		{
 			Some(record) => Ok(Some(record.to_data()?)),
 			None => Ok(None),
 		}
-	}
-
-
-	async fn store_pending_offboard(&self, pending: &PendingOffboard) -> anyhow::Result<()> {
-		let record = Record::from_data(
-			partition::PENDING_OFFBOARD,
-			&pending.movement_id.to_bytes(),
-			None,
-			pending,
-		)?;
-		self.inner.write().await.put(record).await
-	}
-
-	async fn get_pending_offboards(&self) -> anyhow::Result<Vec<PendingOffboard>> {
-		let records = self.inner.read().await
-			.get_all(partition::PENDING_OFFBOARD).await?;
-		records.into_iter().map(|r| r.to_data()).collect()
-	}
-
-	async fn remove_pending_offboard(&self, movement_id: MovementId) -> anyhow::Result<()> {
-		self.inner.write().await
-			.delete(partition::PENDING_OFFBOARD, &movement_id.to_bytes()).await?;
-		Ok(())
 	}
 
 	async fn store_exit_vtxo_entry(&self, exit: &StoredExit) -> anyhow::Result<()> {
@@ -1004,16 +1023,16 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			None,
 			exit,
 		)?;
-		self.inner.write().await.put(record).await
+		self.wrapper.inner.write().await.put(record).await
 	}
 
 	async fn remove_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<()> {
-		self.inner.write().await.delete(partition::EXIT_VTXO, &id.to_bytes()).await?;
+		self.wrapper.inner.write().await.delete(partition::EXIT_VTXO, &id.to_bytes()).await?;
 		Ok(())
 	}
 
 	async fn get_exit_vtxo_entries(&self) -> anyhow::Result<Vec<StoredExit>> {
-		let records = self.inner.read().await.get_all(partition::EXIT_VTXO).await?;
+		let records = self.wrapper.inner.read().await.get_all(partition::EXIT_VTXO).await?;
 		records.into_iter().map(|r| r.to_data()).collect()
 	}
 
@@ -1023,7 +1042,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	) -> anyhow::Result<Vec<StoredExit>> {
 		// The state lives inside the serialized record and adaptors only key by primary/sort key,
 		// so there's no filter to push down — read the partition and filter here.
-		let records = self.inner.read().await.get_all(partition::EXIT_VTXO).await?;
+		let records = self.wrapper.inner.read().await.get_all(partition::EXIT_VTXO).await?;
 		records.into_iter()
 			.map(|r| r.to_data::<StoredExit>())
 			.filter(|e| e.as_ref().map_or(true, |e| states.contains(&e.state.kind())))
@@ -1031,7 +1050,7 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 	}
 
 	async fn get_exit_vtxo_entry(&self, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
-		match self.inner.read().await.get(partition::EXIT_VTXO, &id.to_bytes()).await? {
+		match self.wrapper.inner.read().await.get(partition::EXIT_VTXO, &id.to_bytes()).await? {
 			Some(record) => Ok(Some(record.to_data::<StoredExit>()?)),
 			None => Ok(None),
 		}
@@ -1053,14 +1072,14 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			None,
 			&exit_child,
 		)?;
-		self.inner.write().await.put(record).await
+		self.wrapper.inner.write().await.put(record).await
 	}
 
 	async fn get_exit_child_tx(
 		&self,
 		exit_txid: Txid,
 	) -> anyhow::Result<Option<(Transaction, ExitTxOrigin)>> {
-		match self.inner.read().await
+		match self.wrapper.inner.read().await
 			.get(partition::EXIT_CHILD_TX, &exit_txid.to_byte_array()).await?
 		{
 			Some(record) => {
@@ -1070,11 +1089,64 @@ impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
 			None => Ok(None),
 		}
 	}
+
+	async fn commit(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.wrapper.inner.write().await.commit_transaction().await?;
+		}
+		Ok(())
+	}
+
+	async fn rollback(&self) -> anyhow::Result<()> {
+		if !self.read_only {
+			self.wrapper.inner.write().await.rollback_transaction().await?;
+		}
+		Ok(())
+	}
+}
+
+/// Blanket implementation of `BarkPersister` for any type implementing `StorageAdaptor`.
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+impl <S: StorageAdaptor> BarkPersister for StorageAdaptorWrapper<S> {
+	async fn new_transaction(&self, read_only: bool)
+		-> anyhow::Result<BoxPersisterTransaction<'_>>
+	{
+		if !read_only {
+			self.inner.write().await.begin_transaction().await?;
+		}
+		Ok(Box::new(StorageAdaptorTransaction { wrapper: self, read_only }))
+	}
+
+	#[cfg(feature = "onchain-bdk")]
+	async fn initialize_bdk_wallet(&self) -> anyhow::Result<ChangeSet> {
+		match self.inner.read().await.get(partition::BDK_CHANGESET, &[]).await? {
+			Some(record) => record.to_data(),
+			None => Ok(ChangeSet::default()),
+		}
+	}
+
+	#[cfg(feature = "onchain-bdk")]
+	async fn store_bdk_wallet_changeset(&self, changeset: &ChangeSet) -> anyhow::Result<()> {
+		let mut current = self.initialize_bdk_wallet().await?;
+		current.merge(changeset.clone());
+
+		let record = Record::from_data(
+			partition::BDK_CHANGESET,
+			// NB: a single changeset is stored, so no need for primary key
+			&[],
+			None,
+			&current,
+		)?;
+		self.inner.write().await.put(record).await
+	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::movement::{MovementStatus, MovementSubsystem};
+	use crate::persist::BarkPersisterExt;
 
 	#[test]
 	fn storage_query_builder() {
@@ -1083,6 +1155,32 @@ mod tests {
 		assert_eq!(query.partition, 0);
 		assert_eq!(query.limit, Some(10));
 		assert_eq!(query.range, ..);
+	}
+
+	/// A failed write transaction rolls back the key-value adaptor: a movement
+	/// created inside it does not survive, while a committed one does.
+	#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+	#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+	async fn memory_transaction_rolls_back() {
+		let db = StorageAdaptorWrapper::new_memory();
+		let subsystem = MovementSubsystem { name: "test".into(), kind: "test".into() };
+		let time = chrono::Local::now();
+
+		let res: anyhow::Result<()> = db.write(async |tx| {
+			tx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await?;
+			anyhow::bail!("force rollback");
+		}).await;
+		assert!(res.is_err());
+		let movements = db.read(async |dbtx| dbtx.get_all_movements().await).await.unwrap();
+		assert!(movements.is_empty(), "rolled-back movement leaked");
+
+		let id = db.write(async |tx| {
+			tx.create_new_movement(MovementStatus::Pending, &subsystem, time, None).await
+		}).await.unwrap();
+		let movements = db.read(async |dbtx| dbtx.get_all_movements().await).await.unwrap();
+		assert_eq!(movements.len(), 1);
+		let fetched = db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await.unwrap();
+		assert_eq!(fetched.id, id);
 	}
 }
 

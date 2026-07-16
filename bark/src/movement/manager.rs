@@ -1,3 +1,4 @@
+use crate::persist::BarkPersisterExt;
 use std::cmp::PartialEq;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -57,7 +58,7 @@ impl MovementManager {
 		movement_kind: impl Into<String>,
 		action_id: Option<&str>,
 	) -> anyhow::Result<MovementId, MovementError> {
-		self.db.create_new_movement(
+		self.db.write(async |dbtx| dbtx.create_new_movement(
 			MovementStatus::Pending,
 			&MovementSubsystem {
 				name: subsystem_id.as_name().to_string(),
@@ -65,7 +66,7 @@ impl MovementManager {
 			},
 			chrono::Local::now(),
 			action_id,
-		).await.map_err(|e| MovementError::CreationError { e })
+		).await).await.map_err(|e| MovementError::CreationError { e })
 	}
 
 	/// Begins the process of creating a new movement. This newly created movement will be defaulted
@@ -91,7 +92,7 @@ impl MovementManager {
 		movement_kind: impl Into<String>,
 	) -> anyhow::Result<MovementId, MovementError> {
 		let id = self.persist_new_movement(subsystem_id, movement_kind, None).await?;
-		let movement = self.db.get_movement_by_id(id).await
+		let movement = self.db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await
 			.map_err(|e| MovementError::LoadError { id, e })?;
 		self.notifications.dispatch_movement_created(movement);
 		Ok(id)
@@ -143,7 +144,7 @@ impl MovementManager {
 	) -> anyhow::Result<MovementId, MovementError> {
 		let id = self.persist_new_movement(subsystem_id, movement_kind, None).await?;
 		self.update_movement(id, update).await?;
-		let movement = self.db.get_movement_by_id(id).await
+		let movement = self.db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await
 			.map_err(|e| MovementError::LoadError { id, e })?;
 		self.notifications.dispatch_movement_created(movement);
 		Ok(id)
@@ -168,13 +169,13 @@ impl MovementManager {
 			name: subsystem_id.as_name().to_string(),
 			kind: movement_kind.into(),
 		};
-		let (id, created) = self.db.get_or_create_movement_for_action(
+		let (id, created) = self.db.write(async |dbtx| dbtx.get_or_create_movement_for_action(
 			&subsystem, chrono::Local::now(), action_id, update,
-		).await.map_err(|e| MovementError::CreationError { e })?;
+		).await).await.map_err(|e| MovementError::CreationError { e })?;
 
 		// Only the first, real insert should announce the movement.
 		if created {
-			let movement = self.db.get_movement_by_id(id).await
+			let movement = self.db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await
 				.map_err(|e| MovementError::LoadError { id, e })?;
 			self.notifications.dispatch_movement_created(movement);
 		}
@@ -239,13 +240,13 @@ impl MovementManager {
 			return Err(MovementError::IncorrectPendingStatus);
 		}
 		let id = self.persist_new_movement(subsystem_id, movement_kind, None).await?;
-		let mut movement = self.db.get_movement_by_id(id).await
+		let mut movement = self.db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await
 			.map_err(|e| MovementError::LoadError { id, e })?;
 		let at = chrono::Local::now();
 		details.apply_to(&mut movement, at);
 		movement.status = status;
 		movement.time.completed_at = Some(at);
-		self.db.update_movement(&movement).await
+		self.db.write(async |dbtx| dbtx.update_movement(&movement).await).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 		self.notifications.dispatch_movement_created(movement);
 		Ok(id)
@@ -278,7 +279,7 @@ impl MovementManager {
 		update.apply_to(&mut *guard, chrono::Local::now());
 
 		// Persist the changes using a read lock.
-		self.db.update_movement(&guard).await
+		self.db.write(async |dbtx| dbtx.update_movement(&guard).await).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 
 		self.notifications.dispatch_movement_updated(guard.clone());
@@ -308,7 +309,7 @@ impl MovementManager {
 		};
 		guard.time.updated_at = chrono::Local::now();
 
-		self.db.update_movement(&guard).await
+		self.db.write(async |dbtx| dbtx.update_movement(&guard).await).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 		self.notifications.dispatch_movement_updated(guard.clone());
 
@@ -348,7 +349,7 @@ impl MovementManager {
 		// Update the status and persist it.
 		guard.status = new_status;
 		guard.time.completed_at = Some(chrono::Local::now());
-		self.db.update_movement(&*guard).await
+		self.db.write(async |dbtx| dbtx.update_movement(&*guard).await).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 
 		self.notifications.dispatch_movement_updated(guard.clone());
@@ -386,7 +387,7 @@ impl MovementManager {
 		update.apply_to(&mut *guard, chrono::Local::now());
 		guard.status = new_status;
 		guard.time.completed_at = Some(chrono::Local::now());
-		self.db.update_movement(&*guard).await
+		self.db.write(async |dbtx| dbtx.update_movement(&*guard).await).await
 			.map_err(|e| MovementError::PersisterError { id, e })?;
 
 		self.notifications.dispatch_movement_updated(guard.clone());
@@ -410,7 +411,7 @@ impl MovementManager {
 				lock
 			} else {
 				Arc::new(Mutex::new(
-					self.db.get_movement_by_id(id).await
+					self.db.read(async |dbtx| dbtx.get_movement_by_id(id).await).await
 						.map_err(|e| MovementError::LoadError { id, e })?
 				))
 			}

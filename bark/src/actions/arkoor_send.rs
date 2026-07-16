@@ -20,6 +20,7 @@ use crate::Wallet;
 use crate::actions::{Advance, AdvanceError, WalletAction, WalletActionId};
 use crate::arkoor::ArkoorCreateError;
 use crate::movement::{MovementDestination, MovementId, MovementStatus};
+use crate::persist::BarkPersisterExt;
 use crate::movement::update::MovementUpdate;
 use crate::subsystem::{ArkoorMovement, Subsystem};
 use crate::vtxo::VtxoLockHolder;
@@ -238,7 +239,7 @@ pub(crate) async fn start_arkoor_send(
 	if destination.policy().user_pubkey() == change_keypair.public_key() {
 		bail!("Cannot create arkoor to same address as change");
 	}
-	wallet.inner.db.store_vtxo_key(change_key_index, change_keypair.public_key()).await
+	wallet.inner.db.write(async |dbtx| dbtx.store_vtxo_key(change_key_index, change_keypair.public_key()).await).await
 		.context("failed to store arkoor change keypair")?;
 
 	let inputs = wallet.select_any_vtxos_to_cover(amount).await?;

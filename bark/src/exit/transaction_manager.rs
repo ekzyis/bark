@@ -1,3 +1,4 @@
+use crate::persist::BarkPersisterExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
@@ -319,7 +320,7 @@ impl ExitTransactionManager {
 		});
 		self.index.insert(child_txid, Arc::downgrade(&package));
 		self.status.insert(exit_txid, TxStatus::NotFound);
-		self.persister.store_exit_child_tx(exit_txid, &child_tx, origin).await
+		self.persister.write(async |dbtx| dbtx.store_exit_child_tx(exit_txid, &child_tx, origin).await).await
 			.map_err(|e| ExitError::DatabaseChildStoreFailure { error: e.to_string() })?;
 		Ok(child_txid)
 	}
@@ -369,7 +370,7 @@ impl ExitTransactionManager {
 		exit_info: &TransactionInfo,
 	) -> Result<Option<ChildTransactionInfo>, ExitError> {
 		trace!("Looking for child in database for exit tx {}", exit_info.txid);
-		let result = self.persister.get_exit_child_tx(exit_info.txid).await
+		let result = self.persister.read(async |dbtx| dbtx.get_exit_child_tx(exit_info.txid).await).await
 			.map_err(|e| ExitError::DatabaseChildRetrievalFailure { error: e.to_string() })?;
 		trace!("Database lookup complete for exit tx {}", exit_info.txid);
 
@@ -518,7 +519,7 @@ impl ExitTransactionManager {
 		};
 
 		debug!("Storing child tx {} with origin {} in database", new_txid, origin);
-		if let Err(e) = self.persister.store_exit_child_tx(outpoint.txid, &tx, origin).await {
+		if let Err(e) = self.persister.write(async |dbtx| dbtx.store_exit_child_tx(outpoint.txid, &tx, origin).await).await {
 			// Not fatal: the same tx can be re-downloaded later if it hasn't been replaced.
 			error!("Failed to store confirmed exit child transaction: {:#}", e);
 		}

@@ -10,7 +10,7 @@ use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
 use chrono::DateTime;
 use lightning_invoice::Bolt11Invoice;
-use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql, Transaction};
+use rusqlite::{self, named_params, params, Connection, OptionalExtension, ToSql};
 
 use ark::{ProtocolEncoding, Vtxo};
 use ark::lightning::{PaymentHash, Preimage};
@@ -124,7 +124,7 @@ pub (crate) fn fetch_properties(conn: &Connection) -> anyhow::Result<Option<Wall
 }
 
 pub fn create_new_movement(
-	tx: &Transaction,
+	tx: &Connection,
 	status: MovementStatus,
 	subsystem: &MovementSubsystem,
 	time: DateTime<chrono::Local>,
@@ -154,7 +154,7 @@ pub fn create_new_movement(
 }
 
 pub fn get_movement_id_by_action(
-	tx: &Transaction,
+	tx: &Connection,
 	action_id: &str,
 ) -> anyhow::Result<Option<MovementId>> {
 	let mut statement = tx.prepare(
@@ -165,7 +165,7 @@ pub fn get_movement_id_by_action(
 	Ok(id.map(MovementId::new))
 }
 
-pub fn update_movement(tx: &Transaction, movement: &Movement) -> anyhow::Result<()> {
+pub fn update_movement(tx: &Connection, movement: &Movement) -> anyhow::Result<()> {
 	let id = movement.id.0;
 	tx.execute(
 		"UPDATE bark_movements
@@ -273,7 +273,7 @@ pub fn get_movements_by_payment_method(
 }
 
 pub fn store_pending_offboard(
-	tx: &Transaction,
+	tx: &Connection,
 	pending: &PendingOffboard,
 ) -> anyhow::Result<()> {
 	let vtxo_ids_json = serde_json::to_string(&pending.vtxo_ids)
@@ -326,7 +326,7 @@ pub fn get_all_pending_offboards(conn: &Connection) -> anyhow::Result<Vec<Pendin
 }
 
 pub fn remove_pending_offboard(
-	tx: &Transaction,
+	tx: &Connection,
 	movement_id: MovementId,
 ) -> anyhow::Result<()> {
 	let q = "DELETE FROM bark_pending_offboard WHERE movement_id = :movement_id;";
@@ -338,7 +338,7 @@ pub fn remove_pending_offboard(
 }
 
 pub fn store_vtxo_with_initial_state(
-	tx: &Transaction,
+	tx: &Connection,
 	vtxo: &Vtxo<Full>,
 	state: &VtxoState,
 ) -> anyhow::Result<()> {
@@ -584,7 +584,7 @@ fn reassemble_full_vtxo(raw_bare: &[u8], raw_genesis: &[u8]) -> anyhow::Result<V
 }
 
 pub fn delete_vtxo(
-	tx: &rusqlite::Transaction,
+	tx: &Connection,
 	id: VtxoId
 ) -> anyhow::Result<Option<Vtxo<Full>>> {
 	// Delete all vtxo-states
@@ -756,7 +756,7 @@ pub fn store_mailbox_checkpoint(conn: &Connection, checkpoint: u64) -> anyhow::R
 	Ok(())
 }
 
-pub fn store_exit_vtxo_entry(tx: &rusqlite::Transaction, exit: &StoredExit) -> anyhow::Result<()> {
+pub fn store_exit_vtxo_entry(tx: &Connection, exit: &StoredExit) -> anyhow::Result<()> {
 	let query = r"
 		INSERT INTO bark_exit_states (vtxo_id, state, history, movement_id)
 		VALUES (?1, ?2, ?3, ?4)
@@ -779,7 +779,7 @@ pub fn store_exit_vtxo_entry(tx: &rusqlite::Transaction, exit: &StoredExit) -> a
 	Ok(())
 }
 
-pub fn remove_exit_vtxo_entry(tx: &rusqlite::Transaction, id: &VtxoId) -> anyhow::Result<()> {
+pub fn remove_exit_vtxo_entry(tx: &Connection, id: &VtxoId) -> anyhow::Result<()> {
 	let query = "DELETE FROM bark_exit_states WHERE vtxo_id = ?1;";
 	tx.execute(query, [id.to_string()])?;
 
@@ -852,7 +852,7 @@ pub fn get_exit_vtxo_entries_with_states(
 }
 
 pub fn store_exit_child_tx(
-	tx: &rusqlite::Transaction,
+	tx: &Connection,
 	exit_txid: Txid,
 	child_tx: &bitcoin::Transaction,
 	origin: ExitTxOrigin,

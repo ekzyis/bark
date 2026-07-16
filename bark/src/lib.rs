@@ -340,6 +340,7 @@ pub use self::notification::{WalletNotification, NotificationStream};
 pub use self::vtxo::WalletVtxo;
 pub use self::utils::time;
 
+use crate::persist::BarkPersisterExt;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -848,7 +849,7 @@ impl Wallet {
 	/// Peek at the keypair directly after currently last revealed one,
 	/// together with its index, without storing it.
 	pub async fn peek_next_keypair(&self) -> anyhow::Result<(Keypair, u32)> {
-		let last_revealed = self.inner.db.get_last_vtxo_key_index().await?;
+		let last_revealed = self.inner.db.read(async |dbtx| dbtx.get_last_vtxo_key_index().await).await?;
 
 		let index = last_revealed.map(|i| i + 1).unwrap_or(u32::MIN);
 		let keypair = self.inner.seed.derive_vtxo_keypair(index);
@@ -860,7 +861,7 @@ impl Wallet {
 	/// together with its index.
 	pub async fn derive_store_next_keypair(&self) -> anyhow::Result<(Keypair, u32)> {
 		let (keypair, index) = self.peek_next_keypair().await?;
-		self.inner.db.store_vtxo_key(index, keypair.public_key()).await?;
+		self.inner.db.write(async |dbtx| dbtx.store_vtxo_key(index, keypair.public_key()).await).await?;
 		Ok((keypair, index))
 	}
 
@@ -884,7 +885,7 @@ impl Wallet {
 	///   occurs during the database query.
 	pub async fn peek_keypair(&self, index: u32) -> anyhow::Result<Keypair> {
 		let keypair = self.inner.seed.derive_vtxo_keypair(index);
-		if self.inner.db.get_public_key_idx(&keypair.public_key()).await?.is_some() {
+		if self.inner.db.read(async |dbtx| dbtx.get_public_key_idx(&keypair.public_key()).await).await?.is_some() {
 			Ok(keypair)
 		} else {
 			bail!("VTXO key {} does not exist, please derive it first", index)
@@ -904,7 +905,7 @@ impl Wallet {
 	/// * `Ok(None)` - If the pubkey cannot be found in the database
 	/// * `Err(anyhow::Error)` - If an error occurred related to the database query
 	pub async fn pubkey_keypair(&self, public_key: &PublicKey) -> anyhow::Result<Option<(u32, Keypair)>> {
-		if let Some(index) = self.inner.db.get_public_key_idx(&public_key).await? {
+		if let Some(index) = self.inner.db.read(async |dbtx| dbtx.get_public_key_idx(&public_key).await).await? {
 			Ok(Some((index, self.inner.seed.derive_vtxo_keypair(index))))
 		} else {
 			Ok(None)
@@ -929,7 +930,7 @@ impl Wallet {
 		let pubkey = self.find_signable_clause(&bare_vtxo).await
 			.context("VTXO is not signable by wallet")?
 			.pubkey();
-		let idx = self.inner.db.get_public_key_idx(&pubkey).await?
+		let idx = self.inner.db.read(async |dbtx| dbtx.get_public_key_idx(&pubkey).await).await?
 			.context("VTXO key not found")?;
 		Ok(self.inner.seed.derive_vtxo_keypair(idx))
 	}
@@ -1010,7 +1011,7 @@ impl Wallet {
 			Duration::from_secs(5),
 		).await.context("wallet initialization already in progress")?;
 
-		if let Some(existing) = db.read_properties().await? {
+		if let Some(existing) = db.read(async |dbtx| dbtx.read_properties().await).await? {
 			trace!("Existing config: {:?}", existing);
 			bail!("cannot overwrite already existing config")
 		}
@@ -1035,7 +1036,7 @@ impl Wallet {
 		};
 
 		// write the config to db
-		db.init_wallet(&properties).await.context("cannot init wallet in the database")?;
+		db.write(async |dbtx| dbtx.init_wallet(&properties).await).await.context("cannot init wallet in the database")?;
 		info!("Created wallet with fingerprint: {}", wallet_fingerprint);
 		if let Some(pk) = server_pubkey {
 			info!("Stored server pubkey: {}", pk);
@@ -1078,13 +1079,13 @@ impl Wallet {
 				.context("failed to instantiate platform default persister")?
 		};
 
-		let properties = if let Some(p) = db.read_properties().await? {
+		let properties = if let Some(p) = db.read(async |dbtx| dbtx.read_properties().await).await? {
 			p
 		} else if args.create_if_not_exists {
 			Self::create(
 				network, &seed, &config, &*db, &*lock_manager, args.create_without_server,
 			).await.context("error creating new wallet")?;
-			db.read_properties().await?
+			db.read(async |dbtx| dbtx.read_properties().await).await?
 				.context("create failed: no wallet properties after Wallet::create was called")?
 		} else {
 			bail!("wallet does not exist; use Wallet::create or \
@@ -1156,7 +1157,7 @@ impl Wallet {
 
 	/// Retrieves the [WalletProperties] of the current bark [Wallet].
 	pub async fn properties(&self) -> anyhow::Result<WalletProperties> {
-		let properties = self.inner.db.read_properties().await?.context("Wallet is not initialised")?;
+		let properties = self.inner.db.read(async |dbtx| dbtx.read_properties().await).await?.context("Wallet is not initialised")?;
 		Ok(properties)
 	}
 
@@ -1258,7 +1259,7 @@ impl Wallet {
 				bail!("Server public key has changed. You should exit all your VTXOs!");
 			}
 		} else {
-			self.inner.db.set_server_pubkey(ark_info.server_pubkey).await?;
+			self.inner.db.write(async |dbtx| dbtx.set_server_pubkey(ark_info.server_pubkey).await).await?;
 			info!("Stored server pubkey for existing wallet: {}", ark_info.server_pubkey);
 		}
 
@@ -1268,7 +1269,7 @@ impl Wallet {
 				bail!("Server mailbox public key has changed.");
 			}
 		} else {
-			self.inner.db.set_server_mailbox_pubkey(ark_info.mailbox_pubkey).await?;
+			self.inner.db.write(async |dbtx| dbtx.set_server_mailbox_pubkey(ark_info.mailbox_pubkey).await).await?;
 			info!("Stored server mailbox pubkey for existing wallet: {}", ark_info.mailbox_pubkey);
 		}
 
@@ -1353,7 +1354,7 @@ impl Wallet {
 	/// - The VTXO's chain anchor is not found or invalid
 	/// - The wallet doesn't own a signable clause for the VTXO
 	pub async fn import_vtxo(&self, vtxo: &Vtxo<Full>) -> anyhow::Result<()> {
-		if self.inner.db.get_wallet_vtxo(vtxo.id()).await?.is_some() {
+		if self.inner.db.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo.id()).await).await?.is_some() {
 			info!("VTXO {} already exists in wallet, skipping import", vtxo.id());
 			return Ok(());
 		}
@@ -1377,7 +1378,7 @@ impl Wallet {
 
 	/// Retrieves the full state of a [Vtxo] for a given [VtxoId] if it exists in the database.
 	pub async fn get_vtxo_by_id(&self, vtxo_id: VtxoId) -> anyhow::Result<WalletVtxo> {
-		let vtxo = self.inner.db.get_wallet_vtxo(vtxo_id).await
+		let vtxo = self.inner.db.read(async |dbtx| dbtx.get_wallet_vtxo(vtxo_id).await).await
 			.with_context(|| format!("Error when querying vtxo {} in database", vtxo_id))?
 			.with_context(|| format!("The VTXO with id {} cannot be found", vtxo_id))?;
 		Ok(vtxo)
@@ -1391,7 +1392,7 @@ impl Wallet {
 	/// callers that need the chain (e.g. to feed into [ArkoorPackageBuilder](ark::arkoor::ArkoorPackageBuilder)
 	/// or [Wallet::register_vtxo_transactions_with_server]).
 	pub async fn get_full_vtxo(&self, vtxo_id: VtxoId) -> anyhow::Result<Vtxo<Full>> {
-		self.inner.db.get_full_vtxo(vtxo_id).await
+		self.inner.db.read(async |dbtx| dbtx.get_full_vtxo(vtxo_id).await).await
 			.with_context(|| format!("Error when querying full vtxo {} in database", vtxo_id))?
 			.with_context(|| format!("The VTXO with id {} cannot be found", vtxo_id))
 	}
@@ -1402,7 +1403,7 @@ impl Wallet {
 		vtxos: impl IntoIterator<Item = V>,
 	) -> anyhow::Result<Vec<Vtxo<Full>>> {
 		let ids = vtxos.into_iter().map(|v| v.vtxo_id()).collect::<Vec<_>>();
-		self.inner.db.get_full_vtxos(&ids).await
+		self.inner.db.read(async |dbtx| dbtx.get_full_vtxos(&ids).await).await
 			.with_context(||
 				format!("Error when querying full vtxos in database with IDs: {:?}", ids)
 			)
@@ -1416,7 +1417,7 @@ impl Wallet {
 
 	/// Fetches all wallet fund movements ordered from newest to oldest.
 	pub async fn history(&self) -> anyhow::Result<Vec<Movement>> {
-		Ok(self.inner.db.get_all_movements().await?)
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_all_movements().await).await?)
 	}
 
 	/// Applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396) JSON Merge Patch to the
@@ -1452,19 +1453,19 @@ impl Wallet {
 		&self,
 		payment_method: &PaymentMethod,
 	) -> anyhow::Result<Vec<Movement>> {
-		let mut ret = self.inner.db.get_movements_by_payment_method(payment_method).await?;
+		let mut ret = self.inner.db.read(async |dbtx| dbtx.get_movements_by_payment_method(payment_method).await).await?;
 		ret.sort_by_key(|m| m.id);
 		Ok(ret)
 	}
 
 	/// Returns all VTXOs from the database.
 	pub async fn all_vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		Ok(self.inner.db.get_all_vtxos().await?)
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_all_vtxos().await).await?)
 	}
 
 	/// Returns all not spent vtxos
 	pub async fn vtxos(&self) -> anyhow::Result<Vec<WalletVtxo>> {
-		Ok(self.inner.db.get_vtxos_by_state(&VtxoStateKind::UNSPENT_STATES).await?)
+		Ok(self.inner.db.read(async |dbtx| dbtx.get_vtxos_by_state(&VtxoStateKind::UNSPENT_STATES).await).await?)
 	}
 
 	/// Returns all vtxos matching the provided predicate
@@ -1515,7 +1516,7 @@ impl Wallet {
 		}
 
 		// Then if there are still some participations open, try to cancel them.
-		let states = self.inner.db.get_pending_round_state_ids().await?;
+		let states = self.inner.db.read(async |dbtx| dbtx.get_pending_round_state_ids().await).await?;
 		for id in states {
 			debug!("Cancelling pending round participation {}", id);
 			let mut state = match self.lock_wait_round_state(id).await {
@@ -1805,7 +1806,7 @@ impl Wallet {
 
 		// Skip VTXOs already being exited.
 		let exiting = self.exit_mgr().get_exit_vtxo_ids().await;
-		let vtxos = self.inner.db.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await?
+		let vtxos = self.inner.db.read(async |dbtx| dbtx.get_vtxos_by_state(&[VtxoStateKind::Spendable]).await).await?
 			.into_iter()
 			.filter(|v| !exiting.contains(&v.vtxo.id()));
 
@@ -1854,7 +1855,7 @@ impl Wallet {
 	/// funds.
 	pub async fn dangerous_drop_vtxo(&self, vtxo_id: VtxoId) -> anyhow::Result<()> {
 		warn!("Drop vtxo {} from the database", vtxo_id);
-		self.inner.db.remove_vtxo(vtxo_id).await?;
+		self.inner.db.write(async |dbtx| dbtx.remove_vtxo(vtxo_id).await).await?;
 		Ok(())
 	}
 
@@ -1863,7 +1864,7 @@ impl Wallet {
 	pub async fn dangerous_drop_all_vtxos(&self) -> anyhow::Result<()> {
 		warn!("Dropping all vtxos from the db...");
 		for vtxo in self.vtxos().await? {
-			self.inner.db.remove_vtxo(vtxo.id()).await?;
+			self.inner.db.write(async |dbtx| dbtx.remove_vtxo(vtxo.id()).await).await?;
 		}
 
 		self.exit_mgr().dangerous_clear_exit().await?;
@@ -1881,7 +1882,7 @@ impl Wallet {
 		for past_pks in vtxo.past_arkoor_pubkeys() {
 			let mut owns_any = false;
 			for past_pk in past_pks {
-				if self.inner.db.get_public_key_idx(&past_pk).await?.is_some() {
+				if self.inner.db.read(async |dbtx| dbtx.get_public_key_idx(&past_pk).await).await?.is_some() {
 					owns_any = true;
 					break;
 				}
@@ -1918,7 +1919,7 @@ impl Wallet {
 				} else {
 					// Listings/selection return bare wallet vtxos; the round
 					// flow needs the full chain to forfeit and register.
-					self.inner.db.get_full_vtxo(id).await?
+					self.inner.db.read(async |dbtx| dbtx.get_full_vtxo(id).await).await?
 						.with_context(|| format!("vtxo with id {} not found", id))?
 				};
 				amount += vtxo.amount();

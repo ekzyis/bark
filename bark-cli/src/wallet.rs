@@ -28,6 +28,7 @@
 //! # }
 //! ```
 
+use bark::persist::BarkPersisterExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::str::FromStr;
@@ -499,7 +500,7 @@ pub async fn open_wallet(datadir: &Path, user_agent: &str) -> anyhow::Result<Opt
 		debug!("Using sqlite backend");
 		Arc::new(SqliteClient::open(datadir.join(DB_FILE))?)
 	};
-	let properties = db.read_properties().await?.context("failed to read properties")?;
+	let properties = db.read(async |dbtx| dbtx.read_properties().await).await?.context("failed to read properties")?;
 
 	// Read the config
 	let config_path = datadir.join("config.toml");
