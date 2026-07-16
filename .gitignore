@@ -24,3 +24,7 @@ contrib/agents/ci-debugging/
 
 # macOS
 .DS_Store
+
+# bark-web
+/bark-rest/web-dist/*
+!/bark-rest/web-dist/.gitkeep

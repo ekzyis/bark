@@ -105,6 +105,21 @@ struct Cli {
 		value_parser = BoolishValueParser::new(),
 	)]
 	no_auth: bool,
+
+	/// Ark server URL shown to the web UI on `GET /api/config` (pre-fills create-wallet).
+	#[cfg(feature = "barkd-web-ui")]
+	#[arg(long, env = "BARKD_ARK_SERVER", default_value = "")]
+	ark_server: String,
+
+	/// Chain source (esplora) URL shown to the web UI on `GET /api/config`.
+	#[cfg(feature = "barkd-web-ui")]
+	#[arg(long, env = "BARKD_CHAIN_SOURCE", default_value = "")]
+	chain_source: String,
+
+	/// Network shown to the web UI.
+	#[cfg(feature = "barkd-web-ui")]
+	#[arg(long, env = "BARKD_NETWORK", default_value = "signet")]
+	web_network: String,
 }
 
 #[derive(Subcommand)]
@@ -428,13 +443,24 @@ async fn main() -> anyhow::Result<()>{
 	};
 
 	let inner_wallet = wallet_opt.as_ref().map(|w| w.wallet.clone());
-	let state = ServerState::builder()
+	let builder = ServerState::builder()
 		.wallet(wallet_opt)
 		.auth_token(auth_token)
 		.on_wallet_create(on_wallet_create)
 		.on_wallet_delete(on_wallet_delete)
-		.on_get_mnemonic(on_get_mnemonic)
-		.build();
+		.on_get_mnemonic(on_get_mnemonic);
+
+	// Serve the embedded bark-web SPA from the same origin as the REST API.
+	#[cfg(feature = "barkd-web-ui")]
+	let builder = builder.web(bark_rest::web::WebConfig {
+		ark_server: cli.ark_server.clone(),
+		chain_source: cli.chain_source.clone(),
+		network: cli.web_network.clone(),
+		wallet_data_path: cli.datadir.clone(),
+		datadir: datadir.clone(),
+	});
+
+	let state = builder.build();
 	let server = RestServer::start(&cli.to_config()?, state).await?;
 
 	run_shutdown_signal_listener().await;

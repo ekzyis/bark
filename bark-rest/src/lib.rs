@@ -6,6 +6,8 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod error;
+#[cfg(feature = "web-ui")]
+pub mod web;
 
 use crate::auth::AuthToken;
 pub use crate::config::Config;
@@ -164,6 +166,9 @@ pub struct ServerState {
 	/// Note: this map is only stored in memory and not persisted
 	/// to the database, any server restart will clear the map.
 	websocket_tickets: Arc<RwLock<HashMap<String, DateTime<Utc>>>>,
+
+	#[cfg(feature = "web-ui")]
+	pub(crate) web: Option<web::WebConfig>,
 }
 
 /// Builder for [`ServerState`].
@@ -181,6 +186,8 @@ pub struct ServerStateBuilder {
 	on_wallet_create: Option<Arc<OnWalletCreate>>,
 	on_wallet_delete: Option<Arc<OnWalletDelete>>,
 	on_get_mnemonic: Option<Arc<OnGetMnemonic>>,
+	#[cfg(feature = "web-ui")]
+	web: Option<web::WebConfig>,
 }
 
 impl ServerStateBuilder {
@@ -191,6 +198,8 @@ impl ServerStateBuilder {
 			on_wallet_create: None,
 			on_wallet_delete: None,
 			on_get_mnemonic: None,
+			#[cfg(feature = "web-ui")]
+			web: None,
 		}
 	}
 
@@ -219,6 +228,12 @@ impl ServerStateBuilder {
 		self
 	}
 
+	#[cfg(feature = "web-ui")]
+	pub fn web(mut self, web: impl Into<Option<web::WebConfig>>) -> Self {
+		self.web = web.into();
+		self
+	}
+
 	pub fn build(self) -> ServerState {
 		ServerState {
 			wallet: Arc::new(parking_lot::RwLock::new(self.wallet)),
@@ -227,6 +242,8 @@ impl ServerStateBuilder {
 			on_wallet_delete: self.on_wallet_delete,
 			on_get_mnemonic: self.on_get_mnemonic,
 			websocket_tickets: Arc::new(RwLock::new(HashMap::new())),
+			#[cfg(feature = "web-ui")]
+			web: self.web,
 		}
 	}
 }
@@ -281,10 +298,15 @@ impl RestServer {
 			.merge(utoipa_swagger_ui::SwaggerUi::new("/swagger-ui")
 				.url("/api-docs/openapi.json", _api.clone()),
 			);
+
+		#[cfg(feature = "web-ui")]
+		let router = web::attach_web_routes(router, &state);
+		#[cfg(not(feature = "web-ui"))]
+		let router = router.fallback(error::route_not_found);
+
 		let router = router
 			.layer(cors_layer(config))
-			.with_state(state)
-			.fallback(error::route_not_found);
+			.with_state(state);
 
 		// Run the server
 		log::info!("Server starting on http://{}", socket_addr);
