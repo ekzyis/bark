@@ -158,6 +158,18 @@ impl From<bark::exit::ExitFeeEstimate> for EmergencyExitFeeEstimateResponse {
 	}
 }
 
+/// Request body for presigning emergency exit chains.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitPresignRequest {
+	/// The IDs of the VTXOs to presign exit chains for, in the order they will be broadcast.
+	/// When omitted, every spendable VTXO in the wallet is used.
+	pub vtxos: Option<Vec<String>>,
+	/// The fee rate to sign the CPFP children at, in sat/vB. When omitted, the current `fast`
+	/// rate is used.
+	pub fee_rate_sat_per_vb: Option<u64>,
+}
+
 /// Mempool fee rates for on-chain transactions.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(ToSchema))]
