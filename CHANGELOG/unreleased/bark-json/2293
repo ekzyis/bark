@@ -1,0 +1,5 @@
+- Add presigned exit types
+  `PresignedExits`, `PresignedExit`, `PresignedExitPackage`,
+  `PresignedExitChildInfo` and `PresignedExitStatus` mirror the new `bark`
+  presign API, with transactions hex-encoded.
+  [#2293](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2293)

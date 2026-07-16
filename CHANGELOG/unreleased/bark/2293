@@ -1,0 +1,17 @@
+- Presign the CPFP children of emergency (unilateral) exit chains
+  `Exit::presign_emergency_exit` and `Wallet::presign_emergency_exit` sign,
+  without broadcasting or reserving funds, a CPFP child for every exit
+  transaction that still needs broadcasting, for as long as confirmed onchain
+  funds last. The onchain wallet reveals the change addresses the children pay
+  to, so a single wallet sync recognizes the whole chain once it is broadcast;
+  fee estimation still leaves the wallet untouched. The returned
+  `PresignedExits` lists the `(exit, child)` packages per VTXO in mandatory
+  broadcast order, with per-package and per-exit fee info and a
+  fully-signed/partially-signed/unsigned status, so exits can be broadcast
+  later, e.g. from cold storage or by a third party.
+  [#2293](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2293)
+- Presigning support on the onchain wallet trait
+  `OnchainWalletTrait::presign_p2a_cpfp_walk` runs the CPFP broadcast walk to
+  keep its signed children, revealing the change addresses they pay to.
+  `estimate_p2a_cpfp_walk` keeps its never-mutate-the-wallet contract.
+  [#2293](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2293)
