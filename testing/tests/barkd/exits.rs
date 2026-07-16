@@ -1,20 +1,48 @@
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use bitcoin::Txid;
+use bitcoin::{Amount, Txid};
 
-use bark_json::exit::ExitState;
+use ark::ProtocolEncoding;
 use bark_json::movements::MovementStatus;
 use bark_json::primitives::VtxoStateInfo;
 
 use ark_testing::{btc, require_bark_version, sat, TestContext};
 use bark_rest_client::apis::exits_api;
 use ark_testing::constants::BOARD_CONFIRMATIONS;
+use ark_testing::daemon::barkd::Barkd;
+use bark_json::exit::ExitState;
+use bark_json::exit::presign::{PresignedExit, PresignedExitPackage, PresignedExitStatus};
+use bark_json::exit::states::ExitTxStatus;
+use bitcoin_ext::rpc::BitcoinRpcExt;
 
 use super::helpers::{
-	wait_for_boards_synced, wait_for_exits_claimable,
+	progress_exits_until_claimable, wait_for_boards_synced, wait_for_exits_claimable,
 	wait_for_onchain_balance, wait_for_rounds_complete,
 };
+
+/// Decode the wallet's full VTXO and return its exit chain txids in broadcast order.
+async fn expected_exit_txids(barkd: &Barkd, vtxo_id: &str) -> Vec<Txid> {
+	let encoded = barkd.get_vtxo_encoded(vtxo_id).await;
+	let vtxo: ark::Vtxo = ark::Vtxo::deserialize_hex(&encoded.encoded.0)
+		.expect("encoded VTXO should decode");
+	vtxo.transactions().map(|item| item.tx.compute_txid()).collect()
+}
+
+fn exit_txids(exit: &PresignedExit) -> Vec<Txid> {
+	exit.transactions.iter().map(|p| p.exit.txid).collect()
+}
+
+/// Broadcast one presigned `(exit, child)` package and mine a block so the
+/// child's change confirms before the next package needs it (TRUC 1p1c).
+async fn broadcast_presigned_package(ctx: &TestContext, package: &PresignedExitPackage) {
+	let child = package.child.as_ref().expect("package must have a signed child");
+	ctx.bitcoind().sync_client()
+		.submit_package(&[&package.exit.tx, &child.tx])
+		.expect("submit_package of presigned exit package failed");
+	ctx.await_transaction(child.txid).await;
+	ctx.generate_blocks(1).await;
+}
 
 /// Verify `POST /exits/start/all` registers all VTXOs for exit and
 /// the daemon auto-progresses them to claimable.
@@ -452,4 +480,244 @@ async fn exit_status_endpoints_barkd() {
 		&bark.client_config(), &canceled_id, None, None,
 	).await.expect("deprecated exit status endpoint failed");
 	assert_eq!(deprecated, status);
+}
+
+/// Presign the full exit chains of two shared-ancestry VTXOs, broadcast the
+/// packages manually in order, then verify the exits complete and can be claimed.
+#[tokio::test]
+async fn presign_exit_fully_signed_barkd() {
+	let ctx = TestContext::new("barkd/presign_exit_fully_signed_barkd").await;
+
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
+	// Manual sync so nothing progresses exits behind the test's back.
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+
+	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+
+	// Two arkoor payments from the same sender: the second spends the change of
+	// the first, so both exit chains share a prefix up to the first arkoor tx
+	// (each payment's checkpoint tx is unique to its own chain).
+	let addr = barkd.ark_address().await;
+	sender.send_oor(&addr, sat(100_000)).await;
+	sender.send_oor(&addr, sat(200_000)).await;
+	barkd.sync().await;
+
+	let vtxos = barkd.vtxos(None).await;
+	assert_eq!(vtxos.len(), 2, "{:?}", vtxos);
+	let v1 = vtxos.iter().find(|v| v.amount == sat(100_000)).unwrap().id.to_string();
+	let v2 = vtxos.iter().find(|v| v.amount == sat(200_000)).unwrap().id.to_string();
+
+	let v1_txids = expected_exit_txids(&barkd, &v1).await;
+	let v2_txids = expected_exit_txids(&barkd, &v2).await;
+	assert_eq!(v1_txids.len(), 3, "{:?}", v1_txids);
+	assert_eq!(v2_txids.len(), 5, "{:?}", v2_txids);
+	assert_eq!(v2_txids[..2], v1_txids[..2], "the VTXOs should share their chain prefix");
+
+	ctx.fund_barkd(&barkd, sat(100_000)).await;
+	srv.stop().await.unwrap();
+
+	let presigned = barkd.presign_exits(Some(vec![v1.clone(), v2.clone()]), None).await;
+	assert_eq!(presigned.exits.len(), 2);
+
+	// Results follow the requested order; shared transactions only appear under
+	// the first exit that needs them.
+	let e1 = &presigned.exits[0];
+	assert_eq!(e1.vtxo_id.to_string(), v1);
+	assert_eq!(e1.status, PresignedExitStatus::FullySigned);
+	assert_eq!(exit_txids(e1), v1_txids);
+	let e2 = &presigned.exits[1];
+	assert_eq!(e2.vtxo_id.to_string(), v2);
+	assert_eq!(e2.status, PresignedExitStatus::FullySigned);
+	assert_eq!(exit_txids(e2), &v2_txids[2..]);
+
+	// Every package has a child committing the package fee; the two-output arkoor
+	// parents weigh more than the board and checkpoint txs.
+	let fees = presigned.exits.iter()
+		.map(|e| e.transactions.iter()
+			.map(|p| p.child.as_ref().expect("fully signed package must have a child")
+				.fee_info.total_fee.to_sat())
+			.collect::<Vec<_>>())
+		.collect::<Vec<_>>();
+	assert_eq!(fees, [vec![1_382, 1_597, 1_382], vec![1_382, 1_597, 1_382]]);
+	for exit in &presigned.exits {
+		let fee_info = exit.fee_info.expect("fully signed exit must have fee info");
+		assert_eq!(fee_info.total_fee, sat(4_361));
+	}
+
+	// The children form one serial chain across both exits: each is funded by
+	// the previous child's change.
+	let children = presigned.exits.iter()
+		.flat_map(|e| e.transactions.iter())
+		.map(|p| p.child.as_ref().unwrap())
+		.collect::<Vec<_>>();
+	for pair in children.windows(2) {
+		assert!(
+			pair[1].tx.input.iter().any(|i| i.previous_output.txid == pair[0].txid),
+			"child {} should spend the change of child {}", pair[1].txid, pair[0].txid,
+		);
+	}
+
+	// Broadcast every package in order, confirming each before the next.
+	for exit in &presigned.exits {
+		for package in &exit.transactions {
+			broadcast_presigned_package(&ctx, package).await;
+		}
+	}
+
+	// All CPFP fees came out of the single funding UTXO: 100_000 − 2 × 4_361. Presigning
+	// revealed the children's change addresses, so one sync must pick up the whole chain.
+	barkd.onchain_sync().await;
+	assert_eq!(barkd.onchain_balance().await, sat(91_278));
+
+	// The wallet picks the confirmed chains up and the exits become claimable.
+	barkd.exit_start_vtxos(vec![v1, v2]).await;
+	progress_exits_until_claimable(&ctx, &barkd).await;
+
+	// Ensure no exit transactions had to be built and broadcast
+	assert_eq!(barkd.onchain_balance().await, sat(91_278));
+
+	let claim_addr = barkd.onchain_address().await;
+	barkd.exit_claim_all(&claim_addr.to_string()).await;
+	ctx.generate_blocks(1).await;
+	barkd.onchain_sync().await;
+	// CPFP funding change plus the two claimed VTXOs (300k) minus the claim fee.
+	assert_eq!(barkd.onchain_balance().await, sat(390_255));
+}
+
+/// Presign with only enough confirmed funds for the first two packages: the
+/// first exit is partially signed, the second not at all, and after the signed
+/// packages confirm the exit can't progress past them on its own.
+#[tokio::test]
+async fn presign_exit_partially_signed_barkd() {
+	let ctx = TestContext::new("barkd/presign_exit_partially_signed_barkd").await;
+
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let sender1 = ctx.bark("sender1", &srv).funded(sat(1_000_000)).create().await;
+	let sender2 = ctx.bark("sender2", &srv).funded(sat(500_000)).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+
+	// First VTXO: a five-transaction exit chain (board plus two arkoor hops).
+	sender1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+	let sender1_addr = sender1.address().await;
+	sender1.send_oor(&sender1_addr, sat(800_000)).await;
+	let addr = barkd.ark_address().await;
+	sender1.send_oor(&addr, sat(300_000)).await;
+
+	// Second VTXO: an independent three-transaction chain from another sender.
+	sender2.board_and_confirm_and_register(&ctx, sat(400_000)).await;
+	sender2.send_oor(&addr, sat(100_000)).await;
+
+	barkd.sync().await;
+	let vtxos = barkd.vtxos(None).await;
+	assert_eq!(vtxos.len(), 2, "{:?}", vtxos);
+	let v1 = vtxos.iter().find(|v| v.amount == sat(300_000)).unwrap().id.to_string();
+	let v2 = vtxos.iter().find(|v| v.amount == sat(100_000)).unwrap().id.to_string();
+
+	let v1_txids = expected_exit_txids(&barkd, &v1).await;
+	let v2_txids = expected_exit_txids(&barkd, &v2).await;
+	assert_eq!(v1_txids.len(), 5, "{:?}", v1_txids);
+	assert_eq!(v2_txids.len(), 3, "{:?}", v2_txids);
+
+	// Enough confirmed funds for exactly two CPFP children (~1382 sats each,
+	// with change staying above dust), so the walk stops inside the first chain.
+	ctx.fund_barkd(&barkd, sat(3_300)).await;
+	srv.stop().await.unwrap();
+
+	let presigned = barkd.presign_exits(Some(vec![v1.clone(), v2.clone()]), None).await;
+	// After two 1_382-sat children, 536 sats of change remain — not enough for
+	// the third parent's fee plus a non-dust drain, so signing stops there.
+	let e1 = &presigned.exits[0];
+	assert_eq!(e1.status, PresignedExitStatus::PartiallySigned);
+	assert_eq!(exit_txids(e1), v1_txids);
+	assert!(e1.fee_info.is_none());
+	let signed = e1.transactions.iter().take_while(|p| p.child.is_some()).count();
+	assert_eq!(signed, 2, "3300 sats should fund exactly two children");
+	assert!(e1.transactions[signed..].iter().all(|p| p.child.is_none()));
+	for package in &e1.transactions[..2] {
+		assert_eq!(package.child.as_ref().unwrap().fee_info.total_fee, sat(1_382));
+	}
+
+	let e2 = &presigned.exits[1];
+	assert_eq!(e2.status, PresignedExitStatus::Unsigned);
+	assert_eq!(exit_txids(e2), v2_txids);
+	assert!(e2.transactions.iter().all(|p| p.child.is_none()));
+	assert!(e2.fee_info.is_none());
+
+	// Broadcast the two signed packages, confirming each.
+	broadcast_presigned_package(&ctx, &e1.transactions[0]).await;
+	broadcast_presigned_package(&ctx, &e1.transactions[1]).await;
+
+	// The exit picks up the broadcast packages, but the leftover change can't
+	// fund the third one, so the exits stay in Processing.
+	barkd.exit_start_vtxos(vec![v1.clone(), v2.clone()]).await;
+	let resp = barkd.exit_progress().await;
+	assert!(!resp.done, "{:?}", resp.exits);
+
+	let statuses = barkd.get_all_exit_status(None, Some(true)).await;
+	let s1 = statuses.iter().find(|s| s.vtxo_id.to_string() == v1).unwrap();
+	let confirmed = match &s1.state {
+		ExitState::Processing(p) => p.transactions.iter()
+			.filter(|t| matches!(t.status, ExitTxStatus::Confirmed { .. }))
+			.map(|t| t.txid)
+			.collect::<Vec<_>>(),
+		other => panic!("first exit should be Processing, got {:?}", other),
+	};
+	assert_eq!(confirmed, &v1_txids[..2], "the two broadcast packages should be confirmed");
+
+	// The children tracked for the confirmed packages are the presigned ones.
+	let tracked = s1.transactions.iter()
+		.filter_map(|p| p.child.as_ref().map(|c| (p.exit.txid, c.info.txid)))
+		.collect::<HashMap<_, _>>();
+	for package in &e1.transactions[..2] {
+		let child = package.child.as_ref().unwrap();
+		assert_eq!(tracked.get(&package.exit.txid), Some(&child.txid));
+	}
+
+	// Still stuck after more blocks and progress attempts.
+	ctx.generate_blocks(1).await;
+	let resp = barkd.exit_progress().await;
+	assert!(!resp.done, "{:?}", resp.exits);
+	for s in &barkd.get_all_exit_status(None, None).await {
+		assert!(matches!(s.state, ExitState::Processing(_)), "{:?}", s.state);
+	}
+}
+
+/// Presigning with no confirmed onchain funds signs nothing but still returns
+/// every remaining exit package in broadcast order.
+#[tokio::test]
+async fn presign_exit_unsigned_barkd() {
+	let ctx = TestContext::new("barkd/presign_exit_unsigned_barkd").await;
+
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let sender = ctx.bark("sender", &srv).funded(sat(1_000_000)).create().await;
+	let barkd = ctx.barkd("barkd1", &srv).cfg(|c| c.daemon_manual_sync = true).create().await;
+
+	sender.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+	let addr = barkd.ark_address().await;
+	sender.send_oor(&addr, sat(100_000)).await;
+	sender.send_oor(&addr, sat(200_000)).await;
+	barkd.sync().await;
+
+	let vtxos = barkd.vtxos(None).await;
+	assert_eq!(vtxos.len(), 2, "{:?}", vtxos);
+	let v1 = vtxos.iter().find(|v| v.amount == sat(100_000)).unwrap().id.to_string();
+	let v2 = vtxos.iter().find(|v| v.amount == sat(200_000)).unwrap().id.to_string();
+
+	let v1_txids = expected_exit_txids(&barkd, &v1).await;
+	let v2_txids = expected_exit_txids(&barkd, &v2).await;
+	assert_eq!(v2_txids[..2], v1_txids[..2], "the VTXOs should share their chain prefix");
+
+	srv.stop().await.unwrap();
+	assert_eq!(barkd.onchain_balance().await, Amount::ZERO);
+
+	let presigned = barkd.presign_exits(Some(vec![v1.clone(), v2.clone()]), None).await;
+
+	// Both exits keep their full remaining chains (deduped), just unsigned.
+	for (exit, expected) in presigned.exits.iter().zip([&v1_txids[..], &v2_txids[2..]]) {
+		assert_eq!(exit.status, PresignedExitStatus::Unsigned);
+		assert_eq!(exit_txids(exit), expected);
+		assert!(exit.transactions.iter().all(|p| p.child.is_none()));
+		assert!(exit.fee_info.is_none());
+	}
 }
