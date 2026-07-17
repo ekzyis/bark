@@ -134,6 +134,34 @@ pub struct HtlcSettled {
 impl_slog!(HtlcSettled, DEBUG, "an HTLC was settled");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOnionCalled {
+	pub payment_hash: PaymentHash,
+	pub first_hop_peer_id: PublicKey,
+	pub first_hop_amount_msat: u64,
+	pub delay: u32,
+}
+impl_slog!(SendOnionCalled, DEBUG, "calling SendOnion for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOnionFailed {
+	pub payment_hash: PaymentHash,
+	pub error: String,
+}
+// This is WARN because our own node refused our own call. It is a gateway fault,
+// and the only signal an operator gets that the relay stopped emitting.
+impl_slog!(SendOnionFailed, WARN, "SendOnion failed for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientPathfoundWaitSendPayFailed {
+	pub payment_hash: PaymentHash,
+	/// CLN's `waitsendpay` error: a first-hop failure, or a local error such as the
+	/// timeout. Without `shared_secrets` the downstream route stays opaque.
+	pub error: String,
+}
+impl_slog!(ClientPathfoundWaitSendPayFailed, DEBUG,
+	"waitsendpay reported a failure for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VtxoBucketPruned {
 	pub threshold: BlockHeight,
 	pub expiration_height: BlockHeight,
