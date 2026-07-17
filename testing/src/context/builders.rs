@@ -14,7 +14,7 @@ use crate::constants::BOARD_CONFIRMATIONS;
 use crate::daemon::barkd::{Barkd, BarkdChainSource};
 use crate::daemon::watchmand::Watchmand;
 use crate::{Bark, Bitcoind, Captaind, Lightningd, LightningdConfig};
-use crate::util::FutureExt;
+use crate::util::{get_bark_chain_source_from_env, FutureExt, TestContextChainSource};
 use super::TestContext;
 
 // If the caller asked us to board but didn't specify how much
@@ -207,7 +207,11 @@ impl<'a> BarkdBuilder<'a> {
 
 	pub async fn create(self) -> Barkd {
 		let (chain_source, bitcoind) = if let Some(electrs) = &self.ctx.electrs {
-			(BarkdChainSource::Esplora(electrs.rest_url()), None)
+			let chain_source = match get_bark_chain_source_from_env() {
+				TestContextChainSource::Electrum => BarkdChainSource::Electrum(electrs.electrum_url()),
+				_ => BarkdChainSource::Esplora(electrs.rest_url()),
+			};
+			(chain_source, None)
 		} else {
 			let bd = self.ctx.new_bitcoind(format!("{}_bitcoind", self.name)).await;
 			let chain_source = BarkdChainSource::Bitcoind {
@@ -346,6 +350,8 @@ impl<'a> BarkBuilder<'a> {
 		if let Some(addr) = self.chain_address {
 			if cfg.esplora_address.is_some() {
 				cfg.esplora_address = Some(addr);
+			} else if cfg.electrum_address.is_some() {
+				cfg.electrum_address = Some(addr);
 			} else {
 				cfg.bitcoind_address = Some(addr);
 			}

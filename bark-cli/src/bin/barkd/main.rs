@@ -244,6 +244,7 @@ fn wallet_create_request_to_create_opts(req: CreateWalletRequest) -> anyhow::Res
 		ark: req.ark_server,
 		access_token: req.ark_server_access_token,
 		esplora: None,
+		electrum: None,
 		bitcoind: None,
 		bitcoind_cookie: None,
 		bitcoind_user: None,
@@ -255,6 +256,9 @@ fn wallet_create_request_to_create_opts(req: CreateWalletRequest) -> anyhow::Res
 		match chain_source {
 			ChainSourceConfig::Esplora { url } => {
 				config.esplora = Some(url);
+			},
+			ChainSourceConfig::Electrum { url } => {
+				config.electrum = Some(url);
 			},
 			ChainSourceConfig::Bitcoind { bitcoind, bitcoind_auth } => {
 				config.bitcoind = Some(bitcoind);

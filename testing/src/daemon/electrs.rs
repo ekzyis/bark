@@ -96,6 +96,10 @@ impl Electrs {
 		ChainSourceSpec::Esplora { url: self.rest_url() }
 	}
 
+	pub fn electrum_chain_source(&self) -> ChainSourceSpec {
+		ChainSourceSpec::Electrum { url: self.electrum_url() }
+	}
+
 	pub async fn await_transaction(&self, txid: Txid) -> Transaction {
 		let client = self.async_client();
 		let start = Instant::now();

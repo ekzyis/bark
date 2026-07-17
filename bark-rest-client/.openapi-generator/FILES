@@ -26,6 +26,8 @@ docs/ChainSourceConfig.md
 docs/ChainSourceConfigOneOf.md
 docs/ChainSourceConfigOneOf1.md
 docs/ChainSourceConfigOneOf1Esplora.md
+docs/ChainSourceConfigOneOf2.md
+docs/ChainSourceConfigOneOf2Electrum.md
 docs/ChainSourceConfigOneOfBitcoind.md
 docs/ChildTransactionInfo.md
 docs/ConnectedResponse.md
@@ -219,6 +221,8 @@ src/models/chain_source_config.rs
 src/models/chain_source_config_one_of.rs
 src/models/chain_source_config_one_of_1.rs
 src/models/chain_source_config_one_of_1_esplora.rs
+src/models/chain_source_config_one_of_2.rs
+src/models/chain_source_config_one_of_2_electrum.rs
 src/models/chain_source_config_one_of_bitcoind.rs
 src/models/child_transaction_info.rs
 src/models/connected_response.rs

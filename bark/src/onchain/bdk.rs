@@ -4,6 +4,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use bdk_esplora::EsploraAsyncExt;
 use bdk_wallet::chain::{Anchor, ChainPosition, CheckPoint};
+use bdk_wallet::chain::spk_client::SyncRequest;
 use bdk_wallet::Wallet as BdkWallet;
 use bdk_wallet::coin_selection::DefaultCoinSelectionAlgorithm;
 use bdk_wallet::{Balance, KeychainKind, LocalOutput, TxBuilder, TxOrdering};
@@ -263,34 +264,22 @@ impl OnchainWallet {
 			},
 			ChainSourceClient::Esplora(client) => {
 				debug!("Syncing with esplora...");
-
-				// Don't sync the entire transaction history of the wallet. We can safely filter out
-				// anything deeply confirmed.
-				let min_height = self.inner.latest_checkpoint()
-					.height()
-					.checked_sub(DEEPLY_CONFIRMED)
-					.unwrap_or(0);
-
-				let request = self.inner.start_sync_with_revealed_spks_at(timestamp_secs())
-					.outpoints(self.list_unspent().iter().map(|o| o.outpoint))
-					.txids(self.inner.transactions().filter_map(|tx| {
-						let fresh = match tx.chain_position {
-							ChainPosition::Unconfirmed { .. } => true,
-							ChainPosition::Confirmed { anchor, .. } => {
-								anchor.anchor_block().height >= min_height
-							},
-						};
-						if fresh {
-							Some(tx.tx_node.txid)
-						} else {
-							None
-						}
-					}));
-
-				let update = client.sync(request, PARALLEL_REQS).await?;
+				let update = client.sync(self.sync_request(), PARALLEL_REQS).await?;
 				self.inner.apply_update(update)?;
 				self.persist().await?;
 				debug!("Finished syncing with esplora");
+			},
+			#[cfg(feature = "electrum")]
+			ChainSourceClient::Electrum(client) => {
+				debug!("Syncing with electrum...");
+				let request = self.sync_request();
+				let client = client.clone();
+				let update = tokio::task::spawn_blocking(move || {
+					client.sync(request, PARALLEL_REQS, true)
+				}).await.context("electrum sync task panicked")??;
+				self.inner.apply_update(update)?;
+				self.persist().await?;
+				debug!("Finished syncing with electrum");
 			},
 		}
 
@@ -390,6 +379,32 @@ impl OnchainWallet {
 
 	pub fn build_tx(&mut self) -> TxBuilder<'_, DefaultCoinSelectionAlgorithm> {
 		self.inner.build_tx()
+	}
+
+	/// Sync request covering revealed SPKs, unspent outpoints and any tx that
+	/// isn't deeply confirmed.
+	fn sync_request(&self) -> SyncRequest<(KeychainKind, u32)> {
+		let min_height = self.inner.latest_checkpoint()
+			.height()
+			.checked_sub(DEEPLY_CONFIRMED)
+			.unwrap_or(0);
+
+		self.inner.start_sync_with_revealed_spks_at(timestamp_secs())
+			.outpoints(self.list_unspent().iter().map(|o| o.outpoint))
+			.txids(self.inner.transactions().filter_map(|tx| {
+				let fresh = match tx.chain_position {
+					ChainPosition::Unconfirmed { .. } => true,
+					ChainPosition::Confirmed { anchor, .. } => {
+						anchor.anchor_block().height >= min_height
+					},
+				};
+				if fresh {
+					Some(tx.tx_node.txid)
+				} else {
+					None
+				}
+			}))
+			.build()
 	}
 
 	#[cfg(feature = "bitcoind-rpc")]
@@ -503,6 +518,19 @@ impl OnchainWallet {
 				self.inner.apply_update(update)?;
 				self.persist().await?;
 				debug!("Finished scanning with esplora");
+			},
+			// Same for electrum
+			#[cfg(feature = "electrum")]
+			ChainSourceClient::Electrum(client) => {
+				debug!("Starting full scan with electrum...");
+				let request = self.inner.start_full_scan_at(timestamp_secs()).build();
+				let client = client.clone();
+				let update = tokio::task::spawn_blocking(move || {
+					client.full_scan(request, STOP_GAP, PARALLEL_REQS, true)
+				}).await.context("electrum scan task panicked")??;
+				self.inner.apply_update(update)?;
+				self.persist().await?;
+				debug!("Finished scanning with electrum");
 			},
 		}
 

@@ -183,6 +183,10 @@ pub enum ChainSourceConfig {
 	Esplora {
 		url: String,
 	},
+	/// Use an electrum server
+	Electrum {
+		url: String,
+	},
 }
 
 #[derive(Serialize, Deserialize)]

@@ -135,7 +135,10 @@ impl DaemonProcess {
 
 	/// Update cached fee rates from the chain source
 	async fn run_fee_rate_update(&self) {
-		if let Err(e) = self.wallet.chain().update_fee_rates(self.wallet.config().fallback_fee_rate).await {
+		let config = self.wallet.config();
+		if let Err(e) = self.wallet.chain().update_fee_rates(
+			config.fallback_fee_rate, config.force_fallback_fee_rate,
+		).await {
 			warn!("An error occured while updating fee rates: {e:#}");
 		}
 	}

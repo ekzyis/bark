@@ -365,7 +365,7 @@ use bitcoin_ext::{BlockHeight, P2TR_DUST, TxStatus};
 use server_rpc::{protos, ServerConnection};
 use server_rpc::client::{ConnectError, CreateEndpointError};
 
-use crate::chain::{ChainSource, ChainSourceSpec};
+use crate::chain::ChainSource;
 use crate::exit::Exit;
 use crate::lock_manager::LockManager;
 use crate::movement::{Movement, MovementId, PaymentMethod};
@@ -387,6 +387,9 @@ compile_error!("features `wasm-web` does not support feature `socks5-proxy");
 
 #[cfg(all(feature = "wasm-web", feature = "bitcoind-rpc"))]
 compile_error!("`wasm-web` does not support the `bitcoind-rpc` feature");
+
+#[cfg(all(feature = "wasm-web", feature = "electrum"))]
+compile_error!("`wasm-web` does not support feature `electrum`");
 
 /// Derivation index for Bark usage
 const BARK_PURPOSE_INDEX: u32 = 350;
@@ -1095,23 +1098,7 @@ impl Wallet {
 			bail!("incorrect mnemonic")
 		}
 
-		let chain_source = if let Some(ref url) = config.esplora_address {
-			ChainSourceSpec::Esplora {
-				url: url.clone(),
-			}
-		} else if let Some(ref url) = config.bitcoind_address {
-			let auth = if let Some(ref c) = config.bitcoind_cookiefile {
-				bitcoin_ext::rpc::Auth::CookieFile(c.clone())
-			} else {
-				bitcoin_ext::rpc::Auth::UserPass(
-					config.bitcoind_user.clone().context("need bitcoind auth config")?,
-					config.bitcoind_pass.clone().context("need bitcoind auth config")?,
-				)
-			};
-			ChainSourceSpec::Bitcoind { url: url.clone(), auth }
-		} else {
-			bail!("Need to either provide esplora or bitcoind info");
-		};
+		let chain_source = config.chain_source()?;
 
 		#[cfg(feature = "socks5-proxy")]
 		let chain_proxy = proxy_for_url(&config.socks5_proxy, chain_source.url())?;
@@ -1717,7 +1704,10 @@ impl Wallet {
 			async {
 				// NB: order matters here, if syncing call fails,
 				// we still want to update the fee rates
-				if let Err(e) = self.inner.chain.update_fee_rates(self.inner.config.fallback_fee_rate).await {
+				if let Err(e) = self.inner.chain.update_fee_rates(
+					self.inner.config.fallback_fee_rate,
+					self.inner.config.force_fallback_fee_rate,
+				).await {
 					warn!("Error updating fee rates: {:#}", e);
 				}
 			},

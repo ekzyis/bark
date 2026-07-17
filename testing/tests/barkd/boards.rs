@@ -30,8 +30,7 @@ async fn board_all_barkd() {
 	// board_all drains the onchain wallet; the gross board amount is the
 	// funded amount minus the onchain tx fee. With deterministic regtest
 	// fees the resulting net amount (after Ark fees) is fixed.
-	let expected_net = sat(98_349);
-	assert_eq!(board.amount, expected_net, "board_all net amount should match expected");
+	assert_eq!(board.amount, sat(98_349), "board_all net amount should match expected");
 
 	let balance_after = barkd.bark_balance().await;
 	assert_eq!(balance_after.pending_board, board.amount, "pending board should match board amount");

@@ -101,12 +101,17 @@ pub struct Config {
 
 	/// The address of the Esplora HTTP REST server to use.
 	///
-	/// Either this or the `bitcoind_address` field has to be provided.
+	/// One of this, `electrum_address` or `bitcoind_address` has to be provided.
 	pub esplora_address: Option<String>,
+
+	/// The address of the electrum server to use (e.g. `ssl://electrum.example.com:50002`).
+	///
+	/// One of this, `esplora_address` or `bitcoind_address` has to be provided.
+	pub electrum_address: Option<String>,
 
 	/// The address of the bitcoind RPC server to use.
 	///
-	/// Either this or the `esplora_address` field has to be provided.
+	/// One of this, `esplora_address` or `electrum_address` has to be provided.
 	/// Either `bitcoind_cookiefile` or `bitcoind_user` and `bitcoind_pass` has to be provided.
 	pub bitcoind_address: Option<String>,
 
@@ -167,6 +172,11 @@ pub struct Config {
 	/// Example for 1 sat/vB: --fallback-fee-rate 250
 	pub fallback_fee_rate: Option<FeeRate>,
 
+	/// Always use [Config::fallback_fee_rate] instead of asking the chain source
+	/// for fee estimates. Meant for deterministic test environments.
+	#[serde(default)]
+	pub force_fallback_fee_rate: bool,
+
 	/// The number of confirmations required before considering a round tx
 	/// fully confirmed
 	///
@@ -207,6 +217,7 @@ impl Config {
 			server_access_token: None,
 			user_agent: None,
 			esplora_address: None,
+			electrum_address: None,
 			bitcoind_address: None,
 			bitcoind_cookiefile: None,
 			bitcoind_user: None,
@@ -218,6 +229,7 @@ impl Config {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(2)),
+			force_fallback_fee_rate: false,
 			round_tx_required_confirmations: 1,
 			offboard_required_confirmations: 2,
 			daemon_sync_interval_secs: 60,
@@ -260,6 +272,10 @@ impl Config {
 			Ok(ChainSourceSpec::Esplora {
 				url: url.clone(),
 			})
+		} else if let Some(ref url) = self.electrum_address {
+			Ok(ChainSourceSpec::Electrum {
+				url: url.clone(),
+			})
 		} else if let Some(ref url) = self.bitcoind_address {
 			let auth = if let Some(ref c) = self.bitcoind_cookiefile {
 				bitcoin_ext::rpc::Auth::CookieFile(c.clone())
@@ -274,7 +290,7 @@ impl Config {
 				auth,
 			})
 		} else {
-			bail!("Need to either provide esplora or bitcoind info");
+			bail!("Need to provide esplora, electrum or bitcoind info");
 		}
 	}
 }

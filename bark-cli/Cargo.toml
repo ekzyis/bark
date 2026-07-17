@@ -30,7 +30,7 @@ barkd-swagger-ui = ["bark-rest/swagger-ui"]
 [dependencies]
 ark-lib = { version = "0.3.0", path = "../lib" }
 bark-json = { version = "0.3.0", path = "../bark-json" }
-bark-wallet = { version = "0.3.0", path = "../bark", default-features = false, features = [ "onchain-bdk", "sqlite", "filestore", "socks5-proxy", "rand", "native", "bitcoind-rpc" ] }
+bark-wallet = { version = "0.3.0", path = "../bark", default-features = false, features = [ "onchain-bdk", "sqlite", "filestore", "socks5-proxy", "rand", "native", "bitcoind-rpc", "electrum" ] }
 bark-bitcoin-ext = { version = "0.3.0", path = "../bitcoin-ext", features = ["rpc-socks5-proxy"] }
 bark-server-rpc = { version = "0.3.0", path = "../server-rpc", default-features = false, features = ["tonic-native", "socks5-proxy"] }
 bark-rest = { version = "0.3.0", path = "../bark-rest", default-features = false }

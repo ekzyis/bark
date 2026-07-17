@@ -119,6 +119,8 @@ Class | Method | HTTP request | Description
  - [ChainSourceConfigOneOf](docs/ChainSourceConfigOneOf.md)
  - [ChainSourceConfigOneOf1](docs/ChainSourceConfigOneOf1.md)
  - [ChainSourceConfigOneOf1Esplora](docs/ChainSourceConfigOneOf1Esplora.md)
+ - [ChainSourceConfigOneOf2](docs/ChainSourceConfigOneOf2.md)
+ - [ChainSourceConfigOneOf2Electrum](docs/ChainSourceConfigOneOf2Electrum.md)
  - [ChainSourceConfigOneOfBitcoind](docs/ChainSourceConfigOneOfBitcoind.md)
  - [ChildTransactionInfo](docs/ChildTransactionInfo.md)
  - [ConnectedResponse](docs/ConnectedResponse.md)

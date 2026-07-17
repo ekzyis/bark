@@ -80,6 +80,16 @@ impl Bark {
 		version.to_string()
 	}
 
+	/// Serialize a bark config, stripping keys unknown to the old bark
+	/// versions used in compat tests.
+	async fn config_toml(config: &Config) -> String {
+		let mut value = toml::Value::try_from(config).expect("config is serializable");
+		if crate::is_bark_version!(<= "0.3.0") {
+			value.as_table_mut().unwrap().remove("force_fallback_fee_rate");
+		}
+		toml::to_string_pretty(&value).expect("config is serializable")
+	}
+
 	/// Creates Bark client with an optional bitcoind daemon.
 	pub async fn new(
 		name: impl AsRef<str>,
@@ -121,7 +131,7 @@ impl Bark {
 			.with_context(|| format!("error creating bark datadir at {}", datadir.display()))?;
 
 		let config_path = datadir.join("config.toml");
-		fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).await
+		fs::write(&config_path, Self::config_toml(&config).await).await
 			.with_context(|| format!("error writing bark config file to {}", config_path.display()))?;
 
 		let mut cmd = Self::cmd();
@@ -380,7 +390,7 @@ impl Bark {
 		config.server_address = srv.ark_url();
 
 		// Write the config
-		let config_str = toml::to_string_pretty(&config).expect("Failed to serialize toml file");
+		let config_str = Self::config_toml(&config).await;
 		fs::remove_file(&config_path).await.expect("Failed to delete config.toml");
 
 		let mut file = fs::File::create(&config_path).await.expect("Failed to create config.toml");

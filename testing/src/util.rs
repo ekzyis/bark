@@ -19,6 +19,9 @@ use crate::daemon::electrs::ElectrsType;
 pub enum TestContextChainSource {
 	BitcoinCore,
 	ElectrsRest(ElectrsType),
+	/// Electrum RPC, served by esplora-electrs (mempool-electrs lacks
+	/// broadcast_package).
+	Electrum,
 }
 
 impl TestContextChainSource {
@@ -27,6 +30,7 @@ impl TestContextChainSource {
 			TestContextChainSource::BitcoinCore => "bitcoind",
 			TestContextChainSource::ElectrsRest(ElectrsType::Esplora) => "esplora",
 			TestContextChainSource::ElectrsRest(ElectrsType::Mempool) => "mempool",
+			TestContextChainSource::Electrum => "electrum",
 		}
 	}
 }
@@ -37,6 +41,7 @@ impl From<String> for TestContextChainSource {
 			"bitcoind" => TestContextChainSource::BitcoinCore,
 			"esplora" => TestContextChainSource::ElectrsRest(ElectrsType::Esplora),
 			"mempool" => TestContextChainSource::ElectrsRest(ElectrsType::Mempool),
+			"electrum" => TestContextChainSource::Electrum,
 			_ => panic!("invalid chain source {}", s),
 		}
 	}

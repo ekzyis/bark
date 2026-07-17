@@ -36,7 +36,7 @@ use crate::util::{
 };
 use crate::{
 	btc, constants, sat, Bark, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs, ElectrsConfig,
-	Lightningd,
+	ElectrsType, Lightningd,
 };
 
 pub mod builders;
@@ -192,24 +192,26 @@ impl TestContext {
 	}
 
 	pub async fn init_central_electrs(&mut self) {
-		let electrs = match get_bark_chain_source_from_env() {
+		let electrs_type = match get_bark_chain_source_from_env() {
 			TestContextChainSource::BitcoinCore => None,
-			TestContextChainSource::ElectrsRest(electrs_type) => {
-				let cfg = ElectrsConfig {
-					network: Network::Regtest,
-					bitcoin_dir: self.bitcoind().datadir(),
-					bitcoin_rpc_port: self.bitcoind().rpc_port(),
-					bitcoin_zmq_port: self.bitcoind().zmq_port(),
-					electrs_dir: self.datadir.join("electrs"),
-					cors: Some("*".to_owned()),
-				};
-				let electrs = Electrs::new(&self.test_name, cfg, electrs_type);
-				electrs.start().await.unwrap();
-				Some(electrs)
-			},
+			TestContextChainSource::ElectrsRest(electrs_type) => Some(electrs_type),
+			TestContextChainSource::Electrum => Some(ElectrsType::Esplora),
 		};
-
-		self.electrs = electrs;
+		self.electrs = if let Some(electrs_type) = electrs_type {
+			let cfg = ElectrsConfig {
+				network: Network::Regtest,
+				bitcoin_dir: self.bitcoind().datadir(),
+				bitcoin_rpc_port: self.bitcoind().rpc_port(),
+				bitcoin_zmq_port: self.bitcoind().zmq_port(),
+				electrs_dir: self.datadir.join("electrs"),
+				cors: Some("*".to_owned()),
+			};
+			let electrs = Electrs::new(&self.test_name, cfg, electrs_type);
+			electrs.start().await.unwrap();
+			Some(electrs)
+		} else {
+			None
+		};
 		self.await_block_count_sync().await
 	}
 
@@ -542,13 +544,20 @@ impl TestContext {
 		srv: &dyn ToArkUrl,
 		bitcoind: Option<&Bitcoind>,
 	) -> bark::Config {
+		let electrs = || self.electrs.as_ref().expect("need either bitcoind or electrs");
+		let use_electrum = matches!(get_bark_chain_source_from_env(), TestContextChainSource::Electrum);
 		#[allow(deprecated)]
 		bark::Config {
 			server_address: srv.ark_url(),
 			server_access_token: None,
 			user_agent: None,
-			esplora_address: if bitcoind.is_none() {
-				Some(self.electrs.as_ref().expect("need either bitcoind or electrs").rest_url())
+			esplora_address: if bitcoind.is_none() && !use_electrum {
+				Some(electrs().rest_url())
+			} else {
+				None
+			},
+			electrum_address: if bitcoind.is_none() && use_electrum {
+				Some(electrs().electrum_url())
 			} else {
 				None
 			},
@@ -563,6 +572,9 @@ impl TestContext {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(5)),
+			// electrs answers electrum fee estimates on regtest (unlike the REST and
+			// bitcoind estimators); force the fallback so fees match across chain sources
+			force_fallback_fee_rate: use_electrum,
 			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
 			daemon_sync_interval_secs: 3,
