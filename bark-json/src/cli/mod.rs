@@ -370,7 +370,7 @@ pub struct LightningReceiveInfo {
 	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
 	pub payment_hash: PaymentHash,
 	/// Lifecycle phase of the receive: `awaiting-payment`, `htlcs-ready`,
-	/// `preimage-revealed`, or `settled`.
+	/// `preimage-revealed`, `delivering`, or `settled`.
 	pub state: String,
 	/// The invoice string, if known.
 	pub invoice: String,
