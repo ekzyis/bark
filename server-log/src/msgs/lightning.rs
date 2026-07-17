@@ -134,6 +134,32 @@ pub struct HtlcSettled {
 impl_slog!(HtlcSettled, DEBUG, "an HTLC was settled");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOnionCalled {
+	pub payment_hash: PaymentHash,
+	pub first_hop_peer_id: PublicKey,
+	pub first_hop_amount_msat: u64,
+	pub delay: u32,
+}
+impl_slog!(SendOnionCalled, DEBUG, "Calling SendOnion for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOnionFailed {
+	pub payment_hash: PaymentHash,
+	pub error: String,
+}
+impl_slog!(SendOnionFailed, DEBUG, "SendOnion failed for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientPathfoundWaitSendPayFailed {
+	pub payment_hash: PaymentHash,
+	/// CLN's failure for the first hop the gateway emitted (the downstream route
+	/// stays opaque without `shared_secrets`).
+	pub error: String,
+}
+impl_slog!(ClientPathfoundWaitSendPayFailed, DEBUG,
+	"waitsendpay reported a failure for a client-pathfound payment");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VtxoBucketPruned {
 	pub threshold: BlockHeight,
 	pub expiration_height: BlockHeight,

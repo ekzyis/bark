@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bitcoin::Amount;
+use bitcoin::secp256k1::PublicKey;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
 use cln_rpc::plugins::hold as hold_plugin;
 use lightning_invoice::Bolt11Invoice;
@@ -46,7 +47,7 @@ use futures::Stream;
 use tokio::sync::{broadcast, Notify, mpsc};
 use tokio_stream::StreamExt;
 use tonic::transport::Uri;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, info, trace, warn, Instrument};
 use ark::VtxoId;
 use ark::lightning::{Bolt12Invoice, Bolt12InvoiceExt, Invoice, Offer, PaymentHash, PaymentStatus, Preimage};
 use ark::mailbox::MailboxIdentifier;
@@ -68,6 +69,32 @@ use crate::database::ln::{
 use crate::telemetry;
 
 use super::payment_handler::PaymentAttemptHandler;
+
+/// A client-computed payment onion plus the clear-text the gateway needs to emit
+/// the first HTLC via CLN `SendOnion`. The gateway learns only these fields,
+/// never the route or destination. The onion bytes are opaque and unverifiable:
+/// what binds them to the collateral is the payment hash the gateway passes to
+/// `SendOnion` (derived from the cosigned HTLC VTXOs, not from this struct), so
+/// an onion built for a different hash fails the first hop's HMAC.
+#[derive(Debug, Clone)]
+pub struct OnionSendPart {
+	pub onion: Vec<u8>,
+	pub first_hop_peer_id: PublicKey,
+	pub first_hop_amount_msat: u64,
+	pub first_hop_cltv: u32,
+}
+
+/// Convert the onion's absolute first-hop CLTV into CLN's relative SendOnion
+/// `delay`. CLN re-bases the emitted CLTV from its own tip plus one (its
+/// `base_expiry`), so the conversion must subtract CLN's height, not the
+/// server's sync tip: any skew between the two shifts the emitted CLTV off
+/// the onion's absolute value (one block short fails the first hop with
+/// `incorrect_cltv_expiry`; one block over erodes the settlement margin
+/// validated at initiate). `saturating_sub` floors at 0 so a stale CLTV
+/// cannot underflow.
+fn onion_first_hop_delay(first_hop_cltv: u32, cln_tip_height: BlockHeight) -> u32 {
+	first_hop_cltv.saturating_sub(cln_tip_height + 1)
+}
 
 /// Handle for the cln manager process.
 pub struct LightningManager {
@@ -251,6 +278,124 @@ impl LightningManager {
 		Ok(())
 	}
 
+	/// The active node's public LN node id, used by clients as their route's
+	/// source node. Reads the pubkey cached in the node's online state rather than
+	/// a live `getinfo`.
+	pub async fn active_node_pubkey(&self) -> Option<PublicKey> {
+		Some(self.active_node()?.pubkey)
+	}
+
+	/// Relay client-computed payment onion(s) via CLN `SendOnion`, recording the
+	/// attempt by `payment_hash` so the prompt listpays sync below (with the
+	/// periodic reconcile loop as fallback) settles it like an xpay. No
+	/// `shared_secrets` are passed, so CLN cannot decode a returned error onion;
+	/// in v1 nobody can (see docs/lightning-client-pathfinding.md). v1 is
+	/// fire-and-forget, no retry.
+	#[tracing::instrument(skip_all, fields(
+		payment_hash = %payment_hash,
+		fronted_amount = %fronted_amount,
+	))]
+	pub async fn send_payment_onion(
+		&self,
+		payment_hash: PaymentHash,
+		// The first-hop total we front, derived from the onion parts (no invoice).
+		fronted_amount: Amount,
+		parts: Vec<OnionSendPart>,
+		sender_mailbox_id: Option<MailboxIdentifier>,
+		htlc_vtxo_ids: &[VtxoId],
+	) -> anyhow::Result<()> {
+		let node = self.active_node().context("no active cln node")?;
+
+		// The delay conversion needs CLN's own height, not our sync tip: CLN
+		// re-bases the emitted CLTV from what its bitcoind reports, so any tip
+		// skew would shift the emitted CLTV (see onion_first_hop_delay).
+		let cln_tip = node.rpc.clone().getinfo(cln_rpc::GetinfoRequest {}).await
+			.context("failed to get info from rpc")?
+			.into_inner().blockheight;
+
+		// Only the caller that creates the attempt may emit: re-emitting would front
+		// a second HTLC for real funds. A re-drive or racing duplicate loses
+		// store_lightning_payment_start's check-and-insert, so skip instead
+		// (same vtxo set only; a different payer's race must error).
+		if let Err(e) = self.db.write(async |t|
+			t.store_lightning_payment_start(node.id, payment_hash, fronted_amount, sender_mailbox_id.as_ref(), htlc_vtxo_ids).await
+		).await {
+			if let Some(mut linked) = self.db.read(async |t|
+				t.get_open_lightning_payment_attempt_htlc_vtxo_ids(payment_hash).await
+			).await? {
+				let mut requested = htlc_vtxo_ids.to_vec();
+				linked.sort_unstable();
+				requested.sort_unstable();
+				if linked == requested {
+					debug!("onion payment already in flight for {payment_hash}; skipping duplicate SendOnion");
+					return Ok(());
+				}
+			}
+			return Err(e);
+		}
+
+		// Reconcile promptly: block on the sendpay result here instead of waiting
+		// for the periodic loop, which sits out CLN's ~20s xpay retry window. The
+		// periodic loop stays as the fallback if this task is interrupted.
+		//
+		// NB SendOnion and waitsendpay MUST be sequenced in one task: waitsendpay on
+		// a hash CLN has no sendpay for yet errors immediately, and the reconcile
+		// would then mark the in-flight attempt Failed, letting the client revoke
+		// its collateral while we've already paid out on LN.
+		const ONION_WAITSENDPAY_TIMEOUT_SECS: u32 = 120;
+		let mut rpc = node.rpc.clone();
+		let xpay_client = node.xpay.clone();
+		let db = self.db.clone();
+		let span = tracing::Span::current();
+		tokio::spawn(async move {
+			for part in parts {
+				// CLN's first-hop delay is relative to its tip; the onion carries the
+				// absolute CLTV, so convert (see onion_first_hop_delay).
+				let delay = onion_first_hop_delay(part.first_hop_cltv, cln_tip);
+				slog!(SendOnionCalled, payment_hash,
+					first_hop_peer_id: part.first_hop_peer_id,
+					first_hop_amount_msat: part.first_hop_amount_msat, delay);
+				let req = cln_rpc::SendonionRequest {
+					onion: part.onion,
+					first_hop: Some(cln_rpc::SendonionFirstHop {
+						id: part.first_hop_peer_id.serialize().to_vec(),
+						amount_msat: Some(cln_rpc::Amount { msat: part.first_hop_amount_msat }),
+						delay,
+					}),
+					payment_hash: payment_hash.to_vec(),
+					shared_secrets: vec![],
+					..Default::default()
+				};
+				if let Err(e) = rpc.send_onion(req).await {
+					slog!(SendOnionFailed, payment_hash, error: format!("{:#}", e));
+				}
+			}
+
+			let req = cln_rpc::WaitsendpayRequest {
+				payment_hash: payment_hash.to_vec(),
+				timeout: Some(ONION_WAITSENDPAY_TIMEOUT_SECS),
+				..Default::default()
+			};
+			// Status is driven by sync_payment_attempt_status (listpays) below, not
+			// this result; we only log the error, since it's the one decodable
+			// failure the gateway has for the first hop it emitted.
+			if let Err(e) = rpc.wait_send_pay(req).await {
+				slog!(ClientPathfoundWaitSendPayFailed, payment_hash, error: format!("{:#}", e));
+			}
+			match db.read(async |t| t.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await).await {
+				Ok(Some(attempt)) => {
+					if let Err(e) = xpay_client.sync_payment_attempt_status(attempt).await {
+						warn!("prompt onion reconcile failed for {}: {:#}", payment_hash, e);
+					}
+				},
+				Ok(None) => {}, // already reconciled to a terminal state
+				Err(e) => warn!("prompt onion reconcile lookup failed for {}: {:#}", payment_hash, e),
+			}
+		}.instrument(span));
+
+		Ok(())
+	}
+
 	/// Kick off a bolt-11 payment on the highest-priority online node.
 	///
 	/// If a hold-invoice subscription already exists for this payment hash,
@@ -285,7 +430,7 @@ impl LightningManager {
 		);
 
 		self.db.write(async |t|
-			t.store_lightning_payment_start(node.id, &invoice, amount, sender_mailbox_id, htlc_vtxo_ids).await
+			t.store_lightning_payment_start(node.id, payment_hash, amount, sender_mailbox_id, htlc_vtxo_ids).await
 		).await?;
 
 		// If there is an existing subscription, it's an intra-Ark lightning
@@ -1079,5 +1224,27 @@ impl LightningManagerProcess {
 				},
 			};
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn onion_first_hop_delay_conversion() {
+		// Absolute CLTV well above the tip → the relative delta CLN re-bases from
+		// (minus the +1 base offset).
+		assert_eq!(onion_first_hop_delay(120, 100), 19);
+		// A smaller margin still yields the correct delta against the server's tip.
+		assert_eq!(onion_first_hop_delay(110, 105), 4);
+		// One above the tip converts to a zero delay, since CLN's base_expiry
+		// is already tip + 1.
+		assert_eq!(onion_first_hop_delay(101, 100), 0);
+		// At or below the tip (reachable under tip skew, even though the
+		// initiate path bounds the CLTV against the server's tip) floors to 0
+		// rather than underflowing.
+		assert_eq!(onion_first_hop_delay(100, 100), 0);
+		assert_eq!(onion_first_hop_delay(50, 100), 0);
 	}
 }
