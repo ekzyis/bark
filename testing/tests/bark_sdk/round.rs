@@ -6,8 +6,21 @@ use bark::movement::MovementStatus;
 use server_rpc::protos;
 
 use ark_testing::{btc, sat, TestContext};
-use ark_testing::constants::ROUND_CONFIRMATIONS;
+use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient, Captaind};
+
+/// Blocks to mine to bring the chain into bark's
+/// `vtxo_refresh_expiry_threshold` window (12 blocks before expiry on
+/// regtest) while staying clearly before expiry so the server's watchman
+/// does not sweep the on-chain board utxo before the refresh round
+/// completes. Panics with a clear message if `vtxo_lifetime` is too
+/// small instead of silently underflowing into a wrap-around.
+fn blocks_to_refresh_window(vtxo_lifetime: u16) -> u32 {
+	(vtxo_lifetime as u32)
+		.checked_sub(BOARD_CONFIRMATIONS)
+		.and_then(|v| v.checked_sub(6))
+		.expect("vtxo_lifetime must be >= BOARD_CONFIRMATIONS + 6 for the refresh-window tests")
+}
 
 /// A captaind proxy that rejects any round submission — interactive
 /// (`submit_payment`) or delegated (`submit_round_participation`) — whose inputs
@@ -156,8 +169,10 @@ async fn manual_maintenance_refresh_drops_server_rejected_vtxo() {
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
 	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(&ctx, &srv).await;
 
-	// Age both vtxos so they are due for refresh.
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+	// Age both vtxos into bark's refresh window but stay before expiry so the
+	// server's watchman does not sweep them on-chain (which would now make
+	// check_spendable reject the healthy input too and defeat the test).
+	ctx.generate_blocks(blocks_to_refresh_window(srv.config().vtxo_lifetime)).await;
 
 	// `maintenance_refresh` blocks until the round it joins finishes, so trigger a round
 	// alongside it (after a short delay so it subscribes first). It should submit
@@ -244,16 +259,22 @@ async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
 	let (wallet, _proxy, bad_id, good_id) = setup_bark_sdk_with_rejected_vtxo(&ctx, &srv).await;
 
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+	// Age both vtxos into bark's refresh window but stay before expiry so the
+	// server's watchman does not sweep them on-chain (which would now make
+	// check_spendable reject the healthy input too and defeat the test).
+	ctx.generate_blocks(blocks_to_refresh_window(srv.config().vtxo_lifetime)).await;
 	wallet.maybe_schedule_maintenance_refresh_delegated().await
 		.expect("delegated maintenance should schedule a refresh, dropping the rejected input");
 	srv.trigger_round().await;
 
-	// Confirm the round and sync until the refresh settles: `good` is forfeited and replaced
-	// by the round output (back to two spendable vtxos), while `bad` is left untouched.
-	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	// Sync until the refresh settles: `good` is forfeited and replaced by the round output
+	// (back to two spendable vtxos), while `bad` is left untouched. The server picks up
+	// delegated participations only after `round_submit_time` (5s), so we mine blocks
+	// slowly here: mining too fast pushes the chain past expiry before the round processes
+	// the participation, which would let the watchman sweep `good` on-chain and trip the
+	// new `check_spendable` rejection on the healthy input too.
 	let mut refreshed = false;
-	for _ in 0..100 {
+	for i in 0..200 {
 		wallet.sync().await;
 		let ids = wallet.spendable_vtxos().await.expect("list vtxos")
 			.into_iter().map(|v| v.id()).collect::<Vec<_>>();
@@ -261,7 +282,9 @@ async fn maintenance_refresh_delegated_drops_server_rejected_vtxo() {
 			refreshed = true;
 			break;
 		}
-		ctx.generate_blocks(1).await;
+		if i % 5 == 0 {
+			ctx.generate_blocks(1).await;
+		}
 		tokio::time::sleep(Duration::from_millis(200)).await;
 	}
 

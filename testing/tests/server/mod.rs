@@ -1398,7 +1398,7 @@ async fn should_refuse_oor_input_vtxo_that_is_being_exited() {
 	let err = bark.try_send_oor(&bark2.address().await, sat(100_000), false).await
 		.expect_err("Server should refuse oor").to_alt_string();
 	assert!(err.contains(
-		&format!("bad user input: cannot spend vtxo that is already exited: {}", vtxo_a.id)
+		&format!("bad user input: vtxo {} is dead on-chain by tx", vtxo_a.id)
 	), "err: {err}");
 }
 
@@ -1628,10 +1628,12 @@ async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 		async { bark.try_refresh_all_no_retry().await.unwrap_err().to_alt_string() },
 		srv.trigger_round(),
 	);
-	// The round path now reports unusable inputs (carrying the offending vtxo id
-	// in the gRPC `identifiers` metadata) rather than the legacy per-vtxo badarg.
+	// The round path wraps `check_spendable` failures into a generic
+	// "input vtxo(s) not spendable" with the offending ids in the gRPC
+	// `identifiers` metadata rather than propagating the per-vtxo
+	// `is dead on-chain by tx` message verbatim.
 	assert!(
-		err.contains("already exited") && err.contains(&vtxo_a.id.to_string()),
+		err.contains("not spendable") && err.contains(&vtxo_a.id.to_string()),
 		"err: {err:#}",
 	);
 }

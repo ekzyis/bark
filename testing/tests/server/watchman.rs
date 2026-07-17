@@ -2,6 +2,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bitcoin::Txid;
+use bitcoin::hashes::Hash;
 use log::{error, warn};
 use parking_lot::Mutex;
 use bitcoincore_rpc::RpcApi;
@@ -12,8 +14,8 @@ use bitcoin_ext::TxStatus;
 use server::config::OptionalService;
 use server::vtxopool::VtxoTarget;
 use server_log::{
-	ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, ProgressBroadcast,
-	ProgressCpfpFailure,
+	ClaimBroadcast, ClaimBroadcastFailure, ClaimChunkBroadcastFailure, OnchainSpentKindResolved,
+	ProgressBroadcast, ProgressCpfpFailure,
 };
 
 use ark_testing::{TestContext, btc, is_bark_version, require_bark_version, sat};
@@ -973,4 +975,206 @@ async fn watchman_defends_multi_input_offboard_exit() {
 	let stolen = offboard_exit_attack("server/watchman_defends_multi_input_offboard_exit", 2).await;
 	assert_eq!(stolen, sat(0),
 		"multi-input offboard double-spend was NOT prevented; attacker stole {}", stolen);
+}
+
+/// Drain `log` until an event matching both `expected_kind` and
+/// `expected_txid` is seen, then return it. The watchman emits a slog
+/// for every txid it classifies (including unrelated `continuation`s
+/// from prior refreshes), so the caller has to bind the assertion to
+/// the specific spend it triggered — otherwise the loop can return on
+/// an earlier, unrelated event.
+async fn wait_for_onchain_spent_kind(
+	log: &mut tokio::sync::mpsc::UnboundedReceiver<OnchainSpentKindResolved>,
+	expected_kind: &str,
+	expected_txid: Txid,
+) -> OnchainSpentKindResolved {
+	loop {
+		let ev = log.recv().wait_millis(15_000).await
+			.expect("no on-chain spent kind resolution");
+		if ev.onchain_spent_kind == expected_kind && ev.onchain_spent_txid == expected_txid {
+			return ev;
+		}
+	}
+}
+
+/// Verify that onchain_spent_kind is correctly resolved to Swept after a server claim.
+#[tokio::test]
+async fn onchain_spent_kind_resolved_as_swept_after_claim() {
+	let ctx = TestContext::new("server/onchain_spent_kind_swept").await;
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+		cfg.watchman = OptionalService::Disabled;
+		cfg.vtxo_lifetime = 144;
+		cfg.vtxopool.vtxo_targets = vec![];
+	}).create().await;
+	let failures = WatchmanFailureCollector::default();
+	let wm = ctx.watchmand("watchman").cfg(|cfg| {
+		cfg.watchman.process_interval = Duration::from_secs(15 * 60);
+	}).create(&srv).await;
+	wm.add_slog_handler(failures.clone());
+
+	let mut log_claim = wm.subscribe_log::<ClaimBroadcast>();
+	let mut log_spent_kind = wm.subscribe_log::<OnchainSpentKindResolved>();
+	let bark1 = ctx.bark("bark1", &srv).funded(sat(200_000)).create().await;
+
+	// Board and refresh
+	let _ = bark1.board(sat(100_000)).await;
+	ctx.generate_blocks(2 * BOARD_CONFIRMATIONS).await;
+	let _ = bark1.offchain_balance().await;
+	ctx.refresh_all(&srv, &[&bark1]).await;
+
+	// Expire the board
+	let tip = ctx.generate_blocks(
+		srv.config().vtxo_lifetime as u32 - 2 * BOARD_CONFIRMATIONS + 2,
+	).await;
+	wm.wait_for_sync_height(tip as u32).await;
+
+	// Trigger sweep — watchman claims expired board
+	wm.trigger_sweep().await;
+	let claim = log_claim.recv().wait_millis(15000).await.expect("no claim log");
+
+	// Confirm the claim tx and let watchman resolve onchain_spent_kind
+	let tip = ctx.generate_blocks(1).await;
+	wm.wait_for_sync_height(tip).await;
+	wm.trigger_sweep().await;
+
+	// Bind to the claim tx's txid so we don't return on the unrelated
+	// `continuation` slog emitted by the earlier board→round refresh.
+	let resolved = wait_for_onchain_spent_kind(
+		&mut log_spent_kind, "swept", claim.txid,
+	).await;
+	assert!(resolved.vtxo_count > 0);
+
+	failures.assert_empty();
+}
+
+/// Verify that onchain_spent_kind is correctly resolved to Continuation
+/// when the on-chain spend is a server-broadcast progress tx (the OOR
+/// tx whose txid matches the vtxo's oor_spent_txid).
+#[tokio::test]
+async fn onchain_spent_kind_resolved_as_continuation_after_progress() {
+	let ctx = TestContext::new("server/onchain_spent_kind_continuation").await;
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+		cfg.watchman = OptionalService::Disabled;
+		cfg.vtxopool.vtxo_targets = vec![];
+	}).create().await;
+	let failures = WatchmanFailureCollector::default();
+	let wm = ctx.watchmand("watchman").cfg(|cfg| {
+		cfg.watchman.process_interval = Duration::from_secs(15 * 60);
+	}).create(&srv).await;
+	wm.add_slog_handler(failures.clone());
+
+	// Fund the watchman wallet upfront so it can pay CPFP fees for the progress tx.
+	ctx.bitcoind().fund_addr(wm.wait_wallet_address().await, sat(100_000)).await;
+
+	// Both barks board and refresh together so both have confirmed round vtxos.
+	let bark1 = ctx.bark("bark1", &srv).funded(sat(500_000)).create().await;
+	let bark2 = ctx.bark("bark2", &srv).funded(sat(500_000)).create().await;
+	bark1.board_and_confirm_and_register(&ctx, sat(200_000)).await;
+	bark2.board_and_confirm_and_register(&ctx, sat(200_000)).await;
+	ctx.refresh_all(&srv, &[&bark1, &bark2]).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	bark1.sync().await;
+	bark2.sync().await;
+
+	// Clone bark1 before the OOR — bark1_old retains the stale round vtxo state
+	// so we can later trigger a malicious exit to force the watchman to broadcast
+	// the OOR tx as a progress step.
+	let bark1_old = bark1.full_clone("bark1_old").await;
+
+	// bark1 sends an OOR payment to bark2; the server co-signs and records the OOR tx,
+	// marking bark1's round vtxo as OOR-spent (oor_spent_txid = the OOR txid).
+	bark1.send_oor(bark2.address().await, sat(50_000)).await;
+	bark2.sync().await;
+
+	// bark2 refreshes the received OOR vtxo so the server stores the signed OOR
+	// tx and marks server_may_own_descendant on bark1's round vtxo exit tx.
+	ctx.refresh_all(&srv, &[&bark2]).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	bark2.sync().await;
+
+	// bark1_old, with the stale round vtxo, starts a malicious exit.
+	bark1_old.start_exit_all().await;
+	progress_exit_until_awaiting_delta(&ctx, &bark1_old).await;
+
+	// Advance past watchman's progress grace period so it broadcasts the OOR tx
+	// as a checkpoint progress step. The broadcast tx's txid equals oor_spent_txid.
+	let tip = ctx.generate_blocks(wm.config().watchman.progress_grace_period as u32).await;
+	wm.wait_for_sync_height(tip).await;
+
+	let mut log_progress = wm.subscribe_log::<ProgressBroadcast>();
+	let mut log_spent_kind = wm.subscribe_log::<OnchainSpentKindResolved>();
+	wm.trigger_sweep().await;
+	let progress = log_progress.recv().wait_millis(15_000).await.expect("no progress broadcast");
+	ctx.await_transactions_across_nodes([progress.cpfp_txid], [wm.bitcoind().as_ref()]).await;
+
+	// Confirm the progress tx and let the watchman resolve the kind.
+	let tip = ctx.generate_blocks(1).await;
+	wm.wait_for_sync_height(tip).await;
+	wm.trigger_sweep().await;
+
+	// The watchman's progress broadcast, once confirmed, marks bark1's
+	// round vtxo as Continuation since the on-chain tx txid matches its
+	// oor_spent_txid. Bind to that specific txid so we don't return on
+	// an earlier `continuation` slog from a board→round refresh.
+	let resolved = wait_for_onchain_spent_kind(
+		&mut log_spent_kind, "continuation", progress.txid,
+	).await;
+	assert!(resolved.vtxo_count > 0);
+
+	failures.assert_empty();
+}
+
+/// Verify that onchain_spent_kind is correctly resolved to Exited after a user exit.
+///
+/// TODO: re-enable once we have a fixture that actually produces an
+/// off-plan on-chain spend. With the new direct-only `onchain_spent_txid`
+/// semantics, a bark-side unilateral exit is a chain of continuations
+/// (the user broadcasts the pre-signed tree, every txid matches the
+/// vtxo's `oor_spent_txid`). The previous version of this test only
+/// fired "exited" because the cascade was wrongly poisoning descendants
+/// with the parent's txid; that behavior is gone now.
+#[ignore]
+#[tokio::test]
+async fn onchain_spent_kind_resolved_as_exited_after_user_exit() {
+	let ctx = TestContext::new("server/onchain_spent_kind_exited").await;
+	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {
+		cfg.watchman = OptionalService::Disabled;
+		cfg.vtxo_lifetime = 144;
+		cfg.vtxopool.vtxo_targets = vec![];
+	}).create().await;
+	let failures = WatchmanFailureCollector::default();
+	let wm = ctx.watchmand("watchman").cfg(|cfg| {
+		cfg.watchman.process_interval = Duration::from_secs(15 * 60);
+	}).create(&srv).await;
+	wm.add_slog_handler(failures.clone());
+
+	let mut log_spent_kind = wm.subscribe_log::<OnchainSpentKindResolved>();
+	let bark1 = ctx.bark("bark1", &srv).funded(sat(500_000)).create().await;
+
+	// Board and get into a round
+	let _ = bark1.board(sat(200_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	bark1.sync().await;
+	ctx.refresh_all(&srv, &[&bark1]).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	bark1.sync().await;
+
+	// User exits
+	bark1.start_exit_all().await;
+	complete_exit(&ctx, &bark1).await;
+
+	// Let watchman detect the exit
+	let tip = ctx.generate_blocks(1).await;
+	wm.wait_for_sync_height(tip).await;
+	wm.trigger_sweep().await;
+
+	// TODO: the test is `#[ignore]`'d (see the test-level TODO) until a
+	// fixture that actually produces an off-plan exit is in place. When
+	// re-enabling, replace the sentinel below with the real exit txid.
+	let resolved = wait_for_onchain_spent_kind(
+		&mut log_spent_kind, "exited", Txid::all_zeros(),
+	).await;
+	assert!(resolved.vtxo_count > 0);
+
+	failures.assert_empty();
 }

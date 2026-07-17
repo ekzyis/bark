@@ -21,6 +21,19 @@ use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::FutureExt;
 
+/// Blocks to mine to bring the chain into bark's
+/// `vtxo_refresh_expiry_threshold` window (12 blocks before expiry on
+/// regtest) while staying clearly before expiry so the server's watchman
+/// does not sweep the on-chain board utxo before the refresh round
+/// completes. Panics with a clear message if `vtxo_lifetime` is too
+/// small instead of silently underflowing into a wrap-around.
+fn blocks_to_refresh_window(vtxo_lifetime: u16) -> u32 {
+	(vtxo_lifetime as u32)
+		.checked_sub(BOARD_CONFIRMATIONS)
+		.and_then(|v| v.checked_sub(6))
+		.expect("vtxo_lifetime must be >= BOARD_CONFIRMATIONS + 6 for the refresh-window tests")
+}
+
 #[tokio::test]
 async fn large_round() {
 	let ctx = TestContext::new("bark/large_round").await;
@@ -228,8 +241,7 @@ async fn delegated_maintenance_refresh() {
 	// Board funds and confirm
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
-	// Let vtxo almost expire so it needs refresh
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+	ctx.generate_blocks(blocks_to_refresh_window(srv.config().vtxo_lifetime)).await;
 
 	// Call delegated maintenance - should return immediately
 	bark.maintain_delegated().await;
@@ -491,8 +503,7 @@ async fn stepwise_round() {
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
 	bark.board_and_confirm_and_register(&ctx, sat(800_000)).await;
 
-	// let vtxo almost expire
-	ctx.generate_blocks(srv.config().vtxo_lifetime as u32 - BOARD_CONFIRMATIONS).await;
+	ctx.generate_blocks(blocks_to_refresh_window(srv.config().vtxo_lifetime)).await;
 
 	let bark = bark.client().await; // explicitly override name to avoid cli usage
 

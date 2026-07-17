@@ -31,6 +31,7 @@ use ark::mailbox::MailboxType;
 use ark::VtxoId;
 use ark::rounds::RoundSeq;
 
+use crate::database::{OnchainSpentKind, SpendState};
 use crate::database::ln::{LightningHtlcSubscriptionStatus, LightningPaymentStatus};
 use crate::ln::node_manager::NodeStateKind;
 use crate::round::RoundStateKind;
@@ -304,6 +305,11 @@ struct Metrics {
 	fee_rate_gauge: Gauge<f64>,
 	fee_rate_using_fallback_gauge: Gauge<u64>,
 	tokio_runtime_delay_histogram: Histogram<u64>,
+	vtxo_onchain_spent_gauge: Gauge<u64>,
+	vtxo_active_gauge: Gauge<u64>,
+	vtxo_voided_gauge: Gauge<u64>,
+	vtxo_state_gauge: Gauge<u64>,
+	vtxo_expired_unspent_gauge: Gauge<u64>,
 	global_labels: Vec<KeyValue>,
 }
 
@@ -565,6 +571,23 @@ impl Metrics {
 			.with_boundaries(vec![100.0, 105.0, 110.0, 125.0, 150.0, 200.0, 300.0, 500.0, 1000.0, 2000.0, 5000.0])
 			.build();
 
+		// vtxo on-chain spend / state metrics
+		let vtxo_onchain_spent_gauge = meter.u64_gauge("vtxo_onchain_spent")
+			.with_description("On-chain-spent vtxo volume and count by kind (continuation/swept/exited/pending)")
+			.build();
+		let vtxo_active_gauge = meter.u64_gauge("vtxo_active")
+			.with_description("Vtxo volume and count whose on-chain output is still unspent")
+			.build();
+		let vtxo_voided_gauge = meter.u64_gauge("vtxo_voided")
+			.with_description("Forfeit descendants killed by a Swept/Exited ancestor (onchain_dead_by_txid set, onchain_spent_txid NULL)")
+			.build();
+		let vtxo_state_gauge = meter.u64_gauge("vtxo_state")
+			.with_description("Vtxo volume and count by spend_state")
+			.build();
+		let vtxo_expired_unspent_gauge = meter.u64_gauge("vtxo_expired_unspent")
+			.with_description("Expired vtxos whose on-chain output is still unspent")
+			.build();
+
 		// log the current server version
 		meter.u64_counter("server_version_counter").build().add(
 			1u64, &[
@@ -645,6 +668,11 @@ impl Metrics {
 			fee_rate_gauge,
 			fee_rate_using_fallback_gauge,
 			tokio_runtime_delay_histogram,
+			vtxo_onchain_spent_gauge,
+			vtxo_active_gauge,
+			vtxo_voided_gauge,
+			vtxo_state_gauge,
+			vtxo_expired_unspent_gauge,
 			global_labels,
 		}
 	}
@@ -1207,6 +1235,63 @@ pub fn record_tokio_runtime_delay(actual_ms: u64) {
 	if let Some(m) = TELEMETRY.get() {
 		m.tokio_runtime_delay_histogram.record(actual_ms, m.global_labels());
 	}
+}
+
+pub fn set_vtxo_metrics(metrics: &crate::database::watchman::VtxoMetrics) {
+	let Some(m) = TELEMETRY.get() else { return };
+
+	// Record `count` and `volume` to the same gauge with the same
+	// caller-supplied attributes plus an ATTRIBUTE_TYPE tag.
+	let record = |gauge: &Gauge<u64>, extra: &[KeyValue], count: u64, volume: u64| {
+		gauge.record(count, &m.with_global_labels(
+			extra.iter().cloned().chain([KeyValue::new(ATTRIBUTE_TYPE, "count")]),
+		));
+		gauge.record(volume, &m.with_global_labels(
+			extra.iter().cloned().chain([KeyValue::new(ATTRIBUTE_TYPE, "volume")]),
+		));
+	};
+
+	// On-chain spend volume/count by kind. `continuation` = server
+	// progressed the vtxo via an OOR tx (value still in protocol);
+	// `swept` = server drained to wallet; `exited` = user exit;
+	// `pending` = on-chain spend detected but watchman hasn't
+	// classified it yet.
+	//
+	// Iterate a canonical list so missing buckets are reset to zero,
+	// otherwise a previously-reported series would stay at its last
+	// non-zero value once the underlying group disappears.
+	let kind_labels = OnchainSpentKind::ALL.iter()
+		.map(|k| k.as_str())
+		.chain(std::iter::once(OnchainSpentKind::PENDING_LABEL));
+	for label in kind_labels {
+		let (count, volume) = metrics.by_onchain_spent_kind.iter()
+			.find(|(k, _, _)| k == label)
+			.map(|(_, c, v)| (*c, *v))
+			.unwrap_or((0, 0));
+		record(&m.vtxo_onchain_spent_gauge,
+			&[KeyValue::new(ATTRIBUTE_KIND, label)], count, volume);
+	}
+
+	// Vtxos whose on-chain output is still unspent.
+	record(&m.vtxo_active_gauge, &[], metrics.active_count, metrics.active_volume);
+
+	// Forfeit descendants whose lineage was killed by a Swept/Exited ancestor.
+	record(&m.vtxo_voided_gauge, &[], metrics.voided_count, metrics.voided_volume);
+
+	// Volume/count by spend_state. Same canonical-list rationale as above.
+	for state in SpendState::ALL {
+		let label = state.as_str();
+		let (count, volume) = metrics.by_state.iter()
+			.find(|(s, _, _)| s == label)
+			.map(|(_, c, v)| (*c, *v))
+			.unwrap_or((0, 0));
+		record(&m.vtxo_state_gauge,
+			&[KeyValue::new(ATTRIBUTE_STATUS, label)], count, volume);
+	}
+
+	// Expired but still on-chain-unspent
+	record(&m.vtxo_expired_unspent_gauge, &[],
+		metrics.expired_unspent_count, metrics.expired_unspent_volume);
 }
 
 /// An extention trait for span tracing.

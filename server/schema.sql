@@ -55,6 +55,17 @@ CREATE TYPE public.mailbox_type AS ENUM (
 
 
 --
+-- Name: onchain_spent_kind; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.onchain_spent_kind AS ENUM (
+    'continuation',
+    'swept',
+    'exited'
+);
+
+
+--
 -- Name: spend_state; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -410,6 +421,7 @@ BEGIN
 		lightning_htlc_subscription_id, banned_until_height,
 		spend_state,
 		frontier_at, confirmed_height, onchain_spent_height, onchain_spent_txid,
+		onchain_dead_by_txid, onchain_spent_kind,
 		created_at, updated_at
 	) VALUES (
 		OLD.id, OLD.vtxo_id, OLD.vtxo_txid, OLD.vtxo, OLD.expiry, OLD.exit_delta, OLD.policy_type, OLD.policy,
@@ -418,6 +430,7 @@ BEGIN
 		OLD.lightning_htlc_subscription_id, OLD.banned_until_height,
 		OLD.spend_state,
 		OLD.frontier_at, OLD.confirmed_height, OLD.onchain_spent_height, OLD.onchain_spent_txid,
+		OLD.onchain_dead_by_txid, OLD.onchain_spent_kind::TEXT,
 		OLD.created_at, OLD.updated_at
 	);
 
@@ -1235,7 +1248,9 @@ CREATE TABLE public.vtxo (
     frontier_at timestamp with time zone,
     confirmed_height integer,
     onchain_spent_height integer,
-    onchain_spent_txid text
+    onchain_spent_txid text,
+    onchain_dead_by_txid text,
+    onchain_spent_kind public.onchain_spent_kind
 );
 
 
@@ -1267,7 +1282,9 @@ CREATE TABLE public.vtxo_history (
     frontier_at timestamp with time zone,
     confirmed_height integer,
     onchain_spent_height integer,
-    onchain_spent_txid text
+    onchain_spent_txid text,
+    onchain_dead_by_txid text,
+    onchain_spent_kind text
 );
 
 
@@ -1997,6 +2014,13 @@ CREATE UNIQUE INDEX sweep_txid_pending_uix ON public.sweep USING btree (txid) IN
 
 
 --
+-- Name: vtxo_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_amount_ix ON public.vtxo USING btree (amount) WHERE (onchain_dead_by_txid IS NULL);
+
+
+--
 -- Name: vtxo_created_at_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2008,6 +2032,34 @@ CREATE INDEX vtxo_created_at_ix ON public.vtxo USING btree (created_at);
 --
 
 CREATE INDEX vtxo_mailbox_unblinded_mailbox_id_checkpoint_ix ON public.mailbox USING btree (unblinded_mailbox_id, checkpoint);
+
+
+--
+-- Name: vtxo_onchain_dead_by_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_dead_by_txid_ix ON public.vtxo USING btree (onchain_dead_by_txid) WHERE (onchain_dead_by_txid IS NOT NULL);
+
+
+--
+-- Name: vtxo_onchain_spent_kind_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_spent_kind_amount_ix ON public.vtxo USING btree (onchain_spent_kind) INCLUDE (amount) WHERE (onchain_spent_height IS NOT NULL);
+
+
+--
+-- Name: vtxo_onchain_spent_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_onchain_spent_txid_ix ON public.vtxo USING btree (onchain_spent_txid) WHERE (onchain_spent_txid IS NOT NULL);
+
+
+--
+-- Name: vtxo_oor_spent_txid_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_oor_spent_txid_ix ON public.vtxo USING btree (oor_spent_txid) WHERE (oor_spent_txid IS NOT NULL);
 
 
 --
@@ -2025,6 +2077,13 @@ CREATE INDEX vtxo_pool_vtxo_id_ix ON public.vtxo_pool USING btree (vtxo_id);
 
 
 --
+-- Name: vtxo_spend_state_amount_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_spend_state_amount_ix ON public.vtxo USING btree (spend_state) INCLUDE (amount);
+
+
+--
 -- Name: vtxo_spendable_ix; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2036,6 +2095,13 @@ CREATE INDEX vtxo_spendable_ix ON public.vtxo USING btree (((oor_spent_txid IS N
 --
 
 CREATE INDEX vtxo_txid_ix ON public.vtxo USING btree (vtxo_txid);
+
+
+--
+-- Name: vtxo_unspent_expiry_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vtxo_unspent_expiry_ix ON public.vtxo USING btree (expiry) INCLUDE (amount) WHERE (onchain_dead_by_txid IS NULL);
 
 
 --

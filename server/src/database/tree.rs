@@ -9,6 +9,7 @@ use ark::{ProtocolEncoding, ServerVtxo, VtxoId};
 use ark::vtxo::{Bare, Full};
 
 use super::model::{SpendState, VirtualTransaction};
+use super::watchman;
 
 // -- Update structs --
 
@@ -422,7 +423,9 @@ impl VtxoTreeUpdate {
 /// Execution order:
 /// 1. Upsert virtual transactions
 /// 2. Insert VTXOs (with ON CONFLICT DO NOTHING)
-/// 3. Update existing VTXOs (mark spent, forfeited, claimed)
+/// 3. Propagate `onchain_dead_by_txid` from dead parents to newly
+///    inserted children
+/// 4. Update existing VTXOs (mark spent, forfeited, claimed)
 ///
 /// Returns the number of VTXO rows actually inserted by step 2. Callers
 /// gate fresh-vs-retry behaviour on this: `> 0` means at least one new
@@ -436,9 +439,79 @@ pub async fn execute_vtxo_tree_update(
 
 	upsert_virtual_transactions(tx, &update.tx_inserts).await?;
 	let inserted = insert_vtxos(tx, &update.vtxo_inserts).await?;
+	propagate_onchain_dead(tx, &update.vtxo_inserts).await?;
 	apply_vtxo_updates(tx, &update.vtxo_updates).await?;
 
 	Ok(inserted)
+}
+
+/// Inherit `onchain_dead_by_txid` from parent vtxos to newly inserted
+/// children whose lineage is dead. A parent qualifies when its
+/// `onchain_dead_by_txid` is set AND that marker came from a
+/// non-continuation spend — i.e. the parent's `onchain_spent_txid` was
+/// either unset (parent is itself a cascade-marked descendant) or
+/// differs from the parent's `oor_spent_txid` (parent is a Swept /
+/// Exited root). Continuation roots leave new children untouched: those
+/// children are alive on-chain.
+///
+/// Locks the parent vtxo rows to serialize against `register_vtxo_spend`,
+/// which locks the same rows via its UPDATE. Walks the chain in a loop
+/// (rather than a recursive CTE) so each iteration takes a fresh
+/// snapshot and picks up rows committed by concurrent transactions; see
+/// the cascade in `register_vtxo_spend` for the same rationale.
+async fn propagate_onchain_dead(
+	tx: &tokio_postgres::Transaction<'_>,
+	vi: &VtxoInserts,
+) -> anyhow::Result<()> {
+	if vi.is_empty() { return Ok(()) }
+
+	let vtxo_txids: Vec<&str> = vi.vtxo_txids.iter().map(|s| s.as_str()).collect();
+
+	tx.execute("
+		SELECT vtxo_id
+		FROM vtxo
+		WHERE oor_spent_txid = ANY($1::text[])
+		FOR UPDATE
+	", &[&vtxo_txids]).await.context("failed to lock parent vtxos")?;
+
+	let mut iterations = 0u64;
+	let mut rows_total = 0u64;
+	loop {
+		if iterations >= watchman::CASCADE_HARD_LIMIT {
+			bail!("propagate_onchain_dead cascade exceeded {} iterations",
+				watchman::CASCADE_HARD_LIMIT);
+		}
+		iterations += 1;
+		// Continuation roots have onchain_dead_by_txid = onchain_spent_txid
+		// = oor_spent_txid, so the `IS DISTINCT FROM oor_spent_txid` guard
+		// keeps continuation parents from propagating to their (alive)
+		// children. Cascade-marked descendants have
+		// onchain_spent_txid IS NULL, which is DISTINCT from any non-null
+		// oor_spent_txid, so they propagate transparently.
+		let n = tx.execute("
+			UPDATE vtxo AS child
+			SET onchain_dead_by_txid = parent.onchain_dead_by_txid,
+				updated_at = NOW()
+			FROM vtxo AS parent
+			WHERE parent.oor_spent_txid IS NOT NULL
+			AND child.vtxo_txid = parent.oor_spent_txid
+			AND child.onchain_dead_by_txid IS NULL
+			AND parent.onchain_dead_by_txid IS NOT NULL
+			AND parent.onchain_spent_txid IS DISTINCT FROM parent.oor_spent_txid
+		", &[]).await.context("failed to propagate onchain_dead_by_txid")?;
+		rows_total += n;
+		if n == 0 {
+			break;
+		}
+	}
+	if iterations > watchman::CASCADE_SOFT_THRESHOLD {
+		slog!(OnchainSpendCascadeDeep,
+			site: "propagate_onchain_dead".to_string(),
+			iterations: iterations,
+			rows_total: rows_total,
+		);
+	}
+	Ok(())
 }
 
 async fn upsert_virtual_transactions(

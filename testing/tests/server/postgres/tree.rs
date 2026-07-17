@@ -6,6 +6,7 @@ use ark::ServerVtxo;
 use ark::test_util::VTXO_VECTORS;
 
 use server::database::Db;
+use server::database::{OnchainSpentKind, SpendState};
 use server::database::tree::VtxoTreeUpdate;
 
 use ark_testing::TestContext;
@@ -385,4 +386,285 @@ async fn claim_is_idempotent() {
 	let update = VtxoTreeUpdate::new()
 		.mark_vtxos_claimed([vtxo.id()]);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("idempotent claim");
+}
+
+// -- On-chain spend status tests --
+
+/// register_vtxo_spend sets onchain_dead_by_txid on the directly-spent
+/// vtxo (= the spending txid).
+#[tokio::test]
+async fn onchain_spent_sets_dead_by_txid_on_root() {
+	let (_ctx, db) = test_db("onchain_spent_sets_dead_by_txid_on_root").await;
+
+	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	db.write(async |t| t.upsert_vtxos(&[vtxo.clone()]).await).await.unwrap();
+	db.write(async |t| t.add_vtxo_to_frontier(vtxo.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(vtxo.id(), 100).await).await.unwrap();
+
+	let spend_txid = dummy_txid(0xaa);
+	db.write(async |t| t.register_vtxo_spend(vtxo.id(), 101, spend_txid).await).await.unwrap();
+
+	let state = db.read(async |t| t.get_server_vtxo_by_id(vtxo.id()).await).await.unwrap();
+	assert_eq!(state.onchain_dead_by_txid, Some(spend_txid));
+}
+
+/// Non-continuation spend (txid != oor_spent_txid) cascades
+/// onchain_dead_by_txid to forfeit descendants.
+#[tokio::test]
+async fn onchain_dead_by_txid_cascades_to_forfeits() {
+	let (_ctx, db) = test_db("onchain_dead_by_txid_cascades_to_forfeits").await;
+
+	let input = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	let forfeit_txid = dummy_txid(0xbb);
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([input.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(input.id(), forfeit_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let forfeit_vtxo = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
+	db.write(async |t| {
+		t.execute(&format!("
+			INSERT INTO vtxo (vtxo_id, vtxo_txid, vtxo, expiry, exit_delta, policy_type, policy,
+				server_pubkey, amount, anchor_point, spend_state, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{}', NOW(), NOW())
+		", SpendState::RoundForfeit), &[
+			&forfeit_vtxo.id().to_string(),
+			&forfeit_txid.to_string(),
+			&ark::ProtocolEncoding::serialize(&forfeit_vtxo),
+			&(forfeit_vtxo.expiry_height() as i32),
+			&(forfeit_vtxo.exit_delta() as i32),
+			&forfeit_vtxo.policy_type().to_string(),
+			&ark::ProtocolEncoding::serialize(forfeit_vtxo.policy()),
+			&forfeit_vtxo.server_pubkey().to_string(),
+			&(forfeit_vtxo.amount().to_sat() as i64),
+			&forfeit_vtxo.chain_anchor().to_string(),
+		]).await?;
+		Ok(())
+	}).await.unwrap();
+
+	db.write(async |t| t.add_vtxo_to_frontier(input.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(input.id(), 100).await).await.unwrap();
+
+	let spend_txid = dummy_txid(0xcc);
+	db.write(async |t| t.register_vtxo_spend(input.id(), 101, spend_txid).await).await.unwrap();
+
+	let input_state = db.read(async |t| t.get_server_vtxo_by_id(input.id()).await).await.unwrap();
+	assert_eq!(input_state.onchain_dead_by_txid, Some(spend_txid));
+
+	let forfeit_state = db.read(async |t| t.get_server_vtxo_by_id(forfeit_vtxo.id()).await).await.unwrap();
+	assert_eq!(forfeit_state.onchain_dead_by_txid, Some(spend_txid),
+		"forfeit descendant inherits onchain_dead_by_txid");
+}
+
+/// Continuation case: when the spending txid matches the vtxo's
+/// oor_spent_txid, the root is marked dead but descendants stay alive.
+#[tokio::test]
+async fn continuation_does_not_cascade_dead() {
+	let (_ctx, db) = test_db("continuation_does_not_cascade_dead").await;
+
+	let input = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	let oor_txid = dummy_txid(0xee);
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([input.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(input.id(), oor_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let forfeit_vtxo = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
+	db.write(async |t| {
+		t.execute(&format!("
+			INSERT INTO vtxo (vtxo_id, vtxo_txid, vtxo, expiry, exit_delta, policy_type, policy,
+				server_pubkey, amount, anchor_point, spend_state, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{}', NOW(), NOW())
+		", SpendState::RoundForfeit), &[
+			&forfeit_vtxo.id().to_string(),
+			&oor_txid.to_string(),
+			&ark::ProtocolEncoding::serialize(&forfeit_vtxo),
+			&(forfeit_vtxo.expiry_height() as i32),
+			&(forfeit_vtxo.exit_delta() as i32),
+			&forfeit_vtxo.policy_type().to_string(),
+			&ark::ProtocolEncoding::serialize(forfeit_vtxo.policy()),
+			&forfeit_vtxo.server_pubkey().to_string(),
+			&(forfeit_vtxo.amount().to_sat() as i64),
+			&forfeit_vtxo.chain_anchor().to_string(),
+		]).await?;
+		Ok(())
+	}).await.unwrap();
+
+	db.write(async |t| t.add_vtxo_to_frontier(input.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(input.id(), 100).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_spend(input.id(), 101, oor_txid).await).await.unwrap();
+
+	let input_state = db.read(async |t| t.get_server_vtxo_by_id(input.id()).await).await.unwrap();
+	assert_eq!(input_state.onchain_dead_by_txid, Some(oor_txid),
+		"root is dead (its own UTXO was consumed)");
+
+	let forfeit_state = db.read(async |t| t.get_server_vtxo_by_id(forfeit_vtxo.id()).await).await.unwrap();
+	assert_eq!(forfeit_state.onchain_dead_by_txid, None,
+		"continuation must not cascade dead marker to descendants");
+}
+
+/// Chain extension inserted AFTER a non-continuation on-chain spend
+/// inherits onchain_dead_by_txid via propagate_onchain_dead.
+#[tokio::test]
+async fn chain_extension_inherits_onchain_dead_by_txid() {
+	let (_ctx, db) = test_db("chain_extension_inherits_onchain_dead_by_txid").await;
+
+	let input = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	let output = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
+	let spending_txid = output.point().txid;
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([input.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(input.id(), spending_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	// Non-continuation: spend_txid differs from oor_spent_txid.
+	db.write(async |t| t.add_vtxo_to_frontier(input.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(input.id(), 100).await).await.unwrap();
+	let spend_txid = dummy_txid(0xff);
+	db.write(async |t| t.register_vtxo_spend(input.id(), 101, spend_txid).await).await.unwrap();
+
+	// Insert child after parent was on-chain-spent. propagate_onchain_dead
+	// must mark it as dead.
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([output.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let state = db.read(async |t| t.get_server_vtxo_by_id(output.id()).await).await.unwrap();
+	assert_eq!(state.onchain_dead_by_txid, Some(spend_txid));
+}
+
+/// Reorg clears onchain_dead_by_txid on rolled-back rows AND on
+/// descendants whose dead-marker root just got rolled back.
+#[tokio::test]
+async fn reorg_clears_onchain_dead_by_txid() {
+	let (_ctx, db) = test_db("reorg_clears_onchain_dead_by_txid").await;
+
+	let input = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	let forfeit_txid = dummy_txid(0xbb);
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([input.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(input.id(), forfeit_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let forfeit_vtxo = ServerVtxo::from(VTXO_VECTORS.round1_vtxo.clone());
+	db.write(async |t| {
+		t.execute(&format!("
+			INSERT INTO vtxo (vtxo_id, vtxo_txid, vtxo, expiry, exit_delta, policy_type, policy,
+				server_pubkey, amount, anchor_point, spend_state, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{}', NOW(), NOW())
+		", SpendState::RoundForfeit), &[
+			&forfeit_vtxo.id().to_string(),
+			&forfeit_txid.to_string(),
+			&ark::ProtocolEncoding::serialize(&forfeit_vtxo),
+			&(forfeit_vtxo.expiry_height() as i32),
+			&(forfeit_vtxo.exit_delta() as i32),
+			&forfeit_vtxo.policy_type().to_string(),
+			&ark::ProtocolEncoding::serialize(forfeit_vtxo.policy()),
+			&forfeit_vtxo.server_pubkey().to_string(),
+			&(forfeit_vtxo.amount().to_sat() as i64),
+			&forfeit_vtxo.chain_anchor().to_string(),
+		]).await?;
+		Ok(())
+	}).await.unwrap();
+
+	db.write(async |t| t.add_vtxo_to_frontier(input.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(input.id(), 100).await).await.unwrap();
+	let spend_txid = dummy_txid(0xcc);
+	db.write(async |t| t.register_vtxo_spend(input.id(), 101, spend_txid).await).await.unwrap();
+
+	let forfeit_state = db.read(async |t| t.get_server_vtxo_by_id(forfeit_vtxo.id()).await).await.unwrap();
+	assert_eq!(forfeit_state.onchain_dead_by_txid, Some(spend_txid));
+
+	db.write(async |t| t.reorg_frontier(100).await).await.unwrap();
+
+	let input_state = db.read(async |t| t.get_server_vtxo_by_id(input.id()).await).await.unwrap();
+	assert_eq!(input_state.onchain_dead_by_txid, None,
+		"root cleared on reorg");
+
+	let forfeit_state = db.read(async |t| t.get_server_vtxo_by_id(forfeit_vtxo.id()).await).await.unwrap();
+	assert_eq!(forfeit_state.onchain_dead_by_txid, None,
+		"descendant cleared on reorg via cascade");
+}
+
+/// register_vtxo_spend sets onchain_spent_kind = Continuation inline
+/// when the spending txid matches oor_spent_txid.
+#[tokio::test]
+async fn register_vtxo_spend_marks_continuation_inline() {
+	let (_ctx, db) = test_db("register_vtxo_spend_continuation_inline").await;
+
+	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([vtxo.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let oor_txid = dummy_txid(0xee);
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(vtxo.id(), oor_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	db.write(async |t| t.add_vtxo_to_frontier(vtxo.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(vtxo.id(), 100).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_spend(vtxo.id(), 101, oor_txid).await).await.unwrap();
+
+	let state = db.read(async |t| t.get_server_vtxo_by_id(vtxo.id()).await).await.unwrap();
+	assert_eq!(state.onchain_spent_kind, Some(OnchainSpentKind::Continuation));
+}
+
+/// Non-continuation register_vtxo_spend leaves kind NULL — the watchman
+/// classifies it later via bitcoind.
+#[tokio::test]
+async fn register_vtxo_spend_leaves_kind_null_for_non_continuation() {
+	let (_ctx, db) = test_db("register_vtxo_spend_kind_null_non_continuation").await;
+
+	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+
+	let update = VtxoTreeUpdate::new()
+		.insert_spendable_vtxos([vtxo.clone()]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let oor_txid = dummy_txid(0x11);
+	let update = VtxoTreeUpdate::new()
+		.mark_vtxos_oor_spent([(vtxo.id(), oor_txid)]);
+	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.unwrap();
+
+	let exit_txid = dummy_txid(0x22);
+	db.write(async |t| t.add_vtxo_to_frontier(vtxo.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(vtxo.id(), 100).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_spend(vtxo.id(), 101, exit_txid).await).await.unwrap();
+
+	let state = db.read(async |t| t.get_server_vtxo_by_id(vtxo.id()).await).await.unwrap();
+	assert_eq!(state.onchain_spent_kind, None,
+		"non-continuation: kind stays NULL until the watchman classifies");
+}
+
+/// set_onchain_spent_kind updates only the directly-spent vtxo.
+#[tokio::test]
+async fn set_onchain_spent_kind_updates_direct() {
+	let (_ctx, db) = test_db("set_onchain_spent_kind_updates_direct").await;
+
+	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	db.write(async |t| t.upsert_vtxos(&[vtxo.clone()]).await).await.unwrap();
+	db.write(async |t| t.add_vtxo_to_frontier(vtxo.id()).await).await.unwrap();
+	db.write(async |t| t.register_vtxo_confirmation(vtxo.id(), 100).await).await.unwrap();
+
+	let spend_txid = dummy_txid(0xdd);
+	db.write(async |t| t.register_vtxo_spend(vtxo.id(), 101, spend_txid).await).await.unwrap();
+
+	db.write(async |t| t.set_onchain_spent_kind(spend_txid, OnchainSpentKind::Swept).await).await.unwrap();
+
+	let state = db.read(async |t| t.get_server_vtxo_by_id(vtxo.id()).await).await.unwrap();
+	assert_eq!(state.onchain_spent_kind, Some(OnchainSpentKind::Swept));
 }

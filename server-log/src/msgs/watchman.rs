@@ -120,3 +120,19 @@ pub struct ProgressBroadcast {
 	pub vtxo_id: VtxoId,
 }
 impl_slog!(ProgressBroadcast, INFO, "Broadcast progress transaction with CPFP");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnchainSpendCascadeDeep {
+	pub site: String,
+	pub iterations: u64,
+	pub rows_total: u64,
+}
+impl_slog!(OnchainSpendCascadeDeep, WARN, "On-chain spend cascade ran unusually deep");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnchainSpentKindResolved {
+	pub onchain_spent_txid: Txid,
+	pub onchain_spent_kind: String,
+	pub vtxo_count: u64,
+}
+impl_slog!(OnchainSpentKindResolved, INFO, "On-chain spend classified by the watchman");

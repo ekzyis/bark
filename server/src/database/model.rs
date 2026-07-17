@@ -47,6 +47,18 @@ pub enum SpendState {
 }
 
 impl SpendState {
+	pub const ALL: &'static [SpendState] = &[
+		SpendState::Spendable,
+		SpendState::Unclaimed,
+		SpendState::Spent,
+		SpendState::Pool,
+		SpendState::HtlcRecvUnclaimed,
+		SpendState::RoundForfeit,
+		SpendState::OffboardForfeit,
+		SpendState::OffboardConnector,
+		SpendState::Unregistered,
+	];
+
 	pub fn as_str(&self) -> &'static str {
 		match self {
 			SpendState::Spendable => "spendable",
@@ -89,6 +101,60 @@ impl FromStr for SpendState {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnchainSpentKind {
+	/// The server progressed the vtxo via an OOR (forfeit) tx -
+	/// value stays in the protocol as a new vtxo.
+	Continuation,
+	/// The server claimed the on-chain output back to its drain address.
+	Swept,
+	/// The user unilaterally exited the on-chain output.
+	Exited,
+}
+
+impl OnchainSpentKind {
+	pub const ALL: &'static [OnchainSpentKind] = &[
+		OnchainSpentKind::Continuation,
+		OnchainSpentKind::Swept,
+		OnchainSpentKind::Exited,
+	];
+
+	/// Sentinel label emitted for vtxos that are on-chain-spent but
+	/// whose kind hasn't been classified by the watchman yet. Not a
+	/// variant of [OnchainSpentKind] (the column is NULL); kept here
+	/// so the telemetry canonical list stays in sync with the SQL
+	/// COALESCE in `get_vtxo_metrics`.
+	pub const PENDING_LABEL: &'static str = "pending";
+
+	#[inline]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			OnchainSpentKind::Continuation => "continuation",
+			OnchainSpentKind::Swept => "swept",
+			OnchainSpentKind::Exited => "exited",
+		}
+	}
+}
+
+impl fmt::Display for OnchainSpentKind {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(self.as_str())
+	}
+}
+
+impl FromStr for OnchainSpentKind {
+	type Err = anyhow::Error;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		match s {
+			v if v == OnchainSpentKind::Continuation.as_str() => Ok(OnchainSpentKind::Continuation),
+			v if v == OnchainSpentKind::Swept.as_str() => Ok(OnchainSpentKind::Swept),
+			v if v == OnchainSpentKind::Exited.as_str() => Ok(OnchainSpentKind::Exited),
+			other => bail!("invalid onchain_spent_kind: {}", other),
+		}
+	}
+}
+
 #[derive(Debug)]
 pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	pub id: i64,
@@ -115,6 +181,20 @@ pub struct VtxoState<G = Full, P: Policy = VtxoPolicy> {
 	/// this so unregistered vtxos can't be used as inputs.
 	pub spend_state: SpendState,
 
+	/// The on-chain txid responsible for this vtxo's lineage being
+	/// dead. On the directly on-chain-spent vtxo this is the spending
+	/// txid (and equals `onchain_spent_txid`); on forfeit descendants
+	/// of a Swept / Exited ancestor it is the ancestor's spending txid
+	/// cascaded down the forfeit chain. `check_spendable` rejects when
+	/// this is set.
+	pub onchain_dead_by_txid: Option<Txid>,
+
+	/// Whether the on-chain spend was a server continuation (OOR
+	/// progress), a server sweep (drain), or a user exit. Set only on
+	/// the directly on-chain-spent vtxo. `None` while the watchman has
+	/// not yet classified a Swept / Exited spend.
+	pub onchain_spent_kind: Option<OnchainSpentKind>,
+
 	/// If this is a board vtxo, the time at which it was swept.
 	pub created_at: DateTime<Local>,
 	pub updated_at: DateTime<Local>,
@@ -133,6 +213,8 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					offboarded_in: self.offboarded_in,
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
+					onchain_dead_by_txid: self.onchain_dead_by_txid,
+					onchain_spent_kind: self.onchain_spent_kind,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -147,6 +229,8 @@ impl VtxoState<Full, ServerVtxoPolicy> {
 					offboarded_in: self.offboarded_in,
 					banned_until_height: self.banned_until_height,
 					spend_state: self.spend_state,
+					onchain_dead_by_txid: self.onchain_dead_by_txid,
+					onchain_spent_kind: self.onchain_spent_kind,
 					created_at: self.created_at,
 					updated_at: self.updated_at,
 				})
@@ -164,6 +248,16 @@ impl<G, P: Policy> VtxoState<G, P> {
 			if chain_tip < until {
 				return badarg!("vtxo {} is banned until block {}", self.vtxo_id, until);
 			}
+		}
+		// Single predicate: the directly on-chain-spent vtxo and every
+		// forfeit descendant of a Swept / Exited ancestor both carry
+		// this marker. Continuation descendants stay NULL because the
+		// cascade is skipped for continuation roots.
+		if let Some(txid) = self.onchain_dead_by_txid {
+			return badarg!(
+				"vtxo {} is dead on-chain by tx {}",
+				self.vtxo_id, txid,
+			);
 		}
 		Ok(())
 	}
@@ -211,6 +305,14 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Full, P> {
 				.map(|h| u32::try_from(h))
 				.transpose()?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
+			onchain_dead_by_txid: row
+				.get::<_, Option<&str>>("onchain_dead_by_txid")
+				.map(|txid| Txid::from_str(txid))
+				.transpose()?,
+			onchain_spent_kind: row
+				.get::<_, Option<&str>>("onchain_spent_kind")
+				.map(|s| OnchainSpentKind::from_str(s))
+				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -256,6 +358,14 @@ impl<P: Policy + ProtocolEncoding> TryFrom<Row> for VtxoState<Bare, P> {
 				.map(|h| u32::try_from(h))
 				.transpose()?,
 			spend_state: SpendState::from_str(row.get::<_, &str>("spend_state"))?,
+			onchain_dead_by_txid: row
+				.get::<_, Option<&str>>("onchain_dead_by_txid")
+				.map(|txid| Txid::from_str(txid))
+				.transpose()?,
+			onchain_spent_kind: row
+				.get::<_, Option<&str>>("onchain_spent_kind")
+				.map(|s| OnchainSpentKind::from_str(s))
+				.transpose()?,
 			created_at: row.get("created_at"),
 			updated_at: row.get("updated_at"),
 		})
@@ -384,6 +494,8 @@ mod test {
 			offboarded_in: None,
 			banned_until_height: None,
 			spend_state: SpendState::Spendable,
+			onchain_dead_by_txid: None,
+			onchain_spent_kind: None,
 			created_at: Local::now(),
 			updated_at: Local::now(),
 		}
@@ -418,6 +530,14 @@ mod test {
 		assert!(v.check_spendable(100).is_err());
 		// At tip == 200 the ban has expired (not strictly greater).
 		assert!(v.check_spendable(200).is_ok());
+	}
+
+	#[test]
+	fn onchain_dead_is_not_spendable() {
+		let mut v = spendable();
+		v.onchain_dead_by_txid = Some(Txid::all_zeros());
+		let err = v.check_spendable(100).unwrap_err();
+		assert!(format!("{err}").contains("dead on-chain"), "got: {err}");
 	}
 
 	#[test]
