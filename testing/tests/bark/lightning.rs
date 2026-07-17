@@ -602,6 +602,8 @@ lightning_test!(bark_can_receive_lightning_when_pool_spend_creates_subdust_outpu
 
 #[tokio::test]
 async fn bark_can_receive_lightning_for_offline_address() {
+	require_bark_version!(> "0.4.0");
+
 	let ctx = TestContext::new("lightningd/bark_can_receive_lightning_for_offline_address").await;
 	let lightning = ctx.new_lightning_setup("lightningd").await;
 	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
@@ -640,7 +642,7 @@ async fn bark_can_receive_lightning_for_offline_address() {
 
 #[tokio::test]
 async fn bark_can_receive_lightning_for_own_address() {
-	require_bark_version!(> "0.3.0");
+	require_bark_version!(> "0.4.0");
 
 	let ctx = TestContext::new("lightningd/bark_can_receive_lightning_for_own_address").await;
 	let lightning = ctx.new_lightning_setup("lightningd").await;
