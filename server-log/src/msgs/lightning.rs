@@ -134,6 +134,22 @@ pub struct HtlcSettled {
 impl_slog!(HtlcSettled, DEBUG, "an HTLC was settled");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LightningPayHtlcsRevokedWithoutClnRecord {
+	pub payment_hash: PaymentHash,
+	pub attempt_status: String,
+}
+impl_slog!(LightningPayHtlcsRevokedWithoutClnRecord, WARN,
+	"allowing HTLC revocation for an external payment CLN has no record of (never emitted, or the node lost its pay index)");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LightningPayHtlcsRevokedUnconfirmedPastExpiry {
+	pub payment_hash: PaymentHash,
+	pub reason: String,
+}
+impl_slog!(LightningPayHtlcsRevokedUnconfirmedPastExpiry, WARN,
+	"allowing HTLC revocation past expiry without CLN confirming the payment failed");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VtxoBucketPruned {
 	pub threshold: BlockHeight,
 	pub expiration_height: BlockHeight,
