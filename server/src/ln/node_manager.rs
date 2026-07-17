@@ -346,8 +346,10 @@ impl LightningManager {
 		let mut rpc = node.rpc.clone();
 		let xpay_client = node.xpay.clone();
 		let db = self.db.clone();
+		let node_id = node.id;
 		let span = tracing::Span::current();
 		tokio::spawn(async move {
+			let mut emitted = false;
 			for part in parts {
 				// CLN's first-hop delay is relative to its tip; the onion carries the
 				// absolute CLTV, so convert (see onion_first_hop_delay).
@@ -366,9 +368,15 @@ impl LightningManager {
 					shared_secrets: vec![],
 					..Default::default()
 				};
-				if let Err(e) = rpc.send_onion(req).await {
-					slog!(SendOnionFailed, payment_hash, error: format!("{:#}", e));
+				match rpc.send_onion(req).await {
+					Ok(_) => emitted = true,
+					Err(e) => slog!(SendOnionFailed, payment_hash, error: format!("{:#}", e)),
 				}
+			}
+			// Count only what actually reached CLN, so the metric doesn't
+			// include payments that failed before emission.
+			if emitted {
+				telemetry::add_client_pathfound_payment(node_id);
 			}
 
 			let req = cln_rpc::WaitsendpayRequest {

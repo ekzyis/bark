@@ -257,6 +257,10 @@ struct Metrics {
 	lightning_node_boot_counter: Counter<u64>,
 	lightning_payment_counter: Counter<u64>,
 	lightning_payment_volume: Counter<u64>,
+	/// Client-pathfound onion payments emitted, so operators can separate them from
+	/// the shared `lightning_payment_counter` (fed by both paths on payment
+	/// status transitions, labeled by status).
+	client_pathfound_payment_counter: Counter<u64>,
 	arkoor_payment_counter: Counter<u64>,
 	arkoor_payment_volume: Counter<u64>,
 	board_counter: Counter<u64>,
@@ -471,6 +475,7 @@ impl Metrics {
 		let lightning_node_boot_counter = meter.u64_counter("lightning_node_boot_counter").build();
 		let lightning_payment_counter = meter.u64_counter("lightning_payment_counter").build();
 		let lightning_payment_volume = meter.u64_counter("lightning_payment_volume").build();
+		let client_pathfound_payment_counter = meter.u64_counter("client_pathfound_payment_counter").build();
 		let arkoor_payment_counter = meter.u64_counter("arkoor_payment_counter").build();
 		let arkoor_payment_volume = meter.u64_counter("arkoor_payment_volume").build();
 		let board_counter = meter.u64_counter("board_counter").build();
@@ -598,6 +603,7 @@ impl Metrics {
 			lightning_node_boot_counter,
 			lightning_payment_counter,
 			lightning_payment_volume,
+			client_pathfound_payment_counter,
 			arkoor_payment_counter,
 			arkoor_payment_volume,
 			board_counter,
@@ -1012,6 +1018,16 @@ pub fn add_lightning_payment(
 		]);
 		m.lightning_payment_counter.add(1, &attrs);
 		m.lightning_payment_volume.add(amount_msat / 1000, &attrs);
+	}
+}
+
+/// Count a client-pathfound onion payment emitted, keyed by the fronting node.
+pub fn add_client_pathfound_payment(lightning_node_id: i64) {
+	if let Some(m) = TELEMETRY.get() {
+		let attrs = m.with_global_labels([
+			KeyValue::new(ATTRIBUTE_LIGHTNING_NODE_ID, lightning_node_id.to_string()),
+		]);
+		m.client_pathfound_payment_counter.add(1, &attrs);
 	}
 }
 
