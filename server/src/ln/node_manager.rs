@@ -401,6 +401,7 @@ impl LightningManager {
 		let mut rpc = node.rpc.clone();
 		let xpay_client = node.xpay.clone();
 		let db = self.db.clone();
+		let node_id = node.id;
 		let span = tracing::Span::current();
 		tokio::spawn(async move {
 			slog!(SendOnionCalled, payment_hash,
@@ -417,8 +418,11 @@ impl LightningManager {
 				shared_secrets: vec![],
 				..Default::default()
 			};
-			if let Err(e) = rpc.send_onion(req).await {
-				{
+			match rpc.send_onion(req).await {
+				// Count only what reached CLN, so the metric excludes payments
+				// that failed before emission.
+				Ok(_) => telemetry::add_client_pathfound_payment(node_id),
+				Err(e) => {
 					let error = format!("{:#}", e);
 					slog!(SendOnionFailed, payment_hash, error: error.clone());
 					// Record it now and keep the status. Without shared_secrets
@@ -428,7 +432,7 @@ impl LightningManager {
 					// committed the sendpay despite the rpc error, which the
 					// waitsendpay below settles.
 					record_onion_send_error(&db, payment_hash, &error).await;
-				}
+				},
 			}
 
 			let req = cln_rpc::WaitsendpayRequest {
