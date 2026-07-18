@@ -167,6 +167,19 @@ pub struct Config {
 	/// Example for 1 sat/vB: --fallback-fee-rate 250
 	pub fallback_fee_rate: Option<FeeRate>,
 
+	/// An optional maximum fee rate that estimates are checked against (sat/kWu).
+	///
+	/// Fee-paying operations fail with [crate::chain::MaxFeeRateExceededError]
+	/// when the estimate exceeds this value; retry with an explicit fee rate
+	/// to proceed. Automatic exit progression also stalls on it, so pick a
+	/// generous value. A config file or environment variable can only raise
+	/// the value, not unset it.
+	///
+	/// Must be at least 1 sat/vB (250) and not below [Config::fallback_fee_rate].
+	///
+	/// Default value: 250000 (1000 sat/vB) for mainnet and signet
+	pub max_fee_rate: Option<FeeRate>,
+
 	/// The number of confirmations required before considering a round tx
 	/// fully confirmed
 	///
@@ -226,6 +239,7 @@ impl Config {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(2)),
+			max_fee_rate: Some(FeeRate::from_sat_per_vb_u32(1000)),
 			round_tx_required_confirmations: 1,
 			offboard_required_confirmations: 2,
 			offboard_lost_tx_grace_period_secs: 3600,
@@ -238,6 +252,9 @@ impl Config {
 			ret.fallback_fee_rate = Some(FeeRate::from_sat_per_vb_u32(1));
 			ret.round_tx_required_confirmations = 1;
 			ret.offboard_required_confirmations = 0;
+			if network != Network::Signet {
+				ret.max_fee_rate = None;
+			}
 		}
 
 		ret
@@ -288,3 +305,16 @@ impl Config {
 	}
 }
 
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn max_fee_rate_network_defaults() {
+		let expected = Some(FeeRate::from_sat_per_vb_u32(1000));
+		assert_eq!(Config::network_default(Network::Bitcoin).max_fee_rate, expected);
+		assert_eq!(Config::network_default(Network::Signet).max_fee_rate, expected);
+		assert_eq!(Config::network_default(Network::Testnet).max_fee_rate, None);
+		assert_eq!(Config::network_default(Network::Regtest).max_fee_rate, None);
+	}
+}

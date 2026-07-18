@@ -163,6 +163,7 @@ pub struct ChainSource {
 	/// Last observed tip height with the time it was fetched, used to
 	/// short-circuit repeat `tip()` calls within `TIP_CACHE_TTL`.
 	tip_cache: RwLock<Option<(BlockHeight, Instant)>>,
+	max_fee_rate: Option<FeeRate>,
 }
 
 impl ChainSource {
@@ -189,8 +190,38 @@ impl ChainSource {
 	}
 
 	/// Gets a cached copy of the calculated network [FeeRates]
+	///
+	/// These are raw estimates; see [ChainSource::check_fee_rate].
 	pub async fn fee_rates(&self) -> FeeRates {
 		self.fee_rates.read().await.clone()
+	}
+
+	/// The configured max fee rate, if any.
+	pub fn max_fee_rate(&self) -> Option<FeeRate> {
+		self.max_fee_rate
+	}
+
+	/// Errors if the estimate exceeds the configured max fee rate.
+	/// Explicit user-chosen fee rates should bypass this check.
+	pub fn check_fee_rate(&self, estimate: FeeRate) -> Result<FeeRate, MaxFeeRateExceededError> {
+		match self.max_fee_rate {
+			Some(max) if estimate > max => {
+				Err(MaxFeeRateExceededError { estimate, max_fee_rate: max })
+			},
+			_ => Ok(estimate),
+		}
+	}
+
+	/// Returns `fee_rate` if given, bypassing the max fee rate check, otherwise
+	/// the regular fee-rate estimate, which must pass [ChainSource::check_fee_rate].
+	pub async fn resolve_fee_rate(
+		&self,
+		fee_rate: Option<FeeRate>,
+	) -> Result<FeeRate, MaxFeeRateExceededError> {
+		match fee_rate {
+			Some(fee_rate) => Ok(fee_rate),
+			None => self.check_fee_rate(self.fee_rates().await.regular),
+		}
 	}
 
 	/// Gets the network that the [ChainSource] was validated against.
@@ -291,7 +322,20 @@ impl ChainSource {
 			fee_rates,
 			fee_rates_fetched_at: RwLock::new(None),
 			tip_cache: RwLock::new(None),
+			max_fee_rate: None,
 		})
+	}
+
+	/// Set the max fee rate for [ChainSource::check_fee_rate].
+	/// Errors if it is below [FeeRate::BROADCAST_MIN].
+	pub fn with_max_fee_rate(mut self, max_fee_rate: FeeRate) -> anyhow::Result<Self> {
+		if max_fee_rate < FeeRate::BROADCAST_MIN {
+			bail!("max fee rate {} sat/kWu is below the broadcast minimum of {} sat/kWu",
+				max_fee_rate.to_sat_per_kwu(), FeeRate::BROADCAST_MIN.to_sat_per_kwu(),
+			);
+		}
+		self.max_fee_rate = Some(max_fee_rate);
+		Ok(self)
 	}
 
 	async fn fetch_fee_rates(&self) -> anyhow::Result<FeeRates> {
@@ -704,6 +748,14 @@ impl ChainSource {
 				(FeeRates { fast: fallback, regular: fallback, slow: fallback }, true)
 			}
 		};
+		if let Some(max) = self.max_fee_rate {
+			if fee_rates.exceeds(max) {
+				warn!("Fee estimates exceed the configured max fee rate of {} sat/kvB; \
+					operations using them will fail unless given an explicit fee rate",
+					max.to_sat_per_kvb(),
+				);
+			}
+		}
 
 		*self.fee_rates.write().await = fee_rates;
 		if !used_fallback {
@@ -770,6 +822,47 @@ pub struct FeeRates {
 	pub regular: FeeRate,
 	/// The fee for slower transactions (lower cost, higher time delay).
 	pub slow: FeeRate,
+}
+
+impl FeeRates {
+	/// Whether any rate exceeds the given max
+	fn exceeds(&self, max: FeeRate) -> bool {
+		self.fast > max || self.regular > max || self.slow > max
+	}
+}
+
+/// A fee-rate estimate exceeded the configured max fee rate.
+/// Retry the operation with an explicit fee rate to proceed.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+#[error("fee rate estimate of {} sat/kvB exceeds the configured max fee rate of {} sat/kvB; \
+	retry with an explicit fee rate to proceed", estimate.to_sat_per_kvb(), max_fee_rate.to_sat_per_kvb())]
+pub struct MaxFeeRateExceededError {
+	/// The fee-rate estimate that was rejected.
+	pub estimate: FeeRate,
+	/// The configured max fee rate.
+	pub max_fee_rate: FeeRate,
+}
+
+/// Sanity-check the configured fee rate limits.
+pub(crate) fn validate_fee_rates(
+	fallback_fee: Option<FeeRate>,
+	max_fee_rate: Option<FeeRate>,
+) -> anyhow::Result<()> {
+	if let Some(max) = max_fee_rate {
+		if max < FeeRate::BROADCAST_MIN {
+			bail!("max fee rate {} sat/kWu is below the broadcast minimum of {} sat/kWu",
+				max.to_sat_per_kwu(), FeeRate::BROADCAST_MIN.to_sat_per_kwu(),
+			);
+		}
+		if let Some(fallback) = fallback_fee {
+			if fallback > max {
+				bail!("fallback fee rate {} sat/kWu exceeds the max fee rate {} sat/kWu",
+					fallback.to_sat_per_kwu(), max.to_sat_per_kwu(),
+				);
+			}
+		}
+	}
+	Ok(())
 }
 
 /// Contains the fee information for an unconfirmed transaction found in the mempool.
@@ -886,5 +979,137 @@ fn classify_submit_package_errors<'a>(
 		BroadcastError::InsufficientReplacementFee
 	} else {
 		BroadcastError::Other(format!("msg: '{}', errors: [{}]", package_msg, combined))
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn fee_rates_exceeds() {
+		let max = FeeRate::from_sat_per_vb_u32(40);
+
+		let rates = FeeRates {
+			fast: FeeRate::from_sat_per_vb_u32(100),
+			regular: FeeRate::from_sat_per_vb_u32(50),
+			slow: FeeRate::from_sat_per_vb_u32(2),
+		};
+		assert!(rates.exceeds(max));
+
+		// rates at or below the max are fine
+		let rates = FeeRates {
+			fast: max,
+			regular: FeeRate::from_sat_per_vb_u32(30),
+			slow: FeeRate::from_sat_per_vb_u32(1),
+		};
+		assert!(!rates.exceeds(max));
+	}
+
+	#[test]
+	fn fee_rate_limits_validation() {
+		let vb = FeeRate::from_sat_per_vb_u32;
+
+		assert!(validate_fee_rates(None, None).is_ok());
+		assert!(validate_fee_rates(Some(vb(2)), None).is_ok());
+		assert!(validate_fee_rates(Some(vb(2)), Some(vb(1000))).is_ok());
+		assert!(validate_fee_rates(Some(vb(1000)), Some(vb(1000))).is_ok());
+		assert!(validate_fee_rates(None, Some(FeeRate::BROADCAST_MIN)).is_ok());
+
+		// max below the broadcast minimum
+		assert!(validate_fee_rates(None, Some(FeeRate::from_sat_per_kwu(249))).is_err());
+		// fallback above max
+		assert!(validate_fee_rates(Some(vb(1001)), Some(vb(1000))).is_err());
+	}
+
+	// Uses `tokio::test` (tokio rt feature, desktop-only).
+	#[cfg(not(target_arch = "wasm32"))]
+	mod native {
+		use super::*;
+
+		fn vb(v: u32) -> FeeRate {
+			FeeRate::from_sat_per_vb_u32(v)
+		}
+
+		/// A [ChainSource] that only touches the network on fetches, and any
+		/// fetch fails fast because nothing listens on port 1.
+		fn test_chain_source(fee_rates: FeeRates) -> ChainSource {
+			ChainSource {
+				inner: ChainSourceClient::Esplora(
+					esplora_client::Builder::new("http://127.0.0.1:1")
+						.build_async().expect("valid esplora url"),
+				),
+				network: Network::Regtest,
+				fee_rates: RwLock::new(fee_rates),
+				fee_rates_fetched_at: RwLock::new(None),
+				tip_cache: RwLock::new(None),
+				max_fee_rate: None,
+			}
+		}
+
+		fn test_fee_rates() -> FeeRates {
+			FeeRates { fast: vb(100), regular: vb(50), slow: vb(2) }
+		}
+
+		#[test]
+		fn check_fee_rate_against_max() {
+			// without a max, any estimate passes
+			let chain = test_chain_source(test_fee_rates());
+			assert_eq!(chain.check_fee_rate(vb(100_000)), Ok(vb(100_000)));
+
+			let chain = chain.with_max_fee_rate(vb(40)).unwrap();
+			// estimates at or below the max pass unaltered
+			assert_eq!(chain.check_fee_rate(vb(39)), Ok(vb(39)));
+			assert_eq!(chain.check_fee_rate(vb(40)), Ok(vb(40)));
+			// estimates above it are rejected, not clamped
+			assert_eq!(chain.check_fee_rate(vb(41)), Err(MaxFeeRateExceededError {
+				estimate: vb(41), max_fee_rate: vb(40),
+			}));
+		}
+
+		#[test]
+		fn with_max_fee_rate_rejects_sub_broadcast_min() {
+			let below_min = FeeRate::from_sat_per_kwu(FeeRate::BROADCAST_MIN.to_sat_per_kwu() - 1);
+			assert!(test_chain_source(test_fee_rates()).with_max_fee_rate(below_min).is_err());
+		}
+
+		#[tokio::test]
+		async fn resolve_fee_rate_explicit_or_checked_estimate() {
+			let chain = test_chain_source(test_fee_rates()).with_max_fee_rate(vb(40)).unwrap();
+			// explicit rates bypass the check, even above the max
+			assert_eq!(chain.resolve_fee_rate(Some(vb(500))).await, Ok(vb(500)));
+			// without one, the regular estimate is used and checked
+			assert_eq!(chain.resolve_fee_rate(None).await, Err(MaxFeeRateExceededError {
+				estimate: vb(50), max_fee_rate: vb(40),
+			}));
+
+			let chain = test_chain_source(test_fee_rates()).with_max_fee_rate(vb(60)).unwrap();
+			assert_eq!(chain.resolve_fee_rate(None).await, Ok(vb(50)));
+		}
+
+		#[tokio::test]
+		async fn max_fee_rate_leaves_cached_estimates_unaltered() {
+			let rates = test_fee_rates();
+			let chain = test_chain_source(rates.clone()).with_max_fee_rate(vb(40)).unwrap();
+			// setting a max doesn't alter already-cached rates...
+			assert_eq!(chain.fee_rates().await, rates);
+			// ...rates above it fail the check instead
+			assert_eq!(chain.check_fee_rate(rates.fast), Err(MaxFeeRateExceededError {
+				estimate: rates.fast, max_fee_rate: vb(40),
+			}));
+		}
+
+		#[tokio::test]
+		async fn update_fee_rates_caches_rates_above_max_unaltered() {
+			let chain = test_chain_source(test_fee_rates()).with_max_fee_rate(vb(40)).unwrap();
+
+			// the fetch fails, so the fallback is cached as-is, even above the max
+			chain.update_fee_rates(Some(vb(100))).await.unwrap();
+			let rates = chain.fee_rates().await;
+			assert_eq!(rates, FeeRates { fast: vb(100), regular: vb(100), slow: vb(100) });
+			assert_eq!(chain.check_fee_rate(rates.regular), Err(MaxFeeRateExceededError {
+				estimate: vb(100), max_fee_rate: vb(40),
+			}));
+		}
 	}
 }

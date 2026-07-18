@@ -1,7 +1,7 @@
 use anyhow::Context;
 use bdk_esplora::esplora_client::Amount;
 use bitcoin::key::Keypair;
-use bitcoin::{Address, OutPoint, Psbt};
+use bitcoin::{Address, FeeRate, OutPoint, Psbt};
 use log::{info, warn};
 
 use ark::board::{BoardBuilder, BOARD_FUNDING_TX_VTXO_VOUT};
@@ -22,18 +22,42 @@ impl Wallet {
 	///
 	/// NB we will spend a little more onchain to cover fees.
 	///
+	/// The funding tx uses the regular fee-rate estimate, failing if it
+	/// exceeds [crate::Config::max_fee_rate].
+	///
 	/// Returns an error if no onchain wallet is configured.
 	pub async fn board_amount(&self, amount: Amount) -> anyhow::Result<PendingBoard> {
 		let (user_keypair, _) = self.derive_store_next_keypair().await?;
-		self.board(Some(amount), user_keypair).await
+		self.board(Some(amount), None, user_keypair).await
+	}
+
+	/// Same as [Wallet::board_amount], but with an explicit fee rate for the
+	/// funding tx, bypassing the [crate::Config::max_fee_rate] check.
+	pub async fn board_amount_with_fee_rate(
+		&self,
+		amount: Amount,
+		fee_rate: FeeRate,
+	) -> anyhow::Result<PendingBoard> {
+		let (user_keypair, _) = self.derive_store_next_keypair().await?;
+		self.board(Some(amount), Some(fee_rate), user_keypair).await
 	}
 
 	/// Board a [ark::Vtxo] with all the funds in your onchain wallet.
 	///
+	/// The funding tx uses the regular fee-rate estimate, failing if it
+	/// exceeds [crate::Config::max_fee_rate].
+	///
 	/// Returns an error if no onchain wallet is configured.
 	pub async fn board_all(&self) -> anyhow::Result<PendingBoard> {
 		let (user_keypair, _) = self.derive_store_next_keypair().await?;
-		self.board(None, user_keypair).await
+		self.board(None, None, user_keypair).await
+	}
+
+	/// Same as [Wallet::board_all], but with an explicit fee rate for the
+	/// funding tx, bypassing the [crate::Config::max_fee_rate] check.
+	pub async fn board_all_with_fee_rate(&self, fee_rate: FeeRate) -> anyhow::Result<PendingBoard> {
+		let (user_keypair, _) = self.derive_store_next_keypair().await?;
+		self.board(None, Some(fee_rate), user_keypair).await
 	}
 
 	pub async fn pending_boards(&self) -> anyhow::Result<Vec<PendingBoard>> {
@@ -115,13 +139,17 @@ impl Wallet {
 	async fn board(
 		&self,
 		amount: Option<Amount>,
+		fee_rate: Option<FeeRate>,
 		user_keypair: Keypair,
 	) -> anyhow::Result<PendingBoard> {
 		let onchain = self.inner.onchain.as_ref()
 			.ok_or_else(|| anyhow!("no onchain wallet configured; cannot board"))?;
 
 		let (addr, expiry_height) = self.board_funding_address(&user_keypair).await?;
-		let fee_rate = self.inner.chain.fee_rates().await.regular;
+		let fee_rate = match fee_rate {
+			Some(fee_rate) => fee_rate,
+			None => self.inner.chain.check_fee_rate(self.inner.chain.fee_rates().await.regular)?,
+		};
 
 		let signed_psbt = {
 			let mut wallet = onchain.write().await;
