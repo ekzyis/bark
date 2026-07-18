@@ -7,9 +7,11 @@ use bitcoin::hashes::Hash;
 use bitcoin_ext::P2TR_DUST_SAT;
 
 use bark::onchain::OnchainWalletTrait;
+use bark_json::cli::PendingBoardInfo;
 use bark_json::movements::MovementStatus;
 use bark_json::primitives::VtxoStateInfo;
-use bitcoin_ext::rpc::RpcApi;
+use bitcoin_ext::FeeRateExt;
+use bitcoin_ext::rpc::{BitcoinRpcExt, RpcApi};
 use server_rpc::protos;
 
 use ark_testing::{btc, require_bark_version, sat, TestContext};
@@ -398,4 +400,26 @@ async fn board_tx_full_flow() {
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
 	assert_eq!(bark1.spendable_balance().await, sat(BOARD_AMOUNT));
+}
+
+#[tokio::test]
+async fn board_with_explicit_fee_rate() {
+	require_bark_version!(> "0.4.0");
+	let ctx = TestContext::new("bark/board_with_explicit_fee_rate").await;
+	let srv = ctx.captaind("server").funded(btc(1)).create().await;
+	let bark = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+
+	// double the 5 sat/vB fallback estimate, so it can't be mistaken for it
+	let fee_rate = 10_000; // sat/kvB
+	let amount = sat(200_000).to_string();
+	let board: PendingBoardInfo = bark.run_json([
+		"board", &amount, "--fee-rate", &fee_rate.to_string(),
+	]).await;
+
+	let paid = ctx.bitcoind().sync_client()
+		.estimate_mempool_feerate(board.funding_tx.txid)
+		.expect("mempool entry lookup failed")
+		.expect("board funding tx not in mempool")
+		.to_sat_per_kvb();
+	assert!(paid >= fee_rate && paid <= fee_rate + 1_000, "paid {} sat/kvB", paid);
 }
