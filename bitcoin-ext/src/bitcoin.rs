@@ -197,8 +197,9 @@ pub trait FeeRateExt: Borrow<FeeRate> {
 	}
 
 	fn from_sat_per_kvb_ceil(sat_kvb: u64) -> FeeRate {
-		// Adding 3 to sat_kvb ensures we always round up when performing integer division.
-		FeeRate::from_sat_per_kwu((sat_kvb + 3) / 4)
+		// Adding 3 to sat_kvb ensures we always round up when performing integer
+		// division; saturate so untrusted extreme values can't panic.
+		FeeRate::from_sat_per_kwu(sat_kvb.saturating_add(3) / 4)
 	}
 
 	fn from_sat_per_vb_decimal_checked_ceil(sat_vb: f64) -> Option<FeeRate> {
@@ -215,7 +216,7 @@ pub trait FeeRateExt: Borrow<FeeRate> {
 	}
 
 	fn to_sat_per_kvb(&self) -> u64 {
-		self.borrow().to_sat_per_kwu() * 4
+		self.borrow().to_sat_per_kwu().saturating_mul(4)
 	}
 }
 impl FeeRateExt for FeeRate {}
@@ -380,6 +381,13 @@ mod test {
 		assert_eq!(FeeRate::from_sat_per_kvb_ceil(10_125),
 			FeeRate::from_sat_per_kwu(2_532) // 2531.25 rounded up
 		);
+		// extreme values saturate instead of overflowing
+		assert_eq!(FeeRate::from_sat_per_kvb_ceil(u64::MAX),
+			FeeRate::from_sat_per_kwu(u64::MAX / 4)
+		);
+		assert_eq!(FeeRate::from_sat_per_kvb_ceil(u64::MAX - 3),
+			FeeRate::from_sat_per_kwu(u64::MAX / 4)
+		);
 	}
 
 	#[test]
@@ -420,5 +428,7 @@ mod test {
 		assert_eq!(FeeRate::from_sat_per_kwu(60).to_sat_per_kvb(), 240);
 		assert_eq!(FeeRate::from_sat_per_kwu(3_944).to_sat_per_kvb(), 15_776);
 		assert_eq!(FeeRate::from_sat_per_kwu(2_532).to_sat_per_kvb(), 10_128);
+		// extreme values saturate instead of overflowing
+		assert_eq!(FeeRate::from_sat_per_kwu(u64::MAX).to_sat_per_kvb(), u64::MAX);
 	}
 }
