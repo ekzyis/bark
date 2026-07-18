@@ -3,13 +3,14 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
-use bitcoin::{address, Amount};
+use bitcoin::{address, Amount, FeeRate};
 use log::{info, warn};
 
 use bark::Wallet;
 use bark::onchain::{OnchainWallet, OnchainWalletTrait};
 use bark_json::{cli as json, primitives};
 use bark_cli::util::output_json;
+use bitcoin_ext::FeeRateExt;
 
 
 /// Cast an [OnchainWalletTrait] to an [OnchainWallet]
@@ -47,6 +48,12 @@ pub enum OnchainCommand {
 		/// Provided value must match format `<amount> <unit>`, where unit can be any
 		/// amount denomination. Example: `250000 sats`.
 		amount: Amount,
+		/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+		/// estimate is used, failing if it exceeds the configured max fee rate.
+		///
+		/// Example for 1 sat/vB: --fee-rate 1000
+		#[arg(long)]
+		fee_rate: Option<u64>,
 		/// Skip syncing wallet
 		#[arg(long)]
 		no_sync: bool,
@@ -68,6 +75,13 @@ pub enum OnchainCommand {
 		#[arg(long)]
 		immediate: bool,
 
+		/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+		/// estimate is used, failing if it exceeds the configured max fee rate.
+		///
+		/// Example for 1 sat/vB: --fee-rate 1000
+		#[arg(long)]
+		fee_rate: Option<u64>,
+
 		/// Skip syncing wallet
 		#[arg(long)]
 		no_sync: bool,
@@ -77,6 +91,12 @@ pub enum OnchainCommand {
 	#[command()]
 	Drain {
 		destination: bitcoin::Address<address::NetworkUnchecked>,
+		/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+		/// estimate is used, failing if it exceeds the configured max fee rate.
+		///
+		/// Example for 1 sat/vB: --fee-rate 1000
+		#[arg(long)]
+		fee_rate: Option<u64>,
 		/// Skip syncing wallet
 		#[arg(long)]
 		no_sync: bool,
@@ -122,7 +142,7 @@ pub async fn execute_onchain_command(onchain_command: OnchainCommand, wallet: &W
 			let output = json::onchain::Address { address: address.into_unchecked() };
 			output_json(&output);
 		},
-		OnchainCommand::Send { destination: address, amount, no_sync } => {
+		OnchainCommand::Send { destination: address, amount, fee_rate, no_sync } => {
 			let addr = address.require_network(net).with_context(|| {
 				format!("address is not valid for configured network {}", net)
 			})?;
@@ -134,13 +154,14 @@ pub async fn execute_onchain_command(onchain_command: OnchainCommand, wallet: &W
 				}
 			}
 
-			let fee_rate = wallet.chain().fee_rates().await.regular;
+			let fee_rate = wallet.chain()
+				.resolve_fee_rate(fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await?;
 			let txid = cast_bdk_mut(&mut *onchain.write().await)?.send(wallet.chain(), addr, amount, fee_rate).await?;
 
 			let output = json::onchain::Send { txid };
 			output_json(&output);
 		},
-		OnchainCommand::Drain { destination: address, no_sync } => {
+		OnchainCommand::Drain { destination: address, fee_rate, no_sync } => {
 			let addr = address.require_network(net).with_context(|| {
 				format!("address is not valid for configured network {}", net)
 			})?;
@@ -152,13 +173,14 @@ pub async fn execute_onchain_command(onchain_command: OnchainCommand, wallet: &W
 				}
 			}
 
-			let fee_rate = wallet.chain().fee_rates().await.regular;
+			let fee_rate = wallet.chain()
+				.resolve_fee_rate(fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await?;
 			let txid = cast_bdk_mut(&mut *onchain.write().await)?.drain(wallet.chain(), addr, fee_rate).await?;
 
 			let output = json::onchain::Send { txid };
 			output_json(&output);
 		},
-		OnchainCommand::SendMany { destinations, immediate, no_sync } => {
+		OnchainCommand::SendMany { destinations, immediate, fee_rate, no_sync } => {
 			let outputs = destinations
 				.iter()
 				.map(|dest| -> anyhow::Result<(bitcoin::Address, Amount)> {
@@ -196,7 +218,8 @@ pub async fn execute_onchain_command(onchain_command: OnchainCommand, wallet: &W
 				}
 			}
 
-			let fee_rate = wallet.chain().fee_rates().await.regular;
+			let fee_rate = wallet.chain()
+				.resolve_fee_rate(fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await?;
 			let txid = cast_bdk_mut(&mut *onchain.write().await)?.send_many(wallet.chain(), &outputs, fee_rate).await?;
 
 			let output = json::onchain::Send { txid };

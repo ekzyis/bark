@@ -16,7 +16,8 @@ use bark::ArkoorAddressError;
 use bark::movement::PaymentMethod;
 use bark::payment_request::ArkAddressType;
 use bark_cli::VERSION_DIRTY;
-use bitcoin::{Amount};
+use bitcoin::{Amount, FeeRate};
+use bitcoin_ext::FeeRateExt;
 use clap::builder::BoolishValueParser;
 use clap::Parser;
 use futures::StreamExt;
@@ -207,6 +208,13 @@ enum Command {
 		/// Whether or not all funds in on-chain wallet should be boarded
 		#[arg(long)]
 		all: bool,
+		/// Sets the desired fee-rate in sats/kvB for the board funding transaction.
+		/// If not provided, the current estimate is used, failing if it exceeds the
+		/// configured max fee rate.
+		///
+		/// Example for 1 sat/vB: --fee-rate 1000
+		#[arg(long)]
+		fee_rate: Option<u64>,
 		/// Skip syncing wallet before board
 		#[arg(long)]
 		no_sync: bool,
@@ -463,19 +471,28 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 				}
 			}
 		},
-		Command::Board { amount, all, no_sync } => {
+		Command::Board { amount, all, fee_rate, no_sync } => {
 			if !no_sync {
 				info!("Syncing onchain wallet...");
 				if let Err(e) = wallet.sync_onchain().await {
 					warn!("Sync error: {}", e)
 				}
 			}
-			let board = match (amount, all) {
-				(Some(a), false) => {
+			let fee_rate = fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
+			let board = match (amount, all, fee_rate) {
+				(Some(a), false, Some(fr)) => {
+					info!("Boarding {}...", a);
+					wallet.board_amount_with_fee_rate(a, fr).await?
+				},
+				(Some(a), false, None) => {
 					info!("Boarding {}...", a);
 					wallet.board_amount(a).await?
 				},
-				(None, true) => {
+				(None, true, Some(fr)) => {
+					info!("Boarding total balance...");
+					wallet.board_all_with_fee_rate(fr).await?
+				},
+				(None, true, None) => {
 					info!("Boarding total balance...");
 					wallet.board_all().await?
 				},

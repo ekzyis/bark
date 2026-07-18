@@ -11,6 +11,7 @@ use ark::VtxoId;
 use bark::Wallet;
 use bark::vtxo::{FilterVtxos, VtxoFilter};
 use bark_json::cli::{ExitProgressStatus, ExitTransactionStatus};
+use bark_json::exit::error::ExitError as JsonExitError;
 use bitcoin_ext::FeeRateExt;
 
 use bark_cli::util::output_json;
@@ -45,6 +46,13 @@ pub enum ExitCommand {
 		/// Claim all exited VTXOs
 		#[arg(long)]
 		all: bool,
+		/// Sets the desired fee-rate in sats/kvB for the claim transaction. If not
+		/// provided, the current estimate is used, failing if it exceeds the
+		/// configured max fee rate.
+		///
+		/// Example for 1 sat/vB: --fee-rate 1000
+		#[arg(long)]
+		fee_rate: Option<u64>,
 	},
 }
 
@@ -110,7 +118,8 @@ pub struct ProgressExitOpts {
 	wait: bool,
 	/// Sets the desired fee-rate in sats/kvB to use broadcasting exit transactions. Note that due
 	/// to rules imposed by the network with regard to RBF fee bumping, replaced transactions may
-	/// have a slightly higher fee rate than you specify here.
+	/// have a slightly higher fee rate than you specify here. If not provided, the current
+	/// estimate is used, failing if it exceeds the configured max fee rate.
 	///
 	/// Example for 1 sat/vB: --fee-rate 1000
 	#[arg(long)]
@@ -137,8 +146,8 @@ pub async fn execute_exit_command(
 		ExitCommand::Cancel(opts) => {
 			cancel_exit(opts, wallet).await
 		},
-		ExitCommand::Claim { destination, no_sync, vtxos, all } => {
-			claim_exits(destination, no_sync, vtxos, all, wallet).await
+		ExitCommand::Claim { destination, no_sync, vtxos, all, fee_rate } => {
+			claim_exits(destination, no_sync, vtxos, all, fee_rate, wallet).await
 		},
 	}
 }
@@ -239,6 +248,10 @@ pub async fn progress_exit(
 			if exit_status.done {
 				break exit_status
 			} else {
+				if let Some(JsonExitError::MaxFeeRateExceeded { .. }) = exit_status.error {
+					warn!("Exits won't progress while the fee estimate exceeds the \
+						configured max fee rate; pass --fee-rate to proceed");
+				}
 				info!("Sleeping for a minute, then will continue...");
 				tokio::time::sleep(Duration::from_secs(60)).await;
 			}
@@ -300,6 +313,7 @@ pub async fn claim_exits(
 	no_sync: bool,
 	vtxos: Option<Vec<String>>,
 	all: bool,
+	fee_rate: Option<u64>,
 	wallet: &mut Wallet,
 ) -> anyhow::Result<()> {
 	if !no_sync {
@@ -335,8 +349,8 @@ pub async fn claim_exits(
 	};
 
 	let address_spk = address.script_pubkey();
-	let fee_rate = wallet.chain().fee_rates().await.regular;
-	let psbt = wallet.exit_mgr().drain_exits(&vtxos, &wallet, address, Some(fee_rate)).await.unwrap();
+	let fee_rate = fee_rate.map(FeeRate::from_sat_per_kvb_ceil);
+	let psbt = wallet.exit_mgr().drain_exits(&vtxos, &wallet, address, fee_rate).await?;
 	let tx = psbt.extract_tx()?;
 	wallet.chain().broadcast_tx(&tx).await?;
 	info!("Drain transaction broadcasted: {}", tx.compute_txid());
