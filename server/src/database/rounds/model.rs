@@ -49,6 +49,8 @@ pub struct StoredRoundParticipation {
 	pub outputs: Vec<StoredRoundOutput>,
 	pub round_id: Option<RoundId>,
 	pub forfeited_at: Option<DateTime<Local>>,
+	/// The protocol version the participation was registered with.
+	pub pver: u64,
 }
 
 #[derive(Debug, Clone)]

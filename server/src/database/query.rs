@@ -161,16 +161,18 @@ pub async fn store_round_participation(
 	unlock_preimage: UnlockPreimage,
 	inputs: &[VtxoId],
 	outputs: impl IntoIterator<Item = &StoredRoundOutput>,
+	pver: u64,
 ) -> anyhow::Result<()> {
 	let part_stmt = tx.prepare_typed(
-		"INSERT INTO round_participation (unlock_hash, unlock_preimage, created_at) \
-		VALUES ($1, $2, NOW()) RETURNING id",
-		&[Type::TEXT, Type::TEXT]
+		"INSERT INTO round_participation (unlock_hash, unlock_preimage, created_at, pver) \
+		VALUES ($1, $2, NOW(), $3) RETURNING id",
+		&[Type::TEXT, Type::TEXT, Type::INT8]
 	).await?;
 
 	let part_row = tx.query_one(&part_stmt, &[
 		&unlock_hash.to_string(),
 		&unlock_preimage.to_lower_hex_string(),
+		&(pver as i64),
 	]).await?;
 
 	let part_id = part_row.get::<_, i64>("id");
@@ -298,6 +300,7 @@ pub async fn complete_round_participation(
 	);
 
 	let forfeited_at = part_row.get::<_, Option<chrono::DateTime<chrono::Local>>>("forfeited_at");
+	let pver = part_row.get::<_, i64>("pver") as u64;
 
 	Ok(StoredRoundParticipation {
 		unlock_preimage: Secret::new(unlock_preimage),
@@ -306,6 +309,7 @@ pub async fn complete_round_participation(
 		outputs,
 		round_id,
 		forfeited_at,
+		pver,
 	})
 }
 

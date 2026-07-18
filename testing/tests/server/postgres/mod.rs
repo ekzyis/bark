@@ -1065,7 +1065,13 @@ async fn round_participation() {
 	assert!(pending.is_empty());
 
 	// Store a participation
-	db.write(async |t| t.try_store_round_participation(0, unlock_preimage, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		unlock_preimage,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// One pending participation
 	let pending = db.read(async |t| t.get_all_pending_round_participations().await).await.unwrap();
@@ -1112,12 +1118,24 @@ async fn round_participation_supersedes_on_same_input() {
 
 	// First (old) delegated refresh on the vtxo.
 	let old_preimage: UnlockPreimage = [1u8; 32];
-	db.write(async |t| t.try_store_round_participation(0, old_preimage, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		old_preimage,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 	let old_hash = UnlockHash::hash(&old_preimage);
 
 	// A new request for the same vtxo supersedes the old one.
 	let new_preimage: UnlockPreimage = [2u8; 32];
-	db.write(async |t| t.try_store_round_participation(0, new_preimage, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		new_preimage,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 	let new_hash = UnlockHash::hash(&new_preimage);
 
 	// Only the new participation remains pending; the old one was dropped.
@@ -1158,7 +1176,13 @@ async fn round_participation_forfeited_at() {
 		unblinded_mailbox_id: None,
 	};
 
-	db.write(async |t| t.try_store_round_participation(0, unlock_preimage, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		unlock_preimage,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// newly created participation is not forfeited
 	let part = db.read(async |t| t.get_round_participation_by_unlock_hash(unlock_hash).await).await.unwrap()
@@ -1228,7 +1252,13 @@ async fn set_forfeit_transactions_is_idempotent() {
 		},
 		unblinded_mailbox_id: None,
 	};
-	db.write(async |t| t.try_store_round_participation(0, unlock_preimage, &input_vtxo_ids, std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		unlock_preimage,
+		&input_vtxo_ids,
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// `set_forfeit_transactions` has two preconditions that `finish_round`
 	// would normally have established:
@@ -1358,7 +1388,13 @@ async fn set_forfeit_transactions_rejects_non_round_spent_vtxo() {
 		},
 		unblinded_mailbox_id: None,
 	};
-	db.write(async |t| t.try_store_round_participation(0, unlock_preimage, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		unlock_preimage,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// Attach the participation to a round, but deliberately skip the
 	// `vtxo.spend_state = 'spent'` / `spent_in_round` transition that
@@ -1422,10 +1458,22 @@ async fn round_participation_same_vtxo_multiple_pending() {
 	};
 
 	// First participation succeeds
-	db.write(async |t| t.try_store_round_participation(0, preimage1, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		preimage1,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// Second participation with same vtxo as input should remove the first participation
-	db.write(async |t| t.try_store_round_participation(0, preimage2, &[vtxo.id()], std::iter::once(&output)).await).await.unwrap();
+	db.write(async |t| t.try_store_round_participation(
+		0,
+		preimage2,
+		&[vtxo.id()],
+		std::iter::once(&output),
+		server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL).await,
+	).await.unwrap();
 
 	// Only the second participation should be stored as pending
 	let [pending] = db.read(async |t| t.get_all_pending_round_participations().await).await.unwrap()
