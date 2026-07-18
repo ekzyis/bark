@@ -156,7 +156,7 @@ pub async fn onchain_balance(configuration: &configuration::Configuration, ) -> 
     }
 }
 
-/// Sends the entire on-chain wallet balance to the specified address. The recipient receives the full balance minus transaction fees. Broadcasts immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+/// Sends the entire on-chain wallet balance to the specified address. The recipient receives the full balance minus transaction fees. Broadcasts immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 pub async fn onchain_drain(configuration: &configuration::Configuration, onchain_drain_request: models::OnchainDrainRequest) -> Result<models::Send, Error<OnchainDrainError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_onchain_drain_request = onchain_drain_request;
@@ -197,7 +197,7 @@ pub async fn onchain_drain(configuration: &configuration::Configuration, onchain
     }
 }
 
-/// Sends the specified amount to an on-chain address. Broadcasts the transaction immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+/// Sends the specified amount to an on-chain address. Broadcasts the transaction immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 pub async fn onchain_send(configuration: &configuration::Configuration, onchain_send_request: models::OnchainSendRequest) -> Result<models::Send, Error<OnchainSendError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_onchain_send_request = onchain_send_request;
@@ -238,7 +238,7 @@ pub async fn onchain_send(configuration: &configuration::Configuration, onchain_
     }
 }
 
-/// Batches multiple payments into a single on-chain transaction. Each destination is formatted as `address:amount`. Broadcasts the transaction immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+/// Batches multiple payments into a single on-chain transaction. Each destination is formatted as `address:amount`. Broadcasts the transaction immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 pub async fn onchain_send_many(configuration: &configuration::Configuration, onchain_send_many_request: models::OnchainSendManyRequest) -> Result<models::Send, Error<OnchainSendManyError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_onchain_send_many_request = onchain_send_many_request;

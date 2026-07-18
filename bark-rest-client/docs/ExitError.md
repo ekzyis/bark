@@ -28,6 +28,7 @@
 | ExitErrorOneOf28 |  |
 | ExitErrorOneOf29 |  |
 | ExitErrorOneOf3 |  |
+| ExitErrorOneOf30 |  |
 | ExitErrorOneOf4 |  |
 | ExitErrorOneOf5 |  |
 | ExitErrorOneOf6 |  |

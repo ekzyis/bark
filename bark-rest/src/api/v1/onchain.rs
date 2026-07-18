@@ -4,11 +4,12 @@ use anyhow::Context;
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{debug_handler, Json, Router};
-use bitcoin::Amount;
+use bitcoin::{Amount, FeeRate};
 use tracing::info;
 use utoipa::OpenApi;
 
 use bark::onchain::{OnchainWallet, OnchainWalletTrait};
+use bitcoin_ext::FeeRateExt;
 
 use crate::ServerState;
 use crate::error::{self, HandlerResult, ContextExt};
@@ -130,12 +131,14 @@ pub async fn onchain_address(
 	request_body = bark_json::web::OnchainSendRequest,
 	responses(
 		(status = 200, description = "Returns the send result", body = bark_json::cli::onchain::Send),
-		(status = 400, description = "The provided destination address is invalid", body = error::BadRequestError),
+		(status = 400, description = "The provided destination address is invalid, or the \
+			fee-rate estimate exceeds the configured max fee rate and no explicit `fee_rate` \
+			was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sends the specified amount to an on-chain address. Broadcasts the \
-		transaction immediately at a fee rate targeting confirmation within three blocks \
-		and returns the transaction ID.",
+		transaction immediately at the `fee_rate` given in the request, or at a fee rate \
+		targeting confirmation within three blocks, and returns the transaction ID.",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -152,7 +155,9 @@ pub async fn onchain_send(
 		.require_network(net)
 		.badarg("Address is not valid for configured network")?;
 
-	let fee_rate = wallet.chain().fee_rates().await.regular;
+	let fee_rate = wallet.chain()
+		.resolve_fee_rate(body.fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await
+		.map_err(anyhow::Error::from)?;
 	let amount = Amount::from_sat(body.amount_sat);
 	let txid = cast_bdk_mut(&mut *onchain.write().await)?.send(wallet.chain(), addr, amount, fee_rate).await
 		.context("Failed to send onchain payment")?;
@@ -167,13 +172,15 @@ pub async fn onchain_send(
 	request_body = bark_json::web::OnchainSendManyRequest,
 	responses(
 		(status = 200, description = "Returns the send result", body = bark_json::cli::onchain::Send),
-		(status = 400, description = "One of the provided destinations is invalid", body = error::BadRequestError),
+		(status = 400, description = "One of the provided destinations is invalid, or the \
+			fee-rate estimate exceeds the configured max fee rate and no explicit `fee_rate` \
+			was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Batches multiple payments into a single on-chain transaction. Each \
 		destination is formatted as `address:amount`. Broadcasts the transaction immediately \
-		at a fee rate targeting confirmation within three blocks and returns the transaction \
-		ID.",
+		at the `fee_rate` given in the request, or at a fee rate targeting confirmation \
+		within three blocks, and returns the transaction ID.",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -212,7 +219,9 @@ pub async fn onchain_send_many(
 		info!("{} to {}", amount, address);
 	}
 
-	let fee_rate = wallet.chain().fee_rates().await.regular;
+	let fee_rate = wallet.chain()
+		.resolve_fee_rate(body.fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await
+		.map_err(anyhow::Error::from)?;
 	let txid = cast_bdk_mut(&mut *onchain.write().await)?.send_many(wallet.chain(), &outputs, fee_rate).await
 		.context("Failed to send many onchain payments")?;
 
@@ -226,13 +235,15 @@ pub async fn onchain_send_many(
 	request_body = bark_json::web::OnchainDrainRequest,
 	responses(
 		(status = 200, description = "Returns the drain result", body = bark_json::cli::onchain::Send),
-		(status = 400, description = "The provided destination address is invalid", body = error::BadRequestError),
+		(status = 400, description = "The provided destination address is invalid, or the \
+			fee-rate estimate exceeds the configured max fee rate and no explicit `fee_rate` \
+			was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sends the entire on-chain wallet balance to the specified address. The \
 		recipient receives the full balance minus transaction fees. Broadcasts immediately \
-		at a fee rate targeting confirmation within three blocks and returns the transaction \
-		ID.",
+		at the `fee_rate` given in the request, or at a fee rate targeting confirmation \
+		within three blocks, and returns the transaction ID.",
 	tag = "onchain"
 )]
 #[debug_handler]
@@ -249,7 +260,9 @@ pub async fn onchain_drain(
 		.require_network(net)
 		.badarg("Address is not valid for configured network")?;
 
-	let fee_rate = wallet.chain().fee_rates().await.regular;
+	let fee_rate = wallet.chain()
+		.resolve_fee_rate(body.fee_rate.map(FeeRate::from_sat_per_kvb_ceil)).await
+		.map_err(anyhow::Error::from)?;
 	let txid = cast_bdk_mut(&mut *onchain.write().await)?.drain(wallet.chain(), addr, fee_rate).await
 		.context("Failed to drain onchain wallet")?;
 

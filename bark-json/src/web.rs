@@ -419,6 +419,9 @@ pub struct OnchainSendRequest {
 	pub destination: String,
 	/// The amount to send (in satoshis)
 	pub amount_sat: u64,
+	/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+	/// estimate is used, failing if it exceeds the configured max fee rate
+	pub fee_rate: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -428,6 +431,9 @@ pub struct OnchainSendManyRequest {
 	pub destinations: Vec<String>,
 	/// Sends the transaction immediately instead of waiting
 	pub immediate: Option<bool>,
+	/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+	/// estimate is used, failing if it exceeds the configured max fee rate
+	pub fee_rate: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -435,6 +441,9 @@ pub struct OnchainSendManyRequest {
 pub struct OnchainDrainRequest {
 	/// The destination Bitcoin address
 	pub destination: String,
+	/// Sets the desired fee-rate in sats/kvB. If not provided, the current
+	/// estimate is used, failing if it exceeds the configured max fee rate
+	pub fee_rate: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

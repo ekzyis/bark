@@ -317,14 +317,17 @@ pub async fn exit_start_all(
 	request_body = bark_json::web::ExitProgressRequest,
 	responses(
 		(status = 200, description = "Returns the exit progress", body = bark_json::cli::ExitProgressResponse),
+		(status = 400, description = "The fee-rate estimate exceeds the configured max fee rate \
+			and no explicit `fee_rate` was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Triggers all in-progress exits to advance. The daemon already progresses exits \
 		automatically in the background—use this endpoint when you want immediate progress rather \
 		than waiting for the next automatic cycle. On each call, the endpoint syncs transaction \
 		statuses, advances the exit state machine, and creates or fee-bumps CPFP children for any \
-		exit transactions that need them. The on-chain wallet must have sufficient bitcoin to cover \
-		transaction fees.",
+		exit transactions that need them. CPFP children use the `fee_rate` given in the request, \
+		or the fast fee-rate estimate, which fails if it exceeds the configured max fee rate. The \
+		on-chain wallet must have sufficient bitcoin to cover transaction fees.",
 	tag = "exits"
 )]
 #[debug_handler]
@@ -392,8 +395,9 @@ async fn inner_claim_vtxos(
 	request_body = bark_json::web::ExitClaimVtxosRequest,
 	responses(
 		(status = 200, description = "Exit claimed successfully", body = bark_json::web::ExitClaimResponse),
-		(status = 400, description = "One of the provided VTXO isn't spendable, or \
-			the provided destination address is invalid", body = error::BadRequestError),
+		(status = 400, description = "One of the provided VTXO isn't spendable, the provided \
+			destination address is invalid, or the fee-rate estimate exceeds the configured \
+			max fee rate and no explicit `fee_rate` was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sweeps the specified claimable exit outputs into a single on-chain \
@@ -449,7 +453,9 @@ pub async fn exit_claim_vtxos(
 	request_body = bark_json::web::ExitClaimAllRequest,
 	responses(
 		(status = 200, description = "Exit claimed successfully", body = bark_json::web::ExitClaimResponse),
-		(status = 400, description = "The provided destination address is invalid", body = error::BadRequestError),
+		(status = 400, description = "The provided destination address is invalid, or the \
+			fee-rate estimate exceeds the configured max fee rate and no explicit `fee_rate` \
+			was provided", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
 	description = "Sweeps all claimable exit outputs into a single on-chain transaction \
