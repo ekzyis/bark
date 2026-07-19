@@ -1485,6 +1485,15 @@ impl Wallet {
 		participation: RoundParticipation,
 		movement_kind: Option<RoundMovement>,
 	) -> anyhow::Result<StoredRoundState> {
+		// On covenant servers rounds are non-interactive: there are no
+		// round events to join, the participation is submitted to the
+		// server directly and progressed on syncs.
+		if self.server_covenant_rounds().await {
+			let state = self.join_next_round_noninteractive(participation, movement_kind, None).await?;
+			return Ok(self.lock_wait_round_state(state.id()).await?
+				.context("failed to lock fresh round state")?);
+		}
+
 		let movement = if let Some(kind) = movement_kind {
 			Some(self.inner.movements.new_guarded_movement_with_update(
 				Subsystem::ROUND,
