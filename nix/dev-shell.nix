@@ -2,6 +2,10 @@
 }:
 let
 	bitcoinVersion = "31.0";
+	# bitcoin-inquisition 29.x branch head (self-reports v29.2.0), includes
+	# the BIP-446 OP_TEMPLATEHASH implementation (merged PR #100)
+	bitcoinInquisitionVersion = "29.2.0";
+	bitcoinInquisitionRevision = "f5365867662091c2dbf1b2d438b8bb477a3dcb6f";
 	lightningVersion = "26.06.6";
 	holdPluginVersion = "0.3.3";
 	esploraElectrsRevision = "ef4417921511610fe8c9663020ce7b835cb1f14a";
@@ -31,6 +35,32 @@ let
 			urls = [ "https://bitcoincore.org/bin/bitcoin-core-${bitcoinVersion}/bitcoin-${bitcoinVersion}.tar.gz" ];
 			sha256 = "sha256-C6DvXuo679lswXdL4nTD1ZSBLPrAmIgJ1wZzi7Bns+M=";
 		};
+		cmakeFlags = (old.cmakeFlags or []) ++ [
+			"-DENABLE_IPC=OFF"
+		];
+		doCheck = false;
+	});
+
+	# Bitcoin Inquisition, used to test against proposed soft forks
+	# (BIP-446 OP_TEMPLATEHASH for covenant rounds). All inquisition
+	# deployments are always active on regtest. Pinned to the 29.x branch
+	# because the latest release predates the OP_TEMPLATEHASH merge
+	# (bitcoin-inquisition/bitcoin#100).
+	bitcoinInquisition = pkgs.bitcoind.overrideAttrs (old: {
+		pname = "bitcoind-inquisition";
+		version = bitcoinInquisitionVersion;
+		src = pkgs.fetchFromGitHub {
+			owner = "bitcoin-inquisition";
+			repo = "bitcoin";
+			rev = bitcoinInquisitionRevision;
+			hash = "sha256-pb+EvtqF0qrGEUpkLzPbGjcjzqjUcC/76sND+fVItvs=";
+		};
+		# nixpkgs verifies src against the Core release SHA256SUMS;
+		# doesn't apply to an inquisition source checkout
+		preUnpack = "";
+		# inquisition generates binana.h (deployment definitions) with
+		# a python script at build time
+		nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ pkgs.python3 ];
 		cmakeFlags = (old.cmakeFlags or []) ++ [
 			"-DENABLE_IPC=OFF"
 		];
@@ -152,6 +182,8 @@ let
 	env = buildShell.env // {
 		POSTGRES_BINS = "${postgresql}/bin";
 		BITCOIND_EXEC = "${bitcoin}/bin/bitcoind";
+		# deliberately not on PATH so `bitcoind` always means stock Core
+		BITCOIND_INQUISITION_EXEC = "${bitcoinInquisition}/bin/bitcoind";
 		ESPLORA_ELECTRS_EXEC = "${esploraElectrs}/bin/electrs";
 		MEMPOOL_ELECTRS_EXEC = "${mempoolElectrs}/bin/electrs";
 		LIGHTNINGD_EXEC = if isDarwin then null else "${clightning}/bin/lightningd";
