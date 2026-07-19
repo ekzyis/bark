@@ -44,7 +44,7 @@ use server::secret::Secret;
 use server_log::{FullRound, RoundError, RoundFinished, RoundStarted, RoundUserVtxoAlreadyRegistered};
 use server_rpc::protos::{self};
 
-use ark_testing::{btc, require_bark_version, sat, secs, Captaind, TestContext};
+use ark_testing::{btc, require_bark_version, require_signed_rounds, sat, secs, Captaind, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::constants::bitcoind::{BITCOINRPC_TEST_PASSWORD, BITCOINRPC_TEST_USER};
 use ark_testing::daemon::captaind::{self, ArkClient};
@@ -226,6 +226,7 @@ async fn bitcoind_cookie_connection() {
 
 #[tokio::test]
 async fn round_started_log_can_be_captured() {
+	require_signed_rounds!();
 	let ctx = TestContext::new("server/round_started_log_can_be_captured").await;
 	let srv = ctx.captaind("server").create().await;
 
@@ -269,6 +270,7 @@ async fn fund_captaind() {
 #[tokio::test]
 async fn cant_spend_untrusted() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/cant_spend_untrusted").await;
 
@@ -597,6 +599,7 @@ async fn restart_server_with_payments() {
 #[tokio::test]
 async fn full_round() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/full_round").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -814,6 +817,7 @@ async fn double_spend_arkoor() {
 #[tokio::test]
 async fn double_spend_round() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/double_spend_round").await;
 
@@ -862,6 +866,7 @@ async fn double_spend_round() {
 #[tokio::test]
 async fn test_participate_round_wrong_step() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/test_participate_round_wrong_step").await;
 
@@ -954,6 +959,7 @@ async fn spend_unregistered_board() {
 #[tokio::test]
 async fn bad_round_input() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/bad_round_input").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -1359,6 +1365,7 @@ async fn reject_board_cosign_funding_tx_spending_vtxo() {
 #[tokio::test]
 async fn reject_dust_vtxo_request() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/reject_dust_vtxo_request").await;
 	let srv = ctx.captaind("server").create().await;
@@ -1865,6 +1872,7 @@ async fn mailbox_post_and_process_with_auth() {
 #[tokio::test]
 async fn should_refuse_round_input_vtxo_that_is_being_exited() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/should_refuse_round_input_vtxo_that_is_being_exited").await;
 
@@ -2139,6 +2147,8 @@ async fn empty_round_does_not_replay_stale_attempt() {
 	//! 2. New subscribers don't receive the stale Attempt
 	//! 3. When a fresh round starts, subscribers receive the new Attempt
 
+	require_signed_rounds!();
+
 	let ctx = TestContext::new("server/empty_round_does_not_replay_stale_attempt").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
 		cfg.round_interval = Duration::from_secs(3600);
@@ -2181,6 +2191,7 @@ async fn grpc_health_check() {
 #[tokio::test]
 async fn undo_round() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("server/undo_round").await;
 	let srv = ctx.captaind("server").funded(btc(10)).cfg(|cfg| {

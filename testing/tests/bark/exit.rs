@@ -24,6 +24,7 @@ use ark_testing::{
 	Bark, TestContext, btc, is_bark_version, require_bark_version, require_bitcoind_chain_source,
 	sat, signed_sat,
 };
+use ark_testing::util::per_round_type;
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::exit::{complete_exit, progress_exit_until_awaiting_delta};
@@ -339,7 +340,7 @@ async fn exit_vtxo() {
 
 	bark.claim_all_exits(bark.get_onchain_address().await).await;
 	ctx.generate_blocks(1).await;
-	assert_eq!(bark.onchain_balance().await, sat(995_403));
+	assert_eq!(bark.onchain_balance().await, per_round_type(sat(995_403), sat(995_357)));
 }
 
 #[tokio::test]
@@ -380,7 +381,7 @@ async fn exit_and_send_vtxo() {
 	bark.claim_exits([exit.vtxo_id], bark.get_onchain_address().await).await;
 	ctx.generate_blocks(1).await;
 
-	assert_eq!(bark.onchain_balance().await, sat(995_403));
+	assert_eq!(bark.onchain_balance().await, per_round_type(sat(995_403), sat(995_357)));
 }
 
 #[tokio::test]
@@ -1635,5 +1636,6 @@ async fn detect_and_claim_force_exited_vtxo() {
 	ctx.generate_blocks(1).await;
 
 	let balance = bark.onchain_balance().await;
-	assert_eq!(balance, sat(696_048), "wallet should have recovered the force-exited vtxos");
+	assert_eq!(balance, per_round_type(sat(696_048), sat(696_002)),
+		"wallet should have recovered the force-exited vtxos");
 }

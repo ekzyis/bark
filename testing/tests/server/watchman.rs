@@ -22,7 +22,7 @@ use ark_testing::{TestContext, btc, require_bark_version, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::SlogHandler;
 use ark_testing::exit::{complete_exit, progress_exit_until_awaiting_delta};
-use ark_testing::util::FutureExt;
+use ark_testing::util::{per_round_type, FutureExt};
 
 /// Struct that captures all watchman related failures so that we
 /// can ensure our tests don't produce any
@@ -144,7 +144,9 @@ async fn watchman_sweeps_round_vtxos() {
 	println!("Round vtxo sweep: {:#?}", msg);
 	assert_eq!(3, msg.vtxo_ids.len());
 	assert_eq!(800_000, msg.total_input_value.to_sat());
-	assert_eq!(798_029, msg.total_output_value.to_sat());
+	// The covenant node expiry spend (script path) weighs more than the
+	// signed node keyspend, so sweep fees differ.
+	assert_eq!(per_round_type(798_029, 797_973), msg.total_output_value.to_sat());
 }
 
 #[tokio::test]

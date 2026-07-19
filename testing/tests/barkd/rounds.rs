@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use ark::VtxoId;
 use bark_json::movements::MovementStatus;
-use server_log::RoundFinished;
+use server_log::{CovenantRoundFinished, RoundFinished};
 use server_rpc::protos;
 
-use ark_testing::{btc, require_bark_version, sat, Captaind, TestContext};
+use ark_testing::{btc, require_bark_version, require_signed_rounds, sat, Captaind, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient};
-use ark_testing::util::FutureExt;
+use ark_testing::util::{get_round_type_from_env, FutureExt, TestContextRoundType};
 
 use super::helpers::{wait_for_boards_synced, wait_for_onchain_balance, wait_for_rounds_complete};
 
@@ -119,14 +119,33 @@ async fn maintenance_refresh_auto_barkd() {
 
 	// Subscribe before triggering so we can't miss the log.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
 
-	// Trigger a round; the daemon should see the Attempt event and
-	// auto-join to refresh the expiring vtxo.
-	srv.trigger_round().await;
-
-	let finished = log_round_finished.recv().wait(Duration::from_secs(60)).await.unwrap();
+	let nb_input_vtxos = match get_round_type_from_env() {
+		TestContextRoundType::Signed => {
+			// Trigger a round; the daemon should see the Attempt event and
+			// auto-join to refresh the expiring vtxo.
+			srv.trigger_round().await;
+			log_round_finished.recv().wait(Duration::from_secs(60)).await
+				.unwrap().nb_input_vtxos
+		},
+		TestContextRoundType::Covenant => {
+			// The daemon schedules covenant maintenance on its own sync
+			// tick; wait for the pending participation before triggering
+			// the round that picks it up.
+			let mut waited = 0;
+			while barkd.pending_rounds().await.is_empty() {
+				tokio::time::sleep(Duration::from_secs(1)).await;
+				waited += 1;
+				assert!(waited < 30, "daemon never scheduled covenant maintenance");
+			}
+			srv.trigger_round().await;
+			log_covenant_finished.recv().wait(Duration::from_secs(60)).await
+				.unwrap().nb_input_vtxos
+		},
+	};
 	assert!(
-		finished.nb_input_vtxos >= 1,
+		nb_input_vtxos >= 1,
 		"round should include at least one input vtxo from the auto refresh",
 	);
 
@@ -146,6 +165,7 @@ async fn maintenance_refresh_auto_barkd() {
 #[tokio::test]
 async fn manual_refresh_does_not_drop_rejected_vtxo_barkd() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("barkd/manual_refresh_does_not_drop_rejected_vtxo_barkd").await;
 	let srv = ctx.captaind("server").funded(btc(1)).create().await;
@@ -169,6 +189,7 @@ async fn manual_refresh_does_not_drop_rejected_vtxo_barkd() {
 #[tokio::test]
 async fn maintenance_refresh_skips_rejected_vtxo_barkd() {
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("barkd/maintenance_refresh_skips_rejected_vtxo_barkd").await;
 	// Short vtxo lifetime so the test doesn't have to mine 432 blocks

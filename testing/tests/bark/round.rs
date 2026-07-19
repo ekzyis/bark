@@ -15,13 +15,19 @@ use bark::round::RoundParticipation;
 use bark::subsystem::RoundMovement;
 use bark::vtxo::{VtxoLockHolder, VtxoState};
 use server::database::Db;
-use server_log::{AttemptingRound, NoRoundPayments, RestartMissingVtxoSigs, RoundFinished, RoundUserVtxoNotAllowed};
+use server_log::{
+	AttemptingRound, CovenantRoundEmpty, CovenantRoundFinished, NoRoundPayments,
+	RestartMissingVtxoSigs, RoundFinished, RoundUserVtxoNotAllowed,
+};
 use server_rpc::protos;
 
-use ark_testing::{TestContext, btc, is_bark_version, require_bark_version, sat, secs, signed_sat};
+use ark_testing::{
+	TestContext, btc, is_bark_version, require_bark_version, require_signed_rounds, sat, secs,
+	signed_sat,
+};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::{self, ArkClient};
-use ark_testing::util::FutureExt;
+use ark_testing::util::{get_round_type_from_env, FutureExt, TestContextRoundType};
 
 #[tokio::test]
 async fn large_round() {
@@ -140,6 +146,7 @@ async fn second_round_attempt() {
 	//! test that we can recover from an error in the round
 
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	/// This proxy will drop the very first request to provide_vtxo_signatures.
 	#[derive(Clone)]
@@ -203,6 +210,7 @@ async fn bark_can_sign_up_to_round_during_signup_phase() {
 	//! wasn't listening when the round started.
 
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("bark/bark_can_sign_up_to_round_during_signup_phase").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -452,6 +460,8 @@ async fn delegated_refresh_must_not_leave_server_trace_on_failure() {
 	// Subscribe before triggering so we catch whatever the next round does.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
 	let mut log_no_payments = srv.subscribe_log::<NoRoundPayments>();
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
+	let mut log_covenant_empty = srv.subscribe_log::<CovenantRoundEmpty>();
 
 	let res = wallet.join_next_round_delegated(participation, Some(RoundMovement::Refresh)).await;
 
@@ -462,10 +472,20 @@ async fn delegated_refresh_must_not_leave_server_trace_on_failure() {
 		Ok(_) => {
 			// The refresh committed: the round must forfeit exactly our VTXO,
 			// fully tracked as a refresh.
-			let finished = log_round_finished.recv().wait(secs(30)).await
-				.expect("a successful delegated refresh should produce a round");
+			let nb_input_vtxos = match get_round_type_from_env() {
+				TestContextRoundType::Signed => {
+					log_round_finished.recv().wait(secs(30)).await
+						.expect("a successful delegated refresh should produce a round")
+						.nb_input_vtxos
+				},
+				TestContextRoundType::Covenant => {
+					log_covenant_finished.recv().wait(secs(30)).await
+						.expect("a successful delegated refresh should produce a round")
+						.nb_input_vtxos
+				},
+			};
 			assert_eq!(
-				finished.nb_input_vtxos, 1,
+				nb_input_vtxos, 1,
 				"a successful delegated refresh round should forfeit our vtxo",
 			);
 		},
@@ -475,9 +495,16 @@ async fn delegated_refresh_must_not_leave_server_trace_on_failure() {
 			// server. Otherwise the server forfeits the VTXO in a round the
 			// wallet no longer tracks (the "spent in round, unusable" loss).
 			// With no participation registered, the triggered round sits out.
-			log_no_payments.recv().wait(secs(30)).await
-				.expect("a failed delegated refresh must leave no server-side trace, \
-					so the triggered round sits out with no payments");
+			let expect = "a failed delegated refresh must leave no server-side trace, \
+				so the triggered round sits out with no payments";
+			match get_round_type_from_env() {
+				TestContextRoundType::Signed => {
+					log_no_payments.recv().wait(secs(30)).await.expect(expect);
+				},
+				TestContextRoundType::Covenant => {
+					log_covenant_empty.recv().wait(secs(30)).await.expect(expect);
+				},
+			}
 		},
 	}
 }
@@ -509,9 +536,17 @@ async fn delegated_refresh_dropped_when_input_spent_before_round() {
 	// forfeit and the round sits out with no payments — rather than forfeiting a
 	// VTXO the sender already spent.
 	let mut log_no_payments = srv.subscribe_log::<NoRoundPayments>();
+	let mut log_covenant_empty = srv.subscribe_log::<CovenantRoundEmpty>();
 	srv.trigger_round().await;
-	log_no_payments.recv().wait(secs(30)).await
-		.expect("round must sit out: the spent input's delegated participation should be dropped");
+	let expect = "round must sit out: the spent input's delegated participation should be dropped";
+	match get_round_type_from_env() {
+		TestContextRoundType::Signed => {
+			log_no_payments.recv().wait(secs(30)).await.expect(expect);
+		},
+		TestContextRoundType::Covenant => {
+			log_covenant_empty.recv().wait(secs(30)).await.expect(expect);
+		},
+	}
 }
 
 #[tokio::test]
@@ -532,10 +567,18 @@ async fn delegated_refresh_then_unsynced_spend_is_rejected() {
 
 	// The server completes the delegated refresh in a round, forfeiting the input.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
 	srv.trigger_round().await;
-	let finished = log_round_finished.recv().wait(secs(30)).await
-		.expect("server should complete the delegated refresh in a round");
-	assert!(finished.nb_input_vtxos >= 1, "the delegated refresh should forfeit our input VTXO");
+	let expect = "server should complete the delegated refresh in a round";
+	let nb_input_vtxos = match get_round_type_from_env() {
+		TestContextRoundType::Signed => {
+			log_round_finished.recv().wait(secs(30)).await.expect(expect).nb_input_vtxos
+		},
+		TestContextRoundType::Covenant => {
+			log_covenant_finished.recv().wait(secs(30)).await.expect(expect).nb_input_vtxos
+		},
+	};
+	assert!(nb_input_vtxos >= 1, "the delegated refresh should forfeit our input VTXO");
 
 	// The wallet never synced, so it still thinks the old VTXO is spendable.
 	// Spending it must be rejected by the server.
@@ -595,6 +638,7 @@ async fn stepwise_round() {
 	//! in rounds stepwise by manually feeding events into the wallet
 
 	require_bark_version!(> "0.5.0");
+	require_signed_rounds!();
 
 	let ctx = TestContext::new("bark/stepwise_round").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
@@ -721,6 +765,7 @@ async fn multiple_round_participations_dont_race() {
 	// processing the same round events, bypassing the vtxo lock.
 	let ongoing_futs = (0..100).map(|_| wallet.participate_ongoing_rounds());
 
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
 	let (_, results) = tokio::join!(
 		srv.trigger_round(),
 		join_all(ongoing_futs).wait_millis(20_000),
@@ -729,6 +774,14 @@ async fn multiple_round_participations_dont_race() {
 	// Verify all participations completed without error
 	for (i, r) in results.iter().enumerate() {
 		r.as_ref().unwrap_or_else(|e| panic!("participation {} failed: {:#}", i, e));
+	}
+
+	// In covenant mode nothing above blocks on the round itself
+	// (non-interactive participations progress on sync); wait for the
+	// server to finish the round before syncing.
+	if get_round_type_from_env() == TestContextRoundType::Covenant {
+		log_covenant_finished.recv().wait(secs(30)).await
+			.expect("covenant round should complete our participation");
 	}
 
 	// Confirm the round and sync the wallet
@@ -870,12 +923,21 @@ async fn participate_round_and_progress_pending_dont_race() {
 		}));
 	}
 
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
 	let (ongoing_result, _, _) = tokio::join!(
 		wallet.participate_ongoing_rounds(),
 		srv.trigger_round(),
 		join_all(progress_handles),
 	);
 	ongoing_result.expect("participate_ongoing_rounds should succeed");
+
+	// In covenant mode nothing above blocks on the round itself
+	// (non-interactive participations progress on sync); wait for the
+	// server to finish the round before syncing.
+	if get_round_type_from_env() == TestContextRoundType::Covenant {
+		log_covenant_finished.recv().wait(secs(30)).await
+			.expect("covenant round should complete our participation");
+	}
 
 	// Confirm the round and sync the wallet
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
@@ -948,12 +1010,21 @@ async fn participate_round_and_event_stream_processing_dont_race() {
 
 	// Also run one user-initiated participate_ongoing_rounds racing with
 	// all the daemon consumers.
+	let mut log_covenant_finished = srv.subscribe_log::<CovenantRoundFinished>();
 	let (ongoing_result, _) = tokio::join!(
 		wallet.participate_ongoing_rounds(),
 		srv.trigger_round(),
 	);
 
 	ongoing_result.expect("participate_ongoing_rounds should succeed");
+
+	// In covenant mode nothing above blocks on the round itself
+	// (non-interactive participations progress on sync); wait for the
+	// server to finish the round before syncing.
+	if get_round_type_from_env() == TestContextRoundType::Covenant {
+		log_covenant_finished.recv().wait(secs(30)).await
+			.expect("covenant round should complete our participation");
+	}
 
 	// Confirm the round and sync the wallet
 	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
