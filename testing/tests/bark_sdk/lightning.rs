@@ -35,6 +35,30 @@ async fn wait_for_hold_invoice_accepted(
 	}.wait_millis(30_000).await
 }
 
+/// Settle a hold invoice, retrying while the HTLCs are still in flight
+/// through the CLN route (the hold plugin has nothing to settle until
+/// they arrive).
+async fn settle_hold_invoice(
+	hold_client: &mut cln_rpc::plugins::hold::hold_client::HoldClient<tonic::transport::Channel>,
+	preimage: Preimage,
+) {
+	let mut attempt = 0;
+	loop {
+		let res = hold_client.settle(hold::SettleRequest {
+			payment_preimage: preimage.as_ref().to_vec(),
+		}).await;
+		match res {
+			Ok(_) => break,
+			Err(e) if attempt < 20 => {
+				attempt += 1;
+				log::debug!("hold invoice not settleable yet, retrying: {}", e);
+				tokio::time::sleep(Duration::from_millis(500)).await;
+			},
+			Err(e) => panic!("settle hold invoice: {}", e),
+		}
+	}
+}
+
 #[tokio::test]
 async fn pay_hold_succeeds() {
 	let ctx = TestContext::new("bark_sdk/pay_hold_succeds").await;
@@ -101,9 +125,7 @@ async fn pay_hold_succeeds() {
 	assert!(!waiter.is_finished(), "waiting check resolved before settlement");
 
 	// Settle the invoice
-	hold_client.settle(hold::SettleRequest {
-		payment_preimage: preimage.as_ref().to_vec(),
-	}).await.expect("settle hold invoice");
+	settle_hold_invoice(&mut hold_client, preimage).await;
 
 	// ready()'s 2s bound is too tight under BARK_DOUBLE_DRIVE_ACTIONS: steps run twice and the send re-polls every 2s.
 	let status = waiter.wait_millis(10_000).await.expect("join waiter");
@@ -196,9 +218,7 @@ async fn pay_hold_with_near_expiry_inputs_succeeds() {
 	assert!(!waiter.is_finished(), "waiting check resolved before settlement");
 
 	// Settle the invoice
-	hold_client.settle(hold::SettleRequest {
-		payment_preimage: preimage.as_ref().to_vec(),
-	}).await.expect("settle hold invoice");
+	settle_hold_invoice(&mut hold_client, preimage).await;
 
 	// ready()'s 2s bound is too tight under BARK_DOUBLE_DRIVE_ACTIONS: steps run twice and the send re-polls every 2s.
 	let status = waiter.wait_millis(10_000).await.expect("join waiter");
