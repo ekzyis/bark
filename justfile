@@ -5,7 +5,7 @@ export CAPTAIND_EXEC := env("CAPTAIND_EXEC", CARGO_TARGET / "debug" / "captaind"
 export WATCHMAND_EXEC := env("WATCHMAND_EXEC", CARGO_TARGET / "debug" / "watchmand")
 export BARK_EXEC := env("BARK_EXEC", CARGO_TARGET / "debug" / "bark")
 export BARKD_EXEC := env("BARKD_EXEC", CARGO_TARGET / "debug" / "barkd")
-export BITCOIND_SNAPSHOT_DIR := JUSTFILE_DIR / "test" / "_bitcoind_snapshot"
+export BITCOIND_SNAPSHOT_DIR := env("BITCOIND_SNAPSHOT_DIR", JUSTFILE_DIR / "test" / "_bitcoind_snapshot")
 
 NEXTEST_PROFILE := env("NEXTEST_PROFILE", "default")
 
@@ -232,6 +232,16 @@ test-integration-esplora-codecov TEST="": docker-pull
 test-integration-mempool TEST="": ensure-build-bins docker-pull
 	CHAIN_SOURCE=mempool just int "{{TEST}}"
 alias int-mempool := test-integration-mempool
+
+# run integration tests with covenant (BIP-446 templatehash) rounds instead
+# of signed rounds, against a bitcoin-inquisition bitcoind that enforces
+# OP_TEMPLATEHASH (stock Core treats it as OP_SUCCESS)
+test-integration-covenants TEST="": ensure-build-bins docker-pull
+	ROUND_TYPE=covenant \
+	BITCOIND_EXEC="${BITCOIND_INQUISITION_EXEC:?BITCOIND_INQUISITION_EXEC not set, reload the nix shell}" \
+	BITCOIND_SNAPSHOT_DIR="{{JUSTFILE_DIR}}/test/_bitcoind_snapshot_inquisition" \
+		just int "{{TEST}}"
+alias int-covenants := test-integration-covenants
 
 test-integration-mempool-codecov TEST="": docker-pull
 	#!/usr/bin/env bash

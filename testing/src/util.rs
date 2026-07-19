@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use crate::constants::DEFAULT_POLL_INTERVAL;
 use crate::constants::env::{
 	BARK_DOUBLE_DRIVE_ACTIONS, CHAIN_SOURCE, TEST_DIRECTORY, TEST_POLL_INTERVAL_MS,
-	TX_PROPAGATION_TIMEOUT_MILLIS,
+	ROUND_TYPE, TX_PROPAGATION_TIMEOUT_MILLIS,
 };
 use crate::daemon::electrs::ElectrsType;
 
@@ -41,6 +41,34 @@ impl From<String> for TestContextChainSource {
 			"esplora" => TestContextChainSource::ElectrsRest(ElectrsType::Esplora),
 			"mempool" => TestContextChainSource::ElectrsRest(ElectrsType::Mempool),
 			_ => panic!("invalid chain source {}", s),
+		}
+	}
+}
+
+/// The round type captaind runs during tests, set by the [ROUND_TYPE]
+/// env var. Covenant rounds need a BIP-446-enforcing bitcoind
+/// (bitcoin-inquisition), see `just test-integration-covenants`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestContextRoundType {
+	Signed,
+	Covenant,
+}
+
+impl TestContextRoundType {
+	pub fn as_str(&self) -> &'static str {
+		match self {
+			TestContextRoundType::Signed => "signed",
+			TestContextRoundType::Covenant => "covenant",
+		}
+	}
+}
+
+impl From<String> for TestContextRoundType {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"signed" => TestContextRoundType::Signed,
+			"covenant" => TestContextRoundType::Covenant,
+			_ => panic!("invalid round type {}", s),
 		}
 	}
 }
@@ -162,6 +190,27 @@ pub fn get_bark_chain_source_from_env() -> TestContextChainSource {
 		TestContextChainSource::from(cs)
 	} else {
 		TestContextChainSource::BitcoinCore
+	}
+}
+
+pub fn get_round_type_from_env() -> TestContextRoundType {
+	if let Ok(rt) = env::var(&ROUND_TYPE) {
+		TestContextRoundType::from(rt)
+	} else {
+		TestContextRoundType::Signed
+	}
+}
+
+/// Pick a per-round-type expected value.
+///
+/// For test assertions whose expectation legitimately differs between
+/// signed and covenant rounds, e.g. pinned onchain balances after an
+/// exit: the covenant exit witness (script + control block) weighs more
+/// than the signed tree's keyspend signature, so exit fees differ.
+pub fn per_round_type<T>(signed: T, covenant: T) -> T {
+	match get_round_type_from_env() {
+		TestContextRoundType::Signed => signed,
+		TestContextRoundType::Covenant => covenant,
 	}
 }
 

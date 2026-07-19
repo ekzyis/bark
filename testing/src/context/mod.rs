@@ -32,11 +32,12 @@ use crate::daemon::captaind::proxy::ArkRpcProxyServer;
 use crate::postgres::{self, PostgresDatabaseManager};
 use crate::util::{
 	get_bark_chain_source_from_env, get_cargo_workspace, get_tx_propagation_timeout_millis,
-	test_data_directory, poll_interval, TestContextChainSource,
+	get_round_type_from_env, test_data_directory, poll_interval, TestContextChainSource,
+	TestContextRoundType,
 };
 use crate::{
-	btc, constants, sat, Bark, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs,
-	ElectrsConfig, Lightningd,
+	btc, constants, sat, Bark, Barkd, Bitcoind, BitcoindConfig, Captaind, Electrs, ElectrsConfig,
+	Lightningd,
 };
 
 pub mod builders;
@@ -346,8 +347,8 @@ impl TestContext {
 			round_sign_time: Duration::from_millis(5000),
 			nb_round_nonces: 8,
 			round_forfeit_nonces_timeout: Duration::from_secs(30),
-			signed_rounds: true,
-			covenant_rounds: false,
+			signed_rounds: get_round_type_from_env() == TestContextRoundType::Signed,
+			covenant_rounds: get_round_type_from_env() == TestContextRoundType::Covenant,
 			round_max_output_vtxos: 65_536,
 			required_board_confirmations: constants::BOARD_CONFIRMATIONS as usize,
 			min_trusted_confs: 1,
@@ -574,7 +575,15 @@ impl TestContext {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(5)),
-			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
+			// Covenant rounds complete the hArk swap only once the round
+			// funding tx is confirmed deeply enough. The suite is sequenced
+			// around the interactive flow, where a blocking refresh returns
+			// with the wallet whole, so accept the funding tx unconfirmed
+			// to get the same semantics.
+			round_tx_required_confirmations: match get_round_type_from_env() {
+				TestContextRoundType::Signed => constants::ROUND_CONFIRMATIONS,
+				TestContextRoundType::Covenant => 0,
+			},
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
 			offboard_lost_tx_grace_period_secs: 3600,
 			daemon_sync_interval_secs: 3,

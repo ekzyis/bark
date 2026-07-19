@@ -126,6 +126,50 @@ macro_rules! require_bitcoind_chain_source {
 	};
 }
 
+/// Skip the test unless captaind runs signed (musig) rounds.
+///
+/// Some tests drive the interactive round machinery directly (attempt
+/// events, nonce exchange, `SubmitPayment`/`ProvideVtxoSignatures`) and
+/// make no sense against a covenant-rounds server. Use this at the top
+/// of such a test so it is skipped (not failed) under `ROUND_TYPE=covenant`
+/// (`just test-integration-covenants`).
+#[macro_export]
+macro_rules! require_signed_rounds {
+	() => {
+		{
+			let round_type = $crate::util::get_round_type_from_env();
+			if !matches!(round_type, $crate::util::TestContextRoundType::Signed) {
+				log::info!(
+					"skipping test: requires signed rounds, but ROUND_TYPE is {}",
+					round_type.as_str(),
+				);
+				return;
+			}
+		}
+	};
+}
+
+/// Skip the test unless captaind runs covenant rounds.
+///
+/// Counterpart of [`require_signed_rounds`] for tests that only make
+/// sense against a covenant-rounds server (`ROUND_TYPE=covenant`,
+/// `just test-integration-covenants`).
+#[macro_export]
+macro_rules! require_covenant_rounds {
+	() => {
+		{
+			let round_type = $crate::util::get_round_type_from_env();
+			if !matches!(round_type, $crate::util::TestContextRoundType::Covenant) {
+				log::info!(
+					"skipping test: requires covenant rounds, but ROUND_TYPE is {}",
+					round_type.as_str(),
+				);
+				return;
+			}
+		}
+	};
+}
+
 /// Shorthand for Amount from sats
 pub fn sat<V>(sats: V) -> Amount
 where

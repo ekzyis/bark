@@ -24,6 +24,10 @@ pub mod env {
 	pub const LIGHTNINGD_EXEC: &str = "LIGHTNINGD_EXEC";
 	pub const LIGHTNINGD_PLUGIN_DIR: &str = "LIGHTNINGD_PLUGIN_DIR";
 	pub const CHAIN_SOURCE: &str = "CHAIN_SOURCE";
+	/// The round type captaind runs during tests: "signed" (default) or
+	/// "covenant". Covenant rounds need a BIP-446-enforcing bitcoind
+	/// (bitcoin-inquisition), see `just test-integration-covenants`.
+	pub const ROUND_TYPE: &str = "ROUND_TYPE";
 	// If a daemon isn't initialized in DAEMON_INIT_TIMEOUT_MILLIS
 	// the test will fail
 	pub const DAEMON_INIT_TIMEOUT_MILLIS: &str = "DAEMON_INIT_TIMEOUT_MILLIS";
