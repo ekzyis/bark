@@ -144,6 +144,7 @@ pub struct RoundHandle {
 	last_round_event: parking_lot::Mutex<Option<Arc<RoundEvent>>>,
 	round_input_tx: mpsc::UnboundedSender<(RoundInput, oneshot::Sender<anyhow::Error>)>,
 	round_trigger_tx: mpsc::Sender<()>,
+	covenant_round_trigger_tx: mpsc::Sender<()>,
 	next_round_time: Arc<parking_lot::RwLock<SystemTime>>,
 }
 
@@ -499,6 +500,7 @@ impl Server {
 		let (round_event_tx, _rx) = broadcast::channel(8);
 		let (round_input_tx, round_input_rx) = tokio::sync::mpsc::unbounded_channel();
 		let (round_trigger_tx, round_trigger_rx) = tokio::sync::mpsc::channel(1);
+		let (covenant_round_trigger_tx, covenant_round_trigger_rx) = tokio::sync::mpsc::channel(1);
 
 		let srv = Server {
 			rounds_wallet,
@@ -508,6 +510,7 @@ impl Server {
 				last_round_event: parking_lot::Mutex::new(None),
 				round_input_tx,
 				round_trigger_tx,
+				covenant_round_trigger_tx,
 				next_round_time: Arc::new(parking_lot::RwLock::new(
 					SystemTime::now() + cfg.round_interval
 				)),
@@ -568,8 +571,10 @@ impl Server {
 		if cfg.covenant_rounds {
 			let srv2 = srv.clone();
 			tokio::spawn(async move {
-				let res = round::covenant::run_covenant_round_coordinator(&srv2)
-					.await.context("error from covenant round scheduler");
+				let res = round::covenant::run_covenant_round_coordinator(
+					&srv2,
+					covenant_round_trigger_rx,
+				).await.context("error from covenant round scheduler");
 				info!("Covenant round coordinator exited with {:?}", res);
 			});
 		}

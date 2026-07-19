@@ -56,12 +56,24 @@ impl rpc::server::RoundAdminService for Server {
 		_req: tonic::Request<protos::Empty>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 
-		match self.rounds.round_trigger_tx.try_send(()) {
-			Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
-				panic!("round scheduler closed");
-			},
-			Err(e) => warn!("Failed to send round trigger: {:?}", e),
-			Ok(_) => trace!("round scheduler not closed"),
+		if self.config.signed_rounds {
+			match self.rounds.round_trigger_tx.try_send(()) {
+				Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
+					panic!("round scheduler closed");
+				},
+				Err(e) => warn!("Failed to send round trigger: {:?}", e),
+				Ok(_) => trace!("round scheduler not closed"),
+			}
+		}
+
+		if self.config.covenant_rounds {
+			match self.rounds.covenant_round_trigger_tx.try_send(()) {
+				Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
+					panic!("covenant round scheduler closed");
+				},
+				Err(e) => warn!("Failed to send covenant round trigger: {:?}", e),
+				Ok(_) => trace!("covenant round scheduler not closed"),
+			}
 		}
 
 		Ok(tonic::Response::new(protos::Empty{}))

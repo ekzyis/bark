@@ -343,6 +343,12 @@ pub struct CovenantRoundStarted {
 impl_slog!(CovenantRoundStarted, INFO, "Covenant round started");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CovenantRoundEmpty {
+	pub round_seq: RoundSeq,
+}
+impl_slog!(CovenantRoundEmpty, INFO, "No valid participations queued, covenant round sat out");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CovenantRoundFinished {
 	pub round_seq: RoundSeq,
 	pub txid: Txid,

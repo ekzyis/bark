@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use bitcoin::Amount;
-use tracing::{error, info, trace, warn};
+use tracing::{error, info, warn};
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::mailbox::MailboxIdentifier;
@@ -89,8 +89,12 @@ async fn validate_participation<'a>(
 ///
 /// Covenant rounds run on the same interval as signed rounds, but wait
 /// half an interval before starting so that the two round types stay
-/// mostly interspersed throughout runtime.
-pub async fn run_covenant_round_coordinator(srv: &Arc<Server>) -> anyhow::Result<()> {
+/// mostly interspersed throughout runtime. A message on `trigger_rx`
+/// (the admin TriggerRound RPC) starts a round immediately.
+pub async fn run_covenant_round_coordinator(
+	srv: &Arc<Server>,
+	mut trigger_rx: tokio::sync::mpsc::Receiver<()>,
+) -> anyhow::Result<()> {
 	let _worker = srv.rtmgr.spawn_critical("CovenantRoundCoordinator");
 
 	// Covenant rounds keep their own sequence, independent from the signed
@@ -101,28 +105,48 @@ pub async fn run_covenant_round_coordinator(srv: &Arc<Server>) -> anyhow::Result
 		RoundSeq::new(SystemTime::now().duration_since(epoch).unwrap().as_secs())
 	};
 
-	// The initial half-interval offset that keeps the two round types
-	// interspersed.
-	tokio::select! {
-		() = tokio::time::sleep(srv.config.round_interval / 2) => {},
-		_ = srv.rtmgr.shutdown_signal() => return Ok(()),
-	}
+	// The first wait is only half an interval so that the two round
+	// types stay interspersed.
+	let mut wait = srv.config.round_interval / 2;
 
 	loop {
 		tokio::select! {
-			() = tokio::time::sleep(srv.config.round_interval) => {},
+			() = tokio::time::sleep(wait) => {},
+			Some(()) = trigger_rx.recv() => {
+				info!("Starting covenant round on admin trigger");
+			},
 			_ = srv.rtmgr.shutdown_signal() => {
 				info!("Shutdown signal received. Exiting covenant round coordinator loop...");
 				return Ok(());
 			},
 		}
+		wait = srv.config.round_interval;
 
 		round_seq.increment();
-		match perform_covenant_round(srv, round_seq).await {
+		let mut result = perform_covenant_round(srv, round_seq).await;
+
+		// If the queue was empty, give in-flight submissions one
+		// submission window and drain again, like the signed round's
+		// submission window. Without this an admin trigger racing a
+		// concurrent SubmitRoundParticipation (the common shape in
+		// tests) drains an empty queue and the participant has to wait
+		// a full interval for the next round.
+		if matches!(result, Ok(None)) {
+			tokio::select! {
+				() = tokio::time::sleep(srv.config.round_submit_time) => {},
+				_ = srv.rtmgr.shutdown_signal() => {
+					info!("Shutdown signal received. Exiting covenant round coordinator loop...");
+					return Ok(());
+				},
+			}
+			result = perform_covenant_round(srv, round_seq).await;
+		}
+
+		match result {
 			Ok(Some(finished)) => {
 				srv.rounds.broadcast_event(RoundEvent::CovenantFinished(finished));
 			},
-			Ok(None) => trace!("Covenant round {} had nothing to do", round_seq),
+			Ok(None) => slog!(CovenantRoundEmpty, round_seq),
 			// Nothing was persisted; the queued participations are
 			// picked up again by the next covenant round.
 			Err(RoundError::Recoverable(e)) => {
