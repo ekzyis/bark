@@ -18,6 +18,7 @@ use crate::{Server, SECP};
 use crate::bitcoind as bcd;
 use crate::error::ContextExt;
 use crate::flux::OwnedVtxoFluxGuard;
+use crate::nursery::NurseryTxKind;
 use crate::wallet::{BdkWalletExt, PersistedWallet, WalletUtxosGuard};
 
 
@@ -371,7 +372,9 @@ impl Server {
 		wallet.commit_tx(offboard_tx);
 		wallet.persist().await
 			.context("persisting wallet")?;
-		self.tx_nursery.broadcast_tx(offboard_tx.clone(), self.nursery_confirm_deadline()).await
+		self.tx_nursery.broadcast_tx(
+			offboard_tx.clone(), NurseryTxKind::Offboard, self.nursery_confirm_deadline(),
+		).await
 			.context("broadcasting tx")?;
 		self.db.write(async |t| t.mark_offboard_committed(offboard_txid).await).await
 			.context("marking offboard committed")?;

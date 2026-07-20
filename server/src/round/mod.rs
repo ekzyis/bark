@@ -39,6 +39,7 @@ use crate::database::tree::VtxoTreeUpdate;
 use crate::{telemetry, Server, SECP};
 use crate::error::{ContextExt, NotFound};
 use crate::flux::{VtxoFluxGuard, OwnedVtxoFluxGuard};
+use crate::nursery::NurseryTxKind;
 use crate::telemetry::{RoundStep, TimedRoundStep};
 use crate::utils::InstrumentedLock;
 use crate::wallet::{BdkWalletExt, PersistedWallet, WalletUtxoGuard};
@@ -1101,7 +1102,10 @@ impl SigningVtxoTree {
 
 		// Broadcast the transaction.
 		let deadline = srv.nursery_confirm_deadline();
-		if let Err(e) = srv.tx_nursery.broadcast_tx(signed_round_tx.tx, deadline).await {
+		let broadcast = srv.tx_nursery.broadcast_tx(
+			signed_round_tx.tx, NurseryTxKind::Round, deadline,
+		).await;
+		if let Err(e) = broadcast {
 			warn!("Failed to broadcast round tx: {:?}", e);
 		}
 

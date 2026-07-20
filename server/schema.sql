@@ -55,6 +55,18 @@ CREATE TYPE public.mailbox_type AS ENUM (
 
 
 --
+-- Name: nursery_tx_kind; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.nursery_tx_kind AS ENUM (
+    'round',
+    'offboard',
+    'vtxopool',
+    'internal'
+);
+
+
+--
 -- Name: spend_state; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -995,6 +1007,7 @@ CREATE TABLE public.mailbox (
 CREATE TABLE public.nursery_tx (
     id bigint NOT NULL,
     txid text NOT NULL,
+    kind public.nursery_tx_kind NOT NULL,
     tx bytea NOT NULL,
     must_confirm_before_height integer NOT NULL,
     confirmed_at_height integer,

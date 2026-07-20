@@ -6,9 +6,12 @@
 -- The operator can silence the warnings by admitting defeat, which sets
 -- abandoned_at and makes the nursery give up on the tx.
 
+CREATE TYPE nursery_tx_kind AS ENUM ('round', 'offboard', 'vtxopool', 'internal');
+
 CREATE TABLE nursery_tx (
 	id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
 	txid TEXT UNIQUE NOT NULL,
+	kind nursery_tx_kind NOT NULL,
 	tx bytea NOT NULL,
 	must_confirm_before_height INTEGER NOT NULL,
 	confirmed_at_height INTEGER,

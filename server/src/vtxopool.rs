@@ -23,6 +23,7 @@ use crate::database::vtxopool::PoolVtxo;
 use crate::database::tree::VtxoTreeUpdate;
 use crate::wallet::BdkWalletExt;
 use crate::{database, telemetry, Server, SECP};
+use crate::nursery::NurseryTxKind;
 
 
 /// Type used to express a vtxo issuance target for the [VtxoPool]
@@ -589,8 +590,9 @@ impl Process {
 
 		slog!(FinishedPoolIssuance, txid: funding_txid, total_count: requests.len(), total_amount);
 
-		self.srv.tx_nursery.broadcast_tx(tx, self.srv.nursery_confirm_deadline()).await
-			.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
+		self.srv.tx_nursery.broadcast_tx(
+			tx, NurseryTxKind::VtxoPool, self.srv.nursery_confirm_deadline(),
+		).await.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
 
 		Ok(())
 	}

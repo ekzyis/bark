@@ -26,7 +26,7 @@ pub(crate) mod bitcoin_blocklist;
 pub mod bitcoind;
 mod intman;
 pub mod ln;
-mod nursery;
+pub mod nursery;
 mod offboards;
 mod round;
 pub mod telemetry;
@@ -81,7 +81,7 @@ use crate::mailbox_manager::MailboxManager;
 use crate::fee_estimator::FeeEstimator;
 use crate::round::RoundInput;
 use crate::round::forfeit::HarkForfeitNonces;
-use crate::nursery::TxNursery;
+use crate::nursery::{NurseryTxKind, TxNursery};
 use crate::secret::Secret;
 use crate::system::RuntimeManager;
 use crate::utils::{InstrumentedLock, TimedEntryMap};
@@ -656,7 +656,7 @@ impl Server {
 		};
 		drop(wallet);
 
-		self.tx_nursery.broadcast_tx(tx, self.nursery_confirm_deadline()).await
+		self.tx_nursery.broadcast_tx(tx, NurseryTxKind::Internal, self.nursery_confirm_deadline()).await
 			.context("Failed to broadcast transaction")?;
 
 		Ok(())
