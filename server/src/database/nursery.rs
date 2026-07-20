@@ -4,6 +4,7 @@ use std::str::FromStr;
 use anyhow::Context;
 use bitcoin::{Amount, FeeRate, Transaction, Txid};
 use bitcoin::consensus::{deserialize, serialize};
+use chrono::{DateTime, Local};
 use tokio_postgres::types::Type;
 
 use bitcoin_ext::BlockHeight;
@@ -42,6 +43,8 @@ pub struct NurseryTx {
 	pub last_bump_package_fee: Option<Amount>,
 	/// The package feerate the last bump targeted.
 	pub last_bump_package_feerate: Option<FeeRate>,
+	pub created_at: DateTime<Local>,
+	pub abandoned_at: Option<DateTime<Local>>,
 }
 
 impl NurseryTx {
@@ -70,6 +73,8 @@ impl NurseryTx {
 			txid, kind, must_confirm_before_height, confirmed_at_height,
 			last_bump_txid, last_bump_tx, bump_count, last_bump_height,
 			last_bump_package_fee, last_bump_package_feerate,
+			created_at: row.get("created_at"),
+			abandoned_at: row.get("abandoned_at"),
 		}
 	}
 }
@@ -78,7 +83,8 @@ impl NurseryTx {
 const NURSERY_TX_COLUMNS: &str = "
 	txid, kind::TEXT, must_confirm_before_height, confirmed_at_height,
 	last_bump_txid, last_bump_tx, bump_count, last_bump_height,
-	last_bump_package_fee, last_bump_package_feerate
+	last_bump_package_fee, last_bump_package_feerate,
+	created_at, abandoned_at
 ";
 
 impl<'t> Tx<'t> {
@@ -245,6 +251,25 @@ impl<'t> Tx<'t> {
 				.expect("corrupt db: invalid txid");
 			(txid, height_from_sql(row.get(1)))
 		}).collect())
+	}
+
+	/// List nursery txs for the operator's report, newest first.
+	///
+	/// Deeply confirmed and abandoned rows are only included on request.
+	pub async fn list_nursery_txs(
+		&self,
+		include_confirmed: bool,
+		include_abandoned: bool,
+	) -> anyhow::Result<Vec<NurseryTx>> {
+		let stmt = self.prepare_typed(&format!("
+			SELECT {} FROM nursery_tx
+			WHERE (confirmed_at_height IS NULL OR $1)
+			AND (abandoned_at IS NULL OR $2)
+			ORDER BY id DESC
+		", NURSERY_TX_COLUMNS), &[Type::BOOL, Type::BOOL]).await?;
+
+		let rows = self.query(&stmt, &[&include_confirmed, &include_abandoned]).await?;
+		Ok(rows.iter().map(NurseryTx::from_row).collect())
 	}
 
 	/// Admit defeat on a nursery tx: the nursery gives up on the tx and the

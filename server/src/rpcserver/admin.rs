@@ -3,6 +3,8 @@ use std::str::FromStr;
 use std::sync::{atomic, Arc};
 
 use ark::VtxoId;
+use bitcoin::FeeRate;
+use bitcoin_ext::FeeRateExt;
 use tonic_tracing_opentelemetry::middleware::server::OtelGrpcLayer;
 use tracing::{info, trace, warn};
 use server_rpc::{self as rpc, protos};
@@ -130,8 +132,65 @@ async fn admit_defeat(
 	}
 }
 
+/// The nursery tx report; shared between the captaind and watchmand
+/// admin services.
+async fn list_nursery_txs(
+	nursery: &crate::nursery::TxNursery,
+	req: protos::ListNurseryTxsRequest,
+) -> Result<tonic::Response<protos::ListNurseryTxsResponse>, tonic::Status> {
+	let txs = nursery.list_txs(req.include_confirmed, req.include_abandoned).await
+		.to_status()?;
+	Ok(tonic::Response::new(protos::ListNurseryTxsResponse {
+		txs: txs.into_iter().map(|(tx, in_mempool)| protos::NurseryTxInfo {
+			txid: tx.txid.to_string(),
+			kind: tx.kind.name().into(),
+			in_mempool,
+			must_confirm_before_height: tx.must_confirm_before_height,
+			confirmed_at_height: tx.confirmed_at_height,
+			bump_count: tx.bump_count,
+			last_bump_txid: tx.last_bump_txid.map(|t| t.to_string()),
+			created_at: tx.created_at.timestamp() as u64,
+			abandoned_at: tx.abandoned_at.map(|t| t.timestamp() as u64),
+		}).collect(),
+	}))
+}
+
 #[async_trait]
 impl rpc::server::NurseryAdminService for Server {
+	#[tracing::instrument(skip(self, req))]
+	async fn list_nursery_txs(
+		&self,
+		req: tonic::Request<protos::ListNurseryTxsRequest>,
+	) -> Result<tonic::Response<protos::ListNurseryTxsResponse>, tonic::Status> {
+		list_nursery_txs(&self.tx_nursery, req.into_inner()).await
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn bump_nursery_tx(
+		&self,
+		req: tonic::Request<protos::BumpNurseryTxRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let req = req.into_inner();
+		let txid = bitcoin::Txid::from_str(&req.txid)
+			.badarg("invalid txid")?;
+		let tx = self.tx_nursery.get_tx(txid).await.to_status()?
+			.ok_or_else(|| tonic::Status::not_found("no nursery tx with that txid"))?;
+		if tx.abandoned_at.is_some() {
+			return Err(tonic::Status::failed_precondition("tx was abandoned"));
+		}
+		if tx.confirmed_at_height.is_some() {
+			return Err(tonic::Status::failed_precondition("tx is confirmed"));
+		}
+		let feerate = req.fee_rate_sat_per_kvb.map(FeeRate::from_sat_per_kvb_ceil);
+		if self.tx_nursery.bump_tx(&tx, feerate).await.to_status()? {
+			Ok(tonic::Response::new(protos::Empty {}))
+		} else {
+			Err(tonic::Status::failed_precondition(
+				"can't bump this tx right now; see the server logs",
+			))
+		}
+	}
+
 	#[tracing::instrument(skip(self, req))]
 	async fn admit_defeat(
 		&self,
@@ -143,6 +202,24 @@ impl rpc::server::NurseryAdminService for Server {
 
 #[async_trait]
 impl rpc::server::NurseryAdminService for crate::watchman::Daemon {
+	#[tracing::instrument(skip(self, req))]
+	async fn list_nursery_txs(
+		&self,
+		req: tonic::Request<protos::ListNurseryTxsRequest>,
+	) -> Result<tonic::Response<protos::ListNurseryTxsResponse>, tonic::Status> {
+		list_nursery_txs(&self.tx_nursery, req.into_inner()).await
+	}
+
+	#[tracing::instrument(skip(self, _req))]
+	async fn bump_nursery_tx(
+		&self,
+		_req: tonic::Request<protos::BumpNurseryTxRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		Err(tonic::Status::unimplemented(
+			"fee bumping spends from the rounds wallet; use captaind's admin service",
+		))
+	}
+
 	#[tracing::instrument(skip(self, req))]
 	async fn admit_defeat(
 		&self,

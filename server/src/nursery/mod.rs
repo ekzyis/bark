@@ -32,6 +32,7 @@ use anyhow::Context;
 use bitcoin::{Transaction, Txid};
 use bitcoin::consensus::encode::serialize;
 use bitcoind_async_client::Client as BitcoindClient;
+use bitcoind_async_client::traits::Reader;
 use tracing::warn;
 
 use bitcoin_ext::{BlockHeight, BlockRef, DEEPLY_CONFIRMED};
@@ -165,6 +166,28 @@ impl TxNursery {
 	/// Get a nursery tx by txid.
 	pub async fn get_tx(&self, txid: Txid) -> anyhow::Result<Option<NurseryTx>> {
 		self.db.read(async |t| t.get_nursery_tx(txid).await).await
+	}
+
+	/// List nursery txs with their current mempool presence, for the
+	/// operator's report. By default only unconfirmed, non-abandoned
+	/// txs are returned.
+	pub async fn list_txs(
+		&self,
+		include_confirmed: bool,
+		include_abandoned: bool,
+	) -> anyhow::Result<Vec<(NurseryTx, bool)>> {
+		let txs = self.db.read(async |t| {
+			t.list_nursery_txs(include_confirmed, include_abandoned).await
+		}).await?;
+		let mempool = self.bitcoind.get_raw_mempool().await
+			.context("failed to fetch mempool")?
+			.0.into_iter().collect::<HashSet<_>>();
+		Ok(txs.into_iter()
+			.map(|tx| {
+				let in_mempool = mempool.contains(&tx.txid);
+				(tx, in_mempool)
+			})
+			.collect())
 	}
 
 	/// Admit defeat on a nursery tx: stop following it up and stop
