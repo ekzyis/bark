@@ -180,10 +180,12 @@ impl Daemon {
 			VtxoExitFrontier::init(db.clone(), htlc_settler.clone()).await?,
 		));
 
+		// The nursery follow-up runs in captaind, which broadcasts every
+		// nursery tx and holds the rounds wallet needed to fee bump them.
+		// The nursery handle here only serves the AdmitDefeat admin RPC.
 		let listeners: Vec<Box<dyn ChainEventListener>> = vec![
 			Box::new(watchman_wallet.clone()),
 			Box::new(frontier.clone()),
-			Box::new(tx_nursery.clone()),
 		];
 
 		let sync_manager = SyncManager::start(

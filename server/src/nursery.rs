@@ -16,10 +16,11 @@
 //! The warnings only stop once the tx confirms or the operator
 //! explicitly admits defeat via the admin RPC.
 //!
-//! Txs can be broadcast into the nursery from any process, but the
-//! follow-up is run only by the process that hosts the watchman
-//! (watchmand, or captaind when its embedded watchman is enabled), so
-//! that a single process owns the follow-up.
+//! Every nursery tx today is broadcast by captaind, and fee bumping a
+//! stuck tx spends from the rounds wallet that only captaind holds, so
+//! captaind runs the follow-up for all of them. Should watchmand ever
+//! broadcast nursery txs of its own, follow-up must be split by kind so
+//! that each row still has exactly one process following it up.
 //!
 
 use std::collections::HashSet;

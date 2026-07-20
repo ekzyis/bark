@@ -383,11 +383,10 @@ impl Server {
 
 		let mut listeners: Vec<Box<dyn ChainEventListener>> = vec![];
 		listeners.push(Box::new(rounds_wallet.clone()));
+		// Every nursery tx is broadcast by captaind and fee bumping needs
+		// the rounds wallet, so captaind owns the nursery follow-up.
+		listeners.push(Box::new(tx_nursery.clone()));
 		let watchman_deps = if let Some(watchman_cfg) = cfg.watchman.enabled() {
-			// The nursery follow-up runs wherever the watchman runs, so
-			// that only a single process is following up on nursery txs.
-			listeners.push(Box::new(tx_nursery.clone()));
-
 			let mut watchman_wallet = PersistedWallet::load_derive_from_master_xpriv(
 				db.clone(), bitcoind.clone(), cfg.network, &master_xpriv, WalletKind::Watchman, deep_tip,
 				cfg.min_trusted_confs,
@@ -404,8 +403,6 @@ impl Server {
 
 			Some((watchman_cfg.clone(), watchman_wallet, frontier))
 		} else {
-			info!("Embedded watchman disabled: nursery tx follow-up is left \
-				to the watchmand process");
 			None
 		};
 		let watchman_wallet = watchman_deps.as_ref().map(|(_, w, _)| w.clone());
