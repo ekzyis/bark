@@ -202,6 +202,22 @@ ln_max_fee_ppm = 900000
 #bitcoin_address_blocklist_refresh_interval = "1h"
 
 
+# CPFP fee bumping of stuck nursery txs
+[nursery_cpfp]
+# Automatically fee bump nursery txs that risk missing their
+# confirmation deadline; the manual bump admin RPC works either way
+enabled = true
+# Bump a tx once it is this close to (or past) its confirmation
+# deadline, and again every so many blocks while it stays unconfirmed
+deadline_lead_blocks = 3
+# The feerate improvement below which a (re)bump isn't worth it
+incremental_fee_rate = "1 sat/vb"
+# Minimum trusted wallet balance required to attempt a bump
+min_wallet_amount = "10000 sat"
+# Hard ceiling on the fee of a single CPFP child
+max_child_fee = "100000 sat"
+
+
 #############
 # LIGHTNING #
 #############

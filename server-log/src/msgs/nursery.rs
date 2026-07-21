@@ -1,5 +1,5 @@
 
-use bitcoin::Txid;
+use bitcoin::{Amount, Txid};
 use bitcoin_ext::BlockHeight;
 
 
@@ -58,3 +58,25 @@ pub struct NurseryTxAbandoned {
 impl_slog!(NurseryTxAbandoned, WARN,
 	"operator admitted defeat on a nursery tx; it will no longer be followed up"
 );
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NurseryTxCpfp {
+	pub txid: Txid,
+	pub kind: String,
+	pub child_txid: Txid,
+	/// Total fee of the package: unconfirmed ancestors plus the child.
+	pub package_fee: Amount,
+	pub package_feerate_kwu: u64,
+	pub bump_count: u32,
+}
+impl_slog!(NurseryTxCpfp, INFO, "fee bumped a nursery tx with a CPFP child");
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NurseryTxCpfpFailure {
+	pub txid: Txid,
+	pub kind: String,
+	pub error: String,
+}
+impl_slog!(NurseryTxCpfpFailure, WARN, "failed to fee bump a nursery tx");

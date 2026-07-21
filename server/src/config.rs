@@ -356,6 +356,10 @@ pub struct Config {
 	/// they intervene.
 	pub nursery_confirm_deadline_blocks: BlockHeight,
 
+	/// Config for CPFP fee bumping of stuck nursery txs.
+	#[serde(default)]
+	pub nursery_cpfp: crate::nursery::cpfp::Config,
+
 	pub rpc: Rpc,
 	pub postgres: Postgres,
 

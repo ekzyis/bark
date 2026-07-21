@@ -23,7 +23,10 @@
 //! that each row still has exactly one process following it up.
 //!
 
+pub mod cpfp;
+
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use anyhow::Context;
 use bitcoin::{Transaction, Txid};
@@ -35,6 +38,8 @@ use bitcoin_ext::{BlockHeight, BlockRef, DEEPLY_CONFIRMED};
 
 use crate::bitcoind as bcd;
 use crate::database::Db;
+use crate::database::nursery::NurseryTx;
+use crate::nursery::cpfp::CpfpBumper;
 use crate::sync::{BlockData, ChainEventListener, RawMempool};
 
 /// What a nursery tx is for.
@@ -87,6 +92,9 @@ impl std::fmt::Display for NurseryTxKind {
 pub struct TxNursery {
 	db: Db,
 	bitcoind: BitcoindClient,
+	/// Fee bumps stuck txs; present only in captaind, which holds the
+	/// rounds wallet the bumps spend from.
+	bumper: Option<Arc<CpfpBumper>>,
 }
 
 impl TxNursery {
@@ -95,8 +103,8 @@ impl TxNursery {
 	/// The nursery follows up on its txs through chain events, so it
 	/// must be registered as a [ChainEventListener] with the
 	/// SyncManager.
-	pub fn new(db: Db, bitcoind: BitcoindClient) -> TxNursery {
-		TxNursery { db, bitcoind }
+	pub fn new(db: Db, bitcoind: BitcoindClient, bumper: Option<Arc<CpfpBumper>>) -> TxNursery {
+		TxNursery { db, bitcoind, bumper }
 	}
 
 	/// Broadcast a tx that must confirm before the given block height.
@@ -129,6 +137,36 @@ impl TxNursery {
 		Ok(())
 	}
 
+	/// Fee bump a nursery tx right now at the given feerate (or its
+	/// kind's target feerate when omitted), regardless of the automatic
+	/// bump heuristic. Used by the admin RPC.
+	///
+	/// Returns false when the bump is impossible right now; the reason
+	/// is logged. Errors when this process can't bump at all.
+	pub async fn bump_tx(
+		&self,
+		tx: &NurseryTx,
+		feerate: Option<bitcoin::FeeRate>,
+	) -> anyhow::Result<bool> {
+		let bumper = self.bumper.as_ref()
+			.context("fee bumping is not available on this process")?;
+		let tip = bcd::tip(&self.bitcoind).await
+			.context("failed to fetch chain tip")?
+			.height;
+		match bumper.bump(tx, feerate).await? {
+			Some(bump) => {
+				self.record_bump(tx, tip, &bump).await?;
+				Ok(true)
+			},
+			None => Ok(false),
+		}
+	}
+
+	/// Get a nursery tx by txid.
+	pub async fn get_tx(&self, txid: Txid) -> anyhow::Result<Option<NurseryTx>> {
+		self.db.read(async |t| t.get_nursery_tx(txid).await).await
+	}
+
 	/// Admit defeat on a nursery tx: stop following it up and stop
 	/// warning the operator about it.
 	///
@@ -137,6 +175,9 @@ impl TxNursery {
 	pub async fn admit_defeat(&self, txid: Txid) -> anyhow::Result<bool> {
 		let abandoned = self.db.write(async |t| t.abandon_nursery_tx(txid).await).await?;
 		if abandoned {
+			if let Some(ref bumper) = self.bumper {
+				bumper.release_unrelayed(&txid);
+			}
 			slog!(NurseryTxAbandoned, txid);
 		}
 		Ok(abandoned)
@@ -174,6 +215,46 @@ impl TxNursery {
 			}
 		}
 
+		// Fee bump the txs that risk missing their deadline. A bump of
+		// one tx lifts its whole unconfirmed chain, which the next tx's
+		// mempool feerate estimate sees, so chained stuck txs don't each
+		// get their own child.
+		if let Some(ref bumper) = self.bumper {
+			for tx in &txs {
+				if tx.confirmed_at_height.is_some()
+					|| block_txids.contains(&tx.txid)
+					|| !bumper.should_bump(tx, tip_height).await
+				{
+					continue;
+				}
+				match bumper.bump(tx, None).await {
+					Ok(Some(bump)) => self.record_bump(tx, tip_height, &bump).await?,
+					Ok(None) => {},
+					Err(e) => warn!("Error fee bumping nursery tx {}: {:#}", tx.txid, e),
+				}
+			}
+		}
+
+		Ok(())
+	}
+
+	async fn record_bump(
+		&self,
+		tx: &NurseryTx,
+		tip_height: BlockHeight,
+		bump: &cpfp::BumpRecord,
+	) -> anyhow::Result<()> {
+		self.db.write(async |t| {
+			t.record_nursery_bump(
+				tx.txid, &bump.child, tip_height, bump.package_fee, bump.package_feerate,
+			).await
+		}).await.context("failed to record nursery bump")?;
+		slog!(NurseryTxCpfp, txid: tx.txid, kind: tx.kind.name().into(),
+			child_txid: bump.child.compute_txid(),
+			package_fee: bump.package_fee,
+			package_feerate_kwu: bump.package_feerate.to_sat_per_kwu(),
+			bump_count: tx.bump_count + 1,
+		);
 		Ok(())
 	}
 
@@ -191,6 +272,11 @@ impl TxNursery {
 
 		for txid in txids {
 			if mempool_txids.contains(&txid) {
+				// The tx made it into the mempool; new wallet txs may
+				// chain onto its change again.
+				if let Some(ref bumper) = self.bumper {
+					bumper.release_unrelayed(&txid);
+				}
 				continue;
 			}
 
@@ -203,6 +289,22 @@ impl TxNursery {
 			slog!(BroadcastingTx, txid, raw_tx: serialize(&tx));
 			if let Err(e) = bcd::broadcast_tx(&self.bitcoind, &tx).await {
 				slog!(TxBroadcastError, txid, raw_tx: serialize(&tx), error: e.to_string());
+			}
+
+			if let Some(ref bumper) = self.bumper {
+				// While the tx can't be relayed, keep new wallet txs off
+				// its change: a package can only be parent+child deep.
+				bumper.guard_unrelayed(txid, &tx).await;
+
+				// A missing tx that was already bumped rides back in
+				// with its fee-bump package.
+				let row = self.db.read(async |t| t.get_nursery_tx(txid).await).await?
+					.with_context(|| format!("corrupt db: missing nursery tx {}", txid))?;
+				if let Some(ref child) = row.last_bump_tx {
+					if let Err(e) = bumper.rebroadcast_bump(child).await {
+						warn!("Error rebroadcasting cpfp package of {}: {:#}", txid, e);
+					}
+				}
 			}
 		}
 
@@ -218,6 +320,9 @@ impl TxNursery {
 			t.set_nursery_tx_confirmed(txid, height).await
 		}).await?;
 		if updated {
+			if let Some(ref bumper) = self.bumper {
+				bumper.release_unrelayed(&txid);
+			}
 			slog!(NurseryTxConfirmed, txid, blockheight: height);
 		}
 		Ok(())

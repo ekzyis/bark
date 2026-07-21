@@ -82,6 +82,7 @@ use crate::fee_estimator::FeeEstimator;
 use crate::round::RoundInput;
 use crate::round::forfeit::HarkForfeitNonces;
 use crate::nursery::{NurseryTxKind, TxNursery};
+use crate::nursery::cpfp::CpfpBumper;
 use crate::secret::Secret;
 use crate::system::RuntimeManager;
 use crate::utils::{InstrumentedLock, TimedEntryMap};
@@ -369,13 +370,19 @@ impl Server {
 		let _startup_worker = rtmgr.spawn("Bootstrapping");
 		rtmgr.run_shutdown_signal_listener(Duration::from_secs(60));
 
-		let tx_nursery = TxNursery::new(db.clone(), bitcoind.clone());
-
 		let fee_estimator = fee_estimator::start(
 			rtmgr.clone(),
 			cfg.fee_estimator.clone(),
 			bitcoind.clone(),
 		);
+
+		let cpfp_bumper = Arc::new(CpfpBumper::new(
+			rounds_wallet.clone(),
+			bitcoind.clone(),
+			fee_estimator.clone(),
+			cfg.nursery_cpfp.clone(),
+		));
+		let tx_nursery = TxNursery::new(db.clone(), bitcoind.clone(), Some(cpfp_bumper));
 
 		let htlc_settler = Arc::new(HtlcSettler::start(
 			db.clone(), rtmgr.clone(), cfg.htlc_settlement_poll_interval,

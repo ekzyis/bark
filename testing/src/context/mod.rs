@@ -353,6 +353,7 @@ impl TestContext {
 			max_arkoor_fanout: 4,
 			rpc_rich_errors: true,
 			nursery_confirm_deadline_blocks: 6,
+			nursery_cpfp: Default::default(),
 			sync_manager_block_poll_interval: Duration::from_millis(100),
 			handshake_psa: None,
 			otel_collector_endpoint: None,

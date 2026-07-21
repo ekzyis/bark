@@ -209,6 +209,16 @@ fn ancestor_feerate(ancestor_fee: Amount, ancestor_size_vb: u64) -> Option<FeeRa
 	FeeRate::from_amount_and_weight_ceil(ancestor_fee, weight)
 }
 
+/// The node's current mempool entry floor (`getmempoolinfo`'s
+/// mempoolminfee): the maximum of the min relay feerate and the dynamic
+/// minimum mempool feerate.
+pub async fn mempool_min_feerate(client: &Client) -> Result<FeeRate, ClientError> {
+	let info: rpc::json::GetMempoolInfoResult =
+		client.call_raw("getmempoolinfo", &[]).await?;
+	// mempoolminfee is in BTC/kvB; one kvB is four kwu.
+	Ok(FeeRate::from_sat_per_kwu(info.mempool_min_fee.to_sat() / 4))
+}
+
 /// `gettxout`. The upstream client surfaces JSON `null` (i.e. spent or
 /// unknown output) as `ClientError::Other("Empty data received")`, which
 /// we translate into `Ok(None)`.
