@@ -450,6 +450,18 @@ pub struct Config {
 	/// and the ln_max_fee_ppm is set to 750 000, we set CLN's maxfee to 3 sats.
 	pub ln_max_fee_ppm: usize,
 
+	/// Whether the server will emit client-pathfound Lightning payments.
+	///
+	/// When a client does its own Lightning pathfinding it hands the server a
+	/// finished payment onion to relay, instead of an invoice the server routes
+	/// itself. This gates that path: when `false` the server refuses the
+	/// `InitiateClientPathfoundLightningPayment` and `GetGatewayRoutingInfo`
+	/// RPCs, so clients fall back to server-side routing. Off by default: the
+	/// relayed onion is opaque and rides the operator's own liquidity, so this
+	/// is the operator's consent.
+	#[serde(default)]
+	pub allow_client_ln_pathfinding: bool,
+
 	/// The time after which an offboard session times out and will be removed
 	///
 	/// This is the time a user has to to sign their forfeit txs.
@@ -715,6 +727,19 @@ mod test {
 		cfg.bitcoind.cookie = Some(".cookie".into());
 
 		cfg.validate().expect("error validating default config");
+	}
+
+	#[test]
+	fn client_ln_pathfinding_defaults_off() {
+		// Strip the key so the serde default, not the file, decides.
+		let stripped = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap()
+			.lines()
+			.filter(|l| !l.starts_with("allow_client_ln_pathfinding"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let path = std::env::temp_dir().join("captaind-no-client-ln-pathfinding.toml");
+		std::fs::write(&path, stripped).unwrap();
+		assert!(!Config::load(&path).unwrap().allow_client_ln_pathfinding);
 	}
 
 	#[test]

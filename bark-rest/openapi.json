@@ -3211,11 +3211,16 @@
           "min_board_amount_sat",
           "offboard_feerate_sat_per_kvb",
           "ln_receive_anti_dos_required",
+          "accepts_client_ln_pathfinding",
           "fees",
           "max_vtxo_exit_depth",
           "max_offboard_inputs"
         ],
         "properties": {
+          "accepts_client_ln_pathfinding": {
+            "type": "boolean",
+            "description": "Whether the server accepts client-pathfound Lightning payments, i.e. a\nclient-built payment onion to relay instead of an invoice the server\nroutes itself."
+          },
           "fees": {
             "$ref": "#/components/schemas/FeeSchedule",
             "description": "The fee schedule outlining any fees that must be paid to interact with the Ark server."

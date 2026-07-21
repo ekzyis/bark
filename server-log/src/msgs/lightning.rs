@@ -134,6 +134,15 @@ pub struct HtlcSettled {
 impl_slog!(HtlcSettled, DEBUG, "an HTLC was settled");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientLnPathfindingRejected {
+	/// The gRPC method that was rejected
+	/// (e.g. `initiate_client_pathfound_lightning_payment`).
+	pub method: String,
+}
+impl_slog!(ClientLnPathfindingRejected, INFO,
+	"rejected a client-pathfound request because the operator disabled the feature");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendOnionCalled {
 	pub payment_hash: PaymentHash,
 	pub first_hop_peer_id: PublicKey,
