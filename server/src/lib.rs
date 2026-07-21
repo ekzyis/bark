@@ -291,6 +291,7 @@ impl Server {
 			offboard_feerate: self.offboard_feerate(),
 			max_offboard_inputs: 100,
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
+			accepts_client_ln_pathfinding: self.config.allow_client_ln_pathfinding,
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,
 			tos_link: self.config.tos_link.clone(),

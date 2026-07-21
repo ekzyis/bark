@@ -461,6 +461,18 @@ pub struct Config {
 	/// and the ln_max_fee_ppm is set to 750 000, we set CLN's maxfee to 3 sats.
 	pub ln_max_fee_ppm: usize,
 
+	/// Whether the server will emit client-pathfound Lightning payments.
+	///
+	/// When a client does its own Lightning pathfinding it hands the server a
+	/// finished payment onion to relay, instead of an invoice the server routes
+	/// itself. This setting gates that path: when it is `false` the server
+	/// refuses the `InitiateClientPathfoundLightningPayment` and
+	/// `GetGatewayRoutingInfo` RPCs, so clients fall back to server-side routing.
+	/// It is off by default, because the relayed onion is opaque and uses the
+	/// operator's own liquidity, so turning it on is the operator's consent.
+	#[serde(default)]
+	pub allow_client_ln_pathfinding: bool,
+
 	/// The time after which an offboard session times out and will be removed
 	///
 	/// This is the time a user has to to sign their forfeit txs.
@@ -591,6 +603,12 @@ impl Config {
 
 		if self.network == bitcoin::Network::Bitcoin && self.round_legacy_hashlock_clauses {
 			bail!("Cannot turn on round_legacy_hashlock_clauses on mainnet");
+		}
+
+		// Otherwise we advertise accepts_client_ln_pathfinding and then fail every
+		// GetGatewayRoutingInfo, since there is no node to pathfind from.
+		if self.allow_client_ln_pathfinding && self.cln_array.is_empty() {
+			bail!("Cannot turn on allow_client_ln_pathfinding without a lightning node");
 		}
 
 		Ok(())
@@ -736,6 +754,28 @@ mod test {
 		cfg.bitcoind.cookie = Some(".cookie".into());
 
 		cfg.validate().expect("error validating default config");
+	}
+
+	#[test]
+	fn client_ln_pathfinding_defaults_off() {
+		// The shipped file must not enable it.
+		assert!(!Config::load(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap()
+			.allow_client_ln_pathfinding);
+
+		// Strip the key so the serde default, not the file, decides. This is what
+		// an operator upgrading with an existing config file gets.
+		let stripped = std::fs::read_to_string(DEFAULT_CAPTAIND_CONFIG_PATH).unwrap()
+			.lines()
+			.filter(|l| !l.starts_with("allow_client_ln_pathfinding"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		// Unique per process: concurrent runs across worktrees share /tmp.
+		let path = std::env::temp_dir()
+			.join(format!("captaind-no-client-ln-pathfinding-{}.toml", std::process::id()));
+		std::fs::write(&path, stripped).unwrap();
+		let loaded = Config::load(&path).unwrap();
+		std::fs::remove_file(&path).unwrap();
+		assert!(!loaded.allow_client_ln_pathfinding);
 	}
 
 	#[test]

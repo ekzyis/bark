@@ -105,6 +105,14 @@ pub struct ArkInfo {
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
 
+	/// Whether the server accepts client-pathfound Lightning payments.
+	///
+	/// When set, a client may do its own Lightning pathfinding and hand the
+	/// server a finished payment onion to relay instead of an invoice the
+	/// server routes itself. When this is false, clients must not attempt the
+	/// onion path, because the server refuses it.
+	pub accepts_client_ln_pathfinding: bool,
+
 	/// Fee schedule for all Ark operations
 	pub fees: FeeSchedule,
 

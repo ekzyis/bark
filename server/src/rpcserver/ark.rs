@@ -335,6 +335,15 @@ impl rpc::server::ArkService for Server {
 		req: tonic::Request<protos::InitiateClientPathfoundLightningPaymentRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		let pver = req.pver()?;
+		if !self.config.allow_client_ln_pathfinding {
+			slog!(ClientLnPathfindingRejected,
+				method: "initiate_client_pathfound_lightning_payment".to_string(),
+			);
+			return Err(tonic::Status::failed_precondition(
+				"server has client-side Lightning pathfinding disabled",
+			));
+		}
+
 		// The fee uses ppm-total semantics, and this path never had a legacy
 		// variant.
 		if pver < server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL {
@@ -383,6 +392,12 @@ impl rpc::server::ArkService for Server {
 		&self,
 		_req: tonic::Request<protos::Empty>,
 	) -> Result<tonic::Response<protos::GatewayRoutingInfo>, tonic::Status> {
+		if !self.config.allow_client_ln_pathfinding {
+			slog!(ClientLnPathfindingRejected, method: "get_gateway_routing_info".to_string());
+			return Err(tonic::Status::failed_precondition(
+				"server has client-side Lightning pathfinding disabled",
+			));
+		}
 		// Without an active node there is no first hop for the client to build a
 		// route from, so the gateway is unusable until one connects.
 		let lightning_node_id = self.cln.active_node_pubkey().ok_or_else(|| {

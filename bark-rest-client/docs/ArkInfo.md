@@ -4,6 +4,7 @@
 
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
+**accepts_client_ln_pathfinding** | **bool** | Whether the server accepts client-pathfound Lightning payments: a client-built payment onion that the server relays, instead of an invoice the server routes itself. | 
 **fees** | [**models::FeeSchedule**](FeeSchedule.md) | The fee schedule outlining any fees that must be paid to interact with the Ark server. | 
 **htlc_expiry_delta** | **i32** |  | 
 **htlc_send_expiry_delta** | **i32** |  | 

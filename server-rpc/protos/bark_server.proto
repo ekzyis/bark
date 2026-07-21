@@ -129,7 +129,12 @@ message ArkInfo {
 	// Link to the server's terms of service, if any.
 	optional string tos_link = 22;
 
-	// last index: 22
+	// Whether the server accepts client-pathfound Lightning payments: a
+	// client-built onion to relay instead of an invoice the server routes itself.
+	// When this is false, clients must not attempt the onion path.
+	bool accepts_client_ln_pathfinding = 23;
+
+	// last index: 23
 }
 
 message OffboardFeeRateResponse {
