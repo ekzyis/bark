@@ -1011,6 +1011,12 @@ CREATE TABLE public.nursery_tx (
     tx bytea NOT NULL,
     must_confirm_before_height integer NOT NULL,
     confirmed_at_height integer,
+    last_bump_txid text,
+    last_bump_tx bytea,
+    bump_count integer DEFAULT 0 NOT NULL,
+    last_bump_height integer,
+    last_bump_package_fee bigint,
+    last_bump_package_feerate bigint,
     abandoned_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL

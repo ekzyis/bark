@@ -2,7 +2,7 @@
 use std::str::FromStr;
 
 use anyhow::Context;
-use bitcoin::{Transaction, Txid};
+use bitcoin::{Amount, FeeRate, Transaction, Txid};
 use bitcoin::consensus::{deserialize, serialize};
 use tokio_postgres::types::Type;
 
@@ -31,7 +31,55 @@ pub struct NurseryTx {
 	pub kind: NurseryTxKind,
 	pub must_confirm_before_height: BlockHeight,
 	pub confirmed_at_height: Option<BlockHeight>,
+	/// The current CPFP fee-bump child, if any.
+	pub last_bump_txid: Option<Txid>,
+	/// Raw tx of the current CPFP child, kept for rebroadcast.
+	pub last_bump_tx: Option<Transaction>,
+	pub bump_count: u32,
+	pub last_bump_height: Option<BlockHeight>,
+	/// Total fee of the package (ancestors plus child) as of the last
+	/// bump; the RBF floor of the next one.
+	pub last_bump_package_fee: Option<Amount>,
+	/// The package feerate the last bump targeted.
+	pub last_bump_package_feerate: Option<FeeRate>,
 }
+
+impl NurseryTx {
+	fn from_row(row: &tokio_postgres::Row) -> NurseryTx {
+		let txid = Txid::from_str(row.get("txid"))
+			.expect("corrupt db: invalid txid");
+		let kind = NurseryTxKind::from_str(row.get("kind"))
+			.expect("corrupt db: invalid nursery tx kind");
+		let must_confirm_before_height =
+			height_from_sql(row.get("must_confirm_before_height"));
+		let confirmed_at_height = row.get::<_, Option<i32>>("confirmed_at_height")
+			.map(height_from_sql);
+		let last_bump_txid = row.get::<_, Option<&str>>("last_bump_txid")
+			.map(|s| Txid::from_str(s).expect("corrupt db: invalid txid"));
+		let last_bump_tx = row.get::<_, Option<&[u8]>>("last_bump_tx")
+			.map(|b| deserialize(b).expect("corrupt db: invalid bitcoin transaction"));
+		let bump_count = u32::try_from(row.get::<_, i32>("bump_count"))
+			.expect("corrupt db: negative bump count");
+		let last_bump_height = row.get::<_, Option<i32>>("last_bump_height")
+			.map(height_from_sql);
+		let last_bump_package_fee = row.get::<_, Option<i64>>("last_bump_package_fee")
+			.map(|v| Amount::from_sat(u64::try_from(v).expect("corrupt db: negative fee")));
+		let last_bump_package_feerate = row.get::<_, Option<i64>>("last_bump_package_feerate")
+			.map(|v| FeeRate::from_sat_per_kwu(u64::try_from(v).expect("corrupt db: negative feerate")));
+		NurseryTx {
+			txid, kind, must_confirm_before_height, confirmed_at_height,
+			last_bump_txid, last_bump_tx, bump_count, last_bump_height,
+			last_bump_package_fee, last_bump_package_feerate,
+		}
+	}
+}
+
+/// The columns needed to build a [NurseryTx].
+const NURSERY_TX_COLUMNS: &str = "
+	txid, kind::TEXT, must_confirm_before_height, confirmed_at_height,
+	last_bump_txid, last_bump_tx, bump_count, last_bump_height,
+	last_bump_package_fee, last_bump_package_feerate
+";
 
 impl<'t> Tx<'t> {
 	/// Hand a tx over to the TxNursery.
@@ -58,6 +106,16 @@ impl<'t> Tx<'t> {
 		Ok(())
 	}
 
+	/// Get a single nursery tx by txid.
+	pub async fn get_nursery_tx(&self, txid: Txid) -> anyhow::Result<Option<NurseryTx>> {
+		let stmt = self.prepare_typed(&format!("
+			SELECT {} FROM nursery_tx WHERE txid = $1
+		", NURSERY_TX_COLUMNS), &[Type::TEXT]).await?;
+
+		let row = self.query_opt(&stmt, &[&txid.to_string()]).await?;
+		Ok(row.as_ref().map(NurseryTx::from_row))
+	}
+
 	/// Get the raw tx of a nursery tx.
 	pub async fn get_nursery_raw_tx(&self, txid: Txid) -> anyhow::Result<Option<Transaction>> {
 		let stmt = self.prepare_typed(
@@ -80,26 +138,43 @@ impl<'t> Tx<'t> {
 		&self,
 		deeply_confirmed_height: BlockHeight,
 	) -> anyhow::Result<Vec<NurseryTx>> {
-		let stmt = self.prepare_typed("
-			SELECT txid, kind::TEXT, must_confirm_before_height, confirmed_at_height
-			FROM nursery_tx
+		let stmt = self.prepare_typed(&format!("
+			SELECT {} FROM nursery_tx
 			WHERE abandoned_at IS NULL
 			AND (confirmed_at_height IS NULL OR confirmed_at_height > $1)
 			ORDER BY id
-		", &[Type::INT4]).await?;
+		", NURSERY_TX_COLUMNS), &[Type::INT4]).await?;
 
 		let rows = self.query(&stmt, &[&height_to_sql(deeply_confirmed_height)?]).await?;
-		Ok(rows.into_iter().map(|row| {
-			let txid = Txid::from_str(row.get("txid"))
-				.expect("corrupt db: invalid txid");
-			let kind = NurseryTxKind::from_str(row.get("kind"))
-				.expect("corrupt db: invalid nursery tx kind");
-			let must_confirm_before_height =
-				height_from_sql(row.get("must_confirm_before_height"));
-			let confirmed_at_height = row.get::<_, Option<i32>>("confirmed_at_height")
-				.map(height_from_sql);
-			NurseryTx { txid, kind, must_confirm_before_height, confirmed_at_height }
-		}).collect())
+		Ok(rows.iter().map(NurseryTx::from_row).collect())
+	}
+
+	/// Record a new CPFP fee-bump child of a nursery tx, replacing the
+	/// previous one.
+	pub async fn record_nursery_bump(
+		&self,
+		txid: Txid,
+		child: &Transaction,
+		height: BlockHeight,
+		package_fee: Amount,
+		package_feerate: FeeRate,
+	) -> anyhow::Result<()> {
+		let stmt = self.prepare_typed("
+			UPDATE nursery_tx
+			SET last_bump_txid = $2, last_bump_tx = $3, bump_count = bump_count + 1,
+				last_bump_height = $4, last_bump_package_fee = $5,
+				last_bump_package_feerate = $6, updated_at = NOW()
+			WHERE txid = $1
+		", &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::INT4, Type::INT8, Type::INT8]).await?;
+
+		self.execute(&stmt, &[
+			&txid.to_string(), &child.compute_txid().to_string(), &serialize(child),
+			&height_to_sql(height)?,
+			&i64::try_from(package_fee.to_sat()).context("package fee out of range")?,
+			&i64::try_from(package_feerate.to_sat_per_kwu()).context("feerate out of range")?,
+		]).await?;
+
+		Ok(())
 	}
 
 	/// Get the txids of all unconfirmed nursery txs, so the nursery can
