@@ -227,6 +227,7 @@ impl OnchainWalletTrait for OnchainWallet {
 			.inspect_err(|e| error!("Error creating signed P2A CPFP: {}", e))
 			.map_err(|e| match e {
 				CpfpInternalError::General(s) => CpfpError::InternalError(s),
+				CpfpInternalError::AddUtxo(e) => CpfpError::CreateError(e.to_string()),
 				CpfpInternalError::Create(e) => CpfpError::CreateError(e.to_string()),
 				CpfpInternalError::Extract(e) => CpfpError::FinalizeError(e.to_string()),
 				CpfpInternalError::Fee() => CpfpError::InternalError(e.to_string()),

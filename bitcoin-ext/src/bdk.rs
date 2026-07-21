@@ -225,10 +225,44 @@ pub trait TxBuilderExt<'a, A>: BorrowMut<TxBuilder<'a, A>> {
 }
 impl<'a, A> TxBuilderExt<'a, A> for TxBuilder<'a, A> {}
 
+/// The fee and weight already carried by the unconfirmed ancestor
+/// package a CPFP child is lifting.
+///
+/// The child's fee is chosen so that the whole package (ancestors plus
+/// child) reaches the requested effective fee rate.
+#[derive(Debug, Clone, Copy)]
+pub struct CpfpPackageInfo {
+	pub package_fee: Amount,
+	pub package_weight: Weight,
+}
+
+/// How a CPFP child gets hold of its mandatory anchor input.
+enum CpfpAnchorSpend<'x> {
+	/// A keyless P2A fee anchor output of the parent; spendable by
+	/// anyone, added as a foreign utxo. The child is made v3 for 1p1c
+	/// package relay.
+	FeeAnchor(OutPoint, &'x TxOut),
+	/// An output of the (unconfirmed) parent owned by this wallet,
+	/// e.g. its change output. The child stays v2: a v3 child of an
+	/// unconfirmed v2 parent violates TRUC topology rules.
+	WalletUtxo(OutPoint),
+}
+
+impl<'x> CpfpAnchorSpend<'x> {
+	fn outpoint(&self) -> OutPoint {
+		match self {
+			Self::FeeAnchor(op, _) => *op,
+			Self::WalletUtxo(op) => *op,
+		}
+	}
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CpfpInternalError {
 	#[error("{0}")]
 	General(String),
+	#[error("Unable to add anchor input: {0}")]
+	AddUtxo(bdk_wallet::tx_builder::AddUtxoError),
 	#[error("Unable to construct transaction: {0}")]
 	Create(CreateTxError),
 	#[error("Unable to extract the final transaction after signing the PSBT: {0}")]
@@ -351,100 +385,145 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		tx: &Transaction,
 		fees: MakeCpfpFees,
 	) -> Result<Transaction, CpfpInternalError> {
-		let wallet = self.borrow_mut();
 		let (fee_anchor_point, fee_anchor_txout) = tx.fee_anchor()
 			.ok_or_else(|| CpfpInternalError::NoFeeAnchor(tx.compute_txid()))?;
 
-		// Since BDK doesn't support adding extra weight for fees, we have to loop to achieve the
-		// effective fee rate and potential minimum fee we need.
-		let parent_weight = tx.weight();
-		let extra_fee_needed = parent_weight * fees.effective();
+		// A tx with a fee anchor pays no fee itself, the child carries
+		// the whole package.
+		let package = CpfpPackageInfo {
+			package_fee: Amount::ZERO,
+			package_weight: tx.weight(),
+		};
+		make_signed_cpfp(
+			self.borrow_mut(),
+			CpfpAnchorSpend::FeeAnchor(fee_anchor_point, fee_anchor_txout),
+			Vec::new(), package, fees,
+		)
+	}
 
-		// Since BDK doesn't allow tx without recipients, we add a drain output.
-		let change_addr = wallet.next_unused_address(KEYCHAIN);
+}
 
-		// We will loop, constructing the transaction and signing it until we exceed the effective
-		// fee rate and meet any minimum fee requirements
-		let mut final_child_weight = Weight::ZERO;
-		let mut fee_needed = extra_fee_needed;
-		for i in 0..100 {
-			// The change is this transaction's only output, so use a coin selection that
-			// guarantees it stays above the dust limit.
-			let mut b = wallet.build_tx().coin_selection(NonDustDrainCoinSelection);
-			b.only_witness_utxo();
-			b.exclude_unconfirmed();
-			b.version(3); // for 1p1c package relay, all inputs must be confirmed
-			b.add_fee_anchor_spend(fee_anchor_point, fee_anchor_txout);
-			b.drain_to(change_addr.address.script_pubkey());
-			b.fee_absolute(fee_needed);
+/// Shared core of [WalletExt::make_signed_p2a_cpfp] and
+/// [WalletExt::make_signed_cpfp_spending].
+fn make_signed_cpfp(
+	wallet: &mut Wallet,
+	anchor: CpfpAnchorSpend,
+	unspendable: Vec<OutPoint>,
+	package: CpfpPackageInfo,
+	fees: MakeCpfpFees,
+) -> Result<Transaction, CpfpInternalError> {
+	let anchor_point = anchor.outpoint();
 
-			// Attempt to create and sign the transaction
-			let mut psbt = b.finish().map_err(|e| match e {
-				CreateTxError::CoinSelection(e) => CpfpInternalError::InsufficientConfirmedFunds(e),
-				_ => CpfpInternalError::Create(e),
-			})?;
-			#[allow(deprecated)]
-			let opts = bdk_wallet::SignOptions {
-				trust_witness_utxo: true,
-				..Default::default()
-			};
-			let finalized = wallet.sign(&mut psbt, opts)
-				.map_err(|e| CpfpInternalError::Signer(e))?;
-			if !finalized {
-				return Err(CpfpInternalError::FinalizeError("finalization failed".into()));
-			}
-			let tx = psbt.extract_tx()
-				.map_err(|e| CpfpInternalError::Extract(e))?;
-			assert!(tx.input.iter().any(|i| i.previous_output == fee_anchor_point),
-				"Missing anchor spend, tx is {}", serialize_hex(&tx),
-			);
+	// The child's own fee is whatever the target package fee doesn't
+	// already get paid by the ancestors.
+	let child_fee = |total_fee: Amount| {
+		total_fee.checked_sub(package.package_fee).unwrap_or(Amount::ZERO)
+	};
 
-			// We can finally check the fees and weight
-			let tx_weight = tx.weight();
-			let total_weight = tx_weight + parent_weight;
-			if tx_weight != final_child_weight {
-				// Since the weight changed, we can drop the transaction and recalculate the
-				// required fee amount.
-				wallet.mark_output_keys_unused(&tx);
-				final_child_weight = tx_weight;
-				fee_needed = match fees {
-					MakeCpfpFees::Effective(fr) => total_weight * fr,
-					MakeCpfpFees::Rbf { min_effective_fee_rate, current_package_fee } => {
-						// RBF requires that you spend at least the total fee of every
-						// unconfirmed ancestor and the transaction you want to replace,
-						// then you must add mintxrelayfee * package_vbytes on top.
-						let min_tx_relay_fee = FeeRate::from_sat_per_vb(1).unwrap();
-						let min_package_fee = current_package_fee +
-							parent_weight * min_tx_relay_fee +
-							tx_weight * min_tx_relay_fee;
+	// Since BDK doesn't support adding extra weight for fees, we have to loop to achieve the
+	// effective fee rate and potential minimum fee we need.
+	let extra_fee_needed = child_fee(package.package_weight * fees.effective());
 
-						// This is the fee we want to pay based on the given minimum effective fee
-						// rate. It's possible that the desired fee is lower than the minimum
-						// package fee if the currently broadcast child transaction is bigger than
-						// the transaction we just produced.
-						let desired_fee = total_weight * min_effective_fee_rate;
-						if desired_fee < min_package_fee {
-							debug!("Using a minimum fee of {} instead of the desired fee of {} for RBF",
-								min_package_fee, desired_fee,
-							);
-							min_package_fee
-						} else {
-							trace!("Attempting to use the desired fee of {} for CPFP RBF",
-								desired_fee,
-							);
-							desired_fee
-						}
+	// Since BDK doesn't allow tx without recipients, we add a drain output.
+	let change_addr = wallet.next_unused_address(KEYCHAIN);
+
+	// We will loop, constructing the transaction and signing it until we exceed the effective
+	// fee rate and meet any minimum fee requirements
+	let mut final_child_weight = Weight::ZERO;
+	let mut fee_needed = extra_fee_needed;
+	for i in 0..100 {
+		// The change is this transaction's only output, so use a coin selection that
+		// guarantees it stays above the dust limit.
+		let mut b = wallet.build_tx().coin_selection(NonDustDrainCoinSelection);
+		b.only_witness_utxo();
+		// Extra inputs must be confirmed. The anchor is added
+		// manually, which overrides this for the anchor itself.
+		b.exclude_unconfirmed();
+		// NB TxBuilder::unspendable would REPLACE the exclusions made
+		// by exclude_unconfirmed above; only ever extend the list.
+		for op in unspendable.iter() {
+			b.add_unspendable(*op);
+		}
+		match anchor {
+			CpfpAnchorSpend::FeeAnchor(op, txout) => {
+				b.version(3); // for 1p1c package relay, all inputs must be confirmed
+				b.add_fee_anchor_spend(op, txout);
+			},
+			CpfpAnchorSpend::WalletUtxo(op) => {
+				// Keep the default tx version (2): a v3 child of an
+				// unconfirmed v2 parent violates TRUC topology rules.
+				b.add_utxo(op).map_err(|e| CpfpInternalError::AddUtxo(e))?;
+			},
+		}
+		b.drain_to(change_addr.address.script_pubkey());
+		b.fee_absolute(fee_needed);
+
+		// Attempt to create and sign the transaction
+		let mut psbt = b.finish().map_err(|e| match e {
+			CreateTxError::CoinSelection(e) => CpfpInternalError::InsufficientConfirmedFunds(e),
+			_ => CpfpInternalError::Create(e),
+		})?;
+		#[allow(deprecated)]
+		let opts = bdk_wallet::SignOptions {
+			trust_witness_utxo: true,
+			..Default::default()
+		};
+		let finalized = wallet.sign(&mut psbt, opts)
+			.map_err(|e| CpfpInternalError::Signer(e))?;
+		if !finalized {
+			return Err(CpfpInternalError::FinalizeError("finalization failed".into()));
+		}
+		let tx = psbt.extract_tx()
+			.map_err(|e| CpfpInternalError::Extract(e))?;
+		assert!(tx.input.iter().any(|i| i.previous_output == anchor_point),
+			"Missing anchor spend, tx is {}", serialize_hex(&tx),
+		);
+
+		// We can finally check the fees and weight
+		let tx_weight = tx.weight();
+		let total_weight = tx_weight + package.package_weight;
+		if tx_weight != final_child_weight {
+			// Since the weight changed, we can drop the transaction and recalculate the
+			// required fee amount.
+			wallet.mark_output_keys_unused(&tx);
+			final_child_weight = tx_weight;
+			fee_needed = match fees {
+				MakeCpfpFees::Effective(fr) => child_fee(total_weight * fr),
+				MakeCpfpFees::Rbf { min_effective_fee_rate, current_package_fee } => {
+					// RBF requires that you spend at least the total fee of every
+					// unconfirmed ancestor and the transaction you want to replace,
+					// then you must add mintxrelayfee * package_vbytes on top.
+					let min_tx_relay_fee = FeeRate::from_sat_per_vb(1).unwrap();
+					let min_package_fee = current_package_fee +
+						package.package_weight * min_tx_relay_fee +
+						tx_weight * min_tx_relay_fee;
+
+					// This is the fee we want to pay based on the given minimum effective fee
+					// rate. It's possible that the desired fee is lower than the minimum
+					// package fee if the currently broadcast child transaction is bigger than
+					// the transaction we just produced.
+					let desired_fee = total_weight * min_effective_fee_rate;
+					if desired_fee < min_package_fee {
+						debug!("Using a minimum fee of {} instead of the desired fee of {} for RBF",
+							min_package_fee, desired_fee,
+						);
+						child_fee(min_package_fee)
+					} else {
+						trace!("Attempting to use the desired fee of {} for CPFP RBF",
+							desired_fee,
+						);
+						child_fee(desired_fee)
 					}
 				}
-			} else {
-				debug!("Created P2A CPFP with weight {} and fee {} in {} iterations",
-					total_weight, fee_needed, i,
-				);
-				return Ok(tx);
 			}
+		} else {
+			debug!("Created CPFP with weight {} and fee {} in {} iterations",
+				total_weight, fee_needed, i,
+			);
+			return Ok(tx);
 		}
-		Err(CpfpInternalError::General("Reached max iterations".into()))
 	}
+	Err(CpfpInternalError::General("Reached max iterations".into()))
 }
 
 #[cfg(test)]
@@ -545,6 +624,7 @@ mod test {
 		assert_eq!(tx.output[0].value, Amount::from_sat(500));
 		assert_eq!(psbt.fee().unwrap(), fee);
 	}
+
 }
 
 impl WalletExt for Wallet {}
