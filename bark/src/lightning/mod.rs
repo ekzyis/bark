@@ -4,6 +4,9 @@ mod receive;
 #[cfg(feature = "client-pathfinding")]
 pub mod router;
 
+#[cfg(feature = "client-pathfinding")]
+pub(crate) use pay::OnionBuildOutcome;
+
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin::hashes::Hash;

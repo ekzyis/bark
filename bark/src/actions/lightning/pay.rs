@@ -30,6 +30,8 @@ use server_rpc::protos::{self, lightning_payment_status};
 
 use crate::Wallet;
 use crate::actions::{Advance, AdvanceError, WalletAction, WalletActionId, park_with_backoff};
+#[cfg(feature = "client-pathfinding")]
+use crate::lightning::OnionBuildOutcome;
 use crate::movement::update::MovementUpdate;
 use crate::movement::{MovementDestination, MovementId, MovementStatus, PaymentMethod};
 use crate::persist::models::PaidInvoice;
@@ -54,6 +56,40 @@ pub enum LightningSendState {
 	Paid(PaidInvoice),
 }
 
+/// A finished client-computed onion part, persisted on [`LightningSend`] so the
+/// route (and thus the HTLC-VTXO collateral) is fixed before the VTXOs are
+/// cosigned. Serde-serializable, feature-independent mirror of the wire
+/// `protos::OnionPart`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRoutePart {
+	pub onion: Vec<u8>,
+	pub first_hop_peer_id: Vec<u8>,
+	pub first_hop_amount_msat: u64,
+	pub first_hop_cltv: u32,
+}
+
+impl From<protos::OnionPart> for ClientRoutePart {
+	fn from(p: protos::OnionPart) -> Self {
+		ClientRoutePart {
+			onion: p.onion,
+			first_hop_peer_id: p.first_hop_peer_id,
+			first_hop_amount_msat: p.first_hop_amount_msat,
+			first_hop_cltv: p.first_hop_cltv,
+		}
+	}
+}
+
+impl From<&ClientRoutePart> for protos::OnionPart {
+	fn from(p: &ClientRoutePart) -> Self {
+		protos::OnionPart {
+			onion: p.onion.clone(),
+			first_hop_peer_id: p.first_hop_peer_id.clone(),
+			first_hop_amount_msat: p.first_hop_amount_msat,
+			first_hop_cltv: p.first_hop_cltv,
+		}
+	}
+}
+
 /// An outgoing lightning payment, persisted as a single checkpoint row
 /// and driven across crashes by the executor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +100,12 @@ pub struct LightningSend {
 	pub input_vtxo_ids: Vec<VtxoId>,
 	pub payment_amount: Amount,
 	pub fee: Amount,
+
+	/// Client-pathfound onion(s) computed at prepare time. When set, the send hands
+	/// these to the gateway instead of the invoice, and collateral is sized to
+	/// their first-hop total (payment + routing fees), not just `payment_amount`.
+	#[serde(default)]
+	pub client_route: Option<Vec<ClientRoutePart>>,
 
 	/// Used as both the HTLC output's locked pubkey and as the change
 	/// pubkey (reused to avoid a second key derivation).
@@ -87,13 +129,37 @@ pub struct LightningSend {
 	pub allow_exit_of_htlcs: bool,
 }
 
+/// Collateral (sat, rounded up) that fronts a set of onion first-hop totals.
+fn collateral_from_first_hop_msat(total_msat: u64) -> Amount {
+	Amount::from_sat(total_msat.div_ceil(1000))
+}
+
 impl LightningSend {
 	pub fn id(&self) -> WalletActionId {
 		ln_pay_action_id(self.invoice.payment_hash())
 	}
 
 	pub fn total_amount(&self) -> Amount {
-		self.payment_amount + self.fee
+		self.collateral_amount() + self.fee
+	}
+
+	/// The amount locked into the HTLC VTXOs (what the gateway claims on success):
+	/// the onion's first-hop total for a client-pathfound send, else the payment amount.
+	fn collateral_amount(&self) -> Amount {
+		match self.effective_client_route() {
+			Some(parts) => collateral_from_first_hop_msat(
+				parts.iter().map(|p| p.first_hop_amount_msat).sum(),
+			),
+			None => self.payment_amount,
+		}
+	}
+
+	/// The client-pathfound route, treating an empty part list like `None`:
+	/// nothing writes `Some(vec![])`, but a checkpoint is long-lived persisted
+	/// data and an empty route would otherwise size collateral to zero and
+	/// send the server an onion-less, invoice-less initiate.
+	fn effective_client_route(&self) -> Option<&[ClientRoutePart]> {
+		self.client_route.as_deref().filter(|parts| !parts.is_empty())
 	}
 
 	/// Returns whether the HTLCs are near expiry. It also returns true
@@ -109,6 +175,11 @@ impl LightningSend {
 	/// [`crate::Wallet::allow_lightning_send_to_exit`] to control this behaviour.
 	pub fn has_failed_revocation(&self) -> bool {
 		matches!(self.progress, Progress::RevocationStuck { .. })
+	}
+
+	/// Whether the onion was built locally rather than delegated to the server.
+	pub fn was_client_pathfound(&self) -> bool {
+		self.effective_client_route().is_some()
 	}
 }
 
@@ -159,6 +230,18 @@ impl WalletAction for LightningSend {
 			},
 			Progress::RevocableHtlcs { htlcs, revocation } |
 			Progress::RevocationStuck { htlcs, revocation } => {
+				// A revocation attempt can outlive a payment that actually
+				// settled (e.g. a crashed client re-driving a stale initiate,
+				// see on_rejection). The server refuses to revoke completed
+				// payments, so check for a preimage first and settle instead
+				// of parking in RevocationStuck forever. Status-check errors
+				// fall through to revocation, which the server gates anyway.
+				if let Ok(PaymentStatus::Success(preimage)) =
+					check_lightning_send_payment_status(wallet, &self, &htlcs, false).await
+				{
+					settle_lightning_send_payment(wallet, &self, &htlcs, preimage).await?;
+					return Ok(Advance::Done);
+				}
 				handle_lightning_send_htlcs_revocation(wallet, &self, &htlcs, &revocation).await?;
 				return Ok(Advance::Done);
 			},
@@ -224,6 +307,23 @@ impl WalletAction for LightningSend {
 			},
 			Progress::HtlcReceived(htlcs) |
 			Progress::PaymentInitiated(htlcs) => {
+				// The rejection may be a re-drive artifact rather than a real
+				// payment failure: e.g. a crashed client re-initiating after
+				// the original onion settled gets a validation badarg (stale
+				// CLTV) for a payment that succeeded. Committing to revocation
+				// then wedges (the server rightly refuses it), so ask for the
+				// payment status first and settle if a preimage exists.
+				match check_lightning_send_payment_status(wallet, &self, &htlcs, false).await {
+					Ok(PaymentStatus::Success(preimage)) => {
+						settle_lightning_send_payment(wallet, &self, &htlcs, preimage).await?;
+						return Ok(Advance::Done);
+					},
+					Ok(_) => {},
+					Err(e) => warn!(
+						"could not check payment status before revocation, \
+						proceeding to revoke: {:#}", e,
+					),
+				}
 				let revocation = fail_lightning_send_payment(wallet, &self).await?;
 				let next = LightningSend {
 					progress: Progress::RevocableHtlcs { htlcs, revocation },
@@ -321,8 +421,47 @@ pub(crate) async fn start_lightning_send(
 		bail!("Cannot pay invoice for 0 sats (0 sat invoices are not any-amount invoices)");
 	}
 
+	// Route before cosign so we can size the HTLC-VTXO collateral to the onion's
+	// first-hop total (payment + routing fees), not just payment_amount, or the
+	// server rejects on collateral. The onion is fixed here and reused at initiate.
+	//
+	// Local pathfinding is a privacy feature, so falling back to server-side
+	// routing (which reveals the invoice's destination and amount to the server)
+	// is opt-out: by default a send that cannot be routed locally fails rather
+	// than silently leaking, unless allow_ln_pathfinding_fallback is set. That
+	// gate only applies to pathfinding failures; sends for which server routing
+	// is inherent (see OnionBuildOutcome::Delegate) reveal nothing extra.
+	#[cfg(feature = "client-pathfinding")]
+	let client_route = {
+		match wallet.try_build_lightning_onion_parts(&invoice, payment_amount).await {
+			OnionBuildOutcome::Built(parts) => Some(parts),
+			OnionBuildOutcome::Delegate => None,
+			OnionBuildOutcome::Failed(reason) => {
+				if !wallet.config().allow_ln_pathfinding_fallback {
+					bail!("local Lightning pathfinding failed ({}) and server-routing \
+						fallback is disabled; refusing to reveal the destination and \
+						amount to the server (set allow_ln_pathfinding_fallback to \
+						permit falling back)", reason);
+				}
+				warn!("local Lightning pathfinding failed ({}); falling back to \
+					server-side routing, revealing the invoice's destination and \
+					amount to the server", reason);
+				None
+			},
+		}
+	};
+	#[cfg(not(feature = "client-pathfinding"))]
+	let client_route: Option<Vec<protos::OnionPart>> = None;
+
+	let collateral_amount = match &client_route {
+		Some(parts) => collateral_from_first_hop_msat(
+			parts.iter().map(|p| p.first_hop_amount_msat).sum(),
+		),
+		None => payment_amount,
+	};
+
 	let (inputs, fee) = wallet.select_any_vtxos_to_cover_with_fee(
-		payment_amount,
+		collateral_amount,
 		|a, v| ark_info.fees.lightning_send.calculate(a, v).context("fee overflowed"),
 	).await.context("Could not find enough suitable VTXOs to cover lightning payment")?;
 
@@ -337,12 +476,18 @@ pub(crate) async fn start_lightning_send(
 
 	let htlc_expiry = tip + ark_info.htlc_send_expiry_delta as BlockHeight;
 
+	// A client-pathfound send also pays the LN routing fees its collateral
+	// fronts (first-hop total minus the invoice amount); record them in the
+	// movement fee so history accounts for every sat the HTLCs consume.
+	let ln_routing_fee = collateral_amount.checked_sub(payment_amount)
+		.context("collateral below payment amount")?;
+
 	let movement_id = wallet.inner.movements.new_movement_with_update(
 		Subsystem::LIGHTNING_SEND,
 		LightningSendMovement::Send.to_string(),
 		MovementUpdate::new()
 			.intended_balance(-payment_amount.to_signed().context("payment amount out of range")?)
-			.fee(fee)
+			.fee(fee + ln_routing_fee)
 			.consumed_vtxos(&inputs)
 			.sent_to([MovementDestination::new(original_payment_method.clone(), payment_amount)])
 			.metadata(LightningMovement::metadata(invoice.payment_hash(), Vec::<VtxoId>::new(), None))
@@ -358,6 +503,7 @@ pub(crate) async fn start_lightning_send(
 		htlc_expiry,
 		movement_id: Some(movement_id),
 		revocation_key: Some(revocation_keypair.public_key()),
+		client_route: client_route.map(|parts| parts.into_iter().map(ClientRoutePart::from).collect()),
 		allow_exit_of_htlcs: false,
 		progress: Progress::Start,
 	})
@@ -500,9 +646,26 @@ pub(crate) async fn initiate_lightning_send_payment(
 ) -> Result<(), AdvanceError> {
 	let (mut srv, _) = wallet.require_server().await?;
 
+	let htlc_vtxo_ids = htlcs.vtxo_ids.iter().map(|v| v.to_bytes().to_vec()).collect::<Vec<_>>();
+
+	// Client-pathfound path: hand the gateway the onion(s) computed at prepare time
+	// (no invoice, so it never learns the destination). The route was fixed then,
+	// so the collateral sized to its first-hop total matches exactly.
+	if let Some(route) = send.effective_client_route() {
+		info!("Paying invoice {} via client-pathfound onion", send.invoice.payment_hash());
+		let req = protos::InitiateClientPathfoundLightningPaymentRequest {
+			htlc_vtxo_ids,
+			mailbox_id: Some(htlcs.mailbox_id.serialize()),
+			parts: route.iter().map(protos::OnionPart::from).collect(),
+		};
+		srv.client.initiate_client_pathfound_lightning_payment(req).await
+			.map_err(AdvanceError::Server)?;
+		return Ok(());
+	}
+
 	let req = protos::InitiateLightningPaymentRequest {
 		invoice: send.invoice.to_string(),
-		htlc_vtxo_ids: htlcs.vtxo_ids.iter().map(|v| v.to_bytes().to_vec()).collect(),
+		htlc_vtxo_ids,
 		payment_amount_sat: send.payment_amount.to_sat(),
 		mailbox_id: Some(htlcs.mailbox_id.serialize()),
 	};

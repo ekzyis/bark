@@ -822,9 +822,23 @@ mod lightning {
 			htlc_expiry: 100,
 			movement_id: Some(MovementId::new(1)),
 			revocation_key: Some(test_pubkey()),
+			client_route: None,
 			progress: Progress::Start,
 			allow_exit_of_htlcs: false,
 		}
+	}
+
+	/// A checkpoint serialized before `client_route` existed must still
+	/// deserialize: in-flight sends cross wallet upgrades (checkpoints are
+	/// stored as serde_json payloads).
+	#[test]
+	fn lightning_send_checkpoint_backcompat() {
+		let mut val = serde_json::to_value(&send_at_start()).expect("serialize");
+		val.as_object_mut().expect("object")
+			.remove("client_route").expect("client_route field present");
+		let restored: LightningSend = serde_json::from_value(val)
+			.expect("pre-client_route checkpoint must deserialize");
+		assert_eq!(restored, send_at_start());
 	}
 
 	fn send_at_htlc_received() -> LightningSend {
