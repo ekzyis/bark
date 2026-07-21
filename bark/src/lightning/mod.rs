@@ -1,6 +1,8 @@
 
 mod pay;
 mod receive;
+#[cfg(feature = "client-pathfinding")]
+pub mod router;
 
 use anyhow::Context;
 use bitcoin::Amount;
