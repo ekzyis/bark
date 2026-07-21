@@ -401,6 +401,26 @@ pub trait WalletExt: BorrowMut<Wallet> {
 		)
 	}
 
+	/// Build and sign a CPFP child that spends `anchor`, a wallet-owned
+	/// output of an unconfirmed tx (e.g. its change output), lifting the
+	/// whole unconfirmed ancestor package described by `package` to the
+	/// requested fee rate.
+	///
+	/// Extra inputs are only selected from confirmed funds, minus the
+	/// `unspendable` outpoints the caller has locked elsewhere. Use this
+	/// for parents without a P2A fee anchor; parents with one should use
+	/// [make_signed_p2a_cpfp](Self::make_signed_p2a_cpfp).
+	fn make_signed_cpfp_spending(
+		&mut self,
+		anchor: OutPoint,
+		unspendable: Vec<OutPoint>,
+		package: CpfpPackageInfo,
+		fees: MakeCpfpFees,
+	) -> Result<Transaction, CpfpInternalError> {
+		make_signed_cpfp(
+			self.borrow_mut(), CpfpAnchorSpend::WalletUtxo(anchor), unspendable, package, fees,
+		)
+	}
 }
 
 /// Shared core of [WalletExt::make_signed_p2a_cpfp] and
@@ -625,6 +645,162 @@ mod test {
 		assert_eq!(psbt.fee().unwrap(), fee);
 	}
 
+	/// A wallet with a 100k and a 50k confirmed UTXO, plus an unconfirmed
+	/// parent that spent the 100k one: 95k to a foreign recipient and 4k
+	/// change back to us, paying a 1k fee. Returns the wallet, the change
+	/// outpoint (the CPFP anchor), the other confirmed outpoint and the
+	/// parent tx.
+	fn unconfirmed_parent_wallet() -> (Wallet, OutPoint, OutPoint, Transaction) {
+		let mut wallet = Wallet::create_single(get_test_wpkh())
+			.network(Network::Regtest)
+			.create_wallet_no_persist()
+			.unwrap();
+		insert_checkpoint(&mut wallet, BlockId { height: 1_000, hash: BlockHash::all_zeros() });
+		let op1 = receive_output_in_latest_block(&mut wallet, Amount::from_sat(100_000));
+		let op2 = receive_output_in_latest_block(&mut wallet, Amount::from_sat(50_000));
+
+		let change_spk = wallet.reveal_next_address(KeychainKind::External)
+			.address.script_pubkey();
+		let parent = Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![bitcoin::TxIn {
+				previous_output: op1,
+				script_sig: bitcoin::ScriptBuf::new(),
+				sequence: bitcoin::Sequence::MAX,
+				witness: Witness::new(),
+			}],
+			output: vec![
+				TxOut {
+					value: Amount::from_sat(95_000),
+					script_pubkey: bitcoin::ScriptBuf::new_p2wpkh(
+						&bitcoin::WPubkeyHash::all_zeros(),
+					),
+				},
+				TxOut { value: Amount::from_sat(4_000), script_pubkey: change_spk },
+			],
+		};
+		let anchor = OutPoint::new(parent.compute_txid(), 1);
+		wallet.apply_unconfirmed_txs([(parent.clone(), 100)]);
+		(wallet, anchor, op2, parent)
+	}
+
+	fn parent_package(parent: &Transaction) -> CpfpPackageInfo {
+		CpfpPackageInfo {
+			package_fee: Amount::from_sat(1_000),
+			package_weight: parent.weight(),
+		}
+	}
+
+	/// The child must spend the anchor, stay v2 and lift the whole
+	/// package (the fee-paying parent plus itself) to the target rate.
+	#[test]
+	fn cpfp_spending_reaches_package_feerate() {
+		let (mut wallet, anchor, _op2, parent) = unconfirmed_parent_wallet();
+		let package = parent_package(&parent);
+		let rate = FeeRate::from_sat_per_vb(20).unwrap();
+
+		let child = wallet.make_signed_cpfp_spending(
+			anchor, vec![], package, MakeCpfpFees::Effective(rate),
+		).unwrap();
+
+		assert_eq!(child.version, bitcoin::transaction::Version::TWO);
+		assert!(child.input.iter().any(|i| i.previous_output == anchor));
+		let child_fee = wallet.calculate_fee(&child).unwrap();
+		let total_weight = parent.weight() + child.weight();
+		assert!(package.package_fee + child_fee >= total_weight * rate,
+			"package fee {} below target for weight {}",
+			package.package_fee + child_fee, total_weight,
+		);
+	}
+
+	/// Outpoints the caller declared unspendable must not be selected,
+	/// even when skipping them makes the build fail.
+	#[test]
+	fn cpfp_spending_respects_unspendable() {
+		let (mut wallet, anchor, op2, parent) = unconfirmed_parent_wallet();
+		let package = parent_package(&parent);
+		// The 4k anchor can't carry this fee alone, so the 50k UTXO is
+		// needed, but it is locked.
+		let rate = FeeRate::from_sat_per_vb(50).unwrap();
+
+		let res = wallet.make_signed_cpfp_spending(
+			anchor, vec![op2], package, MakeCpfpFees::Effective(rate),
+		);
+		assert!(
+			matches!(res, Err(CpfpInternalError::InsufficientConfirmedFunds(_))),
+			"expected InsufficientConfirmedFunds, got {:?}", res.map(|t| t.compute_txid()),
+		);
+
+		// Without the lock the same build succeeds using that UTXO.
+		let child = wallet.make_signed_cpfp_spending(
+			anchor, vec![], package, MakeCpfpFees::Effective(rate),
+		).unwrap();
+		assert!(child.input.iter().any(|i| i.previous_output == op2));
+	}
+
+	/// Extra inputs must come from confirmed funds only: an unconfirmed
+	/// non-anchor input would give the child a second unconfirmed
+	/// ancestor, which breaks parent+child packages (and TRUC topology
+	/// for v3 children). Regression test: passing explicit unspendable
+	/// outpoints must not undo the unconfirmed exclusion.
+	#[test]
+	fn cpfp_spending_never_selects_unconfirmed_inputs() {
+		let (mut wallet, anchor, op2, parent) = unconfirmed_parent_wallet();
+		let package = parent_package(&parent);
+		// A second unconfirmed tx pays us 40k; it must never be selected.
+		let unconfirmed_spk = wallet.reveal_next_address(KeychainKind::External)
+			.address.script_pubkey();
+		let other = Transaction {
+			version: bitcoin::transaction::Version::TWO,
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![bitcoin::TxIn {
+				previous_output: op2,
+				script_sig: bitcoin::ScriptBuf::new(),
+				sequence: bitcoin::Sequence::MAX,
+				witness: Witness::new(),
+			}],
+			output: vec![
+				TxOut { value: Amount::from_sat(40_000), script_pubkey: unconfirmed_spk },
+			],
+		};
+		wallet.apply_unconfirmed_txs([(other, 101)]);
+
+		// The 4k anchor can't carry this fee alone and every confirmed
+		// UTXO is gone, so the build must fail rather than reach for the
+		// unconfirmed 40k output.
+		let rate = FeeRate::from_sat_per_vb(50).unwrap();
+		let res = wallet.make_signed_cpfp_spending(
+			anchor, vec![], package, MakeCpfpFees::Effective(rate),
+		);
+		assert!(
+			matches!(res, Err(CpfpInternalError::InsufficientConfirmedFunds(_))),
+			"expected InsufficientConfirmedFunds, got {:?}", res.map(|t| t.compute_txid()),
+		);
+	}
+
+	/// An RBF bump must outspend the package it replaces by at least the
+	/// minimum relay increment, taking the parent's own fee into account.
+	#[test]
+	fn cpfp_spending_rbf_meets_replacement_floor() {
+		let (mut wallet, anchor, _op2, parent) = unconfirmed_parent_wallet();
+		let package = parent_package(&parent);
+		let current_package_fee = Amount::from_sat(10_000);
+		let min_effective_fee_rate = FeeRate::from_sat_per_vb(1).unwrap();
+
+		let child = wallet.make_signed_cpfp_spending(
+			anchor, vec![], package,
+			MakeCpfpFees::Rbf { min_effective_fee_rate, current_package_fee },
+		).unwrap();
+
+		let child_fee = wallet.calculate_fee(&child).unwrap();
+		let total_weight = parent.weight() + child.weight();
+		let floor = current_package_fee + total_weight * FeeRate::from_sat_per_vb(1).unwrap();
+		assert!(package.package_fee + child_fee >= floor,
+			"replacement package fee {} below the RBF floor {}",
+			package.package_fee + child_fee, floor,
+		);
+	}
 }
 
 impl WalletExt for Wallet {}
