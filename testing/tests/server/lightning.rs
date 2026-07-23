@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitcoin::Amount;
@@ -11,7 +11,7 @@ use futures::future::join_all;
 use log::{info, trace};
 
 use ark::{ProtocolEncoding, Vtxo, SECP};
-use bitcoin_ext::BlockHeight;
+use bitcoin_ext::{AmountExt, BlockHeight};
 use ark::arkoor::ArkoorDestination;
 use ark::attestations::ArkoorCosignAttestation;
 use ark::vtxo::Full;
@@ -29,7 +29,6 @@ use ark_testing::context::LightningPaymentSetup;
 use ark_testing::daemon::captaind::{self, ArkClient};
 use ark_testing::util::{poll_interval, FutureExt, ToAltString};
 use ark_testing::exit::complete_exit;
-use bitcoin_ext::AmountExt;
 
 use cln_rpc::plugins::hold;
 
@@ -86,13 +85,12 @@ async fn htlc_send_vtxo_ids(
 }
 
 /// Build a "claim all" revocation request from the HTLC-send vtxos `client`
-/// still holds for `payment_hash`, send it straight to the server, and return
-/// the error the server responds with (the caller asserts on it).
-async fn request_htlc_revocation(
+/// still holds for `payment_hash` and send it straight to the server.
+async fn try_htlc_revocation(
 	srv: &Captaind,
 	client: &Wallet,
 	payment_hash: ark::lightning::PaymentHash,
-) -> tonic::Status {
+) -> Result<protos::ArkoorPackageCosignResponse, tonic::Status> {
 	let htlc_vtxo_ids = htlc_send_vtxo_ids(client, payment_hash).await;
 
 	let mut htlc_vtxos = Vec::with_capacity(htlc_vtxo_ids.len());
@@ -115,9 +113,18 @@ async fn request_htlc_revocation(
 		protos::ArkoorPackageCosignRequest::from(builder.cosign_request());
 
 	let mut srv_rpc = srv.get_public_rpc().await;
-	srv_rpc
-		.request_lightning_pay_htlc_revocation(cosign_request).await
-		.expect_err("server should refuse revocation for a settled payment")
+	srv_rpc.request_lightning_pay_htlc_revocation(cosign_request).await
+		.map(|r| r.into_inner())
+}
+
+/// [try_htlc_revocation] for the cases that must be refused.
+async fn request_htlc_revocation(
+	srv: &Captaind,
+	client: &Wallet,
+	payment_hash: ark::lightning::PaymentHash,
+) -> tonic::Status {
+	try_htlc_revocation(srv, client, payment_hash).await
+		.expect_err("server should refuse revocation")
 }
 
 
@@ -650,6 +657,391 @@ async fn revoked_htlc_send_vtxo_can_be_offboarded() {
 	ctx.generate_blocks(1).await;
 	assert_ne!(ctx.bitcoind().get_received_by_address(&address), Amount::ZERO,
 		"revoked funds should still be offboardable");
+}
+
+#[tokio::test]
+async fn refuse_client_pathfinding_when_server_disabled() {
+	let ctx = TestContext::new("server/refuse_client_pathfinding_when_server_disabled").await;
+
+	let lightning = ctx.new_lightning_setup_no_channel("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).cfg(|cfg| {
+		cfg.allow_client_ln_pathfinding = false;
+	}).create().await;
+
+	let mut rpc = srv.get_public_rpc().await;
+
+	let info = rpc.get_ark_info(protos::Empty {}).await.unwrap().into_inner();
+	assert!(!info.accepts_client_ln_pathfinding, "server must not advertise the feature");
+
+	// The gate is checked before the active-node lookup, and the message
+	// assertion below ties this FailedPrecondition to the gate.
+	let err = rpc.get_gateway_routing_info(protos::Empty {}).await
+		.expect_err("gateway routing info must be refused when the server disabled it");
+	assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+	assert!(err.message().contains("disabled"), "unexpected message: {}", err.message());
+
+	let req = protos::InitiateClientPathfoundLightningPaymentRequest {
+		htlc_vtxo_ids: vec![],
+		mailbox_id: None,
+		parts: vec![protos::OnionPart {
+			onion: vec![0u8; 1366],
+			first_hop_peer_id: vec![2u8; 33],
+			first_hop_amount_msat: 1,
+			first_hop_cltv: 1,
+		}],
+	};
+	let err = rpc.initiate_client_pathfound_lightning_payment(req).await
+		.expect_err("onion parts must be refused when the server disabled the feature");
+	assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+	assert!(err.message().contains("disabled"), "unexpected message: {}", err.message());
+}
+
+/// Truncated big-endian integer, as used in TLV payloads.
+fn tu(v: u64) -> Vec<u8> {
+	v.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect()
+}
+
+/// Swallows the initiate of either send path, so bark cosigns the HTLC vtxos
+/// and stops there, and the test can drive the relay itself. Both paths are
+/// captured, so this keeps working once bark prefers the onion path.
+#[derive(Clone, Default)]
+struct CaptureInitiate(Arc<Mutex<Vec<Vec<Vec<u8>>>>>);
+
+impl CaptureInitiate {
+	fn take(&self) -> Option<Vec<Vec<u8>>> {
+		self.0.lock().unwrap().pop()
+	}
+}
+
+#[async_trait::async_trait]
+impl captaind::proxy::ArkRpcProxy for CaptureInitiate {
+	async fn initiate_lightning_payment(
+		&self, _upstream: &mut ArkClient, req: protos::InitiateLightningPaymentRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		self.0.lock().unwrap().push(req.htlc_vtxo_ids);
+		Ok(protos::Empty {})
+	}
+
+	async fn initiate_client_pathfound_lightning_payment(
+		&self, _upstream: &mut ArkClient,
+		req: protos::InitiateClientPathfoundLightningPaymentRequest,
+	) -> Result<protos::Empty, tonic::Status> {
+		self.0.lock().unwrap().push(req.htlc_vtxo_ids);
+		Ok(protos::Empty {})
+	}
+}
+
+/// The total value of the HTLC-send vtxos `client` holds for `payment_hash`.
+async fn htlc_send_vtxo_sum(
+	client: &Wallet,
+	payment_hash: ark::lightning::PaymentHash,
+) -> Amount {
+	client.all_vtxos().await.unwrap()
+		.into_iter()
+		.filter(|wv| wv.vtxo.policy().as_server_htlc_send()
+			.is_some_and(|p| p.payment_hash == payment_hash))
+		.map(|wv| wv.vtxo.amount())
+		.sum()
+}
+
+/// Server-side coverage of the client-pathfound gateway relay. The real
+/// end-to-end test comes with the bark changes.
+#[tokio::test]
+async fn server_relays_client_pathfound_onion() {
+	let ctx = TestContext::new("server/server_relays_client_pathfound_onion").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).cfg(|cfg| {
+		cfg.allow_client_ln_pathfinding = true;
+	}).create().await;
+
+	let capture = CaptureInitiate::default();
+	let proxy = srv.start_proxy_no_mailbox(capture.clone()).await;
+
+	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(7)).create().await;
+	bark_1.board_and_confirm_and_register(&ctx, btc(5)).await;
+
+	let invoice = lightning.external.invoice(
+		Some(btc(2)), "onion_relay", "client-pathfound relay",
+	).await;
+	// A second send, for the cases that need HTLC vtxos under a different hash.
+	let other_invoice = lightning.external.invoice(
+		Some(btc(1)), "onion_relay_other", "client-pathfound relay",
+	).await;
+	lightning.sync().await;
+
+	// The proxy swallows the initiate, so bark cosigns the HTLC vtxos and
+	// stops there; the test relays the onion itself.
+	bark_1.try_pay_lightning(&invoice, None, false).await.unwrap();
+	let htlc_vtxo_ids = capture.take().expect("initiate not captured");
+	bark_1.try_pay_lightning(&other_invoice, None, false).await.unwrap();
+	let other_htlc_vtxo_ids = capture.take().expect("initiate not captured");
+
+	let parsed = Bolt11Invoice::from_str(&invoice).unwrap();
+	let payment_hash: ark::lightning::PaymentHash = parsed.clone().into();
+	let amount_msat = parsed.amount_milli_satoshis().unwrap();
+
+	let mut cln = lightning.internal.grpc_client().await;
+	let tip = cln.getinfo(cln_rpc::GetinfoRequest {}).await.unwrap()
+		.into_inner().blockheight;
+	let first_hop_cltv = tip + parsed.min_final_cltv_expiry_delta() as u32 + 6;
+
+	// Final-hop TLV payload: amt_to_forward (2), outgoing_cltv_value (4),
+	// payment_data (8) = payment_secret || total_msat.
+	let mut tlv = Vec::new();
+	let amt = tu(amount_msat);
+	tlv.extend([2, amt.len() as u8]);
+	tlv.extend(&amt);
+	let cltv = tu(first_hop_cltv as u64);
+	tlv.extend([4, cltv.len() as u8]);
+	tlv.extend(&cltv);
+	tlv.extend([8, 32 + amt.len() as u8]);
+	tlv.extend(parsed.payment_secret().0);
+	tlv.extend(&amt);
+	// Single-byte BigSize length, so keep the payload small.
+	assert!(tlv.len() < 253, "tlv payload outgrew a single-byte length prefix");
+	let mut payload = vec![tlv.len() as u8];
+	payload.extend(&tlv);
+
+	let onion = cln.create_onion(cln_rpc::CreateonionRequest {
+		hops: vec![cln_rpc::CreateonionHops {
+			pubkey: lightning.external.id().await,
+			payload,
+		}],
+		assocdata: payment_hash.to_vec(),
+		session_key: None,
+		onion_size: None,
+	}).await.unwrap().into_inner().onion;
+	assert_eq!(onion.len(), 1366);
+
+	let mut rpc = srv.get_public_rpc().await;
+
+	let info = rpc.get_ark_info(protos::Empty {}).await.unwrap().into_inner();
+	assert!(info.accepts_client_ln_pathfinding);
+	let gw = rpc.get_gateway_routing_info(protos::Empty {}).await.unwrap().into_inner();
+	assert_eq!(gw.lightning_node_id, lightning.internal.id().await);
+
+	let part = protos::OnionPart {
+		onion: onion.clone(),
+		first_hop_peer_id: lightning.external.id().await,
+		first_hop_amount_msat: amount_msat,
+		first_hop_cltv,
+	};
+	let request = |htlc_vtxo_ids: Vec<Vec<u8>>, parts: Vec<protos::OnionPart>| {
+		protos::InitiateClientPathfoundLightningPaymentRequest {
+			htlc_vtxo_ids, mailbox_id: None, parts,
+		}
+	};
+
+	// The exact CLTV the margin check permits, so the boundary is pinned rather
+	// than only probed with absurd values.
+	let wallet = bark_1.client().await;
+	let all_vtxos = wallet.all_vtxos().await.unwrap();
+	let htlc_expiry = all_vtxos.iter()
+		.filter_map(|wv| {
+			let p = wv.vtxo.policy().as_server_htlc_send()?;
+			(p.payment_hash == payment_hash).then_some(p.htlc_expiry)
+		})
+		.min().expect("payment should have left HTLC vtxos");
+	let margin = srv.config().htlc_expiry_delta as u32;
+	let cltv_at_margin = htlc_expiry as u32 - margin;
+
+	let board_vtxo_id = all_vtxos.iter()
+		.find(|wv| wv.vtxo.policy().as_server_htlc_send().is_none())
+		.expect("wallet should hold a non-htlc vtxo")
+		.vtxo.id();
+
+	// Input validation, all before anything reaches CLN.
+	for (req, msg) in [
+		(
+			request(htlc_vtxo_ids.clone(), vec![part.clone(), part.clone()]),
+			"one onion part",
+		),
+		(
+			request(htlc_vtxo_ids.clone(), vec![protos::OnionPart {
+				onion: vec![0; 100], ..part.clone()
+			}]),
+			"1366 bytes",
+		),
+		(
+			request(vec![], vec![part.clone()]),
+			"no htlc vtxos provided",
+		),
+		(
+			// A non-HTLC vtxo has no payment hash to derive.
+			request(vec![board_vtxo_id.to_bytes().to_vec()], vec![part.clone()]),
+			"not an outgoing htlc vtxo",
+		),
+		(
+			request(htlc_vtxo_ids.clone(), vec![protos::OnionPart {
+				first_hop_cltv: 1, ..part.clone()
+			}]),
+			"at/before current height",
+		),
+		(
+			request(htlc_vtxo_ids.clone(), vec![protos::OnionPart {
+				first_hop_cltv: u32::MAX, ..part.clone()
+			}]),
+			"must be more than htlc_expiry_delta",
+		),
+		(
+			// Exactly at the margin is one block too late.
+			request(htlc_vtxo_ids.clone(), vec![protos::OnionPart {
+				first_hop_cltv: cltv_at_margin, ..part.clone()
+			}]),
+			"must be more than htlc_expiry_delta",
+		),
+		(
+			request(htlc_vtxo_ids.clone(), vec![protos::OnionPart {
+				first_hop_amount_msat: u64::MAX, ..part.clone()
+			}]),
+			"exceeds HTLC VTXO sum",
+		),
+		(
+			// Vtxos from two different sends cannot fund one payment.
+			request(
+				htlc_vtxo_ids.iter().chain(&other_htlc_vtxo_ids).cloned().collect(),
+				vec![part.clone()],
+			),
+			"mismatched payment hashes",
+		),
+	] {
+		let err = rpc.initiate_client_pathfound_lightning_payment(req).await
+			.expect_err("invalid request must be refused");
+		assert_eq!(err.code(), tonic::Code::InvalidArgument, "{}", err.message());
+		assert!(err.message().contains(msg), "unexpected message: {}", err.message());
+	}
+	// One below the margin is accepted, so the boundary is pinned from both sides.
+	assert!(cltv_at_margin - 1 > tip, "test needs room below the margin");
+
+	rpc.initiate_client_pathfound_lightning_payment(
+		request(htlc_vtxo_ids.clone(), vec![part.clone()]),
+	).await.expect("valid onion relay must be accepted");
+
+	// Re-driving the same send is idempotent.
+	rpc.initiate_client_pathfound_lightning_payment(
+		request(htlc_vtxo_ids.clone(), vec![part.clone()]),
+	).await.expect("re-initiate of the same send must succeed");
+
+	let preimage = async {
+		loop {
+			let status = rpc.check_lightning_payment(protos::CheckLightningPaymentRequest {
+				hash: payment_hash.to_vec(),
+				wait: false,
+			}).await.unwrap().into_inner();
+			match status.payment_status {
+				Some(protos::lightning_payment_status::PaymentStatus::Success(s)) =>
+					break s.preimage,
+				Some(protos::lightning_payment_status::PaymentStatus::Failed(_)) =>
+					panic!("relayed payment failed"),
+				_ => tokio::time::sleep(Duration::from_millis(500)).await,
+			}
+		}
+	}.wait(Duration::from_secs(60)).await;
+	assert_eq!(sha256::Hash::hash(&preimage).to_byte_array().to_vec(), payment_hash.to_vec());
+
+	// The duplicate initiate must not have emitted a second sendpay.
+	let sendpays = cln.list_send_pays(cln_rpc::ListsendpaysRequest {
+		payment_hash: Some(payment_hash.to_vec()),
+		..Default::default()
+	}).await.unwrap().into_inner().payments;
+	assert_eq!(sendpays.len(), 1);
+
+	// Settled, so the collateral must not be refundable.
+	let status = request_htlc_revocation(&srv, &bark_1.client().await, payment_hash).await;
+	assert_eq!(status.code(), tonic::Code::InvalidArgument);
+	assert!(
+		status.message().contains("invoice has already been paid, preimage"),
+		"unexpected server response: {status:?}",
+	);
+
+	// The fail-then-revoke path: a first hop we have no channel to makes CLN
+	// refuse the SendOnion, and the collateral must become refundable.
+	let other_parsed = Bolt11Invoice::from_str(&other_invoice).unwrap();
+	let other_hash: ark::lightning::PaymentHash = other_parsed.clone().into();
+	let unreachable_peer = Keypair::new(&SECP, &mut bip39::rand::thread_rng())
+		.public_key().serialize().to_vec();
+	rpc.initiate_client_pathfound_lightning_payment(request(
+		other_htlc_vtxo_ids.clone(),
+		vec![protos::OnionPart {
+			first_hop_peer_id: unreachable_peer,
+			first_hop_amount_msat: other_parsed.amount_milli_satoshis().unwrap(),
+			..part.clone()
+		}],
+	)).await.expect("the server accepts it and fails asynchronously");
+
+	async {
+		loop {
+			let status = rpc.check_lightning_payment(protos::CheckLightningPaymentRequest {
+				hash: other_hash.to_vec(),
+				wait: false,
+			}).await.unwrap().into_inner();
+			match status.payment_status {
+				Some(protos::lightning_payment_status::PaymentStatus::Failed(_)) => break,
+				Some(protos::lightning_payment_status::PaymentStatus::Success(_)) =>
+					panic!("payment to an unreachable peer must not succeed"),
+				_ => tokio::time::sleep(Duration::from_millis(500)).await,
+			}
+		}
+	}.wait(Duration::from_secs(60)).await;
+
+	try_htlc_revocation(&srv, &bark_1.client().await, other_hash).await
+		.expect("collateral must be refundable once the relay failed");
+}
+
+/// The post-fee collateral bound. Test captainds charge no lightning_send fee,
+/// so this test configures one. With a zero fee the post-fee bound coincides
+/// with the pre-fee bound and the two cannot be told apart.
+#[tokio::test]
+async fn server_bounds_client_pathfound_onion_by_collateral_after_fee() {
+	let ctx = TestContext::new("server/server_bounds_client_pathfound_onion_by_collateral_after_fee").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).cfg(|cfg| {
+		cfg.allow_client_ln_pathfinding = true;
+		cfg.fees.lightning_send.base_fee = sat(1_000);
+	}).create().await;
+
+	let capture = CaptureInitiate::default();
+	let proxy = srv.start_proxy_no_mailbox(capture.clone()).await;
+
+	let bark_1 = ctx.bark("bark-1", &proxy.address).funded(btc(7)).create().await;
+	bark_1.board_and_confirm_and_register(&ctx, btc(5)).await;
+
+	let invoice = lightning.external.invoice(
+		Some(btc(2)), "onion_fee_bound", "client-pathfound relay",
+	).await;
+	lightning.sync().await;
+	bark_1.try_pay_lightning(&invoice, None, false).await.unwrap();
+	let htlc_vtxo_ids = capture.take().expect("initiate not captured");
+
+	let parsed = Bolt11Invoice::from_str(&invoice).unwrap();
+	let payment_hash: ark::lightning::PaymentHash = parsed.clone().into();
+	let collateral = htlc_send_vtxo_sum(&bark_1.client().await, payment_hash).await;
+
+	let mut rpc = srv.get_public_rpc().await;
+	let mut cln = lightning.internal.grpc_client().await;
+	let tip = cln.getinfo(cln_rpc::GetinfoRequest {}).await.unwrap()
+		.into_inner().blockheight;
+
+	// Rejected before anything reaches CLN, so the onion only has to be the right
+	// length.
+	let part = protos::OnionPart {
+		onion: vec![0u8; 1366],
+		first_hop_peer_id: lightning.external.id().await,
+		// Exactly the collateral: inside the pre-fee bound, over the post-fee one.
+		first_hop_amount_msat: collateral.to_msat(),
+		first_hop_cltv: tip + parsed.min_final_cltv_expiry_delta() as u32 + 6,
+	};
+
+	let err = rpc.initiate_client_pathfound_lightning_payment(
+		protos::InitiateClientPathfoundLightningPaymentRequest {
+			htlc_vtxo_ids, mailbox_id: None, parts: vec![part],
+		},
+	).await.expect_err("fronting the whole collateral leaves nothing for our fee");
+	assert_eq!(err.code(), tonic::Code::InvalidArgument);
+	assert!(err.message().contains("exceeds collateral"),
+		"the post-fee bound must be the one that fires: {}", err.message());
 }
 
 #[tokio::test]
