@@ -1,5 +1,9 @@
 # Client-Side Lightning Pathfinding for Bark
 
+**Status:** v1, experimental and off by default. Both sides have landed and are
+integration-tested: the gateway that relays a client-built onion, and the client
+that computes the routes.
+
 Normally a bark Lightning send is delegated end-to-end to the Ark server's CLN
 node: the client hands over the full invoice and the server parses it, finds a
 route, and pays. The server therefore learns the destination, amount, and route.
@@ -10,9 +14,8 @@ hand the finished onion to the server's gateway to emit. The client does the
 pathfinding; the gateway only routes the resulting onion into Lightning and
 learns as little about the payment as possible.
 
-This document specifies both sides of the protocol. This repository currently
-implements the gateway (server) side; statements about the wallet describe the
-client contract that the follow-up client implementation targets.
+This document specifies both sides of the protocol: the gateway that relays the
+onion and the wallet that computes the route and builds it.
 
 ## How it works
 
@@ -63,24 +66,50 @@ payment hash. Breaking that correlation would need point-based (PTLC) contracts,
 which is a protocol-level change and out of scope. Privacy also degrades with few
 gateway channels, where the first hop and amount become strong correlators.
 
-## Server-side opt-in
+## Opt-in and configuration
 
-`allow_client_ln_pathfinding` (server config, default off) is the operator's
-on/off switch for the whole feature. When off the server refuses
-`InitiateClientPathfoundLightningPayment` and `GetGatewayRoutingInfo` with
-`FailedPrecondition`, so clients fall back to server-side routing.
+Three independent gates, all off by default:
 
-This is the one gate a client cannot decide for itself: the relayed onion is
-opaque to the gateway and rides the operator's own liquidity, so consent belongs
-server-side. The server publishes its setting as `accepts_client_ln_pathfinding`
-in `ArkInfo`, so a client can tell whether the path is open before it builds an
-onion rather than learning it from a refused payment.
+- **Compile-time:** the `client-pathfinding` cargo feature builds the client code
+  in (and pulls the RGS dependency). Without it, none of this compiles into the
+  binary, notably the `bark` CLI omits it.
+- **Client runtime:** `enable_local_ln_pathfinding` (wallet config, default off).
+  When off, the wallet neither syncs RGS gossip nor builds onions, and sends use
+  server-side routing. When on, the client syncs RGS and builds its own onions.
+- **Server-side:** `allow_client_ln_pathfinding` (server config, default off) is
+  the operator's on/off switch for the whole feature. When off the server refuses
+  `InitiateClientPathfoundLightningPayment` and `GetGatewayRoutingInfo` with
+  `FailedPrecondition`, so clients fall back to server-side routing.
+
+The server-side gate is the one a client cannot decide for itself: the relayed
+onion is opaque to the gateway and rides the operator's own liquidity, so consent
+belongs server-side. The server publishes its setting as
+`accepts_client_ln_pathfinding` in `ArkInfo`, so a client can tell whether the
+path is open before it builds an onion rather than learning it from a refused
+payment.
 
 There is deliberately no client-sent opt-in signal beyond calling the
 client-pathfound RPC. Submitting a finished onion is itself unambiguous intent,
 and a self-asserted header would gate nothing: it carries no credential, so it
 stops no client that wants the path and only trips up clients that want it and
 forgot to ask.
+
+Related client config:
+
+- `rgs_url`, the RGS snapshot source. Defaults to the official LDK server on
+  mainnet; unset on other networks (no public RGS server). The fetch honors
+  `socks5_proxy`, so a Tor user's sync need not reveal their IP to the RGS
+  server.
+- `allow_ln_pathfinding_fallback`, off by default. Local pathfinding is a privacy
+  feature, so a send that can't be routed locally **fails** rather than silently
+  falling back and revealing the invoice to the server. Set it to allow the
+  fallback. A server advertising `accepts_client_ln_pathfinding = false` counts
+  as unroutable here, so the same gate applies. Sends for which server routing
+  reveals nothing extra (paying the gateway's own invoices) are exempt from the
+  gate.
+
+For the `bark` CLI these options have no command-line flags: set them by editing
+`config.toml` in the wallet's datadir.
 
 ## v1 scope and limitations
 

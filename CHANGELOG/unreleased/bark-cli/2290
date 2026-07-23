@@ -1,0 +1,6 @@
+- Add a `client-pathfinding` build feature to the CLI
+  Building the `bark` CLI with `--features client-pathfinding` opts into
+  client-side Lightning pathfinding (see the `bark` changelog). Enable it at
+  runtime with `enable_local_ln_pathfinding = true` in the config (and
+  optionally set `rgs_url`); otherwise the CLI keeps using server-side routing.
+  [#2290](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2290)
