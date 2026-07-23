@@ -1,0 +1,6 @@
+- Expose whether the server accepts client-pathfound Lightning payments
+  The `cli::ArkInfo` model now carries `accepts_client_ln_pathfinding`,
+  mirroring the new server setting.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)
+  - **BREAKING:** `cli::ArkInfo` gained a field, so struct literals
+    constructing it must be updated.
