@@ -1,0 +1,7 @@
+- Add the client-pathfound Lightning send RPCs
+  `ArkService` gained `InitiateClientPathfoundLightningPayment`, which carries a
+  client-built payment onion instead of an invoice, and `GetGatewayRoutingInfo`,
+  which publishes the gateway's Lightning node id so a client can root its route
+  there. `ArkInfo` gained `accepts_client_ln_pathfinding`, which tells clients
+  whether the server relays such onions at all.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)

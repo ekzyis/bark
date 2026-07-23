@@ -1,0 +1,7 @@
+- Expose whether the server accepts client-pathfound Lightning payments
+  `ArkInfo` now carries `accepts_client_ln_pathfinding`. A client can see
+  whether it may do its own Lightning pathfinding and hand the server a finished
+  payment onion, instead of learning the answer from a refused payment.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)
+  - **BREAKING:** `ark::ArkInfo` gained a field, so struct literals that
+    construct it must be updated.

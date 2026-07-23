@@ -1,0 +1,5 @@
+- Report whether the server accepts client-pathfound Lightning payments
+  The `ark-info` JSON output gained `accepts_client_ln_pathfinding`. It shows
+  whether the server relays a client-built payment onion instead of routing an
+  invoice itself.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)
