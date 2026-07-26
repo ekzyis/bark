@@ -27,6 +27,7 @@ use crate::vtxo::VtxoLockHolder;
 /// How long to wait before re-attempting delivery in the
 /// [`Progress::Delivery`] park path.
 const DELIVERY_RETRY_BACKOFF: Duration = Duration::from_secs(60);
+const RECIPIENT_VTXOS_METADATA_KEY: &str = "recipient_vtxos";
 
 /// An in-flight arkoor payment to an [`ark::Address`], persisted
 /// as a single checkpoint row and driven across crashes by the
@@ -126,6 +127,9 @@ impl WalletAction for ArkoorSend {
 				movement_id, signed_destination_vtxos, signed_change_vtxos,
 				last_park_error: _,
 			} => {
+				ensure_recipient_vtxo_metadata(
+					wallet, movement_id, &signed_destination_vtxos,
+				).await?;
 				match attempt_delivery(
 					wallet, &self.destination, &signed_destination_vtxos,
 				).await? {
@@ -226,6 +230,7 @@ impl WalletAction for ArkoorSend {
 /// Build a fresh [`ArkoorSend`] in [`Progress::Cosigning`]
 pub(crate) async fn start_arkoor_send(
 	wallet: &Wallet,
+	id: WalletActionId,
 	destination: ark::Address,
 	amount: Amount,
 ) -> anyhow::Result<ArkoorSend> {
@@ -244,7 +249,6 @@ pub(crate) async fn start_arkoor_send(
 	let inputs = wallet.select_any_vtxos_to_cover(amount).await?;
 	let input_vtxo_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
 
-	let id = new_action_id();
 	wallet.lock_vtxos(
 		inputs.iter(),
 		Some(VtxoLockHolder::Action { id: id.clone() }),
@@ -261,7 +265,7 @@ pub(crate) async fn start_arkoor_send(
 }
 
 /// Random 128-bit identifier hex-encoded for use as the action id.
-fn new_action_id() -> String {
+pub(crate) fn new_arkoor_send_id() -> WalletActionId {
 	rand::random::<[u8; 16]>().to_lower_hex_string()
 }
 
@@ -303,10 +307,17 @@ async fn run_cosign(wallet: &Wallet, send: &ArkoorSend) -> Result<Progress, Adva
 	let arkoor = wallet.create_checkpointed_arkoor_with_vtxos(
 		dest, locked.into_iter(), change_keypair,
 	).await?;
+	let recipient_vtxos = arkoor.created.iter()
+		.map(|vtxo| vtxo.id())
+		.collect::<Vec<_>>();
 
 	let initial_update = MovementUpdate::new()
 		.intended_and_effective_balance(neg_amount)
 		.consumed_vtxos(&arkoor.inputs)
+		.metadata([(
+			RECIPIENT_VTXOS_METADATA_KEY.into(),
+			serde_json::to_value(recipient_vtxos).expect("recipient_vtxos can serde"),
+		)])
 		.sent_to([MovementDestination::ark(send.destination.clone(), send.amount)]);
 
 	let movement_id = wallet.inner.movements.get_or_create_movement_with_action(
@@ -321,6 +332,35 @@ async fn run_cosign(wallet: &Wallet, send: &ArkoorSend) -> Result<Progress, Adva
 		signed_destination_vtxos: arkoor.created,
 		signed_change_vtxos: arkoor.change,
 	})
+}
+
+/// Backfill recipient IDs for sends resumed from checkpoints written before
+/// arkoor movements recorded them. Registration and Delivery checkpoints retain
+/// the signed destination VTXOs, so the IDs remain recoverable until Delivery
+/// advances to Finalizing.
+async fn ensure_recipient_vtxo_metadata(
+	wallet: &Wallet,
+	movement_id: MovementId,
+	signed_destination_vtxos: &[Vtxo<Full>],
+) -> anyhow::Result<()> {
+	let movement = wallet.get_movement_by_id(movement_id).await
+		.context("failed to load arkoor movement for recipient metadata")?;
+	if movement.metadata.contains_key(RECIPIENT_VTXOS_METADATA_KEY) {
+		return Ok(());
+	}
+
+	let recipient_vtxos = signed_destination_vtxos.iter()
+		.map(|vtxo| vtxo.id())
+		.collect::<Vec<_>>();
+	wallet.inner.movements.update_movement(
+		movement_id,
+		MovementUpdate::new().metadata([(
+			RECIPIENT_VTXOS_METADATA_KEY.into(),
+			serde_json::to_value(recipient_vtxos).expect("recipient_vtxos can serde"),
+		)]),
+	).await.context("failed to backfill arkoor recipient vtxos on movement")?;
+
+	Ok(())
 }
 
 /// Registration -> Delivery. Push the signed transaction chains for the
