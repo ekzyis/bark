@@ -65,11 +65,27 @@ async fn send_full_arkoor() {
 	bark1.board(sat(80_000)).await;
 	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
 
-	let addr2 = bark2.address().await;
-	bark1.send_oor(addr2, sat(80_000)).await;
+	let addr2 = bark2.address().await.parse::<ark::Address>()
+		.expect("valid Ark address");
+	let sent_vtxos = {
+		let wallet = bark1.client().await;
+		wallet.sync().await;
+		wallet.send_arkoor_payment(&addr2, sat(80_000)).await.unwrap()
+	};
+	let [sent_vtxo] = sent_vtxos.as_slice() else {
+		panic!("expected one destination vtxo, got {}", sent_vtxos.len());
+	};
+	assert_eq!(sent_vtxo.amount(), sat(80_000));
+	assert_eq!(sent_vtxo.policy(), addr2.policy());
 
 	assert_eq!(0, bark1.spendable_balance().await.to_sat());
 	assert_eq!(80_000, bark2.spendable_balance().await.to_sat());
+
+	let received_vtxos = bark2.vtxos().await;
+	let [received_vtxo] = received_vtxos.as_slice() else {
+		panic!("expected one received vtxo, got {}", received_vtxos.len());
+	};
+	assert_eq!(sent_vtxo.id(), received_vtxo.id);
 }
 
 #[tokio::test]

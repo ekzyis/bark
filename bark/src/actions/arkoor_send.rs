@@ -81,6 +81,8 @@ pub enum Progress {
 	/// after retry exhaustion.
 	Finalizing {
 		movement_id: MovementId,
+		#[serde(default, with = "ark::encode::serde::vec")]
+		signed_destination_vtxos: Vec<Vtxo<Full>>,
 		#[serde(with = "ark::encode::serde::vec")]
 		signed_change_vtxos: Vec<Vtxo<Full>>,
 		/// `true` if at least one delivery mechanism acked the message,
@@ -131,6 +133,7 @@ impl WalletAction for ArkoorSend {
 				).await? {
 					DeliveryOutcome::AnySucceeded => Progress::Finalizing {
 						movement_id,
+						signed_destination_vtxos,
 						signed_change_vtxos,
 						delivery_succeeded: true,
 					},
@@ -150,7 +153,9 @@ impl WalletAction for ArkoorSend {
 					},
 				}
 			},
-			Progress::Finalizing { movement_id, signed_change_vtxos, delivery_succeeded } => {
+			Progress::Finalizing {
+				movement_id, signed_change_vtxos, delivery_succeeded, ..
+			} => {
 				finalize_arkoor_send(
 					wallet, &self.input_vtxo_ids, movement_id,
 					&signed_change_vtxos, delivery_succeeded,
@@ -199,7 +204,9 @@ impl WalletAction for ArkoorSend {
 					..self
 				}))
 			},
-			Progress::Delivery { movement_id, signed_change_vtxos, .. } => {
+			Progress::Delivery {
+				movement_id, signed_destination_vtxos, signed_change_vtxos, ..
+			} => {
 				// Defensive: `attempt_delivery` collects per-method failures into
 				// the park summary rather than returning `AdvanceError::Server`,
 				// so this arm is unreachable today. Kept as a safe fallback so
@@ -208,6 +215,7 @@ impl WalletAction for ArkoorSend {
 				Ok(Advance::Next(ArkoorSend {
 					progress: Progress::Finalizing {
 						movement_id,
+						signed_destination_vtxos,
 						signed_change_vtxos,
 						delivery_succeeded: false,
 					},
@@ -226,6 +234,7 @@ impl WalletAction for ArkoorSend {
 /// Build a fresh [`ArkoorSend`] in [`Progress::Cosigning`]
 pub(crate) async fn start_arkoor_send(
 	wallet: &Wallet,
+	id: WalletActionId,
 	destination: ark::Address,
 	amount: Amount,
 ) -> anyhow::Result<ArkoorSend> {
@@ -244,7 +253,6 @@ pub(crate) async fn start_arkoor_send(
 	let inputs = wallet.select_any_vtxos_to_cover(amount).await?;
 	let input_vtxo_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
 
-	let id = new_action_id();
 	wallet.lock_vtxos(
 		inputs.iter(),
 		Some(VtxoLockHolder::Action { id: id.clone() }),
@@ -261,7 +269,7 @@ pub(crate) async fn start_arkoor_send(
 }
 
 /// Random 128-bit identifier hex-encoded for use as the action id.
-fn new_action_id() -> String {
+pub(crate) fn new_arkoor_send_id() -> WalletActionId {
 	rand::random::<[u8; 16]>().to_lower_hex_string()
 }
 
@@ -447,6 +455,8 @@ async fn finalize_arkoor_send(
 mod test {
 	use super::*;
 
+	use ark::test_util::VTXO_VECTORS;
+
 	/// A cosign rejection must reach the executor as `AdvanceError::Server`
 	/// so `is_server_rejection` routes it to `on_rejection` instead of the
 	/// transient-retry path. Guards against regressing to a `.context(..)?`
@@ -475,5 +485,42 @@ mod test {
 		let advance: AdvanceError = ArkoorCreateError::Other(anyhow!("db error")).into();
 		assert!(matches!(advance, AdvanceError::Other(_)));
 		assert!(!advance.is_server_rejection());
+	}
+
+	#[test]
+	fn legacy_finalizing_checkpoint_without_destination_vtxos_defaults_empty() {
+		let change = VTXO_VECTORS.arkoor3_vtxo.clone();
+		let progress = Progress::Finalizing {
+			movement_id: MovementId(42),
+			signed_destination_vtxos: vec![VTXO_VECTORS.arkoor2_vtxo.clone()],
+			signed_change_vtxos: vec![change.clone()],
+			delivery_succeeded: true,
+		};
+
+		let mut json = serde_json::to_value(progress).expect("serialize finalizing progress");
+		let finalizing = json.get_mut("Finalizing")
+			.and_then(serde_json::Value::as_object_mut)
+			.expect("finalizing progress object");
+		assert!(
+			finalizing.remove("signed_destination_vtxos").is_some(),
+			"new checkpoint should contain destination vtxos",
+		);
+
+		let decoded: Progress = serde_json::from_value(json)
+			.expect("deserialize legacy finalizing progress");
+		match decoded {
+			Progress::Finalizing {
+				movement_id,
+				signed_destination_vtxos,
+				signed_change_vtxos,
+				delivery_succeeded,
+			} => {
+				assert_eq!(movement_id, MovementId(42));
+				assert!(signed_destination_vtxos.is_empty());
+				assert_eq!(signed_change_vtxos, vec![change]);
+				assert!(delivery_succeeded);
+			},
+			other => panic!("expected finalizing progress, got {other:?}"),
+		}
 	}
 }
