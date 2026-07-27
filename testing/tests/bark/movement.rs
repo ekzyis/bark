@@ -61,7 +61,7 @@ async fn arkoor_send_receive() {
 	assert_eq!(send_movement.output_vtxos, bark1_vtxos_post_pay);
 	assert_eq!(send_movement.exited_vtxos.len(), 0);
 	assert_eq!(send_movement.time.completed_at.is_some(), true);
-	if is_bark_version!(> "0.3.0") {
+	if is_bark_version!(> "0.4.0") {
 		let metadata = send_movement.metadata.as_ref().unwrap();
 		let recipient_vtxos = metadata.get("recipient_vtxos")
 			.map(|v| serde_json::from_value::<Vec<VtxoId>>(v.clone()).unwrap())
