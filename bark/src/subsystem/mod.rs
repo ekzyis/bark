@@ -72,6 +72,22 @@ pub(crate) enum ArkoorMovement {
 	Send,
 }
 
+impl ArkoorMovement {
+	pub const RECIPIENT_VTXOS_METADATA_KEY: &str = "recipient_vtxos";
+
+	pub fn metadata(
+		recipient_vtxos: impl IntoIterator<Item = impl VtxoRef>,
+	) -> impl IntoIterator<Item = (String, serde_json::Value)> {
+		let recipient_vtxos = recipient_vtxos.into_iter()
+			.map(|vtxo| vtxo.vtxo_id())
+			.collect::<Vec<_>>();
+		[(
+			Self::RECIPIENT_VTXOS_METADATA_KEY.into(),
+			serde_json::to_value(&recipient_vtxos).expect("vtxo ids can serde"),
+		)]
+	}
+}
+
 impl fmt::Display for ArkoorMovement {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {

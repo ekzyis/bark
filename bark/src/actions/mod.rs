@@ -403,6 +403,9 @@ impl Wallet {
 	/// final checkpoint state. The executor still removes the checkpoint on
 	/// completion; background drivers can continue using [`Self::drive_action`]
 	/// and discard this in-memory state.
+	///
+	/// The lock guard is intentionally only held: taking ownership keeps the
+	/// caller's per-action lock alive for the entire drive and releases it on return.
 	pub(crate) async fn drive_action_to_completion_with_guard<A>(
 		&self,
 		action: A,
@@ -465,9 +468,9 @@ impl Wallet {
 
 		loop {
 			let id = action.id();
-			// Snapshot for the error path: advance consumes self, and
-			// on_rejection also takes self by value, so we need a
-			// copy around if budget exhausts.
+			// Retain the pre-step state for `DriveOutcome::Done` below.
+			// `advance_step` and the error hooks consume their receivers, so a
+			// hook invocation needs its own clone.
 			let snapshot = action.clone();
 
 			let advance = match self.advance_step(action).await {

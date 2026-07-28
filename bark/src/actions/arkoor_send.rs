@@ -27,7 +27,6 @@ use crate::vtxo::VtxoLockHolder;
 /// How long to wait before re-attempting delivery in the
 /// [`Progress::Delivery`] park path.
 const DELIVERY_RETRY_BACKOFF: Duration = Duration::from_secs(60);
-const RECIPIENT_VTXOS_METADATA_KEY: &str = "recipient_vtxos";
 
 /// An in-flight arkoor payment to an [`ark::Address`], persisted
 /// as a single checkpoint row and driven across crashes by the
@@ -307,17 +306,11 @@ async fn run_cosign(wallet: &Wallet, send: &ArkoorSend) -> Result<Progress, Adva
 	let arkoor = wallet.create_checkpointed_arkoor_with_vtxos(
 		dest, locked.into_iter(), change_keypair,
 	).await?;
-	let recipient_vtxos = arkoor.created.iter()
-		.map(|vtxo| vtxo.id())
-		.collect::<Vec<_>>();
 
 	let initial_update = MovementUpdate::new()
 		.intended_and_effective_balance(neg_amount)
 		.consumed_vtxos(&arkoor.inputs)
-		.metadata([(
-			RECIPIENT_VTXOS_METADATA_KEY.into(),
-			serde_json::to_value(recipient_vtxos).expect("recipient_vtxos can serde"),
-		)])
+		.metadata(ArkoorMovement::metadata(&arkoor.created))
 		.sent_to([MovementDestination::ark(send.destination.clone(), send.amount)]);
 
 	let movement_id = wallet.inner.movements.get_or_create_movement_with_action(
@@ -345,19 +338,13 @@ async fn ensure_recipient_vtxo_metadata(
 ) -> anyhow::Result<()> {
 	let movement = wallet.get_movement_by_id(movement_id).await
 		.context("failed to load arkoor movement for recipient metadata")?;
-	if movement.metadata.contains_key(RECIPIENT_VTXOS_METADATA_KEY) {
+	if movement.metadata.contains_key(ArkoorMovement::RECIPIENT_VTXOS_METADATA_KEY) {
 		return Ok(());
 	}
 
-	let recipient_vtxos = signed_destination_vtxos.iter()
-		.map(|vtxo| vtxo.id())
-		.collect::<Vec<_>>();
 	wallet.inner.movements.update_movement(
 		movement_id,
-		MovementUpdate::new().metadata([(
-			RECIPIENT_VTXOS_METADATA_KEY.into(),
-			serde_json::to_value(recipient_vtxos).expect("recipient_vtxos can serde"),
-		)]),
+		MovementUpdate::new().metadata(ArkoorMovement::metadata(signed_destination_vtxos)),
 	).await.context("failed to backfill arkoor recipient vtxos on movement")?;
 
 	Ok(())
