@@ -392,7 +392,8 @@ impl Wallet {
 	{
 		// Box the driver so its state machine lives on the heap rather
 		// than inline in the caller's future.
-		Box::pin(self.run_action_loop(action, mode)).await.map(|_| ())
+		Box::pin(self.run_action_loop(action, mode)).await?;
+		Ok(())
 	}
 
 	/// Drive an action until it completes and return the last state that was
