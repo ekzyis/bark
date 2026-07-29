@@ -116,6 +116,7 @@
 mod models;
 mod vtxo;
 mod estimate;
+mod presign;
 pub mod bdk;
 pub(crate) mod progress;
 pub(crate) mod transaction_manager;
@@ -129,10 +130,14 @@ pub use self::models::{
 };
 pub use self::vtxo::ExitVtxo;
 pub use self::estimate::ExitFeeEstimate;
+pub use self::presign::{
+	PresignedExit, PresignedExitChildInfo, PresignedExitPackage, PresignedExitStatus,
+	PresignedExits,
+};
 
 use std::borrow::Borrow;
 use std::cmp;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -143,13 +148,15 @@ use bitcoin::consensus::Params;
 use log::{error, info, trace, warn};
 
 use ark::{Vtxo, VtxoId};
-use ark::vtxo::Bare;
+use ark::vtxo::{Bare, Full};
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, P2TR_DUST, TxStatus};
 
 use crate::Wallet;
 use crate::chain::ChainSource;
+use crate::exit::bdk::should_rbf;
 use crate::exit::transaction_manager::ExitTransactionManager;
+use crate::onchain::MakeCpfpFees;
 use crate::movement::{MovementDestination, MovementStatus, PaymentMethod};
 use crate::movement::manager::MovementManager;
 use crate::movement::update::MovementUpdate;
@@ -159,6 +166,13 @@ use crate::persist::models::StoredExit;
 use crate::psbtext::PsbtInputExt;
 use crate::subsystem::{ExitMovement, Subsystem};
 use crate::vtxo::VtxoStateKind;
+
+/// The exit transactions of one VTXO that still need broadcasting, in broadcast order, each
+/// paired with how its CPFP child should be priced.
+struct UnconfirmedExitParents {
+	vtxo: Vtxo<Full>,
+	parents: Vec<(Transaction, MakeCpfpFees)>,
+}
 
 /// Handles the process of ongoing VTXO exits.
 pub(crate) struct ExitInner {
@@ -1055,5 +1069,142 @@ impl Exit {
 		// Now create the final signed PSBT
 		create_psbt(tx).await
 	}
-}
 
+	/// Resolves, per requested VTXO (in input order; duplicates: first occurrence wins), the
+	/// exit transactions that still need broadcasting and their CPFP pricing.
+	///
+	/// Omitted from the result: transactions already confirmed onchain and transactions
+	/// already attributed to an earlier VTXO in the same call (shared ancestry). Packages in
+	/// the mempool are priced as RBF replacements of their current child at the given rate.
+	async fn collect_unconfirmed_exit_parents(
+		&self,
+		vtxos: &[VtxoId],
+		broadcast_fee_rate: FeeRate,
+	) -> Result<Vec<UnconfirmedExitParents>, ExitError> {
+		let mut groups = Vec::with_capacity(vtxos.len());
+		let mut requested = HashSet::with_capacity(vtxos.len());
+		let mut seen = HashSet::new();
+
+		for &vtxo_id in vtxos {
+			if !requested.insert(vtxo_id) {
+				continue;
+			}
+
+			let vtxo = self.inner.read().await.persister.get_full_vtxo(vtxo_id).await
+				.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
+				.ok_or(ExitError::UnknownVtxo { vtxo: vtxo_id })?;
+
+			if let Err(error) = vtxo.check_standard() {
+				return Err(ExitError::NonStandardVtxo { vtxo: vtxo_id, error });
+			}
+
+			let mut parents = Vec::new();
+			// Txs whose confirmation isn't tracked; queried against the chain below, after
+			// the read guard is dropped (the status query needs the write guard).
+			let mut pending_status = Vec::new();
+
+			{
+				let guard = self.inner.read().await;
+				match guard.exit_vtxos.iter().find(|ev| ev.id() == vtxo_id).map(|ev| ev.state()) {
+					Some(ExitState::Claimed(_)) => {
+						return Err(ExitError::VtxoAlreadyExited { vtxo: vtxo_id });
+					},
+					// The VTXO was consumed by something other than this exit (e.g. forfeited
+					// in a round), so no exit transactions can be broadcast.
+					Some(ExitState::VtxoAlreadySpent(_)) => {
+						return Err(ExitError::VtxoAlreadySpent { vtxo: vtxo_id });
+					},
+					Some(ExitState::Processing(s)) => {
+						// An in-progress exit: confirmed transactions are done. A package
+						// already in the mempool is priced as an RBF replacement of its current
+						// child at the requested rate — or skipped when the child's committed
+						// fee can't be determined — and everything else needs a fresh
+						// wallet-funded bump. Confirmation is read from tracked state, so no
+						// chain query is needed here.
+						for exit_tx in &s.transactions {
+							let fees = match &exit_tx.status {
+								ExitTxStatus::Confirmed { .. } => continue,
+								ExitTxStatus::AwaitingConfirmation { .. } => {
+									match guard.tx_manager.get_child_status(exit_tx.txid).await {
+										Ok(Some(c)) => match c.fee_info {
+											// Already in the mempool at a good enough rate:
+											// nothing left to pay for.
+											Some(fi) if should_rbf(broadcast_fee_rate, fi.fee_rate) => {
+												MakeCpfpFees::Rbf {
+													min_effective_fee_rate: broadcast_fee_rate,
+													current_package_fee: fi.total_fee,
+												}
+											},
+											_ => continue,
+										},
+										_ => continue,
+									}
+								},
+								ExitTxStatus::VerifyInputs |
+								ExitTxStatus::AwaitingCpfpBroadcast |
+								ExitTxStatus::AwaitingInputConfirmation { .. } => {
+									MakeCpfpFees::Effective(broadcast_fee_rate)
+								},
+							};
+							if !seen.insert(exit_tx.txid) {
+								continue;
+							}
+							let package = guard.tx_manager.get_package(exit_tx.txid)?;
+							let tx = package.read().await.exit.tx.clone();
+							parents.push((tx, fees));
+						}
+					},
+					// All exit txs are confirmed, so there's nothing left to broadcast.
+					Some(ExitState::AwaitingDelta(_)) |
+					Some(ExitState::Claimable(_)) |
+					Some(ExitState::ClaimInProgress(_)) => {},
+					// Exit not started: consider the whole tree chain, deferring the per-tx
+					// confirmation check until after we drop the lock.
+					Some(ExitState::Start(_)) | Some(ExitState::Canceled(_)) | None => {
+						for item in vtxo.transactions() {
+							pending_status.push(item.tx);
+						}
+					},
+				}
+			}
+
+			// Query the chain for the not-yet-started candidates, skipping any already
+			// confirmed onchain and any duplicate shared txid.
+			for tx in pending_status {
+				let txid = tx.compute_txid();
+				if seen.contains(&txid) {
+					continue;
+				}
+				let mut guard = self.inner.write().await;
+				let status = guard.tx_manager.tx_status(txid).await
+					.map_err(|e| ExitError::TransactionRetrievalFailure {
+						txid, error: e.to_string(),
+					})?;
+
+				let fees = match status {
+					TxStatus::NotFound => {
+						MakeCpfpFees::Effective(broadcast_fee_rate)
+					},
+					TxStatus::Mempool => {
+						match guard.tx_manager.get_child_status(txid).await {
+							Ok(Some(c)) => c.fee_info.map(|f| MakeCpfpFees::Rbf {
+								min_effective_fee_rate: broadcast_fee_rate,
+								current_package_fee: f.total_fee,
+							}),
+							_ => None,
+						}.unwrap_or(MakeCpfpFees::Effective(broadcast_fee_rate))
+					},
+					TxStatus::Confirmed(_) => {
+						continue;
+					},
+				};
+
+				seen.insert(txid);
+				parents.push((tx, fees));
+			}
+
+			groups.push(UnconfirmedExitParents { vtxo, parents });
+		}
+		Ok(groups)
+	}
+}

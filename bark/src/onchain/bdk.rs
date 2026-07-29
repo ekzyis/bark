@@ -16,7 +16,7 @@ use log::{debug, error, info, trace, warn};
 
 use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, DEEPLY_CONFIRMED, TransactionExt};
-use bitcoin_ext::bdk::{CpfpInternalError, WalletExt};
+use bitcoin_ext::bdk::{CpfpInternalError, WalletExt, KEYCHAIN};
 use bitcoin_ext::cpfp::CpfpError;
 
 use crate::Wallet;
@@ -231,6 +231,15 @@ impl EstimationWallet {
 
 		Ok(CpfpWalkEstimate { children, shortfall: None })
 	}
+
+	/// The highest drain-keychain index this replica revealed, covering the change addresses of
+	/// the children it signed, or `None` if it revealed none.
+	///
+	/// Presigning reveals the real wallet up to this index; that is a no-op when the walk signed
+	/// nothing, since the replica starts from the real wallet's own index.
+	fn revealed_change_index(&self) -> Option<u32> {
+		self.inner.derivation_index(KEYCHAIN)
+	}
 }
 
 /// A basic wrapper around the bdk wallet to showcase
@@ -365,6 +374,26 @@ impl OnchainWalletTrait for OnchainWallet {
 			.map_err(|e| CpfpError::InternalError(format!("failed to build estimation wallet: {}", e)))
 			.and_then(|mut w| w.estimate_p2a_cpfp_walk(parents).map_err(cpfp_internal_to_error))
 			.inspect_err(|e| error!("Error estimating P2A CPFP walk: {}", e))
+	}
+
+	async fn presign_p2a_cpfp_walk(
+		&mut self,
+		parents: &[(Transaction, MakeCpfpFees)],
+	) -> Result<CpfpWalkEstimate, CpfpError> {
+		let mut replica = EstimationWallet::new(&self.inner)
+			.map_err(|e| 
+				CpfpError::InternalError(format!("failed to build estimation wallet: {}", e)),
+			)?;
+		let walk = replica.estimate_p2a_cpfp_walk(parents)
+			.map_err(cpfp_internal_to_error)?;
+
+		// The children pay change to addresses only the replica derived, so reveal them here or
+		// the wallet would discover the broadcast chain one child per sync.
+		if let Some(index) = replica.revealed_change_index() {
+			let _ = self.inner.reveal_addresses_to(KEYCHAIN, index).last();
+			self.persist().await.map_err(|e| CpfpError::StoreError(e.to_string()))?;
+		}
+		Ok(walk)
 	}
 
 	async fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError> {
@@ -653,7 +682,10 @@ mod test {
 	use std::collections::HashSet;
 
 	use bdk_wallet::chain::BlockId;
-	use bdk_wallet::test_utils::{get_test_wpkh, insert_checkpoint, receive_output_in_latest_block};
+	use bdk_wallet::test_utils::{
+		get_test_tr_single_sig_xprv, get_test_wpkh, insert_checkpoint, insert_tx,
+		receive_output_in_latest_block,
+	};
 	use bitcoin::{BlockHash, OutPoint};
 	use bitcoin::hashes::Hash;
 
@@ -799,5 +831,83 @@ mod test {
 		let shortfall = walk.shortfall.expect("second bump must exceed the remaining change");
 		assert!(shortfall.needed > shortfall.available);
 		assert_eq!(shortfall.available, first_child.output[0].value);
+	}
+
+	/// A derivable single-keychain wallet (the real onchain wallet's shape) with one confirmed
+	/// UTXO per given amount.
+	fn derivable_wallet(amounts: &[Amount]) -> BdkWallet {
+		let mut wallet = BdkWallet::create_single(get_test_tr_single_sig_xprv())
+			.network(Network::Regtest)
+			.create_wallet_no_persist()
+			.unwrap();
+		insert_checkpoint(&mut wallet, BlockId { height: 1_000, hash: BlockHash::all_zeros() });
+		for amount in amounts {
+			receive_output_in_latest_block(&mut wallet, *amount);
+		}
+		wallet
+	}
+
+	/// The replica must report the change index it derived, so presigning can reveal the real
+	/// wallet up to it, and must leave the real wallet's own derivation state untouched.
+	#[test]
+	fn cpfp_walk_reports_change_index() {
+		let wallet = derivable_wallet(&[Amount::from_sat(50_000)]);
+		let fees = MakeCpfpFees::Effective(FeeRate::from_sat_per_vb(10).unwrap());
+		let parents = (1..=3).map(|tag| (p2a_parent(tag), fees)).collect::<Vec<_>>();
+
+		let next = wallet.next_derivation_index(KEYCHAIN);
+		let mut replica = EstimationWallet::new(&wallet).unwrap();
+		let walk = replica.estimate_p2a_cpfp_walk(&parents).unwrap();
+		assert_eq!(walk.children.len(), 3);
+
+		// One fresh change address per child, derived in order past the wallet's tip.
+		assert_eq!(replica.revealed_change_index(), Some(next + 2));
+		for (i, (child, _)) in walk.children.iter().enumerate() {
+			assert_eq!(
+				child.output[0].script_pubkey,
+				wallet.peek_address(KEYCHAIN, next + i as u32).address.script_pubkey(),
+			);
+		}
+		assert_eq!(wallet.next_derivation_index(KEYCHAIN), next);
+	}
+
+	/// Revealing the walk's change indices must never leave a gap a recovery full scan could stop
+	/// short of: change allocation takes the lowest unused index, so revealed-but-unbroadcast
+	/// indices get reused rather than skipped, and a broadcast chain uses every revealed index.
+	#[test]
+	fn revealed_walk_change_leaves_no_address_gap() {
+		let mut wallet = derivable_wallet(&[Amount::from_sat(50_000)]);
+		let fees = MakeCpfpFees::Effective(FeeRate::from_sat_per_vb(10).unwrap());
+		let parents = (1..=3).map(|tag| (p2a_parent(tag), fees)).collect::<Vec<_>>();
+
+		let mut replica = EstimationWallet::new(&wallet).unwrap();
+		let walk = replica.estimate_p2a_cpfp_walk(&parents).unwrap();
+		let change_index = replica.revealed_change_index().unwrap();
+		let _ = wallet.reveal_addresses_to(KEYCHAIN, change_index).last();
+		assert_eq!(wallet.next_derivation_index(KEYCHAIN), change_index + 1);
+
+		// The allocator still points at the first revealed-unused index, so ordinary wallet
+		// activity fills the presign indices before consuming new ones.
+		assert_eq!(
+			wallet.next_unused_address(KEYCHAIN).address.script_pubkey(),
+			walk.children[0].0.output[0].script_pubkey,
+		);
+
+		// A repeat walk re-derives the same addresses: an un-broadcast chain never consumes
+		// more than one chain's worth of address space, no matter how often it is re-signed.
+		let mut repeat_replica = EstimationWallet::new(&wallet).unwrap();
+		let repeat = repeat_replica.estimate_p2a_cpfp_walk(&parents).unwrap();
+		assert_eq!(repeat_replica.revealed_change_index(), Some(change_index));
+		let change_spks = |walk: &CpfpWalkEstimate| walk.children.iter()
+			.map(|(child, _)| child.output[0].script_pubkey.clone())
+			.collect::<Vec<_>>();
+		assert_eq!(change_spks(&repeat), change_spks(&walk));
+
+		// Once the chain is onchain, the used run is contiguous: no gap for a full scan.
+		for (child, _) in &walk.children {
+			insert_tx(&mut wallet, child.clone());
+		}
+		assert_eq!(wallet.list_unused_addresses(KEYCHAIN).count(), 0);
+		assert_eq!(wallet.next_unused_address(KEYCHAIN).index, change_index + 1);
 	}
 }

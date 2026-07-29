@@ -195,6 +195,18 @@ pub trait OnchainWalletTrait: std::any::Any + Send + Sync {
 		parents: &[(Transaction, MakeCpfpFees)],
 	) -> Result<CpfpWalkEstimate, CpfpError>;
 
+	/// Run [OnchainWalletTrait::estimate_p2a_cpfp_walk] to keep the signed children for a later
+	/// broadcast, rather than to estimate fees.
+	///
+	/// Implementations must reveal and persist the addresses the children pay their change to:
+	/// the wallet has no other record of those transactions, so a sync that only queries
+	/// revealed scripts would discover the broadcast chain one child per round. Nothing is
+	/// broadcast and no funds are reserved, so a later spend can still invalidate the children.
+	async fn presign_p2a_cpfp_walk(
+		&mut self,
+		parents: &[(Transaction, MakeCpfpFees)],
+	) -> Result<CpfpWalkEstimate, CpfpError>;
+
 	/// Persist the signed CPFP transaction so it can be rebroadcast or retrieved as needed.
 	async fn store_signed_p2a_cpfp(&mut self, tx: &Transaction) -> anyhow::Result<(), CpfpError>;
 }

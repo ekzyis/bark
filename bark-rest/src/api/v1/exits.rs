@@ -33,6 +33,7 @@ use crate::error::{self, HandlerResult, ContextExt, badarg, not_found};
 		exit_claim_all,
 		exit_cancel,
 		emergency_exit_fee,
+		exit_presign,
 	),
 	components(schemas(
 		bark_json::web::ExitStatusRequest,
@@ -47,6 +48,8 @@ use crate::error::{self, HandlerResult, ContextExt, badarg, not_found};
 		bark_json::web::ExitCancelResponse,
 		bark_json::web::EmergencyExitFeeEstimateQuery,
 		bark_json::web::EmergencyExitFeeEstimateResponse,
+		bark_json::web::ExitPresignRequest,
+		bark_json::exit::presign::PresignedExits,
 	)),
 	tags((name = "exits", description = "Move bitcoin back on-chain without server cooperation."))
 )]
@@ -69,6 +72,7 @@ pub fn router() -> Router<ServerState> {
 		.route("/claim/all", post(exit_claim_all))
 		.route("/cancel/{vtxo_id}", post(exit_cancel))
 		.route("/fee", get(emergency_exit_fee))
+		.route("/presign", post(exit_presign))
 }
 
 async fn inner_vtxo_exit_status(
@@ -652,4 +656,71 @@ pub async fn emergency_exit_fee(
 	};
 
 	Ok(axum::Json(estimate.into()))
+}
+
+#[utoipa::path(
+	post,
+	path = "/presign",
+	summary = "Presign emergency exit chains",
+	request_body = bark_json::web::ExitPresignRequest,
+	responses(
+		(status = 200, description = "Returns the presigned exit packages", body = bark_json::exit::presign::PresignedExits),
+		(status = 400, description = "A VTXO is unknown, non-standard, already exited, or \
+			already spent, or a parameter is invalid", body = error::BadRequestError),
+		(status = 500, description = "Internal server error", body = error::InternalServerError)
+	),
+	description = "Signs, without broadcasting, the CPFP child of every transaction that still \
+		needs to be broadcast to unilaterally (emergency) exit the specified VTXOs, for as long \
+		as the wallet's confirmed on-chain funds last. The result is a list of `(exit, child)` \
+		transaction packages per VTXO, in mandatory broadcast order. The children form one \
+		serial chain across the entire result—each child is funded by the previous child's \
+		change—so packages must be broadcast in order, across exits and not just within one, \
+		waiting for each child to confirm before broadcasting the next package (TRUC \
+		transactions allow only one unconfirmed ancestor). The only safe subset to broadcast is \
+		a leading run of packages; each exit's `status` reports whether its packages are \
+		`fully-signed`, `partially-signed` (confirmed funds ran out mid-chain), or `unsigned`. \
+		How much more funding a partial result would need is not reported: adding funds changes \
+		which coins the next child selects and therefore what it costs. Use `GET /exits/fee` for \
+		the remaining broadcast cost. Presigning reserves no funds, so a later spend from the \
+		on-chain wallet can invalidate the remaining children. It does reveal the on-chain \
+		addresses the children pay their change to, so one wallet sync recognizes the whole \
+		chain once broadcast, and repeat calls against unchanged funds re-derive the same \
+		addresses.",
+	tag = "exits"
+)]
+#[debug_handler]
+pub async fn exit_presign(
+	State(state): State<ServerState>,
+	Json(body): Json<bark_json::web::ExitPresignRequest>,
+) -> HandlerResult<Json<bark_json::exit::presign::PresignedExits>> {
+	let wallet = state.require_wallet()?;
+
+	let vtxo_ids = match body.vtxos {
+		Some(ids) => ids.iter()
+			.map(|s| ark::VtxoId::from_str(s))
+			.collect::<Result<Vec<_>, _>>()
+			.badarg("Invalid VTXO ID")?,
+		None => wallet.spendable_vtxos().await
+			.context("Failed to list spendable VTXOs")?
+			.into_iter().map(|v| v.vtxo.id()).collect(),
+	};
+
+	let fee_rate = match body.fee_rate_sat_per_vb {
+		Some(v) => Some(FeeRate::from_sat_per_vb(v).badarg("Fee rate too large")?),
+		None => None,
+	};
+
+	// Sync the on-chain wallet so the children are signed against current confirmed funds.
+	wallet.sync_onchain().await.context("error syncing on-chain wallet")?;
+	let result = wallet.presign_emergency_exit(&vtxo_ids, fee_rate).await;
+
+	let presigned = match &result {
+		Err(ExitError::UnknownVtxo { vtxo }) => badarg!("Provided VTXO {} is unknown", vtxo),
+		Err(ExitError::NonStandardVtxo { vtxo, .. }) => badarg!("Provided VTXO {} is non-standard", vtxo),
+		Err(ExitError::VtxoAlreadyExited { vtxo }) => badarg!("Provided VTXO {} has already exited", vtxo),
+		Err(ExitError::VtxoAlreadySpent { vtxo }) => badarg!("Provided VTXO {} has already been spent", vtxo),
+		_ => result.context("Failed to presign emergency exit")?,
+	};
+
+	Ok(axum::Json(presigned.into()))
 }

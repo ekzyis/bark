@@ -8,6 +8,7 @@ Method | HTTP request | Description
 [**exit_cancel**](ExitsApi.md#exit_cancel) | **POST** /api/v1/exits/cancel/{vtxo_id} | Cancel an exit
 [**exit_claim_all**](ExitsApi.md#exit_claim_all) | **POST** /api/v1/exits/claim/all | Claim all exited VTXOs
 [**exit_claim_vtxos**](ExitsApi.md#exit_claim_vtxos) | **POST** /api/v1/exits/claim/vtxos | Claim specific exited VTXOs
+[**exit_presign**](ExitsApi.md#exit_presign) | **POST** /api/v1/exits/presign | Presign emergency exit chains
 [**exit_progress**](ExitsApi.md#exit_progress) | **POST** /api/v1/exits/progress | Progress exits
 [**exit_start_all**](ExitsApi.md#exit_start_all) | **POST** /api/v1/exits/start/all | Start exit for all VTXOs
 [**exit_start_vtxos**](ExitsApi.md#exit_start_vtxos) | **POST** /api/v1/exits/start/vtxos | Start exit for specific VTXOs
@@ -129,6 +130,36 @@ Name | Type | Description  | Required | Notes
 ### Return type
 
 [**models::ExitClaimResponse**](ExitClaimResponse.md)
+
+### Authorization
+
+[bearer](../README.md#bearer)
+
+### HTTP request headers
+
+- **Content-Type**: application/json
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## exit_presign
+
+> models::PresignedExits exit_presign(exit_presign_request)
+Presign emergency exit chains
+
+Signs, without broadcasting, the CPFP child of every transaction that still needs to be broadcast to unilaterally (emergency) exit the specified VTXOs, for as long as the wallet's confirmed on-chain funds last. The result is a list of `(exit, child)` transaction packages per VTXO, in mandatory broadcast order. The children form one serial chain across the entire result—each child is funded by the previous child's change—so packages must be broadcast in order, across exits and not just within one, waiting for each child to confirm before broadcasting the next package (TRUC transactions allow only one unconfirmed ancestor). The only safe subset to broadcast is a leading run of packages; each exit's `status` reports whether its packages are `fully-signed`, `partially-signed` (confirmed funds ran out mid-chain), or `unsigned`. How much more funding a partial result would need is not reported: adding funds changes which coins the next child selects and therefore what it costs. Use `GET /exits/fee` for the remaining broadcast cost. Presigning reserves no funds, so a later spend from the on-chain wallet can invalidate the remaining children. It does reveal the on-chain addresses the children pay their change to, so one wallet sync recognizes the whole chain once broadcast, and repeat calls against unchanged funds re-derive the same addresses.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**exit_presign_request** | [**ExitPresignRequest**](ExitPresignRequest.md) |  | [required] |
+
+### Return type
+
+[**models::PresignedExits**](PresignedExits.md)
 
 ### Authorization
 
