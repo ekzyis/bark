@@ -30,6 +30,37 @@ pub fn wipe_datadir_except_daemon_files(datadir: &Path) -> anyhow::Result<()> {
 	Ok(())
 }
 
+/// The pid of the barkd holding the datadir lock, or `None` when no barkd
+/// is running there. The flock, not the file's existence, is the liveness
+/// signal: the OS releases it the instant the holder dies.
+pub fn barkd_pid(datadir: &Path) -> anyhow::Result<Option<u32>> {
+	let path = datadir.join(BARKD_LOCK_FILE);
+	let mut file = match File::open(&path) {
+		Ok(f) => f,
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+		Err(e) => return Err(e).with_context(|| {
+			format!("failed to open lock file {}", path.display())
+		}),
+	};
+
+	match file.try_lock() {
+		// We got the lock, so no barkd holds it; ours releases with `file`.
+		Ok(()) => Ok(None),
+		Err(TryLockError::WouldBlock) => {
+			let mut holder = String::new();
+			file.read_to_string(&mut holder).context("failed to read barkd lock")?;
+			let pid = holder.trim().parse::<u32>()
+				.context("barkd is running but its lock file carries no pid")?;
+			Ok(Some(pid))
+		},
+		Err(TryLockError::Error(e)) => {
+			Err(anyhow::Error::from(e)).with_context(|| {
+				format!("failed to probe barkd lock at {}", path.display())
+			})
+		},
+	}
+}
+
 /// Holds the exclusive barkd-per-datadir lock. The OS releases the lock when
 /// the value is dropped or the process exits, even on SIGKILL or a crash.
 #[derive(Debug)]
@@ -108,6 +139,21 @@ mod test {
 		assert!(dir.join(crate::wallet::AUTH_TOKEN_FILE).exists());
 		assert!(!dir.join("db.sqlite").exists());
 		assert!(!dir.join("sub").exists());
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn barkd_pid_reflects_lock_state() {
+		let dir = tmp_dir();
+		assert_eq!(barkd_pid(&dir).unwrap(), None, "no lock file yet");
+
+		let held = acquire_barkd_lock(&dir).unwrap();
+		assert_eq!(barkd_pid(&dir).unwrap(), Some(std::process::id()));
+
+		// The file outlives the holder; only the flock signals liveness.
+		drop(held);
+		assert_eq!(barkd_pid(&dir).unwrap(), None);
 
 		let _ = fs::remove_dir_all(&dir);
 	}
