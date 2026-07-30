@@ -341,6 +341,22 @@ impl<'t> Tx<'t> {
 	}
 
 	/// Get the latest payment attempt for a payment hash (any status).
+	/// All distinct lightning nodes that ever fronted a payment attempt for
+	/// the given payment hash.
+	pub async fn get_lightning_node_ids_by_payment_hash(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Vec<LightningNodeId>> {
+		let stmt = self.prepare("
+			SELECT DISTINCT lightning_node_id
+			FROM lightning_payment_attempt
+			WHERE payment_hash = $1;
+		").await?;
+
+		let rows = self.query(&stmt, &[&payment_hash.to_string()]).await?;
+		Ok(rows.into_iter().map(|row| row.get("lightning_node_id")).collect())
+	}
+
 	pub async fn get_latest_payment_attempt_by_payment_hash(
 		&self,
 		payment_hash: PaymentHash,

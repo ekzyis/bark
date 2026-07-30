@@ -40,6 +40,7 @@ use std::time::Duration;
 use anyhow::Context;
 use bitcoin::Amount;
 use bitcoin_ext::{AmountExt, BlockDelta, BlockHeight};
+use cln_rpc::listpays_pays::ListpaysPaysStatus;
 use cln_rpc::plugins::hold as hold_plugin;
 use lightning_invoice::Bolt11Invoice;
 use futures::Stream;
@@ -67,6 +68,33 @@ use crate::database::ln::{
 use crate::telemetry;
 
 use super::payment_handler::PaymentAttemptHandler;
+
+/// Bounds each live `listpays` query so an unresponsive node cannot stall
+/// a revocation request.
+const LIVE_LISTPAYS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Live CLN view of a payment, from `listpays` on every node that fronted an
+/// attempt for it. Unlike [`PaymentStatus`], this distinguishes a confirmed
+/// failure from `NoRecord`: the latter usually means the payment was never
+/// emitted, but can also mean the node lost its pay index (e.g. restored
+/// from backup), so callers should log when acting on it.
+#[derive(Debug)]
+pub enum LivePaymentStatus {
+	/// CLN reports the payment complete; the preimage matched the payment hash.
+	Success(Preimage),
+	/// CLN reports the payment complete but returned a missing or invalid
+	/// preimage: positive evidence the payment went through.
+	CompleteUnverified,
+	/// CLN reports the payment still in flight.
+	Pending,
+	/// Every fronting node was asked and confirmed failure.
+	Failed,
+	/// No fronting node has any record of this payment.
+	NoRecord,
+	/// A fronting node could not be asked and no other node had a definitive
+	/// answer; the payment may still be in flight.
+	NodeUnavailable,
+}
 
 /// Handle for the cln manager process.
 pub struct LightningManager {
@@ -383,6 +411,94 @@ impl LightningManager {
 		};
 
 		Ok(())
+	}
+
+	/// Live CLN `listpays` status for a payment, bypassing the (possibly stale)
+	/// DB status. Every node that ever fronted an attempt for the hash is
+	/// asked, since a stale-failed attempt may have been retried on another
+	/// node; a node that cannot be asked yields `NodeUnavailable`, never
+	/// `Failed`.
+	pub async fn live_payment_status(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<LivePaymentStatus> {
+		let node_ids = self.db.read(async |t|
+			t.get_lightning_node_ids_by_payment_hash(payment_hash).await
+		).await?;
+
+		let mut pending = false;
+		let mut failed = false;
+		let mut unavailable = false;
+		for node_id in node_ids {
+			let Some(node) = self.node_by_id(node_id) else {
+				warn!("Cannot check live status of payment {}: \
+					lightning node {} is not online", payment_hash, node_id,
+				);
+				unavailable = true;
+				continue;
+			};
+
+			let req = cln_rpc::ListpaysRequest {
+				bolt11: None,
+				payment_hash: Some(payment_hash.to_vec()),
+				status: None,
+				index: None,
+				limit: None,
+				start: None,
+			};
+			let res = tokio::time::timeout(
+				LIVE_LISTPAYS_TIMEOUT, node.rpc.clone().list_pays(req),
+			).await;
+			let pays = match res {
+				Ok(Ok(resp)) => resp.into_inner().pays,
+				Ok(Err(e)) => {
+					warn!("Live listpays query for payment {} failed on \
+						lightning node {}: {}", payment_hash, node_id, e,
+					);
+					unavailable = true;
+					continue;
+				},
+				Err(_) => {
+					warn!("Live listpays query for payment {} timed out on \
+						lightning node {}", payment_hash, node_id,
+					);
+					unavailable = true;
+					continue;
+				},
+			};
+
+			// CLN can hold several records per hash (retry groups); a completed
+			// record is authoritative no matter what any later retry says.
+			if let Some(pay) = pays.iter().find(|p| p.status() == ListpaysPaysStatus::Complete) {
+				let preimage = pay.preimage.as_ref()
+					.and_then(|b| Preimage::from_slice(b).ok());
+				return Ok(match preimage {
+					Some(p) if p.compute_payment_hash() == payment_hash => {
+						LivePaymentStatus::Success(p)
+					},
+					_ => {
+						error!("Lightning node {} reports payment {} complete but \
+							returned a missing or invalid preimage", node_id, payment_hash,
+						);
+						LivePaymentStatus::CompleteUnverified
+					},
+				});
+			}
+			pending |= pays.iter().any(|p| p.status() == ListpaysPaysStatus::Pending);
+			failed |= pays.iter().any(|p| p.status() == ListpaysPaysStatus::Failed);
+		}
+
+		// A pending record anywhere means the payment can still settle; an
+		// unqueryable node means we cannot rule that out.
+		Ok(if pending {
+			LivePaymentStatus::Pending
+		} else if unavailable {
+			LivePaymentStatus::NodeUnavailable
+		} else if failed {
+			LivePaymentStatus::Failed
+		} else {
+			LivePaymentStatus::NoRecord
+		})
 	}
 
 	/// Gets the payment status for a given payment hash

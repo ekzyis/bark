@@ -9,6 +9,11 @@ use log::{info, trace};
 
 use ark::{ProtocolEncoding, Vtxo, SECP};
 use bitcoin_ext::BlockHeight;
+use cln_rpc::ListpaysRequest;
+use cln_rpc::listpays_pays::ListpaysPaysStatus;
+use cln_rpc::plugins::hold;
+use cln_rpc::plugins::hold::hold_client::HoldClient;
+use tonic::transport::Channel;
 use ark::arkoor::ArkoorDestination;
 use ark::attestations::ArkoorCosignAttestation;
 use ark::vtxo::Full;
@@ -95,6 +100,79 @@ async fn request_htlc_revocation(
 	srv_rpc
 		.request_lightning_pay_htlc_revocation(cosign_request).await
 		.expect_err("server should refuse revocation for a settled payment")
+}
+
+/// Create a hold invoice for a fresh preimage on the external node: the
+/// payment's HTLCs stay in flight (listpays => pending) until the invoice
+/// is settled or cancelled through the returned hold client.
+async fn create_hold_invoice(
+	lightning: &LightningPaymentSetup,
+	memo: &str,
+) -> (ark::lightning::Preimage, ark::lightning::PaymentHash, String, HoldClient<Channel>) {
+	let preimage = ark::lightning::Preimage::from(rand::random::<[u8; 32]>());
+	let payment_hash = preimage.compute_payment_hash();
+	let mut hold_client = lightning.external.hold_client().await;
+	let invoice = hold_client.invoice(hold::InvoiceRequest {
+		payment_hash: payment_hash.as_ref().to_vec(),
+		amount_msat: btc(1).to_sat() * 1_000,
+		description: Some(hold::invoice_request::Description::Memo(memo.into())),
+		min_final_cltv_expiry: Some(18),
+		expiry: Some(3600),
+		routing_hints: vec![],
+	}).await.expect("create hold invoice").into_inner().bolt11;
+	lightning.sync().await;
+	(preimage, payment_hash, invoice, hold_client)
+}
+
+/// Force the payment attempt status in the server DB, polling until the
+/// attempt row exists. Bumps `updated_at` so the reconciler's optimistic lock
+/// cannot clobber the forced status.
+async fn force_payment_attempt_status(
+	srv: &Captaind,
+	payment_hash: ark::lightning::PaymentHash,
+	status: &str,
+) {
+	let db = Db::connect(&srv.config().postgres.clone()).await.unwrap();
+	// The status is interpolated rather than bound: tokio-postgres refuses to
+	// serialize a &str for the enum column, and this is a test-only helper
+	// with hardcoded callers.
+	let query = format!(
+		"UPDATE lightning_payment_attempt SET status = '{}', updated_at = NOW() \
+			WHERE payment_hash = $1",
+		status,
+	);
+	for _ in 0..60 {
+		let updated = db.write(async |t| {
+			Ok(t.execute(&query, &[&payment_hash.to_string()]).await?)
+		}).await.unwrap();
+		if updated > 0 {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
+	panic!("payment attempt row never appeared");
+}
+
+/// Wait until the gateway node's `listpays` reports the given status for the
+/// payment. Querying the gateway node directly mirrors exactly what the
+/// server's `live_payment_status` checks.
+async fn wait_for_listpays_status(
+	lightning: &LightningPaymentSetup,
+	payment_hash: ark::lightning::PaymentHash,
+	status: ListpaysPaysStatus,
+) {
+	let mut internal_rpc = lightning.internal.grpc_client().await;
+	for _ in 0..60 {
+		let pays = internal_rpc.list_pays(ListpaysRequest {
+			payment_hash: Some(payment_hash.as_ref().to_vec()),
+			..Default::default()
+		}).await.unwrap().into_inner().pays;
+		if pays.iter().any(|p| p.status() == status) {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
+	panic!("payment never reached listpays status {status:?} on the gateway node");
 }
 
 
@@ -284,6 +362,159 @@ async fn reject_revocation_when_settled_but_status_regressed() {
 	assert!(
 		status.message().contains("invoice has already been paid, preimage"),
 		"unexpected server response: {status:?}",
+	);
+}
+
+/// Revocation must be refused while the payment is still in flight on CLN, even
+/// if the DB attempt status has regressed to `failed`. Pins the
+/// `live_payment_status` check: a still-pending payment may yet settle, so its
+/// HTLCs cannot be revoked yet.
+#[tokio::test]
+async fn reject_revocation_while_payment_pending_despite_failed_status() {
+	let ctx = TestContext::new("server/reject_revocation_while_payment_pending_despite_failed_status").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
+	bark_1.board(btc(5)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// A hold invoice the receiver never settles: the payment's HTLC stays in
+	// flight on the gateway's CLN node (listpays => pending) for the whole test.
+	let (_, payment_hash, invoice, mut hold_client) =
+		create_hold_invoice(&lightning, "reject_revocation_while_pending").await;
+
+	// Send but don't wait: the HTLCs go in flight and the external node holds them.
+	bark_1.try_pay_lightning(&invoice, None, false).await.unwrap();
+
+	// Wait until the gateway has actually registered the sendpay with CLN, so
+	// the server's live listpays sees it pending (not "no record").
+	wait_for_listpays_status(&lightning, payment_hash, ListpaysPaysStatus::Pending).await;
+
+	// Force the attempt status to diverge: mark it failed while CLN still holds
+	// the in-flight HTLC. On its own this would make the attempt eligible for
+	// revocation.
+	force_payment_attempt_status(&srv, payment_hash, "failed").await;
+
+	// Revocation must be refused: CLN reports the payment still pending.
+	let client = bark_1.client().await;
+	let status = request_htlc_revocation(&srv, &client, payment_hash).await;
+	assert_eq!(status.code(), tonic::Code::InvalidArgument);
+	assert!(
+		status.message().contains("still in flight"),
+		"unexpected server response: {status:?}",
+	);
+
+	// Release the held HTLC so teardown is clean.
+	hold_client.cancel(hold::CancelRequest {
+		payment_hash: payment_hash.as_ref().to_vec(),
+	}).await.expect("cancel hold invoice");
+}
+
+/// Revocation of a payment whose attempt is marked `succeeded` must be
+/// refused: the payment already completed on Lightning, so there is nothing
+/// to refund. This branch used to accept the revocation with only an error
+/// log.
+#[tokio::test]
+async fn reject_revocation_when_payment_succeeded() {
+	let ctx = TestContext::new("server/reject_revocation_when_payment_succeeded").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
+	bark_1.board(btc(5)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	// A held payment keeps the HTLC VTXOs unsettled client-side while we
+	// force the server's view of the attempt.
+	let (_, payment_hash, invoice, mut hold_client) =
+		create_hold_invoice(&lightning, "reject_revocation_when_succeeded").await;
+
+	bark_1.try_pay_lightning(&invoice, None, false).await.unwrap();
+
+	// Wait for the attempt row so the forced status lands on the real attempt.
+	force_payment_attempt_status(&srv, payment_hash, "succeeded").await;
+
+	let client = bark_1.client().await;
+	let status = request_htlc_revocation(&srv, &client, payment_hash).await;
+	assert_eq!(status.code(), tonic::Code::InvalidArgument);
+	assert!(
+		status.message().contains("already completed"),
+		"unexpected server response: {status:?}",
+	);
+
+	// Release the held HTLC so teardown is clean.
+	hold_client.cancel(hold::CancelRequest {
+		payment_hash: payment_hash.as_ref().to_vec(),
+	}).await.expect("cancel hold invoice");
+}
+
+/// Revocation must be refused when CLN reports the payment complete, even if
+/// the DB attempt status regressed to `failed` before settlement was
+/// recorded. Pins the live-Success arm of `live_payment_status`: the stale
+/// `failed` is final, so the reconciler never repairs it or records the
+/// preimage, and only the live CLN check stands between the server and
+/// refunding a payment that went through.
+#[tokio::test]
+async fn reject_revocation_when_payment_completes_despite_failed_status() {
+	let ctx = TestContext::new("server/reject_revocation_when_payment_completes_despite_failed_status").await;
+
+	let lightning = ctx.new_lightning_setup("lightningd").await;
+	let srv = ctx.captaind("server").lightningd(&lightning.internal).funded(btc(10)).create().await;
+
+	let bark_1 = ctx.bark("bark-1", &srv).funded(btc(7)).create().await;
+	bark_1.board(btc(5)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let (preimage, payment_hash, invoice, mut hold_client) =
+		create_hold_invoice(&lightning, "reject_revocation_when_completes").await;
+
+	// Send but don't wait: the HTLCs go in flight and the external node holds them.
+	bark_1.try_pay_lightning(&invoice, None, false).await.unwrap();
+	wait_for_listpays_status(&lightning, payment_hash, ListpaysPaysStatus::Pending).await;
+
+	// Mark the attempt failed while the HTLC is still in flight. The status
+	// is final, so the settlement below is never processed server-side and no
+	// preimage reaches the settler: only the live CLN check remains.
+	force_payment_attempt_status(&srv, payment_hash, "failed").await;
+
+	// Wait until the external node's hold plugin has accepted the HTLCs;
+	// before that there is nothing to settle.
+	let mut accepted = false;
+	for _ in 0..60 {
+		let invoices = hold_client.list(hold::ListRequest {
+			constraint: Some(hold::list_request::Constraint::PaymentHash(
+				payment_hash.as_ref().to_vec(),
+			)),
+		}).await.unwrap().into_inner().invoices;
+		if invoices.iter().any(|i| i.state == hold::InvoiceState::Accepted as i32) {
+			accepted = true;
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
+	assert!(accepted, "hold invoice never accepted the HTLCs");
+
+	// Now the payment completes on Lightning.
+	hold_client.settle(hold::SettleRequest {
+		payment_preimage: preimage.as_ref().to_vec(),
+	}).await.expect("settle hold invoice");
+	wait_for_listpays_status(&lightning, payment_hash, ListpaysPaysStatus::Complete).await;
+
+	// Revocation must be refused: CLN reports the payment complete, and the
+	// server surfaces the preimage it found.
+	let client = bark_1.client().await;
+	let status = request_htlc_revocation(&srv, &client, payment_hash).await;
+	assert_eq!(status.code(), tonic::Code::InvalidArgument);
+	assert!(
+		status.message().contains("has completed"),
+		"unexpected server response: {status:?}",
+	);
+	assert!(
+		status.message().contains(&preimage.as_hex().to_string()),
+		"expected the preimage in the server response: {status:?}",
 	);
 }
 

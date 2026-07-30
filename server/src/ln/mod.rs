@@ -38,6 +38,7 @@ use crate::database::ln::{
 	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
 };
 use crate::error::ContextExt;
+use crate::ln::node_manager::LivePaymentStatus;
 use crate::{Server, CAPTAIND_API_KEY};
 
 
@@ -338,19 +339,80 @@ impl Server {
 		// If payment not found but input vtxos are found, we can allow revoke
 		if let Some(attempt) = attempt {
 			match attempt.status {
-				LightningPaymentStatus::Failed => {},
+				// The payment already completed on Lightning; nothing to refund.
 				LightningPaymentStatus::Succeeded => {
-					error!("This lightning payment has completed, but no preimage found. Accepting revocation");
+					// Anomalous: a real success records the preimage with the
+					// settler, which the gate above would have caught.
+					error!("Payment attempt for {} is marked succeeded but no \
+						settled preimage was found; refusing revocation", payment_hash,
+					);
+					return badarg!("This lightning payment has already completed; refusing to revoke");
 				},
-				_ if tip > input_policy.htlc_expiry => {
-					// Check one last time to see if it completed
-					let res = self.cln.get_payment_status(payment_hash, false).await;
-					if let Ok(PaymentStatus::Success(preimage)) = res {
-						return badarg!("This lightning payment has completed. preimage: {}",
-							preimage.as_hex());
+				// Eligible: a failed attempt, or any attempt past its HTLC expiry.
+				LightningPaymentStatus::Failed => {},
+				_ if tip > input_policy.htlc_expiry => {},
+				_ => return badarg!("This lightning payment is not eligible for revocation yet"),
+			}
+
+			// The DB status can lag the real state of an in-flight payment, so
+			// confirm it with CLN itself before revoking.
+			match self.cln.live_payment_status(payment_hash).await {
+				Ok(LivePaymentStatus::Success(preimage)) => {
+					return badarg!("This lightning payment has completed. preimage: {}",
+						preimage.as_hex());
+				},
+				// CLN reports the payment complete but returned no valid
+				// preimage.
+				Ok(LivePaymentStatus::CompleteUnverified) => {
+					return badarg!("CLN reports this lightning payment as completed; \
+						refusing to revoke");
+				},
+				// Confirmed failed: safe to revoke.
+				Ok(LivePaymentStatus::Failed) => {},
+				// No CLN record: never handed to CLN (intra-Ark, no route) or
+				// the node lost its pay index. Allow; intra-Ark payments never
+				// reach CLN, so only log the external case.
+				Ok(LivePaymentStatus::NoRecord) => {
+					if !attempt.is_self_payment {
+						slog!(LightningPayHtlcsRevokedWithoutClnRecord, payment_hash,
+							attempt_status: attempt.status.to_string(),
+						);
 					}
 				},
-				_ => return badarg!("This lightning payment is not eligible for revocation yet")
+				// Still unresolved (in flight, or a fronting node could not be
+				// asked): wait for a final status while the HTLC has not expired...
+				Ok(LivePaymentStatus::Pending) if tip <= input_policy.htlc_expiry => {
+					return badarg!("This lightning payment is still in flight; \
+						refusing to revoke before the HTLC expires");
+				},
+				Ok(LivePaymentStatus::NodeUnavailable) if tip <= input_policy.htlc_expiry => {
+					return badarg!("Could not confirm the payment status with CLN; \
+						refusing to revoke before the HTLC expires");
+				},
+				Err(e) if tip <= input_policy.htlc_expiry => {
+					warn!("Could not check live status of payment {}: {:#}",
+						payment_hash, e,
+					);
+					return badarg!("Could not confirm the payment status with CLN; \
+						refusing to revoke before the HTLC expires");
+				},
+				// ...past expiry the client must be able to reclaim regardless;
+				// log it for operators.
+				Ok(LivePaymentStatus::Pending) => {
+					slog!(LightningPayHtlcsRevokedUnconfirmedPastExpiry, payment_hash,
+						reason: "payment still in flight on CLN".into(),
+					);
+				},
+				Ok(LivePaymentStatus::NodeUnavailable) => {
+					slog!(LightningPayHtlcsRevokedUnconfirmedPastExpiry, payment_hash,
+						reason: "a fronting lightning node could not be asked".into(),
+					);
+				},
+				Err(e) => {
+					slog!(LightningPayHtlcsRevokedUnconfirmedPastExpiry, payment_hash,
+						reason: format!("{:#}", e),
+					);
+				},
 			}
 		}
 
