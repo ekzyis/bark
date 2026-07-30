@@ -309,6 +309,11 @@ pub enum DriveMode {
 	UntilDone,
 }
 
+enum DriveOutcome<A> {
+	Parked,
+	Done(A),
+}
+
 impl Wallet {
 	/// List the VTXOs currently locked by a specific wallet action.
 	///
@@ -387,7 +392,34 @@ impl Wallet {
 	{
 		// Box the driver so its state machine lives on the heap rather
 		// than inline in the caller's future.
-		Box::pin(self.run_action_loop(action, mode)).await
+		Box::pin(self.run_action_loop(action, mode)).await?;
+		Ok(())
+	}
+
+	/// Drive an action until it completes and return the last state that was
+	/// driven before [`Advance::Done`].
+	///
+	/// This is for live callers that need an action-specific result from the
+	/// final checkpoint state. The executor still removes the checkpoint on
+	/// completion; background drivers can continue using [`Self::drive_action`]
+	/// and discard this in-memory state.
+	///
+	/// The lock guard is intentionally only held: taking ownership keeps the
+	/// caller's per-action lock alive for the entire drive and releases it on return.
+	pub(crate) async fn drive_action_to_completion_with_guard<A>(
+		&self,
+		action: A,
+		_lock_guard: Box<dyn LockGuard>,
+	) -> anyhow::Result<A>
+	where
+		A: WalletAction + Into<WalletActionCheckpoint> + Clone,
+	{
+		match Box::pin(self.run_action_loop(action, DriveMode::UntilDone)).await? {
+			DriveOutcome::Done(action) => Ok(action),
+			DriveOutcome::Parked => {
+				bail!("action parked without completing");
+			},
+		}
 	}
 
 	/// Run one `advance` step.
@@ -425,7 +457,8 @@ impl Wallet {
 		action.advance(self).await
 	}
 
-	async fn run_action_loop<A>(&self, mut action: A, mode: DriveMode) -> anyhow::Result<()>
+	async fn run_action_loop<A>(&self, mut action: A, mode: DriveMode)
+		-> anyhow::Result<DriveOutcome<A>>
 	where
 		A: WalletAction + Into<WalletActionCheckpoint> + Clone,
 	{
@@ -435,23 +468,23 @@ impl Wallet {
 
 		loop {
 			let id = action.id();
-			// Snapshot for the error path: advance consumes self, and
-			// on_rejection also takes self by value, so we need a
-			// copy around if budget exhausts.
+			// Retain the pre-step state for `DriveOutcome::Done` below.
+			// `advance_step` and the error hooks consume their receivers, so a
+			// hook invocation needs its own clone.
 			let snapshot = action.clone();
 
 			let advance = match self.advance_step(action).await {
 				Ok(advance) => { advance },
 				Err(e) if e.is_server_rejection() => {
 					warn!("action {} got rejected by server: {:#}", id, e);
-					snapshot.on_rejection(self, e).await.inspect_err(|err| {
+					snapshot.clone().on_rejection(self, e).await.inspect_err(|err| {
 						warn!("action {} on_rejection failed, leaving checkpoint for retry: {:#}", id, err);
 					})?
 				}
 				Err(e) => {
 					retries = retries.saturating_add(1);
 					log::error!("Got error {:?} from action {}, retrying", e, id);
-					snapshot.on_retry(self, retries, e).await.inspect_err(|err| {
+					snapshot.clone().on_retry(self, retries, e).await.inspect_err(|err| {
 						warn!("action {} on_retry failed, leaving checkpoint for retry: {:#}", id, err);
 					})?
 				},
@@ -471,7 +504,7 @@ impl Wallet {
 						DriveMode::UntilParkOrDone => {
 							return match error {
 								Some(error) => Err(error.into()),
-								None => Ok(()),
+								None => Ok(DriveOutcome::Parked),
 							};
 						},
 						DriveMode::UntilDone => {
@@ -482,7 +515,7 @@ impl Wallet {
 							} else {
 								return match error {
 									Some(error) => Err(error.into()),
-									None => Ok(()),
+									None => Ok(DriveOutcome::Parked),
 								};
 							}
 						},
@@ -492,7 +525,7 @@ impl Wallet {
 					if let Err(e) = self.stop_wallet_action(&id).await {
 						warn!("action {} done but couldn't cancel: {:#}", id, e);
 					}
-					return Ok(());
+					return Ok(DriveOutcome::Done(snapshot));
 				},
 				Advance::Failed(e) => {
 					if let Err(e) = self.stop_wallet_action(&id).await {

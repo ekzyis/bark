@@ -137,9 +137,15 @@ Sending funds to another ark address offchain.
     }
   ],
   "input_vtxos": ["a1b2c3d4...:0", "e5f6a7b8...:1"],
-  "output_vtxos": ["c9d0e1f2...:0"]
+  "output_vtxos": ["c9d0e1f2...:0"],
+  "metadata": {
+    "recipient_vtxos": ["f3a4b5c6...:0"]
+  }
 }
 ```
+
+For sends, `output_vtxos` contains change returned to the sender's wallet.
+`metadata.recipient_vtxos` contains the VTXO IDs created for the recipient.
 
 #### Kind: `"receive"`
 Receiving funds from another ark user offchain.

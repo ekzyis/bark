@@ -1454,6 +1454,11 @@ impl Wallet {
 		Ok(self.inner.db.get_all_movements().await?)
 	}
 
+	/// Fetches the movement with the given [MovementId].
+	pub async fn get_movement_by_id(&self, movement_id: MovementId) -> anyhow::Result<Movement> {
+		self.inner.db.get_movement_by_id(movement_id).await
+	}
+
 	/// Applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396) JSON Merge Patch to the
 	/// metadata of a movement.
 	///

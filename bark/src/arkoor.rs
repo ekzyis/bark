@@ -12,7 +12,10 @@ use server_rpc::protos;
 
 use crate::{VtxoDelivery, Wallet, WalletVtxo};
 use crate::actions::DriveMode;
-use crate::actions::arkoor_send::{ArkoorSend, start_arkoor_send};
+use crate::actions::arkoor_send::{
+	ArkoorSend, Progress, new_arkoor_send_id, start_arkoor_send,
+};
+use crate::movement::MovementId;
 
 /// The result of creating an arkoor transaction
 pub struct ArkoorCreateResult {
@@ -187,12 +190,20 @@ impl Wallet {
 	/// Note that a change [Vtxo] may be created as a result of this call. With each payment these
 	/// will become more uneconomical to unilaterally exit, so you should eventually refresh them
 	/// with [Wallet::refresh_vtxos] or periodically call [Wallet::maintenance_refresh].
+	///
+	/// Returns the movement ID after at least one delivery mechanism has accepted the recipient
+	/// VTXOs. The recipient VTXO IDs are stored in the movement's `recipient_vtxos` metadata.
 	pub async fn send_arkoor_payment(
 		&self,
 		destination: &ark::Address,
 		amount: Amount,
-	) -> anyhow::Result<()> {
-		let action = start_arkoor_send(self, destination.clone(), amount).await?;
+	) -> anyhow::Result<MovementId> {
+		let action_id = new_arkoor_send_id();
+		let guard = self.inner.lock_manager.try_lock(&action_id).await
+			.context("arkoor send action already in progress")?;
+		let action = start_arkoor_send(
+			self, action_id, destination.clone(), amount,
+		).await?;
 
 		// Persist the action together with the input locks so the executor has
 		// something to drive on restart; otherwise a crash between this point and
@@ -200,7 +211,20 @@ impl Wallet {
 		// checkpoint row.
 		self.inner.db.upsert_wallet_action_checkpoint(&action.id, &action.clone().into()).await?;
 
-		self.drive_action(action, DriveMode::UntilDone).await
+		let completed = self.drive_action_to_completion_with_guard(action, guard).await?;
+		match completed.progress {
+			Progress::Finalizing {
+				movement_id,
+				delivery_succeeded: true,
+				..
+			} => Ok(movement_id),
+			Progress::Finalizing { delivery_succeeded: false, .. } => {
+				bail!("Failed to deliver arkoor vtxos to any destination");
+			},
+			progress => {
+				bail!("arkoor send completed from unexpected state: {:?}", progress);
+			},
+		}
 	}
 
 	/// Returns every in-progress arkoor send checkpoint.

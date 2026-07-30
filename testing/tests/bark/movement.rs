@@ -12,7 +12,7 @@ use bitcoin::params::Params;
 use tokio::join;
 use bitcoin_ext::TaprootSpendInfoExt;
 
-use ark_testing::{btc, require_bark_version, sat, signed_sat, TestContext};
+use ark_testing::{btc, is_bark_version, require_bark_version, sat, signed_sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::util::FutureExt;
 
@@ -61,7 +61,15 @@ async fn arkoor_send_receive() {
 	assert_eq!(send_movement.output_vtxos, bark1_vtxos_post_pay);
 	assert_eq!(send_movement.exited_vtxos.len(), 0);
 	assert_eq!(send_movement.time.completed_at.is_some(), true);
-	assert_eq!(send_movement.metadata, None);
+	if is_bark_version!(> "0.4.0") {
+		let metadata = send_movement.metadata.as_ref().unwrap();
+		let recipient_vtxos = metadata.get("recipient_vtxos")
+			.map(|v| serde_json::from_value::<Vec<VtxoId>>(v.clone()).unwrap())
+			.unwrap();
+		assert_vec_unsorted_equal(recipient_vtxos, bark2_vtxos.clone());
+	} else {
+		assert_eq!(send_movement.metadata, None);
+	}
 
 	let receive_movement = bark2.history().await.last().cloned().unwrap();
 	assert_eq!(receive_movement.status, MovementStatus::Successful);
