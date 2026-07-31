@@ -12,7 +12,7 @@ use bitcoin::params::Params;
 use tokio::join;
 use bitcoin_ext::TaprootSpendInfoExt;
 
-use ark_testing::{btc, require_bark_version, sat, signed_sat, TestContext};
+use ark_testing::{btc, is_bark_version, require_bark_version, sat, signed_sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::util::FutureExt;
 
@@ -57,8 +57,10 @@ async fn arkoor_send_receive() {
 	assert_eq!(send_movement.received_on.len(), 0);
 	assert_eq!(send_movement.input_vtxos.len(), 3);
 	assert_vec_unsorted_equal(send_movement.input_vtxos, bark1_vtxos_pre_pay);
-	assert_eq!(send_movement.output_vtxos.len(), 1);
-	assert_eq!(send_movement.output_vtxos, bark1_vtxos_post_pay);
+	// bark > 0.4.0 splits change in two
+	let nb_change = if is_bark_version!(> "0.4.0") { 2 } else { 1 };
+	assert_eq!(send_movement.output_vtxos.len(), nb_change);
+	assert_vec_unsorted_equal(send_movement.output_vtxos, bark1_vtxos_post_pay);
 	assert_eq!(send_movement.exited_vtxos.len(), 0);
 	assert_eq!(send_movement.time.completed_at.is_some(), true);
 	assert_eq!(send_movement.metadata, None);
@@ -480,8 +482,10 @@ async fn movement_send_onchain() {
 	assert_eq!(movement.received_on.len(), 0);
 	assert_eq!(movement.input_vtxos.len(), 1);
 	assert_eq!(movement.input_vtxos, vtxos_pre_send);
-	assert_eq!(movement.output_vtxos.len(), 1);
-	assert_eq!(movement.output_vtxos, vtxos_post_send);
+	// bark > 0.4.0 splits change in two
+	let nb_change = if is_bark_version!(> "0.4.0") { 2 } else { 1 };
+	assert_eq!(movement.output_vtxos.len(), nb_change);
+	assert_vec_unsorted_equal(movement.output_vtxos.clone(), vtxos_post_send);
 	assert_eq!(movement.exited_vtxos.len(), 0);
 	assert_eq!(movement.time.completed_at.is_some(), true);
 
@@ -527,13 +531,14 @@ async fn list_movements() {
 	assert_eq!(movements.last().unwrap().offchain_fee, Amount::ZERO);
 	assert!(movements.last().unwrap().sent_to.first().is_none());
 
-	// oor change
+	// oor change, split in two pieces on bark > 0.4.0
+	let nb_change = if is_bark_version!(> "0.4.0") { 2 } else { 1 };
 	bark1.send_oor(&bark2.address().await, sat(150_000)).await;
 	let movements = bark1.history().await;
 	assert_eq!(movements.len(), 2);
 	assert_eq!(movements.last().unwrap().effective_balance, signed_sat(-150_000));
 	assert_eq!(movements.last().unwrap().input_vtxos.len(), 1);
-	assert_eq!(movements.last().unwrap().output_vtxos.len(), 1);
+	assert_eq!(movements.last().unwrap().output_vtxos.len(), nb_change);
 	assert_eq!(movements.last().unwrap().sent_to[0].amount, sat(150_000));
 	assert_eq!(movements.last().unwrap().offchain_fee, Amount::ZERO);
 
@@ -544,7 +549,7 @@ async fn list_movements() {
 	let movements = bark1.history().await;
 	assert_eq!(movements.len(), 3);
 	assert_eq!(movements.last().unwrap().effective_balance, signed_sat(0));
-	assert_eq!(movements.last().unwrap().input_vtxos.len(), 1);
+	assert_eq!(movements.last().unwrap().input_vtxos.len(), nb_change);
 	assert_eq!(movements.last().unwrap().output_vtxos.len(), 1);
 	assert_eq!(movements.last().unwrap().offchain_fee, Amount::ZERO);
 	assert_eq!(movements.last().unwrap().sent_to.len(), 0);
