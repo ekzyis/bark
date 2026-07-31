@@ -49,7 +49,7 @@ async fn test_mailbox_subscribe() {
 
 	sender.board_amount(Amount::from_sat(90_000)).await
 		.expect("failed to board");
-	generate_blocks(3).await;
+	generate_blocks(BOARD_CONFIRMATIONS).await;
 	sender.sync_pending_boards().await.expect("failed to sync boards");
 
 	// -- Receiver: create wallet, wrap in Arc for sharing --
