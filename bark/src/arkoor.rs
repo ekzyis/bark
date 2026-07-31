@@ -1,4 +1,5 @@
 use anyhow::Context;
+
 use bitcoin::{Amount, NetworkKind};
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::Keypair;
@@ -270,6 +271,15 @@ impl Wallet {
 			created: dest,
 			change,
 		})
+	}
+
+
+	///
+	pub async fn send_arkoor(
+		&self,
+		destination: &ark::Address,
+		amount: Amount
+	) -> anyhow::Result<ArkSendReview> {
 	}
 
 	/// Makes an out-of-round payment to the given [ark::Address]. This does not require waiting for

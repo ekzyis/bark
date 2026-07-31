@@ -14,6 +14,7 @@ use ark::{ProtocolEncoding, Vtxo};
 use ark::arkoor::ArkoorDestination;
 use ark::vtxo::{Full, VtxoId};
 use server_rpc::protos;
+use wasm_bindgen::prelude::Upcast;
 
 use crate::Wallet;
 use crate::actions::{Advance, AdvanceError, WalletAction, WalletActionId};
@@ -21,17 +22,13 @@ use crate::arkoor::{ArkoorCreateError, DeliveryOutcome, post_arkoor_to_mailboxes
 use crate::movement::{MovementDestination, MovementId, MovementStatus};
 use crate::movement::update::MovementUpdate;
 use crate::subsystem::{ArkoorMovement, Subsystem};
-use crate::vtxo::VtxoLockHolder;
+use crate::vtxo::{VtxoState, VtxoLockHolder};
 
 /// How long to wait before re-attempting delivery in the
 /// [`Progress::Delivery`] park path.
 const DELIVERY_RETRY_BACKOFF: Duration = Duration::from_secs(60);
 
-/// An in-flight arkoor payment to an [`ark::Address`], persisted
-/// as a single checkpoint row and driven across crashes by the
-/// executor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArkoorSend {
+pub struct ArkoorSendModel {
 	// Immutable State:
 	pub id: WalletActionId,
 	pub destination: ark::Address,
@@ -40,6 +37,15 @@ pub struct ArkoorSend {
 	pub input_vtxo_ids: Vec<VtxoId>,
 	pub change_key_index: u32,
 
+}
+
+/// An in-flight arkoor payment to an [`ark::Address`], persisted
+/// as a single checkpoint row and driven across crashes by the
+/// executor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArkoorSend {
+	movement_id: Option<MovementId>,
+	model: ArkoorSendModel,
 	// Mutable state:
 	pub progress: Progress,
 }
@@ -58,7 +64,6 @@ pub enum Progress {
 	/// Cosign succeeded and the movement is recorded; pending registration of
 	/// the signed vtxo transactions with the server.
 	Registration {
-		movement_id: MovementId,
 		#[serde(with = "ark::encode::serde::vec")]
 		signed_destination_vtxos: Vec<Vtxo<Full>>,
 		#[serde(with = "ark::encode::serde::vec")]
@@ -67,7 +72,6 @@ pub enum Progress {
 	/// Registration succeeded; pending delivery of the signed vtxos to the
 	/// recipient via the destination's mailbox mechanisms.
 	Delivery {
-		movement_id: MovementId,
 		#[serde(with = "ark::encode::serde::vec")]
 		signed_destination_vtxos: Vec<Vtxo<Full>>,
 		#[serde(with = "ark::encode::serde::vec")]
@@ -79,7 +83,6 @@ pub enum Progress {
 	/// At least one delivery succeeded or the action was salvaged
 	/// after retry exhaustion.
 	Finalizing {
-		movement_id: MovementId,
 		#[serde(with = "ark::encode::serde::vec")]
 		signed_change_vtxos: Vec<Vtxo<Full>>,
 		/// `true` if at least one delivery mechanism acked the message,
@@ -223,41 +226,102 @@ impl WalletAction for ArkoorSend {
 	}
 }
 
-/// Build a fresh [`ArkoorSend`] in [`Progress::Cosigning`]
-pub(crate) async fn start_arkoor_send(
-	wallet: &Wallet,
-	destination: ark::Address,
-	amount: Amount,
-) -> anyhow::Result<ArkoorSend> {
-	let _ = wallet.require_server().await?;
-	wallet.validate_arkoor_address(&destination).await
-		.context("address validation failed")?;
+pub struct ArkoorSendReview<'a> {
+	arkoor_send: ArkoorSend,
+	wallet: &'a Wallet,
+}
 
-	let (change_keypair, change_key_index) = wallet.peek_next_keypair().await
-		.context("failed to derive arkoor change keypair")?;
-	if destination.policy().user_pubkey() == change_keypair.public_key() {
-		bail!("Cannot create arkoor to same address as change");
+impl ArkoorSendReview {
+
+	pub fn id(&self) -> ActionId {
+		self.arkoor_send.id()
 	}
-	wallet.inner.db.store_vtxo_key(change_key_index, change_keypair.public_key()).await
-		.context("failed to store arkoor change keypair")?;
 
-	let inputs = wallet.select_any_vtxos_to_cover(amount).await?;
-	let input_vtxo_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
+	pub fn accept(&self) -> anyhow::Result<MovenetId> {
 
-	let id = new_action_id();
-	wallet.lock_vtxos(
-		inputs.iter(),
-		Some(VtxoLockHolder::Action { id: id.clone() }),
-	).await?;
+		// TODO: Create the movement
+		let action = ArkoorSend {
+			model: self.model,
+			progress: Progress::Cosigning
+		};
 
-	Ok(ArkoorSend {
-		id,
-		destination,
-		amount,
-		input_vtxo_ids,
-		change_key_index,
-		progress: Progress::Cosigning,
-	})
+		// TODO: persist action
+		todo!("Persist the movement")
+
+		// Drive the action to the first spawn
+
+		Ok(ArkoorSend)
+
+
+	}
+}
+
+pub struct ArkoorSendReviewBuilder {
+	vtxo_ids: Vec<VtxoId>,
+	destination: Vec<(ark::Address, Amount)>
+}
+
+
+impl ArkoorSendReviewBuilder {
+
+	pub fn vtxos(mut self, vtxos: impl Iterator<VtxoId>) -> Self {
+		self.vtxo_ids.extend(vtxos);
+		self
+	}
+
+	pub fn destination(mut self, address: ark::Address, amount: Amount) -> Self {
+		self.destination.push((address, amount))
+	}
+
+	pub async fn build(&self, wallet: &Wallet) -> anyhow::Result<ArkoorSendReview> {
+		let _ = wallet.require_server().await?;
+		wallet.validate_arkoor_address(&destination).await
+			.context("address validation failed")?;
+
+		let (change_keypair, change_key_index) = wallet.peek_next_keypair().await
+			.context("failed to derive arkoor change keypair")?;
+		if destination.policy().user_pubkey() == change_keypair.public_key() {
+			bail!("Cannot create arkoor to same address as change");
+		}
+		wallet.inner.db.store_vtxo_key(change_key_index, change_keypair.public_key()).await
+			.context("failed to store arkoor change keypair")?;
+
+		let inputs = wallet.select_any_vtxos_to_cover(amount).await?;
+		let input_vtxo_ids = inputs.iter().map(|v| v.id()).collect::<Vec<_>>();
+
+		let id = new_action_id();
+		wallet.lock_vtxos(
+			inputs.iter(),
+			Some(VtxoLockHolder::Action { id: id.clone() }),
+		).await?;
+
+		ok(ArkoorSendReview {
+			arkoor_send: ArkoorSendModel {id, destination, amount, input_vtxo_ids, change_key_index },
+			wallet,
+		})
+	}
+
+	fn total_output(&self) -> Amount {
+		let total_amount = self.destination.iter().map(|d| d.amount).sum();
+	}
+
+	async fn total_input(&self, wallet: &Wallet) -> anyhow::Result<Amount> {
+		let mut total_input = Amount::ZERO;
+		for vtxo_id in self.vtxo_ids {
+			let vtxo = wallet.get_vtxo_by_id(vtxo_id).await
+				.with_context(|| format!("Failed to find vtxo {}", vtxo_id))?;
+
+			match vtxo.state {
+				VtxoState::Spendable => {},
+				VtxoState::Spent => bail!("Vtxo {} is already spent", vtxo_id),
+				VtxoState::Exited => bail!("Vtxo {} is already exited", vtxo_id),
+				VtxoState::Locked { .. } => bail!("Vtxo {} is locked by another action", vtxo_id),
+			};
+
+			total_input += vtxo.amount();
+		}
+	}
+
 }
 
 /// Random 128-bit identifier hex-encoded for use as the action id.
