@@ -1,0 +1,12 @@
+- Split arkoor change into two pieces so repeated payments build a tree of VTXOs
+  Change used to be a single output, so every payment chained off the previous
+  change and the exit depth grew by 2 per payment, hitting the server's
+  `max_vtxo_exit_depth` (default 100) after ~50 payments and forcing a
+  disruptive whole-wallet refresh. Change of at least 20 000 sats is now split
+  into two equal pieces and input selection prefers shallow VTXOs on equal
+  expiry, so depth grows logarithmically with the number of payments instead of
+  linearly. Input selection also skips VTXOs the server would reject for
+  exceeding its exit depth limit instead of failing the payment.
+  The tradeoff is a somewhat higher unilateral exit cost when exiting the
+  whole wallet, since change is spread over more VTXO leaves.
+  [#2322](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2322)

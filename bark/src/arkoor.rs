@@ -55,6 +55,36 @@ pub enum ArkoorAddressError {
 	Other(String),
 }
 
+/// Never create a change piece smaller than this.
+///
+/// Keeps pieces well above [ark::vtxo::VTXO_DUST] so a split can never
+/// trip the server's unnecessary-dust rejection and each piece stays
+/// economical to exit on its own.
+const MIN_CHANGE_PIECE: Amount = Amount::from_sat(10_000);
+
+/// Split a change amount into the piece amounts of the change destinations.
+///
+/// Change is split in two so that repeated payments consume a tree of
+/// change VTXOs rather than a chain, keeping exit depth logarithmic in
+/// the number of payments instead of linear. Payment output plus two
+/// change pieces stays within the server's default arkoor fanout limit
+/// of 4 outputs per input.
+///
+/// Change below twice [MIN_CHANGE_PIECE] is kept whole and zero change
+/// yields no pieces. The result must remain a deterministic function of
+/// the amount: a retried action has to rebuild a byte-identical package
+/// (see [Wallet::create_checkpointed_arkoor_with_vtxos]).
+fn split_change_amount(change: Amount) -> Vec<Amount> {
+	if change == Amount::ZERO {
+		Vec::new()
+	} else if change < MIN_CHANGE_PIECE * 2 {
+		vec![change]
+	} else {
+		let half = change / 2;
+		vec![half, change - half]
+	}
+}
+
 /// Outcome of one [`post_arkoor_to_mailboxes`] pass.
 pub(crate) enum DeliveryOutcome {
 	/// At least one mailbox accepted the post.
@@ -195,11 +225,22 @@ impl Wallet {
 			user_keypairs.push(self.get_vtxo_key(vtxo).await?);
 		}
 
-		let builder = ArkoorPackageBuilder::new_single_output_with_checkpoints(
-			inputs.into_iter(),
-			arkoor_dest.clone(),
-			VtxoPolicy::new_pubkey(change_pubkey),
-		)
+		let total_input = inputs.iter().map(|v| v.amount()).sum::<Amount>();
+		let change_amount = total_input.checked_sub(arkoor_dest.total_amount)
+			.ok_or_else(|| anyhow!("arkoor inputs ({}) don't cover destination ({})",
+				total_input, arkoor_dest.total_amount,
+			))?;
+
+		let change_policy = VtxoPolicy::new_pubkey(change_pubkey);
+		let mut outputs = vec![arkoor_dest.clone()];
+		for piece in split_change_amount(change_amount) {
+			outputs.push(ArkoorDestination {
+				total_amount: piece,
+				policy: change_policy.clone(),
+			});
+		}
+
+		let builder = ArkoorPackageBuilder::new_with_checkpoints(inputs, outputs)
 			.context("Failed to construct arkoor package")?
 			.generate_user_nonces(&user_keypairs)
 			.context("invalid nb of keypairs")?;
@@ -279,5 +320,29 @@ impl Wallet {
 			}
 		}
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn split_change_amount_pieces() {
+		// zero change yields no pieces
+		assert_eq!(split_change_amount(Amount::ZERO), Vec::<Amount>::new());
+
+		// change below twice the minimum piece stays whole
+		let small = MIN_CHANGE_PIECE * 2 - Amount::from_sat(1);
+		assert_eq!(split_change_amount(small), vec![small]);
+
+		// change at or above twice the minimum piece splits in two
+		for sats in [MIN_CHANGE_PIECE.to_sat() * 2, 123_457, 100_000_000] {
+			let change = Amount::from_sat(sats);
+			let pieces = split_change_amount(change);
+			assert_eq!(pieces.len(), 2);
+			assert_eq!(pieces.iter().copied().sum::<Amount>(), change);
+			assert!(pieces.iter().all(|p| *p >= MIN_CHANGE_PIECE));
+		}
 	}
 }
