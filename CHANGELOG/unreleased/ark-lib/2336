@@ -1,0 +1,7 @@
+- The channel-funding VTXO policy and the presigned bridge transaction
+  Adds the channel-funding policy with a domain-separated two-leaf
+  taproot, a ChannelAuthorization gate on the arkoor builders so channel
+  destinations are refused except at explicit upgrade/downgrade entry
+  points, and the bridge transaction construction with its MuSig2 cosign
+  helpers.
+  [#2336](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2336)

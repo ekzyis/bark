@@ -1,0 +1,7 @@
+- Refuse channel-funding VTXOs at every admission surface
+  Round inputs and outputs, offboard inputs and arkoor cosign requests
+  reject channel-funding policies until the server grows a channels
+  subsystem; the arkoor cosign exchange gains optional channel fields
+  (rejected while unsupported) and ark info advertises
+  supports_channels = false.
+  [#2336](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2336)

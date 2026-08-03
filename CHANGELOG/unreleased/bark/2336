@@ -1,0 +1,5 @@
+- The wallet never treats channel-funding VTXOs as spendable balance
+  Channel-funding VTXOs are refused as stored wallet VTXOs, filtered from
+  mailbox intake, skipped (not failed) by recovery, and the wallet builds
+  no sends to channel-funding destinations.
+  [#2336](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2336)

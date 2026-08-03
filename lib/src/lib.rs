@@ -105,6 +105,11 @@ pub struct ArkInfo {
 	/// cosign further OOR transactions spending it. Clients should refresh
 	/// their VTXOs into a round before this limit is reached.
 	pub max_vtxo_exit_depth: u16,
+
+	/// Whether the server supports Lightning-channel VTXOs. A client MUST
+	/// NOT attempt a channel open against a server that does not advertise
+	/// support.
+	pub supports_channels: bool,
 }
 
 /// Request for the creation of an vtxo.

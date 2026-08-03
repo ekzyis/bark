@@ -186,10 +186,38 @@ pub struct ArkoorDestination {
 	pub policy: VtxoPolicy,
 }
 
+/// The channel fields riding an arkoor cosign request.
+///
+/// A channel open carries the channel identifier and the user's public
+/// nonce for the bridge cosign alongside the arkoor transfer. They travel
+/// as one group so that a half-present pair is unrepresentable and no
+/// package transformation can separate them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCosignRequest {
+	/// The channel identifier, opaque at this layer.
+	pub channel_id: [u8; 32],
+	/// The user's public nonce for the bridge cosign.
+	pub pub_nonce: musig::PublicNonce,
+}
+
+/// The channel fields riding an arkoor cosign response: the server's
+/// nonce and partial signature for the bridge cosign, grouped like
+/// [BridgeCosignRequest].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCosignResponse {
+	/// The server's public nonce for the bridge cosign.
+	pub pub_nonce: musig::PublicNonce,
+	/// The server's partial signature on the bridge sighash.
+	pub partial_sig: musig::PartialSignature,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArkoorCosignResponse {
 	pub server_pub_nonces: Vec<musig::PublicNonce>,
 	pub server_partial_sigs: Vec<musig::PartialSignature>,
+	/// The bridge cosign half of a channel open, absent on every other
+	/// flow.
+	pub bridge: Option<BridgeCosignResponse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +228,9 @@ pub struct ArkoorCosignRequest<V> {
 	pub isolated_outputs: Vec<ArkoorDestination>,
 	pub use_checkpoint: bool,
 	pub attestation: ArkoorCosignAttestation,
+	/// The bridge cosign half of a channel open, absent on every other
+	/// flow.
+	pub bridge: Option<BridgeCosignRequest>,
 }
 
 impl<V> ArkoorCosignRequest<V> {
@@ -218,6 +249,7 @@ impl<V> ArkoorCosignRequest<V> {
 			isolated_outputs,
 			use_checkpoint,
 			attestation,
+			bridge: None,
 		}
 	}
 
@@ -255,14 +287,15 @@ impl ArkoorCosignRequest<VtxoId> {
 			return Err("Input vtxo id does not match the provided vtxo id")
 		}
 
-		Ok(ArkoorCosignRequest::new_with_attestation(
-			self.user_pub_nonces,
-			vtxo,
-			self.outputs,
-			self.isolated_outputs,
-			self.use_checkpoint,
-			self.attestation,
-		))
+		Ok(ArkoorCosignRequest {
+			user_pub_nonces: self.user_pub_nonces,
+			input: vtxo,
+			outputs: self.outputs,
+			isolated_outputs: self.isolated_outputs,
+			use_checkpoint: self.use_checkpoint,
+			attestation: self.attestation,
+			bridge: self.bridge,
+		})
 	}
 }
 
@@ -1484,6 +1517,7 @@ impl ArkoorBuilder<state::ServerSigned> {
 				.expect("state invariant").clone(),
 			server_partial_sigs: self.server_partial_sigs.as_ref()
 				.expect("state invariant").clone(),
+			bridge: None,
 		}
 	}
 }

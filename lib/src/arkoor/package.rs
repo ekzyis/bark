@@ -43,6 +43,7 @@ impl<V> ArkoorPackageCosignRequest<V> {
 					isolated_outputs: r.isolated_outputs,
 					use_checkpoint: r.use_checkpoint,
 					attestation: r.attestation,
+					bridge: r.bridge,
 				}
 			}).collect::<Vec<_>>(),
 		}
@@ -91,6 +92,7 @@ impl ArkoorPackageCosignRequest<VtxoId> {
 					isolated_outputs: r.isolated_outputs,
 					use_checkpoint: r.use_checkpoint,
 					attestation: r.attestation,
+					bridge: r.bridge,
 				})
 			}).collect::<Result<Vec<_>, _>>()?,
 		};
@@ -1446,6 +1448,50 @@ mod test {
 
 		let result = ArkoorPackageBuilder::new_with_checkpoints([alice_vtxo], outputs, ChannelAuthorization::None);
 		assert_eq!(result.err(), Some(ArkoorConstructionError::Overflow));
+	}
+
+	#[test]
+	fn bridge_pair_survives_package_transformations() {
+		use crate::arkoor::BridgeCosignRequest;
+
+		let (_funding_tx, vtxo) = dummy_vtxo_for_amount(Amount::from_sat(10_000));
+		let dest = ArkoorDestination {
+			total_amount: vtxo.amount(),
+			policy: VtxoPolicy::new_pubkey(bob_public_key()),
+		};
+		let builder = ArkoorPackageBuilder::new_with_checkpoints(
+			[vtxo.clone()], vec![dest], ChannelAuthorization::None,
+		).unwrap().generate_user_nonces(&[alice_keypair()]).unwrap();
+
+		let mut request = builder.cosign_request();
+		assert!(request.requests[0].bridge.is_none());
+
+		// Attach a bridge pair and push the package through the
+		// transformations a request travels: Vtxo -> VtxoId -> Vtxo. The
+		// grouped carrier must come out intact on the other side.
+		let (_sec_nonce, pub_nonce) = crate::musig::nonce_pair(&alice_keypair());
+		let channel_id = [7u8; 32];
+		request.requests[0].bridge = Some(BridgeCosignRequest {
+			channel_id,
+			pub_nonce,
+		});
+
+		let by_id = request.convert_vtxo(|v| v.id());
+		let bridge = by_id.requests[0].bridge.as_ref().expect("pair survives convert_vtxo");
+		assert_eq!(bridge.channel_id, channel_id);
+		assert_eq!(bridge.pub_nonce.serialize(), pub_nonce.serialize());
+
+		let restored = by_id.set_vtxos([vtxo.clone()]).expect("matching vtxo");
+		let bridge = restored.requests[0].bridge.as_ref().expect("pair survives set_vtxos");
+		assert_eq!(bridge.channel_id, channel_id);
+		assert_eq!(bridge.pub_nonce.serialize(), pub_nonce.serialize());
+
+		let by_id = restored.convert_vtxo(|v| v.id());
+		let rehydrated = by_id.requests.into_iter().next().unwrap()
+			.with_vtxo(vtxo).expect("matching vtxo");
+		let bridge = rehydrated.bridge.as_ref().expect("pair survives with_vtxo");
+		assert_eq!(bridge.channel_id, channel_id);
+		assert_eq!(bridge.pub_nonce.serialize(), pub_nonce.serialize());
 	}
 
 	#[test]
