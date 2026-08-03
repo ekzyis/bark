@@ -129,6 +129,25 @@ fn decide_action_hark_forfeit(params: &ActionParams) -> Action {
 	Action::Claim { deadline }
 }
 
+/// Determine the action for a channel-funding policy.
+///
+/// The server's expiry leaf is its only unilateral path on a
+/// channel-funding output (there is no user exit leaf), so nothing is
+/// actionable before expiry. From expiry on the output is CONTESTED: the
+/// holder's presigned bridge spends the same output through the keyspend
+/// once its relative timelock (exit_delta from confirmation) matures, and
+/// it never stops being valid. The expiry reclamation is therefore a
+/// deadline-bearing claim — not a leisurely sweep — with the deadline at
+/// the first height where both spend paths are live.
+fn decide_action_channel_funding(params: &ActionParams) -> Action {
+	if params.chain_tip_height < params.expiry_height {
+		return Action::Wait;
+	}
+	let bridge_mature = params.confirmed_at.checked_add(BlockHeight::from(params.exit_delta))
+		.expect("confirmed_at + exit_delta within u32 by MAX_BLOCK_HEIGHT invariant");
+	Action::Claim { deadline: bridge_mature.max(params.expiry_height) }
+}
+
 /// Determine action for Pubkey policy.
 ///
 /// If a next tx exists, the vtxo has been spent via arkoor and we are no
@@ -290,6 +309,9 @@ impl ActionContextFetcher<'_> {
 					htlc_expiry_delta: p.htlc_expiry_delta,
 				});
 				decide_action_server_htlc_recv(&params)
+			},
+			ServerVtxoPolicy::User(VtxoPolicy::ChannelFunding(_)) => {
+				decide_action_channel_funding(&params)
 			},
 		};
 
@@ -874,5 +896,63 @@ mod tests {
 		// claim_height = max(500, 244) = 500, chain_tip >= claim_height
 		// deadline = 100 + 40 + 144 = 284
 		assert_eq!(decide_action_server_htlc_recv(&params), Action::Claim { deadline: 284 });
+	}
+
+	/// Nothing is actionable on a channel-funding output before expiry:
+	/// the expiry leaf is the server's only unilateral path.
+	#[test]
+	fn channel_funding_waits_before_expiry() {
+		let params = ActionParams {
+			vtxo_id: test_vtxo_id(),
+			chain_tip_height: 999,
+			progress_grace_period: Some(6),
+			expiry_height: 1000,
+			exit_delta: 144,
+			confirmed_at: 100,
+			policy_extras: (),
+		};
+		assert_eq!(decide_action_channel_funding(&params), Action::Wait);
+	}
+
+	/// From expiry the output is contested by the holder's bridge (its
+	/// relative timelock ran out long before expiry here), so the
+	/// reclamation is a deadline-bearing claim, due immediately.
+	#[test]
+	fn channel_funding_claims_at_expiry_with_mature_bridge() {
+		let params = ActionParams {
+			vtxo_id: test_vtxo_id(),
+			chain_tip_height: 1000,
+			progress_grace_period: Some(6),
+			expiry_height: 1000,
+			exit_delta: 144,
+			confirmed_at: 100,
+			policy_extras: (),
+		};
+		// bridge matured at 100 + 144 = 244 < expiry; both paths are live
+		// from expiry itself.
+		assert_eq!(
+			decide_action_channel_funding(&params),
+			Action::Claim { deadline: 1000 },
+		);
+	}
+
+	/// A late exit leaves the server an uncontested window after expiry:
+	/// the deadline is the bridge's maturity, not expiry.
+	#[test]
+	fn channel_funding_claim_deadline_is_bridge_maturity_after_late_exit() {
+		let params = ActionParams {
+			vtxo_id: test_vtxo_id(),
+			chain_tip_height: 1000,
+			progress_grace_period: Some(6),
+			expiry_height: 1000,
+			exit_delta: 144,
+			confirmed_at: 950,
+			policy_extras: (),
+		};
+		// bridge matures at 950 + 144 = 1094 > expiry (1000).
+		assert_eq!(
+			decide_action_channel_funding(&params),
+			Action::Claim { deadline: 1094 },
+		);
 	}
 }

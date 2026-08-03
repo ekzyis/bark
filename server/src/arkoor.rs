@@ -6,6 +6,7 @@ use bitcoin::Txid;
 use ark::util::IteratorExt;
 use ark::{Vtxo, VtxoId, VtxoPolicy, ServerVtxo};
 use ark::vtxo::Full;
+use ark::arkoor::ChannelAuthorization;
 use ark::arkoor::state::{ServerCanCosign, ServerSigned};
 use ark::arkoor::package::{
 	ArkoorPackageCosignRequest, ArkoorPackageCosignResponse, ArkoorPackageBuilder,
@@ -60,7 +61,9 @@ impl Server {
 		}
 
 		// then we create the builder
-		let ret = match ArkoorPackageBuilder::from_cosign_request(cosign_req) {
+		let ret = match ArkoorPackageBuilder::from_cosign_request(
+			cosign_req, ChannelAuthorization::None,
+		) {
 			Ok(ret) => ret,
 			Err((idx, e)) => {
 				return badarg!("invalid cosign request at index #{idx}: {e}");
@@ -163,6 +166,7 @@ impl Server {
 				VtxoPolicy::ServerHtlcRecv( ..) | VtxoPolicy::ServerHtlcRecv_v0(..) => {
 					return badarg!("server htlc recv vtxo not supported");
 				},
+				VtxoPolicy::ChannelFunding( ..) => return badarg!("channel funding vtxo not supported"),
 			}
 		}
 

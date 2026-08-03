@@ -173,6 +173,8 @@ fn validate_payment_amounts(
 		if !in_set.insert(input.id()) {
 			return badarg!("duplicate input");
 		}
+
+		validate_round_input_policy(input)?;
 	}
 
 	let mut out_sum = Amount::ZERO;
@@ -183,22 +185,14 @@ fn validate_payment_amounts(
 			return badarg!("vtxo amount must be at least {}", P2TR_DUST);
 		}
 
-		match output.policy {
-			VtxoPolicy::ServerHtlcRecv { .. } | VtxoPolicy::ServerHtlcRecv_v0 { .. } => {
-				return badarg!("invalid vtxo policy: {:?}", output.policy);
-			},
-			VtxoPolicy::ServerHtlcSend { .. } | VtxoPolicy::ServerHtlcSend_v0 { .. } => {
-				return badarg!("invalid vtxo policy: {:?}", output.policy);
-			},
-			VtxoPolicy::Pubkey { .. } => {
-				// Output amounts are attacker-controlled and unbounded (decoded via
-				// Amount::from_sat with no cap). checked_add avoids the overflow panic
-				// that bitcoin::Amount's `+` would otherwise trigger; the `out_sum >
-				// in_sum` check below still enforces value conservation.
-				out_sum = out_sum.checked_add(output.amount)
-					.ok_or_else(|| badarg_err!("total output amount overflow"))?;
-			},
-		}
+		validate_round_output_policy(output)?;
+
+		// Output amounts are attacker-controlled and unbounded (decoded via
+		// Amount::from_sat with no cap). checked_add avoids the overflow panic
+		// that bitcoin::Amount's `+` would otherwise trigger; the `out_sum >
+		// in_sum` check below still enforces value conservation.
+		out_sum = out_sum.checked_add(output.amount)
+			.ok_or_else(|| badarg_err!("total output amount overflow"))?;
 
 		if out_sum > in_sum {
 			return badarg!("total output amount ({out_sum}) exceeds total input amount ({in_sum})");
@@ -689,6 +683,21 @@ impl CollectingPayments {
 			Err(e) => return Err(ProcessHarkParticipationError::BadParticipation(e)),
 		};
 
+		// The stored participation was policy-checked when it was
+		// registered, but its rows are decoded from the database here:
+		// re-refuse inadmissible policies at the point of consumption
+		// rather than trusting every past writer of those rows.
+		for input in &input_vtxos {
+			if let Err(e) = validate_round_input_policy(input) {
+				return Err(ProcessHarkParticipationError::BadParticipation(e));
+			}
+		}
+		for output in &participation.outputs {
+			if let Err(e) = validate_round_output_policy(&output.vtxo_request) {
+				return Err(ProcessHarkParticipationError::BadParticipation(e));
+			}
+		}
+
 		let exited = match srv.find_exited_vtxos(&input_vtxos).await {
 			Ok(e) => e,
 			Err(e) => return Err(ProcessHarkParticipationError::BadParticipation(e)),
@@ -935,6 +944,43 @@ impl CollectingPayments {
 	}
 }
 
+/// The round-admission policy gate for an input, shared by every path
+/// that brings an input into a round: the interactive registration, the
+/// delegated registration, and the consumption of stored delegated
+/// participations at round time. A stored participation's amounts are
+/// deliberately not re-validated when it is consumed, but its policies
+/// must be: the rows are decoded from the database, and a policy that is
+/// never round-admissible must stay inadmissible no matter which path
+/// carries it.
+fn validate_round_input_policy(input: &Vtxo<Full>) -> anyhow::Result<()> {
+	match input.policy() {
+		VtxoPolicy::Pubkey { .. }
+			| VtxoPolicy::ServerHtlcSend { .. }
+			| VtxoPolicy::ServerHtlcRecv { .. }
+			| VtxoPolicy::ServerHtlcSend_v0 { .. }
+			| VtxoPolicy::ServerHtlcRecv_v0 { .. } => Ok(()),
+		VtxoPolicy::ChannelFunding { .. } => {
+			badarg!("invalid input vtxo policy: {:?}", input.policy())
+		},
+	}
+}
+
+/// The round-admission policy gate for an output; see
+/// [validate_round_input_policy] for where it must hold.
+fn validate_round_output_policy(output: &VtxoRequest) -> anyhow::Result<()> {
+	match output.policy {
+		VtxoPolicy::Pubkey { .. } => Ok(()),
+		VtxoPolicy::ServerHtlcRecv { .. }
+			| VtxoPolicy::ServerHtlcSend { .. }
+			| VtxoPolicy::ServerHtlcRecv_v0 { .. }
+			| VtxoPolicy::ServerHtlcSend_v0 { .. }
+			| VtxoPolicy::ChannelFunding { .. } =>
+		{
+			badarg!("invalid vtxo policy: {:?}", output.policy)
+		},
+	}
+}
+
 enum ProcessHarkParticipationError {
 	RoundFull,
 	BadParticipation(anyhow::Error),
@@ -1166,6 +1212,9 @@ impl SigningVtxoTree {
 				VtxoPolicy::ServerHtlcRecv { .. } | VtxoPolicy::ServerHtlcRecv_v0 { .. } => {
 					telemetry::add_round_output_htlc_recv(amount_sats);
 				},
+				// Refused at registration (validate_payment_amounts); never
+				// a round output.
+				VtxoPolicy::ChannelFunding { .. } => {},
 			}
 		}
 
@@ -2068,6 +2117,48 @@ mod tests {
 		// Nothing upstream bounds the amount when max_vtxo_amount is None.
 		state.validate_payment_data(&input_ids, &outputs).unwrap();
 		validate_payment_amounts(&inputs, &outputs).unwrap_err();
+	}
+
+	#[test]
+	fn test_register_payment_channel_funding_output_rejected() {
+		// Channel-funding round outputs are refused on both participation
+		// paths: self-signed requests and delegated participations share
+		// validate_payment_amounts.
+		let state = create_collecting_payments(2);
+
+		let inputs = vec![VTXO_VECTORS.round1_vtxo.clone()];
+		let channel_policy = VtxoPolicy::new_channel_funding(generate_pubkey());
+
+		// The self-signed request shape.
+		let mut output = create_signed_req(inputs[0].amount().to_sat(), &state.round_data);
+		output.vtxo.policy = channel_policy.clone();
+		let err = validate_payment_amounts(&inputs, &[output]).unwrap_err();
+		assert!(err.to_string().contains("invalid vtxo policy"), "{}", err);
+
+		// The delegated participation shape.
+		let stored = StoredRoundOutput {
+			vtxo_request: VtxoRequest {
+				policy: channel_policy,
+				amount: inputs[0].amount(),
+			},
+			unblinded_mailbox_id: None,
+		};
+		let err = validate_payment_amounts(&inputs, &[stored]).unwrap_err();
+		assert!(err.to_string().contains("invalid vtxo policy"), "{}", err);
+	}
+
+	#[test]
+	fn test_register_payment_channel_funding_input_rejected() {
+		// A channel-funding VTXO cannot be a round input (forfeit): it is
+		// spent only through its own sanctioned constructions, never a round.
+		let (_tx, channel_vtxo) = ark::test_util::dummy::DummyTestVtxoSpec::default()
+			.build_with_policy(VtxoPolicy::new_channel_funding(generate_pubkey()));
+
+		let state = create_collecting_payments(2);
+		let outputs = vec![create_signed_req(channel_vtxo.amount().to_sat(), &state.round_data)];
+
+		let err = validate_payment_amounts(&[channel_vtxo], &outputs).unwrap_err();
+		assert!(err.to_string().contains("invalid input vtxo policy"), "{}", err);
 	}
 
 	#[test]

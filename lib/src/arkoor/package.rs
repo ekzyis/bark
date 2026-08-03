@@ -8,8 +8,8 @@ use bitcoin::secp256k1::Keypair;
 use crate::{Vtxo, VtxoId, VtxoPolicy, ServerVtxo, Amount};
 use crate::arkoor::ArkoorDestination;
 use crate::arkoor::{
-	ArkoorBuilder, ArkoorConstructionError, state, ArkoorCosignResponse,
-	ArkoorSigningError, ArkoorCosignRequest,
+	ArkoorBuilder, ArkoorConstructionError, ChannelAuthorization, state,
+	ArkoorCosignResponse, ArkoorSigningError, ArkoorCosignRequest,
 };
 use crate::vtxo::Full;
 
@@ -193,16 +193,18 @@ impl ArkoorPackageBuilder<state::Initial> {
 	pub fn new_with_checkpoints(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		outputs: Vec<ArkoorDestination>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(inputs, outputs, true)
+		Self::new(inputs, outputs, true, channel_authorization)
 	}
 
 	/// Create builder without checkpoints for multiple outputs
 	pub fn new_without_checkpoints(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		outputs: Vec<ArkoorDestination>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(inputs, outputs, false)
+		Self::new(inputs, outputs, false, channel_authorization)
 	}
 
 	/// Convenience constructor for single output with automatic change
@@ -213,6 +215,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		output: ArkoorDestination,
 		change_policy: VtxoPolicy,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
 		// Calculate total input amount
 		let inputs = inputs.into_iter().collect::<Vec<_>>();
@@ -236,13 +239,14 @@ impl ArkoorPackageBuilder<state::Initial> {
 			]
 		};
 
-		Self::new_with_checkpoints(inputs, outputs)
+		Self::new_with_checkpoints(inputs, outputs, channel_authorization)
 	}
 
 	/// Convenience constructor for single output that claims all inputs
 	pub fn new_claim_all_with_checkpoints(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		output_policy: VtxoPolicy,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
 		// Calculate total input amount
 		let inputs = inputs.into_iter().collect::<Vec<_>>();
@@ -253,13 +257,14 @@ impl ArkoorPackageBuilder<state::Initial> {
 			policy: output_policy,
 		};
 
-		Self::new_with_checkpoints(inputs, vec![output])
+		Self::new_with_checkpoints(inputs, vec![output], channel_authorization)
 	}
 
 	/// Convenience constructor for single output that claims all inputs
 	pub fn new_claim_all_without_checkpoints(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		output_policy: VtxoPolicy,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
 		// Calculate total input amount
 		let inputs = inputs.into_iter().collect::<Vec<_>>();
@@ -270,16 +275,30 @@ impl ArkoorPackageBuilder<state::Initial> {
 			policy: output_policy,
 		};
 
-		Self::new_without_checkpoints(inputs, vec![output])
+		Self::new_without_checkpoints(inputs, vec![output], channel_authorization)
 	}
 
 	fn new(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
 		// Allocate outputs to inputs
 		let allocations = Self::allocate_outputs_to_inputs(inputs, outputs)?;
+
+		// The same authorization reaches every per-input builder, and the
+		// allocation above can split one destination into fragments across
+		// inputs (cloning its policy) — so bound the channel-funding count
+		// across the whole package, not per builder: a channel open admits
+		// exactly one channel-funding output.
+		let nb_channel_outputs = allocations.iter()
+			.flat_map(|(_input, outputs)| outputs)
+			.filter(|o| matches!(o.policy, VtxoPolicy::ChannelFunding { .. }))
+			.count();
+		if nb_channel_outputs > 1 {
+			return Err(ArkoorConstructionError::InvalidChannelFundingDestinations);
+		}
 
 		// Build one ArkoorBuilder per inputpackage
 		let mut builders = Vec::with_capacity(allocations.len());
@@ -288,6 +307,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 				input,
 				allocated_outputs,
 				use_checkpoint,
+				channel_authorization,
 			)?;
 			builders.push(builder);
 		}
@@ -404,11 +424,12 @@ impl ArkoorPackageBuilder<state::UserSigned> {
 impl ArkoorPackageBuilder<state::ServerCanCosign> {
 	pub fn from_cosign_request(
 		cosign_request: ArkoorPackageCosignRequest<Vtxo<Full>>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, (usize, ArkoorSigningError)> {
 		let request_iter = cosign_request.requests.into_iter();
 		let mut packages = Vec::with_capacity(request_iter.size_hint().0);
 		for (idx, request) in request_iter.enumerate() {
-			packages.push(ArkoorBuilder::from_cosign_request(request)
+			packages.push(ArkoorBuilder::from_cosign_request(request, channel_authorization)
 				.map_err(|e| (idx, e))?);
 		}
 
@@ -549,7 +570,7 @@ mod test {
 		let user_builder = builder.generate_user_nonces(keypairs).expect("Valid nb of keypairs");
 		let cosign_requests = user_builder.cosign_request();
 
-		let cosign_responses = ArkoorPackageBuilder::from_cosign_request(cosign_requests)
+		let cosign_responses = ArkoorPackageBuilder::from_cosign_request(cosign_requests, ChannelAuthorization::None)
 			.expect("Invalid cosign requests")
 			.server_cosign(&server_keypair())
 			.expect("Wrong server key")
@@ -588,7 +609,8 @@ mod test {
 				total_amount: Amount::from_sat(100_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let funding_map = HashMap::from([(funding_tx.compute_txid(), funding_tx)]);
@@ -607,7 +629,8 @@ mod test {
 				total_amount: Amount::from_sat(900),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		// We should generate 3 vtxos: 670 and 230 for Bob, 100 dust change for Alice
@@ -635,7 +658,8 @@ mod test {
 				total_amount: Amount::from_sat(17_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -673,7 +697,8 @@ mod test {
 				total_amount: Amount::from_sat(16_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -714,7 +739,8 @@ mod test {
 				total_amount: Amount::from_sat(5_700),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -741,7 +767,8 @@ mod test {
 				total_amount: Amount::from_sat(1000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		);
 
 		match result {
@@ -769,7 +796,8 @@ mod test {
 				total_amount: Amount::from_sat(20_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		);
 
 		match package {
@@ -799,7 +827,8 @@ mod test {
 				total_amount: Amount::from_sat(2000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Package should be valid");
 
 		// Verify outputs: should have 2000 for Bob and 2000 change for Alice
@@ -830,7 +859,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo.clone()],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -845,7 +874,7 @@ mod test {
 			.expect("Valid nb of keypairs");
 		let cosign_requests = user_builder.cosign_request();
 
-		let cosign_responses = ArkoorPackageBuilder::from_cosign_request(cosign_requests)
+		let cosign_responses = ArkoorPackageBuilder::from_cosign_request(cosign_requests, ChannelAuthorization::None)
 			.expect("Invalid cosign requests")
 			.server_cosign(&server_keypair())
 			.expect("Wrong server key")
@@ -881,7 +910,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -914,7 +943,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -942,7 +971,7 @@ mod test {
 
 		let result = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		);
 
 		match result {
@@ -960,7 +989,7 @@ mod test {
 
 		let result = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo],
-			vec![],
+			vec![], ChannelAuthorization::None,
 		);
 
 		match result {
@@ -990,7 +1019,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2, alice_vtxo_3],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -1022,7 +1051,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2, alice_vtxo_3, alice_vtxo_4],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -1065,7 +1094,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -1097,7 +1126,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -1118,7 +1147,7 @@ mod test {
 
 		let result = ArkoorPackageBuilder::new_with_checkpoints(
 			Vec::<Vtxo<Full>>::new(),
-			outputs,
+			outputs, ChannelAuthorization::None,
 		);
 
 		match result {
@@ -1158,7 +1187,7 @@ mod test {
 
 		let package = ArkoorPackageBuilder::new_with_checkpoints(
 			[alice_vtxo_1, alice_vtxo_2, alice_vtxo_3],
-			outputs,
+			outputs, ChannelAuthorization::None,
 		).expect("Valid package");
 
 		let vtxos: Vec<Vtxo<Full>> = package.build_unsigned_vtxos().collect();
@@ -1189,7 +1218,8 @@ mod test {
 				total_amount: Amount::from_sat(100_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		// Collect all internal VTXOs
@@ -1241,7 +1271,8 @@ mod test {
 				total_amount: Amount::from_sat(900),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		// Collect all internal VTXOs (checkpoints + dust isolation)
@@ -1294,7 +1325,8 @@ mod test {
 					total_amount: Amount::from_sat(100_000),
 					policy: VtxoPolicy::new_pubkey(bob_public_key()),
 				}
-			]
+			],
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		// Collect all internal VTXOs
@@ -1357,7 +1389,8 @@ mod test {
 				total_amount: Amount::from_sat(16_000),
 				policy: VtxoPolicy::new_pubkey(bob_public_key()),
 			},
-			VtxoPolicy::new_pubkey(alice_public_key())
+			VtxoPolicy::new_pubkey(alice_public_key()),
+			ChannelAuthorization::None,
 		).expect("Valid package");
 
 		// Collect all internal VTXOs
@@ -1411,7 +1444,113 @@ mod test {
 			},
 		];
 
-		let result = ArkoorPackageBuilder::new_with_checkpoints([alice_vtxo], outputs);
+		let result = ArkoorPackageBuilder::new_with_checkpoints([alice_vtxo], outputs, ChannelAuthorization::None);
 		assert_eq!(result.err(), Some(ArkoorConstructionError::Overflow));
+	}
+
+	#[test]
+	fn package_refuses_channel_funding_without_authorization() {
+		use crate::arkoor::ChannelAuthorization;
+
+		let (_funding_tx, alice_vtxo) = dummy_vtxo_for_amount(Amount::from_sat(10_000));
+		let channel_dest = ArkoorDestination {
+			total_amount: alice_vtxo.amount(),
+			policy: VtxoPolicy::new_channel_funding(alice_public_key()),
+		};
+
+		// The package constructor refuses without the channel-open
+		// authorization…
+		let res = ArkoorPackageBuilder::new_with_checkpoints(
+			[alice_vtxo.clone()],
+			vec![channel_dest.clone()],
+			ChannelAuthorization::None,
+		);
+		assert!(res.is_err());
+
+		// …and admits with it.
+		let builder = ArkoorPackageBuilder::new_with_checkpoints(
+			[alice_vtxo],
+			vec![channel_dest],
+			ChannelAuthorization::UpgradeOutput,
+		).expect("authorized channel destination");
+
+		// The server-side entry makes its own decision: the identical
+		// request is refused fail-closed before any signing state exists.
+		let user_builder = builder.generate_user_nonces(&[alice_keypair()])
+			.expect("valid nb of keypairs");
+		let request = user_builder.cosign_request();
+		let res = ArkoorPackageBuilder::from_cosign_request(
+			request, ChannelAuthorization::None,
+		);
+		assert!(res.is_err());
+
+		// The same holds for a channel-funding input.
+		let (_funding_tx, board_vtxo) = dummy_vtxo_for_amount(Amount::from_sat(10_000));
+		let mut channel_vtxo = board_vtxo;
+		channel_vtxo.policy = VtxoPolicy::new_channel_funding(alice_public_key());
+		let split = vec![ArkoorDestination {
+			total_amount: channel_vtxo.amount(),
+			policy: VtxoPolicy::new_pubkey(bob_public_key()),
+		}];
+		let res = ArkoorPackageBuilder::new_with_checkpoints(
+			[channel_vtxo.clone()], split.clone(), ChannelAuthorization::None,
+		);
+		assert!(res.is_err());
+		let builder = ArkoorPackageBuilder::new_with_checkpoints(
+			[channel_vtxo], split, ChannelAuthorization::DowngradeInput,
+		).expect("authorized channel input");
+
+		// And again at the server-side entry, for the input role.
+		let user_builder = builder.generate_user_nonces(&[alice_keypair()])
+			.expect("valid nb of keypairs");
+		let request = user_builder.cosign_request();
+		let res = ArkoorPackageBuilder::from_cosign_request(
+			request, ChannelAuthorization::None,
+		);
+		assert!(res.is_err());
+	}
+
+	#[test]
+	fn package_admits_at_most_one_channel_funding_destination() {
+		use crate::arkoor::ChannelAuthorization;
+
+		let (_t1, vtxo1) = dummy_vtxo_for_amount(Amount::from_sat(10_000));
+		let (_t2, vtxo2) = dummy_vtxo_for_amount(Amount::from_sat(10_000));
+		let channel_dest = |amount: u64| ArkoorDestination {
+			total_amount: Amount::from_sat(amount),
+			policy: VtxoPolicy::new_channel_funding(alice_public_key()),
+		};
+
+		// One channel-funding destination per input would let a single
+		// authorization multiply channel outputs across the package.
+		let res = ArkoorPackageBuilder::new_with_checkpoints(
+			[vtxo1.clone(), vtxo2.clone()],
+			vec![channel_dest(10_000), channel_dest(10_000)],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert_eq!(
+			res.err(),
+			Some(ArkoorConstructionError::InvalidChannelFundingDestinations),
+		);
+
+		// A single channel-funding destination split across two inputs
+		// would fragment the funding output into two.
+		let res = ArkoorPackageBuilder::new_with_checkpoints(
+			[vtxo1.clone(), vtxo2],
+			vec![channel_dest(20_000)],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert_eq!(
+			res.err(),
+			Some(ArkoorConstructionError::InvalidChannelFundingDestinations),
+		);
+
+		// Exactly one, fitting a single input, is admitted.
+		let res = ArkoorPackageBuilder::new_with_checkpoints(
+			[vtxo1],
+			vec![channel_dest(10_000)],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert!(res.is_ok());
 	}
 }

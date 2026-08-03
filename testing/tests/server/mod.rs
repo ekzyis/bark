@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, Mutex};
 use ark::{
 	musig, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest, SECP
 };
-use ark::arkoor::ArkoorDestination;
+use ark::arkoor::{ArkoorDestination, ChannelAuthorization};
 use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::attestations::ArkoorCosignAttestation;
 use ark::attestations::VtxoStatusAttestation;
@@ -608,6 +608,7 @@ async fn double_spend_arkoor() {
 			policy: VtxoPolicy::new_pubkey(*RANDOM_PK),
 		},
 		VtxoPolicy::new_pubkey(pk1),
+		ChannelAuthorization::None,
 	).unwrap();
 	let builder2 = ArkoorPackageBuilder::new_single_output_with_checkpoints(
 		[vtxo.clone()],
@@ -616,6 +617,7 @@ async fn double_spend_arkoor() {
 			policy: VtxoPolicy::new_pubkey(*RANDOM_PK),
 		},
 		VtxoPolicy::new_pubkey(pk1),
+		ChannelAuthorization::None,
 	).unwrap();
 	let builder3 = ArkoorPackageBuilder::new_single_output_with_checkpoints(
 		[vtxo.clone()],
@@ -624,6 +626,7 @@ async fn double_spend_arkoor() {
 			policy: VtxoPolicy::new_pubkey(*RANDOM_PK),
 		},
 		VtxoPolicy::new_pubkey(pk2), // other change pk
+		ChannelAuthorization::None,
 	).unwrap();
 
 	// And the corresponding requests to the server
@@ -668,6 +671,68 @@ async fn double_spend_arkoor() {
 		(Err(_), Err(_), Ok(_)) => assert_eq!(succeeded, 3, "Different requests succeeded"),
 		(a, b, c) => panic!("Only one request should succeed {:?}, {:?}, {:?}", a, b, c),
 	}
+}
+
+#[tokio::test]
+async fn channel_funding_destination_refused_at_cosign_endpoint() {
+	let ctx = TestContext::new("server/channel_funding_destination_refused_at_cosign_endpoint").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+
+	let bark = ctx.bark("bark".to_string(), &srv).funded(sat(1_000_000)).create().await;
+	bark.board(sat(800_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	let bark_client = bark.client().await;
+	bark_client.maintenance().await.unwrap();
+
+	let bare_vtxo = bark_client.vtxos().await
+		.unwrap().into_iter().next().unwrap().vtxo;
+	let vtxo_keypair = bark_client.pubkey_keypair(&bare_vtxo.user_pubkey()).await
+		.unwrap().unwrap().1;
+	let vtxo = bark_client.get_full_vtxo(bare_vtxo.id()).await.unwrap();
+
+	// A client can assemble a channel-shaped request by supplying the
+	// channel-open authorization to its own builder, and its attestation
+	// honestly signs that output list — so the request reaches the
+	// server's construction gate rather than dying at attestation
+	// verification. The server must refuse to cosign it. This same shared
+	// validation is what the Lightning pay, receive-claim, and revocation
+	// endpoints construct through. (The input-side equivalent cannot be
+	// exercised here: no channel-funding VTXO can exist server-side to
+	// spend.)
+	let builder = ArkoorPackageBuilder::new_with_checkpoints(
+		[vtxo.clone()],
+		vec![ArkoorDestination {
+			total_amount: vtxo.amount(),
+			policy: VtxoPolicy::new_channel_funding(vtxo_keypair.public_key()),
+		}],
+		ChannelAuthorization::UpgradeOutput,
+	).unwrap();
+	let request = protos::ArkoorPackageCosignRequest::from(
+		builder.generate_user_nonces(&[vtxo_keypair]).unwrap().cosign_request(),
+	);
+
+	let mut rpc = srv.get_public_rpc().await;
+	let err = rpc.request_arkoor_cosign(request).await.unwrap_err();
+	assert!(err.message().contains("channel-funding"), "err: {err}");
+
+	// The refusal left no trace: no spent-state mutation, no lock, no
+	// output rows. The same input immediately completes an ordinary send.
+	let change_pk = bark_client.derive_store_next_keypair().await.unwrap().0.public_key();
+	let builder = ArkoorPackageBuilder::new_single_output_with_checkpoints(
+		[vtxo],
+		ArkoorDestination {
+			total_amount: sat(100_000),
+			policy: VtxoPolicy::new_pubkey(*RANDOM_PK),
+		},
+		VtxoPolicy::new_pubkey(change_pk),
+		ChannelAuthorization::None,
+	).unwrap();
+	let request = protos::ArkoorPackageCosignRequest::from(
+		builder.generate_user_nonces(&[vtxo_keypair]).unwrap().cosign_request(),
+	);
+	rpc.request_arkoor_cosign(request).await
+		.expect("input must still be spendable after the refusal");
 }
 
 #[tokio::test]

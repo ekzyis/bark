@@ -14,6 +14,7 @@ use lightning_invoice::Bolt11Invoice;
 use log::{debug, error, info, trace, warn};
 use rand::seq::IteratorRandom;
 
+use ark::arkoor::ChannelAuthorization;
 use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::attestations::LightningReceiveAttestation;
 use ark::fees::validate_and_subtract_fee;
@@ -602,7 +603,7 @@ async fn claim_lightning_receive_htlcs(
 	};
 	trace!("ln claim arkoor params: inputs: {:?}; policy: {:?}", input_ids, receive_policy);
 	let builder = ArkoorPackageBuilder::new_claim_all_with_checkpoints(
-		inputs, receive_policy,
+		inputs, receive_policy, ChannelAuthorization::None,
 	).context("creating claim arkoor builder failed")?
 		.generate_user_nonces(&keypairs)
 		.context("arkoor nonce generation for claim failed")?;

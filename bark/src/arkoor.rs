@@ -5,7 +5,7 @@ use bitcoin::secp256k1::Keypair;
 use log::{error, info, warn};
 
 use ark::{ProtocolEncoding, VtxoPolicy};
-use ark::arkoor::ArkoorDestination;
+use ark::arkoor::{ArkoorDestination, ChannelAuthorization};
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::vtxo::{Full, Vtxo, VtxoId};
 use server_rpc::{protos, ServerConnection};
@@ -131,7 +131,8 @@ impl Wallet {
 		match address.policy() {
 			VtxoPolicy::Pubkey(_) => {},
 			VtxoPolicy::ServerHtlcRecv_v0(_) | VtxoPolicy::ServerHtlcSend_v0(_)
-				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_) =>
+				| VtxoPolicy::ServerHtlcRecv(_) | VtxoPolicy::ServerHtlcSend(_)
+				| VtxoPolicy::ChannelFunding(_) =>
 			{
 				return Err(ArkoorAddressError::PolicyNotSupported(address.policy().clone()));
 			}
@@ -201,6 +202,7 @@ impl Wallet {
 			inputs.into_iter(),
 			arkoor_dest.clone(),
 			VtxoPolicy::new_pubkey(change_pubkey),
+			ChannelAuthorization::None,
 		)
 			.context("Failed to construct arkoor package")?
 			.generate_user_nonces(&user_keypairs)
