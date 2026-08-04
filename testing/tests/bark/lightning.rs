@@ -176,8 +176,6 @@ async fn another_bark_pays_invoice_after_first() {
 
 #[tokio::test]
 async fn bark_check_lightning_payment_twice_succeeds() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("lightningd/bark_check_lightning_payment_twice_succeeds").await;
 
 	let lightning = ctx.new_lightning_setup("lightningd").await;
@@ -536,7 +534,6 @@ async fn bark_can_receive_lightning(
 	assert!(!vtxos.iter().any(|v| matches!(v.state, VtxoStateInfo::Locked { .. })),
 		"should not be any locked vtxo left");
 
-	require_bark_version!(> "0.1.3");
 	let invoice_info = bark.bolt11_invoice_with_description(pay_amount, description).await;
 	let invoice = Invoice::from_str(&invoice_info.invoice).unwrap();
 	let _ = bark.lightning_receive_status(&invoice).await.unwrap();
@@ -900,8 +897,6 @@ async fn bark_can_revoke_on_intra_ark_send_when_receiver_leaves() {
 /// spendable across both wallets never exceeds what they funded.
 #[tokio::test]
 async fn intra_ark_revoke_then_claim_does_not_drain_server() {
-	require_bark_version!(>= "0.3.0");
-
 	let ctx = TestContext::new("lightningd/intra_ark_revoke_then_claim_does_not_drain_server").await;
 
 	let lightning = ctx.new_lightning_setup("lightningd").await;
@@ -1007,8 +1002,6 @@ async fn intra_ark_revoke_then_claim_does_not_drain_server() {
 /// of the vtxopool, and ate the difference.
 #[tokio::test]
 async fn intra_ark_forged_invoice_does_not_drain_server() {
-	require_bark_version!(>= "0.3.0");
-
 	let ctx = TestContext::new("lightningd/intra_ark_forged_invoice_does_not_drain_server").await;
 
 	let lightning = ctx.new_lightning_setup("lightningd").await;
@@ -1655,8 +1648,6 @@ async fn stress_test_track_all_stream() {
 /// leading to orphaned wallet state.
 #[tokio::test]
 async fn concurrent_payment_attempts_same_invoice() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("lightningd/concurrent_payment_attempts_same_invoice").await;
 
 	let lightning = ctx.new_lightning_setup("lightningd").await;

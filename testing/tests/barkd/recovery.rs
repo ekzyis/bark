@@ -1,6 +1,6 @@
 use ark::{ProtocolEncoding, Vtxo, VtxoId};
 use ark::vtxo::Full;
-use ark_testing::{btc, require_bark_version, sat, TestContext};
+use ark_testing::{btc, sat, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::daemon::captaind::{self, ArkClient, MailboxClient};
 use bark_json::primitives::VtxoStateInfo;
@@ -417,7 +417,6 @@ async fn recovered_wallet_is_empty_when_fully_spent() {
 async fn recovered_wallet_skips_exited_vtxo() {
 	// The daemon's background exit auto-progress (run_exits) is required to
 	// drive the CPFP broadcast to completion.
-	require_bark_version!(> "0.2.0");
 
 	let ctx = TestContext::new("barkd/recovered_wallet_skips_exited_vtxo").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;

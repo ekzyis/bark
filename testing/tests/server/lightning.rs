@@ -130,8 +130,6 @@ async fn server_settles_invoice_from_on_chain_htlc_preimage(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	require_bark_version!(> "0.1.4");
-
 	// Block cooperative settlement so the only path to settle
 	// the hold invoice is via on-chain preimage extraction.
 	#[derive(Clone)]
@@ -1033,8 +1031,6 @@ async fn should_refuse_paying_invoice_whose_amount_is_higher_than_htlcs() {
 
 #[tokio::test]
 async fn should_refuse_ln_pay_input_vtxo_that_is_being_exited() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("server/should_refuse_ln_pay_input_vtxo_that_is_being_exited").await;
 
 	trace!("Start lightningd-1");

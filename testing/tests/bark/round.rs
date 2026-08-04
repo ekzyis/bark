@@ -308,8 +308,6 @@ async fn delegated_refresh_must_not_leave_server_trace_on_failure() {
 	//! forfeits exactly our VTXO as a tracked refresh) or it fails with no
 	//! server-side trace (the triggered round sits out with no payments).
 
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/delegated_refresh_must_not_leave_server_trace_on_failure").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
@@ -480,8 +478,6 @@ async fn stepwise_round() {
 	//! this test tests that the bark rust api can be used to participate
 	//! in rounds stepwise by manually feeding events into the wallet
 
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/stepwise_round").await;
 	let srv = ctx.captaind("server").cfg(|cfg| {
 		cfg.round_interval = Duration::from_secs(3600);
@@ -581,8 +577,6 @@ async fn stepwise_round() {
 
 #[tokio::test]
 async fn multiple_round_participations_dont_race() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/multiple_round_participations_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
@@ -646,8 +640,6 @@ async fn multiple_round_participations_dont_race() {
 
 #[tokio::test]
 async fn refresh_vtxos_and_participate_ongoing_rounds_dont_race() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/refresh_vtxos_and_participate_ongoing_rounds_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
@@ -712,8 +704,6 @@ async fn refresh_vtxos_and_participate_ongoing_rounds_dont_race() {
 /// (participate_ongoing_rounds locks the round state).
 #[tokio::test]
 async fn participate_round_and_progress_pending_dont_race() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/participate_round_and_progress_pending_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;
@@ -795,8 +785,6 @@ async fn participate_round_and_progress_pending_dont_race() {
 /// on the same round state (participate_ongoing_rounds locks the round state).
 #[tokio::test]
 async fn participate_round_and_event_stream_processing_dont_race() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("bark/participate_round_and_event_stream_processing_dont_race").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
 	let bark = ctx.bark("bark", &srv).funded(sat(1_000_000)).create().await;

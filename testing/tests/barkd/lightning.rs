@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ark_testing::{btc, lightning_test, require_bark_version, sat, Captaind, TestContext};
+use ark_testing::{btc, lightning_test, sat, Captaind, TestContext};
 use ark_testing::constants::BOARD_CONFIRMATIONS;
 use ark_testing::context::LightningPaymentSetup;
 
@@ -17,10 +17,6 @@ async fn ln_receive_via_mailbox(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	// Requires daemon_manual_sync config and POST /sync/mailbox endpoint,
-	// neither of which exist in 0.1.3 or earlier.
-	require_bark_version!(> "0.1.3");
-
 	srv.wait_for_vtxopool(&ctx).await;
 
 	// barkd in manual-sync mode: no startup sync, no periodic sync, no
