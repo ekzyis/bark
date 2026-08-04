@@ -349,7 +349,9 @@ dependencies = [
  "lightning",
  "lightning-background-processor",
  "lightning-net-tokio",
+ "lightning-rapid-gossip-sync",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

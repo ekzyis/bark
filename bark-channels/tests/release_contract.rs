@@ -17,13 +17,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bitcoin::{Amount, OutPoint as BitcoinOutPoint};
-use lightning::events::bump_transaction::{BumpTransactionEvent, BumpTransactionEventHandler, Wallet};
+use lightning::events::bump_transaction::{
+	BumpTransactionEvent, BumpTransactionEventHandler, Wallet, WalletSource,
+};
 use lightning::events::{ClosureReason, Event};
 use lightning::ln::channelmanager::{PaymentId, RecipientOnionFields, Retry};
 use lightning::routing::router::{Path, PaymentParameters, Route, RouteHop, RouteParameters};
 use lightning::types::features::{ChannelFeatures, NodeFeatures};
+use lightning::util::persist::{
+	CHANNEL_MANAGER_PERSISTENCE_KEY, CHANNEL_MANAGER_PERSISTENCE_PRIMARY_NAMESPACE,
+	CHANNEL_MANAGER_PERSISTENCE_SECONDARY_NAMESPACE,
+};
+use tokio_util::sync::CancellationToken;
 
-use common::TestWalletSource;
+use common::{MemoryKVStore, TestWalletSource};
 
 /// Manual-funding open, gated on the zero-fee-commitment channel type being
 /// negotiated on both sides, all the way through to a ready, usable channel
@@ -64,6 +71,12 @@ async fn test_manual_funding_zero_fee_commitments_open() {
 		.expect("server ChannelDetails.channel_type present once ready");
 	assert!(client_channel_type.supports_anchor_zero_fee_commitments());
 	assert!(server_channel_type.supports_anchor_zero_fee_commitments());
+
+	// The negotiated type must be EXACTLY the designated type, on both
+	// sides' views -- this is what the server's admission gate will compare
+	// against, so the gate provably accepts what real negotiation produces.
+	assert!(bark_channels::config::is_designated_channel_type(&client_channel_type));
+	assert!(bark_channels::config::is_designated_channel_type(&server_channel_type));
 }
 
 /// The load-bearing pin: `ChannelReady` (and channel usability) is strictly
@@ -385,7 +398,12 @@ async fn test_force_close_bump_and_htlc_resolution() {
 	);
 
 	let wallet_source = Arc::new(TestWalletSource::new(0x20, &[1_000_000, 1_000_000]));
-	let wallet = Arc::new(Wallet::new(wallet_source.clone(), client.logger.clone()));
+	// The erased-seam `Wallet` type wants the source and logger as trait
+	// objects, so coerce at construction.
+	let wallet = Arc::new(Wallet::new(
+		wallet_source.clone() as Arc<dyn WalletSource + Send + Sync>,
+		client.logger.clone() as bark_channels::node::NodeLogger,
+	));
 	let bump_handler: common::MyBumpTransactionEventHandler = BumpTransactionEventHandler::new(
 		client.broadcaster.clone(),
 		wallet,
@@ -925,17 +943,16 @@ async fn test_peers_disagree_on_scid_position() {
 
 	// The NEGOTIATED channel type's own `option_scid_alias` bit (distinct
 	// from the always-on per-`ChannelDetails` alias fields above) reflects
-	// whatever this harness actually ships: we never set
-	// `negotiate_scid_privacy` (and deliberately do not flip it just to
-	// make this assertion come out differently -- that would change what's
-	// under test elsewhere), so the negotiated type does NOT claim it, even
-	// though both sides still hand out and honor aliases unconditionally at
-	// the `ChannelDetails` level as asserted above.
+	// what the production `UserConfig` ships: `negotiate_scid_privacy` is
+	// set (a virtual funding has no canonical chain position, so no wire
+	// reference may ride the real SCID), so the negotiated type claims it --
+	// and the assertions around this one show the aliases carrying every
+	// reference while each side's real SCID stays local fiction.
 	let client_channel_type =
 		client_channel.channel_type.as_ref().expect("channel_type present once ready");
 	assert!(
-		!client_channel_type.supports_scid_privacy(),
-		"this harness never negotiates the option_scid_alias channel type"
+		client_channel_type.supports_scid_privacy(),
+		"the production config negotiates the option_scid_alias channel type"
 	);
 
 	// The value client uses to route OUTBOUND through this channel is,
@@ -1196,4 +1213,191 @@ async fn test_virtual_confirmation_at_historical_height() {
 	assert_eq!(server.channel_manager.list_usable_channels().len(), 1);
 
 	common::send_and_claim_payment(&mut client, &mut server, 1_000_000).await;
+}
+
+/// The production event driver (`bark_channels::driver::run`, composing
+/// `lightning-background-processor`'s async processor) can be a node's whole
+/// background life. With the server's hand-rolled pump stopped, the driver
+/// alone carries an open to readiness on both sides, moves payments in both
+/// directions (pinning that the processor drives pending HTLC forwards and
+/// peer events itself), persists the singleton manager blob through the
+/// async `KVStore`, and returns `Ok` promptly when the shutdown token
+/// cancels.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_background_processor_drives_node() {
+	let (mut client, mut server, mut chain) = common::setup_two_nodes().await;
+
+	// The server switches from the harness pump to the production driver.
+	server.stop_pump().await;
+	let store = Arc::new(MemoryKVStore::new());
+	let shutdown = CancellationToken::new();
+	let driver = tokio::spawn(bark_channels::driver::run(
+		store.clone() as bark_channels::driver::ManagerStore,
+		server.driver_event_forwarder(),
+		server.channel_manager.clone(),
+		server.chain_monitor.clone(),
+		server.peer_manager.clone(),
+		server.logger.clone() as bark_channels::node::NodeLogger,
+		shutdown.clone(),
+	));
+
+	// Open to readiness on both sides, entirely driver-driven on the server.
+	let artifacts =
+		common::open_and_confirm_channel(&mut client, &mut server, &mut chain, 1_000_000, 0, 0x61)
+			.await;
+	let funding_height = chain.height();
+
+	// Payments in both directions (within the default 10% in-flight cap):
+	// the second leg has the driver-driven node SENDING, the first has it
+	// claiming.
+	common::send_and_claim_payment(&mut client, &mut server, 50_000_000).await;
+	common::send_and_claim_payment(&mut server, &mut client, 20_000_000).await;
+
+	// The driver persisted the manager blob through the async KVStore.
+	common::wait_until(
+		|| {
+			store
+				.get(
+					CHANNEL_MANAGER_PERSISTENCE_PRIMARY_NAMESPACE,
+					CHANNEL_MANAGER_PERSISTENCE_SECONDARY_NAMESPACE,
+					CHANNEL_MANAGER_PERSISTENCE_KEY,
+				)
+				.is_some()
+		},
+		Duration::from_secs(10),
+	)
+	.await;
+	assert!(store.num_writes() > 0);
+
+	// Quiesce the transport BEFORE pinning shutdown: the exit-path manager
+	// snapshot happens at cancellation, so peer traffic still trickling in
+	// during the gated window below (e.g. a lagging final revoke_and_ack)
+	// would advance the monitors past the blob the reload uses -- the
+	// quiesce-before-snapshot contract, exercised for real.
+	server.quiesce().await;
+
+	// Manager persistence is genuinely asynchronous and the driver's exit
+	// path AWAITS one final manager write: hold the store's write gate,
+	// cancel, and the driver must stay alive until that write completes --
+	// "the loop exited" never implies "the manager is durable" until the
+	// store says so.
+	let gate = store.hold_writes().await;
+	shutdown.cancel();
+	tokio::time::sleep(Duration::from_millis(300)).await;
+	assert!(
+		!driver.is_finished(),
+		"driver must not report done while its final manager write is still in flight"
+	);
+	drop(gate);
+
+	// With the gate released, the driver's life ends cleanly.
+	let result = tokio::time::timeout(Duration::from_secs(10), driver)
+		.await
+		.expect("driver should exit promptly once the shutdown token cancels")
+		.expect("driver task should not panic");
+	result.expect("driver should exit Ok on shutdown");
+
+	// The blob the driver wrote is a valid reload source: restart the
+	// server from it (monitors from its own persister), re-feed the same
+	// funding confirmation at the same position, reconnect, and a fresh
+	// payment still completes -- the restart lifecycle composed with the
+	// driver's persistence.
+	let blob = store
+		.get(
+			CHANNEL_MANAGER_PERSISTENCE_PRIMARY_NAMESPACE,
+			CHANNEL_MANAGER_PERSISTENCE_SECONDARY_NAMESPACE,
+			CHANNEL_MANAGER_PERSISTENCE_KEY,
+		)
+		.expect("manager blob present after shutdown");
+	let mut server = server.restart_from_manager_bytes(&client, blob).await;
+	chain.refeed_to(&server, funding_height, &[(1, &artifacts.bridge_tx)]);
+	server.start_pump();
+	common::reconnect(&mut client, &mut server).await;
+	common::send_and_claim_payment(&mut client, &mut server, 10_000_000).await;
+}
+
+/// `node::reload` is fail-fast and total: corrupt persisted bytes must
+/// panic -- continuing with a fresh manager would silently drop the
+/// justice monitors -- and an honest reload re-registers EVERY persisted
+/// monitor with the fresh chain monitor before returning, dormant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_reload_fail_fast_and_watches_every_monitor() {
+	let (mut client, mut server, mut chain) = common::setup_two_nodes().await;
+
+	// Two channels with real state, so the reload has two monitors to
+	// restore and non-trivial bytes to corrupt.
+	let chan_a =
+		common::open_and_confirm_channel(&mut client, &mut server, &mut chain, 1_000_000, 0, 0x71)
+			.await;
+	let chan_b =
+		common::open_and_confirm_channel(&mut client, &mut server, &mut chain, 800_000, 0, 0x72)
+			.await;
+	common::send_and_claim_payment(&mut client, &mut server, 30_000_000).await;
+
+	// Fully quiesce BOTH transports before snapshotting: stopping the
+	// pumps alone is not quiescence -- the lightning-net-tokio socket
+	// tasks keep processing inbound peer traffic on their own (e.g. a
+	// lagging final revoke_and_ack), which could advance state past the
+	// snapshot.
+	server.quiesce().await;
+	common::wait_until(
+		|| client.peer_manager.list_peers().is_empty(),
+		Duration::from_secs(10),
+	)
+	.await;
+	client.quiesce().await;
+	let manager_bytes = bark_channels::node::serialize_channel_manager(&server.channel_manager);
+	let monitor_bytes: Vec<Vec<u8>> =
+		server.persister.all_serialized().into_iter().map(|(_, bytes)| bytes).collect();
+	assert_eq!(monitor_bytes.len(), 2, "one persisted monitor per channel");
+
+	let reload_with = |manager: Vec<u8>, monitors: Vec<Vec<u8>>| {
+		let sequencer = Arc::new(std::sync::atomic::AtomicU64::new(0));
+		bark_channels::node::reload(
+			bark_channels::node::Seams {
+				broadcaster: Arc::new(common::CaptureBroadcaster::new(sequencer)),
+				fee_estimator: Arc::new(common::TestFeeEstimator),
+				logger: Arc::new(common::TestLogger::new("reload")),
+				persist: Arc::new(common::InMemoryPersist::new()),
+			},
+			Arc::new(lightning::sign::KeysManager::new(&[0x02; 32], 2, 0, false)),
+			common::base_user_config(1),
+			bitcoin::Network::Regtest,
+			&manager,
+			monitors,
+			common::CURRENT_TIMESTAMP,
+			&[0x02; 32],
+		)
+	};
+
+	// Corrupt manager bytes: reload must panic, not limp on.
+	let mut corrupt_manager = manager_bytes.clone();
+	corrupt_manager.truncate(corrupt_manager.len() / 2);
+	let monitors = monitor_bytes.clone();
+	let result = common::catch_panic_quietly(AssertUnwindSafe(|| {
+		reload_with(corrupt_manager, monitors)
+	}));
+	assert!(result.is_err(), "corrupt ChannelManager bytes must panic the reload");
+
+	// One corrupt monitor among good ones: same fail-fast.
+	let mut corrupt_monitors = monitor_bytes.clone();
+	let half = corrupt_monitors[0].len() / 2;
+	corrupt_monitors[0].truncate(half);
+	let manager = manager_bytes.clone();
+	let result = common::catch_panic_quietly(AssertUnwindSafe(|| {
+		reload_with(manager, corrupt_monitors)
+	}));
+	assert!(result.is_err(), "a corrupt ChannelMonitor must panic the reload");
+
+	// The honest reload restores BOTH channels, watches BOTH monitors, and
+	// broadcasts nothing (dormant).
+	let handles = reload_with(manager_bytes, monitor_bytes);
+	assert_eq!(handles.chain_monitor.list_monitors().len(), 2);
+	let ids: HashSet<_> = handles
+		.channel_manager
+		.list_channels()
+		.into_iter()
+		.map(|c| c.channel_id)
+		.collect();
+	assert!(ids.contains(&chan_a.channel_id) && ids.contains(&chan_b.channel_id));
 }

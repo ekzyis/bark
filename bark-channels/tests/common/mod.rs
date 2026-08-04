@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::Cursor;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,29 +25,27 @@ use bitcoin::{
 	Transaction, TxIn, TxOut, Txid, WPubkeyHash, WScriptHash, Witness,
 };
 
-use lightning::chain::chainmonitor::{ChainMonitor, Persist};
+use lightning::chain::chainmonitor::Persist;
 use lightning::chain::chaininterface::{BroadcasterInterface, ConfirmationTarget, FeeEstimator};
 use lightning::chain::channelmonitor::{ChannelMonitor, ChannelMonitorUpdate};
 use lightning::chain::transaction::OutPoint as LdkOutPoint;
-use lightning::chain::{BestBlock, ChannelMonitorUpdateStatus, Confirm, Filter, Watch};
-use lightning::events::bump_transaction::{BumpTransactionEventHandler, Utxo, Wallet, WalletSource};
+use lightning::chain::{BestBlock, ChannelMonitorUpdateStatus, Confirm};
+use lightning::events::bump_transaction::{Utxo, WalletSource};
 use lightning::events::{Event, ReplayEvent};
 use lightning::ln::chan_utils::shared_anchor_script_pubkey;
 use lightning::ln::channelmanager::{
-	ChainParameters, ChannelManager, ChannelManagerReadArgs, PaymentId, RecipientOnionFields, Retry,
+	ChainParameters, PaymentId, RecipientOnionFields, Retry,
 };
-use lightning::ln::peer_handler::{IgnoringMessageHandler, MessageHandler, PeerManager};
 use lightning::ln::types::ChannelId;
-use lightning::onion_message::messenger::DefaultMessageRouter;
 use lightning::routing::gossip::NetworkGraph;
-use lightning::routing::router::{DefaultRouter, PaymentParameters, RouteParameters};
-use lightning::routing::scoring::FixedPenaltyScorer;
-use lightning::sign::{InMemorySigner, KeysManager, NodeSigner, Recipient};
+use lightning::routing::router::{PaymentParameters, RouteParameters};
+use lightning::sign::KeysManager;
 use lightning::types::features::ChannelTypeFeatures;
 use lightning::util::config::UserConfig;
 use lightning::util::logger::{Logger, Record};
-use lightning::util::persist::MonitorName;
-use lightning::util::ser::{ReadableArgs, Writeable};
+use lightning::util::async_poll::AsyncResult;
+use lightning::util::persist::{KVStore, MonitorName};
+use lightning::util::ser::Writeable;
 
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -60,88 +57,17 @@ use tokio::task::JoinHandle;
 pub const CURRENT_TIMESTAMP: u32 = 1_700_000_000;
 
 // ---------------------------------------------------------------------------
-// Type aliases. LDK's node types are generic over every collaborator; naming
-// concrete aliases once here keeps the rest of the harness (and the tests)
-// readable.
+// Node types. The production assembly (`bark_channels::node`) fixes the
+// concrete LDK types over type-erased collaborator seams; this harness
+// injects its test doubles through those seams and keeps the `My*` names
+// the tests read.
 // ---------------------------------------------------------------------------
 
-/// The signer type produced by [`KeysManager`], and thus the `ChannelSigner`
-/// every generic channel-monitor-shaped type below is instantiated with.
-pub type MySigner = InMemorySigner;
-
-/// We never use a chain-filtering source (we feed every confirmation
-/// ourselves), so the `Filter` slot is a never-constructed trait object.
-pub type NoFilter = Arc<dyn Filter + Send + Sync>;
-
-/// This harness's concrete `ChainMonitor`: no chain-filtering source, our
-/// capture-only broadcaster/fee estimator/logger, in-memory persistence, and
-/// `KeysManager` for both entropy and peer-storage encryption.
-pub type MyChainMonitor = ChainMonitor<
-	MySigner,
-	NoFilter,
-	Arc<CaptureBroadcaster>,
-	Arc<TestFeeEstimator>,
-	Arc<TestLogger>,
-	Arc<InMemoryPersist>,
-	Arc<KeysManager>,
->;
-
-/// A scorer with a single fixed per-hop penalty; there is no real network
-/// graph to score competing paths against in this harness.
-pub type MyScorer = Arc<Mutex<FixedPenaltyScorer>>;
-
-/// This harness's concrete pathfinding `Router`, over the (always-empty,
-/// since we never run gossip) shared [`NetworkGraph`].
-pub type MyRouter = DefaultRouter<
-	Arc<NetworkGraph<Arc<TestLogger>>>,
-	Arc<TestLogger>,
-	Arc<KeysManager>,
-	MyScorer,
-	(),
-	FixedPenaltyScorer,
->;
-
-/// This harness's concrete blinded-path/onion-message router.
-pub type MyMessageRouter =
-	DefaultMessageRouter<Arc<NetworkGraph<Arc<TestLogger>>>, Arc<TestLogger>, Arc<KeysManager>>;
-
-/// This harness's concrete `ChannelManager`: one `KeysManager` filling the
-/// entropy/node-signer/signer-provider roles, wired to [`MyChainMonitor`],
-/// [`MyRouter`], and [`MyMessageRouter`].
-pub type MyChannelManager = ChannelManager<
-	Arc<MyChainMonitor>,
-	Arc<CaptureBroadcaster>,
-	Arc<KeysManager>,
-	Arc<KeysManager>,
-	Arc<KeysManager>,
-	Arc<TestFeeEstimator>,
-	Arc<MyRouter>,
-	Arc<MyMessageRouter>,
-	Arc<TestLogger>,
->;
-
-/// This harness's concrete `PeerManager`, fixed to `lightning-net-tokio`'s
-/// `SocketDescriptor` and [`MyChannelManager`] as the only real message
-/// handler -- routing/onion/custom/send-only messages are all ignored.
-pub type MyPeerManager = PeerManager<
-	lightning_net_tokio::SocketDescriptor,
-	Arc<MyChannelManager>,
-	Arc<IgnoringMessageHandler>,
-	Arc<IgnoringMessageHandler>,
-	Arc<TestLogger>,
-	Arc<IgnoringMessageHandler>,
-	Arc<KeysManager>,
-	Arc<IgnoringMessageHandler>,
->;
-
-/// This harness's concrete CPFP/HTLC fee-bumping event handler, backed by a
-/// [`Wallet`] wrapping [`TestWalletSource`].
-pub type MyBumpTransactionEventHandler = BumpTransactionEventHandler<
-	Arc<CaptureBroadcaster>,
-	Arc<Wallet<Arc<TestWalletSource>, Arc<TestLogger>>>,
-	Arc<KeysManager>,
-	Arc<TestLogger>,
->;
+pub use bark_channels::node::Signer as MySigner;
+pub type MyChainMonitor = bark_channels::node::ChainMonitor;
+pub type MyChannelManager = bark_channels::node::ChannelManager;
+pub type MyPeerManager = bark_channels::node::PeerManager;
+pub type MyBumpTransactionEventHandler = bark_channels::node::NodeBumpTransactionEventHandler;
 
 // ---------------------------------------------------------------------------
 // TestLogger
@@ -454,7 +380,7 @@ pub struct Node {
 	/// it, since this harness never runs gossip and always pays over a
 	/// known first-hop channel rather than pathfinding through the graph.
 	#[allow(dead_code)]
-	pub network_graph: Arc<NetworkGraph<Arc<TestLogger>>>,
+	pub network_graph: Arc<NetworkGraph<bark_channels::node::NodeLogger>>,
 	pub events: mpsc::UnboundedReceiver<Event>,
 	/// The sequence number stamped on the most recently observed
 	/// `Event::ChannelClosed` for this node (shared numbering with
@@ -522,6 +448,23 @@ impl Node {
 		);
 		*guard = Some(handle);
 		self.channel_manager.timer_tick_occurred();
+	}
+
+	/// An event handler for `bark_channels::driver::run` that forwards every
+	/// event into this node's test-facing `events` channel -- the same
+	/// channel (and the same sequence stamping) the pump feeds, so every
+	/// `expect_event!`-style helper works unchanged for a node running the
+	/// production driver instead of the pump.
+	pub fn driver_event_forwarder(
+		&self,
+	) -> impl Fn(Event) -> std::future::Ready<Result<(), ReplayEvent>> + Send + Sync + use<> {
+		let sequencer = self.sequencer.clone();
+		let last_channel_closed_seq = self.last_channel_closed_seq.clone();
+		let tx = self.event_tx.clone();
+		move |event| {
+			stamp_and_send(&sequencer, &last_channel_closed_seq, &tx, event);
+			std::future::ready(Ok(()))
+		}
 	}
 
 	/// Stops this node's background pump and waits for it to actually
@@ -600,6 +543,24 @@ impl Node {
 	/// then re-establish the TCP connection (see [`reconnect`]) -- in that
 	/// order.
 	pub async fn restart_from_persisted(self, peer: &Node) -> Node {
+		self.restart_with_manager_bytes(peer, None).await
+	}
+
+	/// Like [`Self::restart_from_persisted`], but reloading the
+	/// `ChannelManager` from caller-provided bytes -- e.g. the blob the
+	/// production driver persisted through its `KVStore` -- instead of
+	/// serializing the live manager at quiesce time. The monitors still come
+	/// from this node's own persister; a manager blob slightly older than
+	/// the monitors is exactly the crash shape LDK reload supports.
+	pub async fn restart_from_manager_bytes(
+		self, peer: &Node, channel_manager_bytes: Vec<u8>,
+	) -> Node {
+		self.restart_with_manager_bytes(peer, Some(channel_manager_bytes)).await
+	}
+
+	async fn restart_with_manager_bytes(
+		self, peer: &Node, manager_bytes_override: Option<Vec<u8>>,
+	) -> Node {
 		// 1. Quiesce THIS node completely: stop+await its pump first, then
 		// disconnect and await its own socket task.
 		self.quiesce().await;
@@ -617,7 +578,9 @@ impl Node {
 		// 3. Only now, fully quiesced on both sides, snapshot everything
 		// persisted, and everything needed to reconstruct an equivalent
 		// `KeysManager` identity.
-		let channel_manager_bytes = self.channel_manager.encode();
+		let channel_manager_bytes = manager_bytes_override.unwrap_or_else(|| {
+			bark_channels::node::serialize_channel_manager(&self.channel_manager)
+		});
 		let monitor_bytes = self.persister.all_serialized();
 		assert!(
 			!monitor_bytes.is_empty(),
@@ -633,8 +596,11 @@ impl Node {
 
 		// 4. Fresh collaborators -- a real restart gets a fresh process, a
 		// fresh broadcaster/logger/fee estimator, and a fresh (empty until
-		// we deserialize into it) persister and chain monitor. Only the
-		// `KeysManager` inputs matter for reconstructing the same identity.
+		// the reload deserializes into it) persister and chain monitor. Only
+		// the `KeysManager` inputs matter for reconstructing the same
+		// identity; `bark_channels::node::reload` documents the bumped
+		// starting-time contract, deserializes fail-fast, and re-watches
+		// every monitor before returning.
 		let logger = Arc::new(TestLogger::new(name));
 		let keys_manager = Arc::new(KeysManager::new(
 			&[seed_byte; 32],
@@ -643,92 +609,22 @@ impl Node {
 			false,
 		));
 		let broadcaster = Arc::new(CaptureBroadcaster::new(sequencer.clone()));
-		let fee_estimator = Arc::new(TestFeeEstimator);
 		let persister = Arc::new(InMemoryPersist::new());
-		let network_graph = Arc::new(NetworkGraph::new(Network::Regtest, logger.clone()));
-		let scorer: MyScorer = Arc::new(Mutex::new(FixedPenaltyScorer::with_penalty(0)));
-		let router = Arc::new(DefaultRouter::new(
-			network_graph.clone(),
-			logger.clone(),
-			keys_manager.clone(),
-			scorer,
-			(),
-		));
-		let message_router =
-			Arc::new(DefaultMessageRouter::new(network_graph.clone(), keys_manager.clone()));
-
-		let chain_monitor: Arc<MyChainMonitor> = Arc::new(ChainMonitor::new(
-			None,
-			broadcaster.clone(),
-			logger.clone(),
-			fee_estimator.clone(),
-			persister.clone(),
-			keys_manager.clone(),
-			keys_manager.get_peer_storage_key(),
-		));
-
-		// 5. Deserialize every monitor first, since `ChannelManagerReadArgs`
-		// needs `&ChannelMonitor` references into them.
-		let mut monitors: Vec<ChannelMonitor<MySigner>> = Vec::with_capacity(monitor_bytes.len());
-		for (_name, bytes) in &monitor_bytes {
-			let (_block_hash, monitor): (BlockHash, ChannelMonitor<MySigner>) =
-				ReadableArgs::read(
-					&mut Cursor::new(bytes.as_slice()),
-					(keys_manager.as_ref(), keys_manager.as_ref()),
-				)
-				.expect("deserialize ChannelMonitor");
-			monitors.push(monitor);
-		}
-
-		// 6. Deserialize the ChannelManager, wired to the fresh
-		// collaborators above. Per `ChannelManagerReadArgs`'s own doc, this
-		// does NOT register the monitors with `chain_monitor` -- that's on
-		// us, immediately below.
-		let (_block_hash, channel_manager): (BlockHash, Arc<MyChannelManager>) = {
-			let monitor_refs: Vec<&ChannelMonitor<MySigner>> = monitors.iter().collect();
-			let read_args = ChannelManagerReadArgs::new(
-				keys_manager.clone(),
-				keys_manager.clone(),
-				keys_manager.clone(),
-				fee_estimator.clone(),
-				chain_monitor.clone(),
-				broadcaster.clone(),
-				router.clone(),
-				message_router.clone(),
-				logger.clone(),
-				user_config.clone(),
-				monitor_refs,
-			);
-			ReadableArgs::read(&mut Cursor::new(channel_manager_bytes.as_slice()), read_args)
-				.expect("deserialize ChannelManager")
-		};
-
-		for monitor in monitors {
-			let channel_id = monitor.channel_id();
-			chain_monitor.watch_channel(channel_id, monitor).expect("watch_channel on reload");
-		}
-
-		let node_id = keys_manager.get_node_id(Recipient::Node).expect("node id");
-
-		// Fixed, deterministic values stand in for a CSPRNG and a strictly
-		// increasing wall-clock counter here -- fine for a reproducible
-		// test harness, never acceptable in production (see the matching
-		// note on `PeerManager::new` in `build_node`).
-		let msg_handler = MessageHandler {
-			chan_handler: channel_manager.clone(),
-			route_handler: Arc::new(IgnoringMessageHandler {}),
-			onion_message_handler: Arc::new(IgnoringMessageHandler {}),
-			custom_message_handler: Arc::new(IgnoringMessageHandler {}),
-			send_only_message_handler: Arc::new(IgnoringMessageHandler {}),
-		};
-		let ephemeral_bytes = [seed_byte; 32];
-		let peer_manager: Arc<MyPeerManager> = Arc::new(PeerManager::new(
-			msg_handler,
+		let handles = bark_channels::node::reload(
+			bark_channels::node::Seams {
+				broadcaster: broadcaster.clone(),
+				fee_estimator: Arc::new(TestFeeEstimator),
+				logger: logger.clone(),
+				persist: persister.clone(),
+			},
+			keys_manager,
+			user_config.clone(),
+			Network::Regtest,
+			&channel_manager_bytes,
+			monitor_bytes.into_iter().map(|(_name, bytes)| bytes),
 			CURRENT_TIMESTAMP,
-			&ephemeral_bytes,
-			logger.clone(),
-			keys_manager.clone(),
-		));
+			&[seed_byte; 32],
+		);
 
 		let (event_tx, events) = mpsc::unbounded_channel();
 
@@ -737,15 +633,15 @@ impl Node {
 		// must follow from here.
 		Node {
 			name,
-			node_id,
-			channel_manager,
-			chain_monitor,
-			peer_manager,
-			keys_manager,
+			node_id: handles.node_id,
+			channel_manager: handles.channel_manager,
+			chain_monitor: handles.chain_monitor,
+			peer_manager: handles.peer_manager,
+			keys_manager: handles.keys_manager,
 			broadcaster,
 			persister,
 			logger,
-			network_graph,
+			network_graph: handles.network_graph,
 			events,
 			last_channel_closed_seq: Arc::new(Mutex::new(None)),
 			sequencer,
@@ -769,82 +665,39 @@ fn build_node(
 		Arc::new(KeysManager::new(&[seed_byte; 32], starting_time_secs, starting_time_nanos, false));
 	let sequencer = Arc::new(AtomicU64::new(0));
 	let broadcaster = Arc::new(CaptureBroadcaster::new(sequencer.clone()));
-	let fee_estimator = Arc::new(TestFeeEstimator);
 	let persister = Arc::new(InMemoryPersist::new());
-	let network_graph = Arc::new(NetworkGraph::new(Network::Regtest, logger.clone()));
-	let scorer: MyScorer = Arc::new(Mutex::new(FixedPenaltyScorer::with_penalty(0)));
-	let router = Arc::new(DefaultRouter::new(
-		network_graph.clone(),
-		logger.clone(),
-		keys_manager.clone(),
-		scorer,
-		(),
-	));
-	let message_router =
-		Arc::new(DefaultMessageRouter::new(network_graph.clone(), keys_manager.clone()));
 
-	let chain_monitor: Arc<MyChainMonitor> = Arc::new(ChainMonitor::new(
-		None,
-		broadcaster.clone(),
-		logger.clone(),
-		fee_estimator.clone(),
-		persister.clone(),
-		keys_manager.clone(),
-		keys_manager.get_peer_storage_key(),
-	));
-
-	let channel_manager = Arc::new(ChannelManager::new(
-		fee_estimator.clone(),
-		chain_monitor.clone(),
-		broadcaster.clone(),
-		router.clone(),
-		message_router.clone(),
-		logger.clone(),
-		keys_manager.clone(),
-		keys_manager.clone(),
-		keys_manager.clone(),
+	// Fixed, deterministic timestamp and ephemeral bytes are exactly what a
+	// reproducible test harness wants; `bark_channels::node::build`'s doc is
+	// explicit that production callers must pass a real wall-clock reading
+	// and CSPRNG output instead.
+	let handles = bark_channels::node::build(
+		bark_channels::node::Seams {
+			broadcaster: broadcaster.clone(),
+			fee_estimator: Arc::new(TestFeeEstimator),
+			logger: logger.clone(),
+			persist: persister.clone(),
+		},
+		keys_manager,
 		user_config.clone(),
 		ChainParameters { network: Network::Regtest, best_block },
 		CURRENT_TIMESTAMP,
-	));
-
-	let node_id = keys_manager.get_node_id(Recipient::Node).expect("node id");
-
-	// `ephemeral_bytes` seeds `PeerManager`'s noise-handshake ephemeral key
-	// generation and `CURRENT_TIMESTAMP` seeds a couple of monotonic
-	// counters; fixed, deterministic values for both are exactly what a
-	// reproducible test harness wants, but neither is a substitute for a
-	// real CSPRNG and a strictly-increasing wall-clock reading in
-	// production.
-	let msg_handler = MessageHandler {
-		chan_handler: channel_manager.clone(),
-		route_handler: Arc::new(IgnoringMessageHandler {}),
-		onion_message_handler: Arc::new(IgnoringMessageHandler {}),
-		custom_message_handler: Arc::new(IgnoringMessageHandler {}),
-		send_only_message_handler: Arc::new(IgnoringMessageHandler {}),
-	};
-	let ephemeral_bytes = [seed_byte; 32];
-	let peer_manager: Arc<MyPeerManager> = Arc::new(PeerManager::new(
-		msg_handler,
-		CURRENT_TIMESTAMP,
-		&ephemeral_bytes,
-		logger.clone(),
-		keys_manager.clone(),
-	));
+		&[seed_byte; 32],
+	);
 
 	let (event_tx, events) = mpsc::unbounded_channel();
 
 	let node = Node {
 		name,
-		node_id,
-		channel_manager,
-		chain_monitor,
-		peer_manager,
-		keys_manager,
+		node_id: handles.node_id,
+		channel_manager: handles.channel_manager,
+		chain_monitor: handles.chain_monitor,
+		peer_manager: handles.peer_manager,
+		keys_manager: handles.keys_manager,
 		broadcaster,
 		persister,
 		logger,
-		network_graph,
+		network_graph: handles.network_graph,
 		events,
 		last_channel_closed_seq: Arc::new(Mutex::new(None)),
 		sequencer,
@@ -927,16 +780,10 @@ fn spawn_event_pump(
 	})
 }
 
-/// Builds a `UserConfig` with the settings every test in this suite needs:
-/// manual inbound-channel acceptance (mandatory for zero-fee commitments)
-/// and zero-fee-commitment negotiation. `minimum_depth` is only meaningful
-/// for whichever side ends up being the channel *acceptor*.
-pub fn base_user_config(acceptor_minimum_depth: u32) -> UserConfig {
-	let mut config = UserConfig { manually_accept_inbound_channels: true, ..Default::default() };
-	config.channel_handshake_config.negotiate_anchor_zero_fee_commitments = true;
-	config.channel_handshake_config.minimum_depth = acceptor_minimum_depth;
-	config
-}
+/// Every node in this suite runs the production `UserConfig`, so what the
+/// tests pin is what ships: zero-fee-commitment negotiation, manual accept,
+/// `option_scid_alias` negotiation, no announcement, no forwarding.
+pub use bark_channels::config::base_user_config;
 
 /// Spins up a `client` and a `server` node wired together over a real
 /// localhost TCP socket, and returns them plus a fresh [`SyntheticChain`]
@@ -1750,4 +1597,123 @@ pub async fn send_and_claim_payment(client: &mut Node, server: &mut Node, amount
 
 	expect_event!(server.events, Duration::from_secs(10), Event::PaymentClaimed { .. });
 	expect_event!(client.events, Duration::from_secs(10), Event::PaymentSent { .. });
+}
+
+// ---------------------------------------------------------------------------
+// MemoryKVStore
+// ---------------------------------------------------------------------------
+
+/// An in-memory async [`KVStore`] double for the background driver's
+/// manager persistence. Writes mutate the map inside their returned future
+/// (not at call time) and acquire the write gate first, so a test holding
+/// [`Self::hold_writes`] pins genuinely-asynchronous completion. The
+/// trait's same-key ordering contract is honored by call-time generations:
+/// a write or removal issued earlier never clobbers one issued later, no
+/// matter which future completes first.
+type KvEntries = Arc<Mutex<HashMap<(String, String, String), (u64, Option<Vec<u8>>)>>>;
+
+pub struct MemoryKVStore {
+	// key -> (generation of the newest applied call, its value; None = removed)
+	entries: KvEntries,
+	generations: Arc<AtomicU64>,
+	write_gate: Arc<tokio::sync::RwLock<()>>,
+}
+
+impl MemoryKVStore {
+	pub fn new() -> Self {
+		MemoryKVStore {
+			entries: Arc::new(Mutex::new(HashMap::new())),
+			generations: Arc::new(AtomicU64::new(0)),
+			write_gate: Arc::new(tokio::sync::RwLock::new(())),
+		}
+	}
+
+	pub fn get(&self, primary_namespace: &str, secondary_namespace: &str, key: &str) -> Option<Vec<u8>> {
+		self.entries
+			.lock()
+			.unwrap()
+			.get(&(primary_namespace.to_owned(), secondary_namespace.to_owned(), key.to_owned()))
+			.and_then(|(_, value)| value.clone())
+	}
+
+	/// The number of write/remove calls ISSUED (not necessarily completed;
+	/// completion is what [`Self::get`] observes).
+	pub fn num_writes(&self) -> u64 {
+		self.generations.load(Ordering::SeqCst)
+	}
+
+	fn apply(entries: &KvEntries, key: (String, String, String), generation: u64, value: Option<Vec<u8>>) {
+		let mut entries = entries.lock().unwrap();
+		match entries.get(&key) {
+			Some((newest, _)) if *newest > generation => {}, // stale call, suppressed
+			_ => {
+				entries.insert(key, (generation, value));
+			},
+		}
+	}
+
+	/// Holds every subsequent write mid-flight until the returned guard
+	/// drops: in-flight write futures stay pending, nothing mutates. Lets
+	/// a test pin that a caller genuinely awaits write completion rather
+	/// than treating the call itself as durability.
+	pub async fn hold_writes(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+		self.write_gate.clone().write_owned().await
+	}
+}
+
+impl KVStore for MemoryKVStore {
+	fn read(
+		&self, primary_namespace: &str, secondary_namespace: &str, key: &str,
+	) -> AsyncResult<'static, Vec<u8>, lightning::io::Error> {
+		let res = self.get(primary_namespace, secondary_namespace, key).ok_or_else(|| {
+			lightning::io::Error::new(lightning::io::ErrorKind::NotFound, "no such key")
+		});
+		Box::pin(std::future::ready(res))
+	}
+
+	fn write(
+		&self, primary_namespace: &str, secondary_namespace: &str, key: &str, buf: Vec<u8>,
+	) -> AsyncResult<'static, (), lightning::io::Error> {
+		// Generation assigned at CALL time (the trait's ordering contract
+		// is over call order); applied inside the future.
+		let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
+		let entries = self.entries.clone();
+		let gate = self.write_gate.clone();
+		let key = (primary_namespace.to_owned(), secondary_namespace.to_owned(), key.to_owned());
+		Box::pin(async move {
+			let _open = gate.read_owned().await;
+			Self::apply(&entries, key, generation, Some(buf));
+			Ok(())
+		})
+	}
+
+	fn remove(
+		&self, primary_namespace: &str, secondary_namespace: &str, key: &str, _lazy: bool,
+	) -> AsyncResult<'static, (), lightning::io::Error> {
+		let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
+		let entries = self.entries.clone();
+		let gate = self.write_gate.clone();
+		let key = (primary_namespace.to_owned(), secondary_namespace.to_owned(), key.to_owned());
+		Box::pin(async move {
+			let _open = gate.read_owned().await;
+			Self::apply(&entries, key, generation, None);
+			Ok(())
+		})
+	}
+
+	fn list(
+		&self, primary_namespace: &str, secondary_namespace: &str,
+	) -> AsyncResult<'static, Vec<String>, lightning::io::Error> {
+		let keys = self
+			.entries
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|((p, s, _), (_, value))| {
+				p == primary_namespace && s == secondary_namespace && value.is_some()
+			})
+			.map(|((_, _, k), _)| k.clone())
+			.collect();
+		Box::pin(std::future::ready(Ok(keys)))
+	}
 }
