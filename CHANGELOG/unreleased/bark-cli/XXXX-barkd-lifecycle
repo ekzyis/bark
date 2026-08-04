@@ -1,0 +1,12 @@
+- `barkd` guarantees one daemon per datadir
+  barkd now takes an exclusive lock on `barkd.lock` for its process
+  lifetime, so a second barkd on the same datadir fails fast instead of
+  fighting over the wallet; the OS releases the lock even after a
+  crash, and the running daemon's pid is stamped in the file. A wallet
+  delete now wipes selectively, keeping the daemon's lock and auth
+  token so running clients keep working without a restart.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
+  - **BREAKING:** `--port 0` is rejected. Nothing reports the actually
+    bound address, so an OS-assigned port would leave the daemon
+    unreachable; barkd listens on the fixed default port (3000) unless
+    one is set explicitly.
