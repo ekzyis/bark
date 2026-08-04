@@ -190,6 +190,12 @@ impl RuntimeManager {
 	pub fn shutdown_signal(&self) -> tokio_util::sync::WaitForCancellationFuture<'_> {
 		self.inner.shutdown.cancelled()
 	}
+
+	/// A child token of the shutdown signal, for components that need an
+	/// owned, cloneable handle (cancelled when shutdown starts).
+	pub fn shutdown_token(&self) -> tokio_util::sync::CancellationToken {
+		self.inner.shutdown.child_token()
+	}
 }
 
 #[cfg(test)]

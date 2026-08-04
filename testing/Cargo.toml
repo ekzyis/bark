@@ -32,6 +32,7 @@ path = "tests/core/mod.rs"
 slow_test = []
 
 [dependencies]
+lightning.workspace = true
 ark-lib = { path = "../lib", features = ["test-util"] }
 bark-server = { path = "../server" }
 bark-server-log = { path = "../server-log" }

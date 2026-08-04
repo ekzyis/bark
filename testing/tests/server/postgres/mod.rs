@@ -1,3 +1,4 @@
+mod channels;
 mod tree;
 
 use std::str::FromStr;

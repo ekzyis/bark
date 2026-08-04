@@ -6,6 +6,7 @@ mod embedded {
 
 mod ban;
 pub mod block;
+mod channels;
 pub mod data_migrations;
 pub mod watchman;
 pub mod intman;
@@ -215,6 +216,14 @@ impl Db {
 		db.run_migrations().await?;
 
 		Ok(db)
+	}
+
+	/// Connect a pool WITHOUT running migrations: for auxiliary pools onto a
+	/// database the primary [`Self::connect`] already migrated (e.g. the
+	/// channels subsystem's dedicated persistence pool).
+	pub async fn connect_pool_only(config: &PostgresConfig) -> anyhow::Result<Self> {
+		let pool = Self::pool_connect(&config.name, config).await?;
+		Ok(Db { pool })
 	}
 
 	pub async fn create(config: &PostgresConfig) -> anyhow::Result<Self> {

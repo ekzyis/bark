@@ -7,6 +7,7 @@
 mod error;
 
 pub mod arkoor;
+pub mod channels;
 pub mod sync;
 pub mod config;
 pub mod database;
@@ -186,6 +187,8 @@ pub struct Server {
 	ephemeral_master_key: Secret<Keypair>,
 	rounds_wallet: InstrumentedLock<PersistedWallet>,
 	watchman_wallet: Option<InstrumentedLock<PersistedWallet>>,
+	/// The channels subsystem (the embedded Lightning node), when enabled.
+	channels: Option<Arc<channels::ChannelsSubsystem>>,
 	bitcoind: BitcoindClient,
 	// NB needs to be Arc so tasks started before Server is constructed can share it
 	sync_manager: Arc<SyncManager>,
@@ -291,10 +294,13 @@ impl Server {
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,
-			// No channel subsystem exists yet; advertisement stays off
-			// until the channel open flow ships.
-			supports_channels: false,
+			supports_channels: self.config.channels.enabled().is_some(),
 		}
+	}
+
+	/// The channels subsystem handle, when the service is enabled.
+	pub fn channels(&self) -> Option<&Arc<channels::ChannelsSubsystem>> {
+		self.channels.as_ref()
 	}
 
 	pub fn database(&self) -> &database::Db {
@@ -431,6 +437,24 @@ impl Server {
 		};
 		let watchman_wallet = watchman_deps.as_ref().map(|(_, w, _)| w.clone());
 
+		let channels = if let Some(channels_cfg) = cfg.channels.enabled() {
+			let subsystem = channels::ChannelsSubsystem::start(
+				channels_cfg.clone(),
+				rtmgr.clone(),
+				db.clone(),
+				&cfg.postgres,
+				fee_estimator.clone(),
+				cfg.network,
+				deep_tip,
+				bitcoind.clone(),
+				&master_xpriv,
+			).await.context("failed to start the channels subsystem")?;
+			listeners.push(Box::new(subsystem.clone()));
+			Some(subsystem)
+		} else {
+			None
+		};
+
 		let sync_manager = Arc::new(SyncManager::start(
 			rtmgr.clone(),
 			bitcoind.clone(),
@@ -498,6 +522,7 @@ impl Server {
 		let srv = Server {
 			rounds_wallet,
 			watchman_wallet,
+			channels,
 			rounds: RoundHandle {
 				round_event_tx,
 				last_round_event: parking_lot::Mutex::new(None),

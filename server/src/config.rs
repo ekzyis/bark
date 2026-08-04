@@ -55,6 +55,14 @@ impl<T: Default> OptionalService<T> {
 	}
 }
 
+impl<T> Default for OptionalService<T> {
+	/// Absent means disabled: adding an optional service must never break
+	/// an existing configuration file that predates it.
+	fn default() -> Self {
+		Self::Disabled
+	}
+}
+
 impl<T> From<T> for OptionalService<T> {
 	fn from(cfg: T) -> Self {
 	    Self::Enabled(cfg)
@@ -350,6 +358,11 @@ pub struct Config {
 	/// Config for the Watchman process.
 	pub watchman: OptionalService<crate::watchman::Config>,
 
+	/// Config for the channels subsystem (the embedded Lightning node).
+	/// Absent means disabled, so configs predating the subsystem parse.
+	#[serde(default)]
+	pub channels: OptionalService<crate::channels::Config>,
+
 	/// Config for the VtxoPool process
 	pub vtxopool: vtxopool::Config,
 
@@ -559,6 +572,9 @@ impl Config {
 	pub fn validate(&self) -> anyhow::Result<()> {
 		self.bitcoind.validate()?;
 		self.fees.validate()?;
+		if let Some(channels) = self.channels.enabled() {
+			channels.validate()?;
+		}
 
 		if self.offboard_check_interval > self.offboard_session_timeout {
 			bail!("Invalid configuration: offboard_check_interval ({:?}) may not \

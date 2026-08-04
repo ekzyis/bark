@@ -2210,3 +2210,122 @@ async fn board_exit_tx_prevents_registration() {
 	assert_eq!(balance, Amount::ZERO, "spendable balance should be zero since board was not registered");
 }
 
+
+#[tokio::test]
+async fn channels_subsystem_boots_inert() {
+	let ctx = TestContext::new("server/channels_subsystem_boots_inert").await;
+	let srv = ctx.new_server_with_cfg("server", None, |cfg| {
+		// An ephemeral RPC port: parallel in-process test servers collide
+		// on the fixed default.
+		cfg.rpc.public_address = "127.0.0.1:0".parse().unwrap();
+		cfg.channels = server::config::OptionalService::Enabled(server::channels::Config {
+			// An ephemeral port: nothing connects in this test, the bind
+			// itself is part of what boots.
+			listen_address: "127.0.0.1:0".parse().unwrap(),
+			..Default::default()
+		});
+	}).await;
+
+	// The subsystem booted (fresh node, no persisted state) and the open
+	// protocol surface advertises it.
+	assert!(srv.ark_info().supports_channels);
+
+	// The peer listener is actually accepting, on the resolved ephemeral
+	// port — booting is not just the advertisement flag. Retried: under
+	// parallel test load a connection can race the accept loop's startup
+	// and get reset.
+	let bound = srv.channels().expect("subsystem handle").bound_listen_address();
+	connectable(bound, "the channel node's peer listener should accept connections").await;
+}
+
+/// Polls captaind's block cursor until it has processed `hash`, proving
+/// the sync manager delivered the chain up to (and including) that block
+/// to every listener.
+async fn await_server_block_cursor(srv: &server::Server, hash: &str) {
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+	loop {
+		let hash_owned = hash.to_owned();
+		let seen = srv.database().read(async |t| {
+			let row = t.query_opt(
+				"SELECT height FROM captaind_block WHERE hash = $1", &[&hash_owned],
+			).await?;
+			Ok(row.is_some())
+		}).await.expect("cursor query");
+		if seen {
+			return;
+		}
+		if std::time::Instant::now() > deadline {
+			panic!("captaind never indexed block {}", hash);
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+	}
+}
+
+/// Polls a TCP connect until it succeeds, or panics with `msg` after a
+/// generous deadline.
+async fn connectable(addr: std::net::SocketAddr, msg: &str) {
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+	loop {
+		match tokio::net::TcpStream::connect(addr).await {
+			Ok(_) => return,
+			Err(e) if std::time::Instant::now() > deadline => panic!("{}: {}", msg, e),
+			Err(_) => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+		}
+	}
+}
+
+#[tokio::test]
+async fn channels_survives_shallow_reorg() {
+	let ctx = TestContext::new("server/channels_survives_shallow_reorg").await;
+	let srv = ctx.new_server_with_cfg("server", None, |cfg| {
+		cfg.rpc.public_address = "127.0.0.1:0".parse().unwrap();
+		cfg.channels = server::config::OptionalService::Enabled(server::channels::Config {
+			listen_address: "127.0.0.1:0".parse().unwrap(),
+			..Default::default()
+		});
+	}).await;
+
+	// Some blocks, a one-block reorg, then a longer replacement chain —
+	// the subsystem's reorg path (fork verification, per-component
+	// unconfirm, re-anchoring) must absorb it and keep the node serving.
+	// Each phase waits for captaind's block cursor to reach the tip in
+	// question, so the reorg is actually DELIVERED, not skipped over.
+	ctx.bitcoind().generate(3).await;
+	let old_tip = {
+		use bitcoin_ext::rpc::RpcApi;
+		let rpc = ctx.bitcoind().sync_client();
+		rpc.get_best_block_hash().expect("tip hash")
+	};
+	await_server_block_cursor(&srv, &old_tip.to_string()).await;
+	{
+		use bitcoin_ext::rpc::RpcApi;
+		let rpc = ctx.bitcoind().sync_client();
+		rpc.invalidate_block(&old_tip).expect("invalidate");
+	}
+	// A fresh coinbase address: re-mining to a fixed address at the same
+	// timestamp can reproduce the exact invalidated block, which bitcoind
+	// refuses.
+	ctx.bitcoind().generate_to_wallet(2).await;
+	let new_tip = {
+		use bitcoin_ext::rpc::RpcApi;
+		let rpc = ctx.bitcoind().sync_client();
+		rpc.get_best_block_hash().expect("tip hash")
+	};
+	await_server_block_cursor(&srv, &new_tip.to_string()).await;
+
+	// Wait for the sync manager to deliver the reorg and the new blocks
+	// (generously: parallel test daemons contend for this machine), then
+	// check the subsystem is still alive and listening.
+	let bound = srv.channels().expect("subsystem handle").bound_listen_address();
+	assert!(srv.ark_info().supports_channels);
+	connectable(bound, "channel node stopped accepting connections after a shallow reorg").await;
+}
+
+#[tokio::test]
+async fn channels_disabled_not_advertised() {
+	let ctx = TestContext::new("server/channels_disabled_not_advertised").await;
+	let srv = ctx.new_server_with_cfg("server", None, |cfg| {
+		cfg.rpc.public_address = "127.0.0.1:0".parse().unwrap();
+	}).await;
+	assert!(!srv.ark_info().supports_channels);
+}

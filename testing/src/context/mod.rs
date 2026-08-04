@@ -369,6 +369,7 @@ impl TestContext {
 				},
 			),
 			watchman_min_balance: Amount::from_sat(1_000_000),
+			channels: server::config::OptionalService::Disabled,
 			vtxopool: server::vtxopool::Config {
 				vtxo_targets: vec![
 					VtxoTarget { count: 3, amount: sat(10_000) },

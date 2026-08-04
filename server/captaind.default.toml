@@ -206,6 +206,22 @@ ln_max_fee_ppm = 900000
 #bitcoin_address_blocklist_refresh_interval = "1h"
 
 
+############
+# CHANNELS #
+############
+
+# The channels subsystem: an embedded Lightning node making captaind the
+# counterparty of channels whose funding outputs live, unbroadcast, inside
+# VTXO exit chains.
+[channels]
+enabled = false
+# Address the embedded Lightning node accepts peer connections on.
+#listen_address = "0.0.0.0:9735"
+# Confirmation-variance and fee-bump margin (in blocks) of the
+# exit-possibility floor a channel's remaining lifetime must exceed.
+#cltv_claim_slack = 18
+
+
 #############
 # LIGHTNING #
 #############
