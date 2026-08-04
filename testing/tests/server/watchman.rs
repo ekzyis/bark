@@ -16,7 +16,7 @@ use server_log::{
 	ProgressCpfpFailure,
 };
 
-use ark_testing::{TestContext, btc, require_bark_version, sat};
+use ark_testing::{TestContext, btc, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::daemon::captaind::SlogHandler;
 use ark_testing::exit::{complete_exit, progress_exit_until_awaiting_delta};
@@ -1064,8 +1064,6 @@ async fn offboard_after_exit(test_name: &str, depth: ExitDepth) -> OffboardAfter
 /// green with it.
 #[tokio::test]
 async fn server_refuses_offboard_of_claimed_exited_vtxo() {
-	require_bark_version!(> "0.4.0");
-
 	let res = offboard_after_exit(
 		"server/server_refuses_offboard_of_claimed_exited_vtxo", ExitDepth::Claimed,
 	).await;
@@ -1090,8 +1088,6 @@ async fn server_refuses_offboard_of_claimed_exited_vtxo() {
 /// confiscates the exit output.
 #[tokio::test]
 async fn offboard_of_confirmed_exited_vtxo_never_costs_server() {
-	require_bark_version!(> "0.4.0");
-
 	let res = offboard_after_exit(
 		"server/offboard_of_confirmed_exited_vtxo_never_costs_server", ExitDepth::TxConfirmed,
 	).await;

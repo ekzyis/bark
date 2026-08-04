@@ -23,7 +23,7 @@ use server_rpc::protos;
 use server::database::Db;
 use server::vtxopool::VtxoTarget;
 
-use ark_testing::{Captaind, TestContext, btc, lightning_test, require_bark_version, sat};
+use ark_testing::{Captaind, TestContext, btc, lightning_test, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::context::LightningPaymentSetup;
 use ark_testing::daemon::captaind::{self, ArkClient};
@@ -657,9 +657,6 @@ async fn server_claim_lightning_receive_is_idempotent(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	// LightningReceiveInfo changes between 0.2.5 and 0.2.6
-	require_bark_version!(> "0.3.0");
-
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let bark = Arc::new(ctx.bark("bark-1", srv).funded(btc(3)).create().await);
@@ -703,9 +700,6 @@ async fn server_returned_htlc_recv_vtxos_identical(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	// LightningReceiveInfo changes between 0.2.5 and 0.2.6
-	require_bark_version!(> "0.3.0");
-
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let bark = ctx.bark("bark-1", srv).funded(btc(3)).create().await;
