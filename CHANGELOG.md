@@ -8,6 +8,13 @@ Below is a more detailed summary for each version.
 
 # v0.5.0
 
+Special thanks to instagibbs, benthecarman and 0xaudron for privately disclosing
+vulnerabilities fixed in this release: instagibbs found a way to get the
+server to cosign a double-spend of a vtxo, benthecarman found that an
+invoice could be spoofed on an intra-ark payment, and 0xaudron found that
+bark would accept HTLCs without validating them against the server's
+advertised ark-info.
+
 - `bark`
   - Forward Lightning receives to Ark addresses
     Wallets can claim incoming Lightning payments directly to another wallet's
