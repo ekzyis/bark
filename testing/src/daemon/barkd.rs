@@ -1,6 +1,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -740,10 +741,11 @@ impl DaemonHelper for BarkdHelper {
 
 	async fn prepare(&self) -> anyhow::Result<()> {
 		std::fs::create_dir_all(&self.datadir)?;
-		std::fs::write(
-			self.datadir.join(AUTH_TOKEN_FILE),
-			self.auth_token.encode(),
-		)?;
+		let path = self.datadir.join(AUTH_TOKEN_FILE);
+		std::fs::write(&path, self.auth_token.encode())?;
+		// The thin bark client refuses a token file other users can access
+		// (see bark connect.rs `refuse_if_loose`); match barkd's own 0o600.
+		std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
 		Ok(())
 	}
 
