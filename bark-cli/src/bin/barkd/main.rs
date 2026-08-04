@@ -139,6 +139,10 @@ impl Cli {
 	fn to_config(&self) -> anyhow::Result<Config> {
 		let mut cfg = Config::default();
 		if let Some(port) = &self.port {
+			if *port == 0 {
+				bail!("--port 0 is not supported; barkd listens on a fixed \
+					port (default {})", cfg.port);
+			}
 			cfg.port = *port;
 		}
 		if let Some(host) = &self.host {
@@ -462,5 +466,22 @@ mod test {
 		let cli = Cli::try_parse_from(["barkd", "--expose-mnemonic"])
 			.expect("--expose-mnemonic should parse");
 		assert!(cli.expose_mnemonic, "--expose-mnemonic must enable exposure");
+	}
+
+	/// Nothing reports the actually bound address, so an OS-assigned port
+	/// would leave the daemon unreachable by convention.
+	#[test]
+	fn to_config_rejects_port_zero() {
+		let cli = Cli::try_parse_from(["barkd", "--port", "0"])
+			.expect("--port 0 should parse");
+		let err = cli.to_config().unwrap_err();
+		assert!(
+			err.to_string().contains("--port 0 is not supported"),
+			"unexpected error: {}", err,
+		);
+
+		let cli = Cli::try_parse_from(["barkd", "--port", "3001"])
+			.expect("--port 3001 should parse");
+		assert_eq!(cli.to_config().unwrap().port, 3001);
 	}
 }
