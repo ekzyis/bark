@@ -205,6 +205,7 @@ bark-esplora:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
 
@@ -233,6 +234,7 @@ bark-mempool:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
 
@@ -258,6 +260,7 @@ bark-btc30:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
 
@@ -290,6 +293,7 @@ bark-filestore:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-prebuilt
 
@@ -337,6 +341,7 @@ core-server:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-core-prebuilt
 
@@ -388,6 +393,7 @@ bark-int-action-reentrancy:
     - export CAPTAIND_EXEC=${CI_PROJECT_DIR}/target/ci/captaind
     - export WATCHMAND_EXEC=${CI_PROJECT_DIR}/target/ci/watchmand
     - export BARK_EXEC=${CI_PROJECT_DIR}/target/ci/bark-inproc
+    - export BARK_CLIENT_EXEC=${CI_PROJECT_DIR}/target/ci/bark
     - export BARKD_EXEC=${CI_PROJECT_DIR}/target/ci/barkd
     - bash ./contrib/ci-run-test.sh test-integration-bark-int-prebuilt
 
