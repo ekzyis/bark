@@ -278,14 +278,17 @@ pub struct CreateOpts {
 	pub config: ConfigOpts,
 }
 
-/// Non-wallet files barkd leaves in the datadir; they must survive a wallet create.
-const EXPECTED_DATADIR_FILES: [&str; 6] = [
+/// Non-wallet files the daemon machinery leaves in the datadir; they must
+/// survive a wallet create.
+const EXPECTED_DATADIR_FILES: [&str; 8] = [
 	DEBUG_LOG_FILE,
 	STDOUT_LOG_FILE,
 	STDERR_LOG_FILE,
 	LOCK_FILE,
 	AUTH_TOKEN_FILE,
 	crate::connection::BARKD_LOCK_FILE,
+	crate::connection::BARKD_LOG_FILE,
+	crate::connection::SPAWN_LOCK_FILE,
 ];
 
 /// Whether `name` is an expected datadir file or an atomic-write temp
@@ -566,6 +569,8 @@ mod test {
 	fn expected_datadir_files_and_their_temps() {
 		assert!(is_expected_datadir_file("auth_token"));
 		assert!(is_expected_datadir_file("barkd.lock"));
+		assert!(is_expected_datadir_file("barkd.log"));
+		assert!(is_expected_datadir_file("spawn.lock"));
 		// Atomic-write temp siblings, mid-write or left by a crash.
 		assert!(is_expected_datadir_file(".auth_token.temp.42.3.tmp"));
 		assert!(is_expected_datadir_file(".config.toml.temp.42.0.tmp"));

@@ -11,10 +11,21 @@ use anyhow::{bail, Context};
 /// File in the datadir exclusively locked for the lifetime of a barkd process.
 pub const BARKD_LOCK_FILE: &str = "barkd.lock";
 
+/// Log file of a barkd launched by `bark start`.
+pub const BARKD_LOG_FILE: &str = "barkd.log";
+
+/// File locked to serialize concurrent `bark start` invocations.
+pub const SPAWN_LOCK_FILE: &str = "spawn.lock";
+
 /// Remove everything in the datadir except the running daemon's own files,
 /// so the held lock and auth token survive a wallet wipe.
 pub fn wipe_datadir_except_daemon_files(datadir: &Path) -> anyhow::Result<()> {
-	let daemon_files = [BARKD_LOCK_FILE, crate::wallet::AUTH_TOKEN_FILE];
+	let daemon_files = [
+		BARKD_LOCK_FILE,
+		BARKD_LOG_FILE,
+		SPAWN_LOCK_FILE,
+		crate::wallet::AUTH_TOKEN_FILE,
+	];
 	for entry in fs::read_dir(datadir).context("failed to list datadir")? {
 		let entry = entry?;
 		if daemon_files.iter().any(|k| entry.file_name() == *k) {
@@ -129,6 +140,8 @@ mod test {
 		let dir = tmp_dir();
 		let _lock = acquire_barkd_lock(&dir).unwrap();
 		fs::write(dir.join(crate::wallet::AUTH_TOKEN_FILE), "tok").unwrap();
+		fs::write(dir.join(BARKD_LOG_FILE), "log").unwrap();
+		fs::write(dir.join(SPAWN_LOCK_FILE), "").unwrap();
 		fs::write(dir.join("db.sqlite"), "x").unwrap();
 		fs::create_dir(dir.join("sub")).unwrap();
 		fs::write(dir.join("sub").join("f"), "y").unwrap();
@@ -136,6 +149,8 @@ mod test {
 		wipe_datadir_except_daemon_files(&dir).unwrap();
 
 		assert!(dir.join(BARKD_LOCK_FILE).exists());
+		assert!(dir.join(BARKD_LOG_FILE).exists());
+		assert!(dir.join(SPAWN_LOCK_FILE).exists());
 		assert!(dir.join(crate::wallet::AUTH_TOKEN_FILE).exists());
 		assert!(!dir.join("db.sqlite").exists());
 		assert!(!dir.join("sub").exists());

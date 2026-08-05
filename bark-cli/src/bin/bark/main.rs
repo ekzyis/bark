@@ -81,7 +81,9 @@ async fn inner_main(cli: Cli) -> anyhow::Result<()> {
 	// The daemon lifecycle commands work without an authenticated client.
 	match cli.command {
 		Command::Status => return daemon::status(&datadir),
+		Command::Start => return daemon::start(&datadir, cli.url.as_deref()).await,
 		Command::Stop => return daemon::stop(&datadir).await,
+		Command::Logs { follow } => return daemon::logs(&datadir, follow).await,
 		_ => {},
 	}
 

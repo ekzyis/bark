@@ -31,7 +31,8 @@ const EXIT_WAIT_INTERVAL: Duration = Duration::from_secs(60);
 
 pub async fn execute_command(command: Command, config: &Configuration) -> anyhow::Result<()> {
 	match command {
-		Command::Create(_) | Command::Status | Command::Stop =>
+		Command::Create(_) | Command::Status | Command::Start
+		| Command::Stop | Command::Logs { .. } =>
 			unreachable!("handled before dispatch"),
 		Command::ArkInfo => {
 			match wallet_api::ark_info(config).await {

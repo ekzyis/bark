@@ -266,11 +266,26 @@ pub enum Command {
 	#[command()]
 	Status,
 
+	/// Start a barkd daemon for this datadir in the background
+	///
+	/// The daemon listens on its default address, or on an explicit
+	/// loopback --url, and logs to barkd.log in the datadir.
+	#[command()]
+	Start,
+
 	/// Stop the running barkd daemon
 	///
 	/// Note that this affects every client of the daemon, not just this CLI.
 	#[command()]
 	Stop,
+
+	/// Print the log of a barkd started with `bark start`
+	#[command()]
+	Logs {
+		/// Keep printing new lines as they are written
+		#[arg(long, short)]
+		follow: bool,
+	},
 }
 
 #[derive(clap::Subcommand)]
