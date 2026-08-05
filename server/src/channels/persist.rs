@@ -4,12 +4,11 @@
 //! LDK will not sign a new commitment until the write is durable), bridged
 //! to postgres through the dedicated [`DbExecutor`] so concurrent persists
 //! cannot starve each other's connection drivers. The singleton manager
-//! blob rides the **async** [`KVStore`] used by the background driver; its
-//! writes are ordered by call-time generations, honoring the trait's
-//! same-key ordering contract even if futures complete out of order.
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+//! blob rides the **async** [`KVStore`] used by the background driver —
+//! its sole writer, which awaits each persist before the next, so writes
+//! are naturally sequential and exact-bytes; nothing gates on manager
+//! durability (the reconcilers repair a stale snapshot by idempotent
+//! re-application after reload).
 
 use lightning::chain::chainmonitor::Persist;
 use lightning::chain::channelmonitor::{ChannelMonitor, ChannelMonitorUpdate};
@@ -107,27 +106,22 @@ impl Persist<Signer> for MonitorPersister {
 /// scorer, no network graph persistence and no sweeper, so any other key
 /// is a wiring bug and fails loudly.
 ///
-/// Same-key write ordering is enforced with call-time generations: a write
-/// issued earlier never overwrites one issued later, even if their futures
-/// complete out of order.
+/// The background driver is the ONLY writer, and it awaits each persist
+/// before issuing the next, so writes are naturally sequential and store
+/// exactly the bytes they were handed (the `KVStore` contract). NOTHING
+/// here acknowledges durability to anyone: the reconcilers do not gate on
+/// manager persistence at all — their chain feeds and logical closes are
+/// idempotent, and boot simply re-drives them against whatever snapshot
+/// reloads (the release marks are cleared at activation, the terminal
+/// level-check reads the live manager), so a stale-on-disk manager is
+/// repaired by re-application rather than prevented by ordering.
 pub struct ManagerStore {
 	db: Db,
-	generations: AtomicU64,
-	last_applied: Arc<AtomicU64>,
-	// Serializes apply-or-skip decisions with their DB writes: without it,
-	// an older in-flight write could pass the staleness check, lose the
-	// race to a newer write's completion, and then clobber it.
-	write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ManagerStore {
 	pub fn new(db: Db) -> Self {
-		ManagerStore {
-			db,
-			generations: AtomicU64::new(0),
-			last_applied: Arc::new(AtomicU64::new(0)),
-			write_lock: Arc::new(tokio::sync::Mutex::new(())),
-		}
+		ManagerStore { db }
 	}
 
 	fn is_manager_key(primary_namespace: &str, secondary_namespace: &str, key: &str) -> bool {
@@ -180,29 +174,16 @@ impl KVStore for ManagerStore {
 			let err = Self::unsupported(primary_namespace, secondary_namespace, key);
 			return Box::pin(std::future::ready(Err(err)));
 		}
-		// Generation taken at CALL time: the ordering contract is over
-		// call order, not completion order.
-		let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
-		let last_applied = self.last_applied.clone();
-		let write_lock = self.write_lock.clone();
+		// Exactly the handed bytes, in call order (the single sequential
+		// writer awaits each persist before the next).
 		let db = self.db.clone();
 		Box::pin(async move {
-			// The lock spans the staleness check AND the write, so an
-			// older in-flight write can never clobber a newer completed
-			// one. Skipping a stale write and completing Ok is correct:
-			// the newer state is durable, which is all the caller may
-			// assume of an earlier write.
-			let _serialized = write_lock.lock().await;
-			if last_applied.load(Ordering::SeqCst) > generation {
-				return Ok(());
-			}
 			db.write(async |tx| tx.upsert_ldk_channel_manager(&buf).await)
 				.await
 				.map_err(|e| lightning::io::Error::new(
 					lightning::io::ErrorKind::Other,
 					format!("persisting channel manager: {:#}", e),
 				))?;
-			last_applied.store(generation, Ordering::SeqCst);
 			Ok(())
 		})
 	}

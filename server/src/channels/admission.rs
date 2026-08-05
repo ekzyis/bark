@@ -29,7 +29,7 @@ use crate::Server;
 /// cosignable for the channel's whole life, and no refresh exists to buy
 /// depth back — so an open must leave that headroom below the pinned
 /// bound.
-const SPLIT_HEADROOM: u16 = 2;
+pub(crate) const SPLIT_HEADROOM: u16 = 2;
 
 impl Server {
 	pub(crate) async fn cosign_oor_upgrade(
@@ -150,6 +150,14 @@ impl Server {
 			},
 		}
 
+		// Capture the subsystem's scan epoch BEFORE any chain-dependent
+		// screen (the runway read, the exited-input check, the viability
+		// walk). The commit below re-checks it unchanged under
+		// `chain_lock`: since the watch row does not exist yet, a scan
+		// (block or reorg) between here and the insert would be judged by
+		// nothing, so if the epoch moved the whole cosign aborts
+		// transiently and the client retries.
+		let epoch_at_screen = subsystem.scan_epoch();
 		self.admit_channel_vtxo(&subsystem, &row, &channel_vtxo, input_exit_delta)?;
 
 		// Reconstruct the canonical bridge and bind it to LDK's assigned
@@ -195,6 +203,21 @@ impl Server {
 			badarg_err!("some VTXO is already locked by another process: {}", e.id)
 		})?;
 		self.check_vtxos_not_exited(builder.input_ids()).await?;
+		// The input's exit chain must still be constructible on-chain: an
+		// already-swept ancestor makes the whole open stillborn (the
+		// authoritative re-check runs at registration, under the lock).
+		let channel_input = input_vtxo_states.iter()
+			.find(|v| v.vtxo_id == channel_input_id)
+			.expect("the channel part's input was fetched with the rest");
+		if let Some(outpoint) = crate::channels::registration::exit_chain_foreclosed(
+			&self.bitcoind, &channel_input.vtxo,
+		).await? {
+			return badarg!(
+				"refusing to upgrade: the input's exit chain is foreclosed on-chain \
+				 (ancestor output {} is spent)",
+				outpoint,
+			);
+		}
 
 		let chain_tip = self.chain_tip().height;
 		let spend_map: std::collections::HashMap<VtxoId, bitcoin::Txid> =
@@ -217,6 +240,14 @@ impl Server {
 			let input_id_hex = channel_input_id.to_string();
 			let pinned_delta = input_exit_delta as i32;
 			let pinned_max = self.config.max_vtxo_exit_depth as i32;
+			// Serialize the watch-row insert against block delivery: under
+			// `chain_lock` no scan can be running, and the marker re-check
+			// proves none ran since the screens above.
+			let _chain = subsystem.lock_chain().await;
+			anyhow::ensure!(
+				subsystem.scan_epoch() == epoch_at_screen,
+				"the chain view changed during admission; retry",
+			);
 			self.db.write(async move |t| {
 				let Some(row) = t.get_channel_state_locked(&channel_id_hex).await? else {
 					// A concurrent close or reap won the row lock and the
@@ -385,7 +416,7 @@ impl Server {
 
 /// Parses the two pubkeys out of a canonical BOLT-3 2-of-2 funding
 /// redeemscript, verifying the shape by rebuilding it.
-fn parse_funding_redeemscript(script: &ScriptBuf) -> Option<(PublicKey, PublicKey)> {
+pub(crate) fn parse_funding_redeemscript(script: &ScriptBuf) -> Option<(PublicKey, PublicKey)> {
 	let bytes = script.as_bytes();
 	// OP_2 (0x52) PUSH33 pk1 PUSH33 pk2 OP_2 OP_CHECKMULTISIG (0xae)
 	if bytes.len() != 71 {

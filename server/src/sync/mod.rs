@@ -204,4 +204,9 @@ impl SyncManager {
 	pub fn sync_height_watcher(&self) -> watch::Receiver<BlockRef> {
 		self.sync_height_rx.clone()
 	}
+
+	/// Get a watcher for the observed chain tip.
+	pub fn chain_tip_watcher(&self) -> watch::Receiver<BlockRef> {
+		self.chain_tip_rx.clone()
+	}
 }

@@ -77,8 +77,10 @@ async fn ldk_persistence_seams_and_constraints() {
 	let monitors = db.read(async |t| t.load_ldk_channel_monitors().await).await.unwrap();
 	assert_eq!(monitors, vec![("exec_mon".to_owned(), b"blob".to_vec())]);
 
-	// The manager store: NotFound before any write, round-trip after,
-	// list reflects presence, and any non-manager key fails loudly.
+	// The manager store: NotFound before any write, exact-bytes
+	// round-trip after (the KVStore contract — the driver is the sole,
+	// sequential writer), list reflects presence, and any non-manager key
+	// fails loudly.
 	let store = ManagerStore::new(db.clone());
 	let read = store.read(
 		CHANNEL_MANAGER_PERSISTENCE_PRIMARY_NAMESPACE,
@@ -104,7 +106,7 @@ async fn ldk_persistence_seams_and_constraints() {
 		CHANNEL_MANAGER_PERSISTENCE_SECONDARY_NAMESPACE,
 		CHANNEL_MANAGER_PERSISTENCE_KEY,
 	).await.expect("manager read");
-	assert_eq!(read, b"manager-blob");
+	assert_eq!(read, b"manager-blob", "exactly the handed bytes persist");
 	assert!(store.write("foreign", "", "key", vec![1]).await.is_err());
 	assert!(store.remove(
 		CHANNEL_MANAGER_PERSISTENCE_PRIMARY_NAMESPACE,
@@ -464,4 +466,189 @@ async fn channel_pending_open_global_cap() {
 		.write(async |t| t.admit_channel_opening("temp_a_0", "peer_a", 100_000, 4, 6).await)
 		.await.unwrap();
 	assert_eq!(admitted, ChannelOpeningAdmission::ExactReplay);
+}
+
+#[tokio::test]
+async fn channel_registration_transitions() {
+	let mut ctx = TestContext::new_minimal("postgresd/channel_registration").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Walk a channel to `cosigned` (which writes the unarmed watch).
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_r", "peer_r", 700_000, 4, 64).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_r", "chan_r", "52210203", "dd44", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::Promoted);
+	let cosigned = db.write(async |t| t.transition_channel_cosigned(
+		"chan_r", 144, 48, "vtxo_backing_r", "vtxo_input_r", &["resp_r".to_owned()],
+	).await).await.unwrap();
+	assert!(cosigned);
+
+	// The registration path finds the locked row by its backing.
+	let row = db
+		.write(async |t| t.get_channel_state_by_backing_locked("vtxo_backing_r").await)
+		.await.unwrap().expect("row by backing");
+	assert_eq!(row.channel_id, "chan_r");
+	let none = db
+		.write(async |t| t.get_channel_state_by_backing_locked("vtxo_unknown").await)
+		.await.unwrap();
+	assert!(none.is_none());
+
+	// The watch is on record, unarmed and unresolved.
+	let watch = db.read(async |t| t.get_channel_parent_watch("chan_r").await)
+		.await.unwrap().expect("watch row");
+	assert_eq!(watch.input_vtxo_id, "vtxo_input_r");
+	assert!(watch.armed_at.is_none());
+	assert!(watch.resolution_reason.is_none());
+
+	// Release marker + armed watch; the marker only fires from `cosigned`,
+	// the arm only once.
+	assert!(db.write(async |t| t.transition_channel_registered("chan_r").await).await.unwrap());
+	assert!(db.write(async |t| t.arm_channel_parent_watch("chan_r").await).await.unwrap());
+	let row = db.read(async |t| t.get_channel_state("chan_r").await).await.unwrap().unwrap();
+	assert_eq!(row.open_state, "registered");
+	let marked: bool = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT backing_registered_at IS NOT NULL FROM channel_state \
+			 WHERE channel_id = $1",
+			&[&"chan_r"],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert!(marked, "the release marker is durable");
+	let watch = db.read(async |t| t.get_channel_parent_watch("chan_r").await)
+		.await.unwrap().unwrap();
+	assert!(watch.armed_at.is_some());
+	assert!(
+		!db.write(async |t| t.transition_channel_registered("chan_r").await).await.unwrap(),
+		"the release marker fires only from cosigned",
+	);
+	assert!(
+		!db.write(async |t| t.arm_channel_parent_watch("chan_r").await).await.unwrap(),
+		"an armed watch does not re-arm",
+	);
+
+	// The feed work list is level-triggered off the marker; marking fed
+	// is one-shot per registration — and the mark is a PER-PROCESS latch:
+	// boot clears every mark so registered channels re-feed idempotently
+	// against whatever manager snapshot reloaded.
+	let awaiting = db.read(async |t| t.channels_awaiting_confirmation_feed().await)
+		.await.unwrap();
+	assert_eq!(awaiting.len(), 1);
+	assert_eq!(awaiting[0].channel_id, "chan_r");
+	assert!(db.write(async |t| t.mark_channel_confirmation_fed("chan_r").await).await.unwrap());
+	assert!(!db.write(async |t| t.mark_channel_confirmation_fed("chan_r").await).await.unwrap());
+	let awaiting = db.read(async |t| t.channels_awaiting_confirmation_feed().await)
+		.await.unwrap();
+	assert!(awaiting.is_empty());
+	let cleared = db.write(async |t| t.clear_channel_confirmation_feed_marks().await)
+		.await.unwrap();
+	assert_eq!(cleared, 1, "boot clears the latch");
+	let awaiting = db.read(async |t| t.channels_awaiting_confirmation_feed().await)
+		.await.unwrap();
+	assert_eq!(awaiting.len(), 1, "the cleared channel re-enters the feed work list");
+	assert!(db.write(async |t| t.mark_channel_confirmation_fed("chan_r").await).await.unwrap());
+
+	// The synthetic SCID position: persisted once, recovered identically
+	// (crash-before-feed recovers from this row, never a manager
+	// snapshot), and a colliding neighbor walks the band.
+	let pos = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_r", "anchor_aa", 120, 7000).await
+	}).await.unwrap();
+	assert_eq!(pos, (120, 9500));
+	let again = db.write(async |t| {
+		// A different base cannot move an existing allocation.
+		t.get_or_allocate_channel_scid("chan_r", "anchor_aa", 120, 1).await
+	}).await.unwrap();
+	assert_eq!(again, pos, "allocation is idempotent per channel");
+	let neighbor = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_other", "anchor_aa", 120, 7000).await
+	}).await.unwrap();
+	assert_eq!(neighbor, (120, 9501), "a taken position walks the band by one");
+
+	// An allocation whose anchor moved (a reorg between allocating and
+	// feeding) is stale: the same channel re-walks against the new
+	// anchor, and the old position frees up.
+	let moved = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_other", "anchor_bb", 130, 7000).await
+	}).await.unwrap();
+	assert_eq!(moved, (130, 9500), "a moved anchor reallocates at the new height");
+	let reclaimed = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_third", "anchor_aa", 120, 7001).await
+	}).await.unwrap();
+	assert_eq!(reclaimed, (120, 9501), "the stale position was freed");
+
+	// Concurrent same-anchor allocations arbitrate through the uniqueness
+	// key: every contender lands on a distinct position in the walk.
+	let contenders = (0..8).map(|i| {
+		let db = db.clone();
+		tokio::spawn(async move {
+			let channel = format!("chan_race_{}", i);
+			db.write(async |t| {
+				t.get_or_allocate_channel_scid(&channel, "anchor_cc", 200, 4000).await
+			}).await.unwrap()
+		})
+	}).collect::<Vec<_>>();
+	let mut positions = Vec::new();
+	for task in contenders {
+		positions.push(task.await.unwrap());
+	}
+	positions.sort();
+	assert_eq!(
+		positions,
+		(0..8).map(|i| (200, 6500 + i)).collect::<Vec<_>>(),
+		"eight contenders fill eight consecutive positions",
+	);
+
+	// The band boundary: a base at the 24-bit maximum maps into the band
+	// by the modulo walk (2500 + 16_777_215 % 16_774_716 = 4999) and can
+	// never mint an index past the wire encoding; a collision bump at
+	// that base wraps within the band as well.
+	let at_max = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_max", "anchor_max", 210, 16_777_215).await
+	}).await.unwrap();
+	assert_eq!(at_max, (210, 4999), "the max base maps into the band");
+	let bumped = db.write(async |t| {
+		t.get_or_allocate_channel_scid("chan_max_2", "anchor_max", 210, 16_777_215).await
+	}).await.unwrap();
+	assert_eq!(bumped, (210, 5000), "the collision bump walks across the wrap");
+
+	// The watch lifecycle: unresolved rows are the scan list; resolution
+	// carries full evidence, is one-shot, and a reorg above the evidence
+	// block reopens it.
+	let unresolved = db.read(async |t| t.load_unresolved_channel_parent_watches().await)
+		.await.unwrap();
+	assert_eq!(unresolved.len(), 1);
+	assert_eq!(unresolved[0].input_vtxo_id, "vtxo_input_r");
+	assert!(db.write(async |t| t.resolve_channel_parent_watch(
+		"vtxo_input_r", "input_final_confirmed", "aa55", "bb66", 500,
+	).await).await.unwrap());
+	assert!(
+		!db.write(async |t| t.resolve_channel_parent_watch(
+			"vtxo_input_r", "responded", "aa55", "bb66", 501,
+		).await).await.unwrap(),
+		"resolution is one-shot",
+	);
+	assert!(
+		db.read(async |t| t.load_unresolved_channel_parent_watches().await)
+			.await.unwrap().is_empty(),
+	);
+	// A reorg BELOW the evidence leaves it; one above reopens it whole.
+	let reopened = db.write(async |t| t.reopen_channel_parent_watches_above(500).await)
+		.await.unwrap();
+	assert!(reopened.is_empty(), "evidence at the fork height survives");
+	let reopened = db.write(async |t| t.reopen_channel_parent_watches_above(499).await)
+		.await.unwrap();
+	assert_eq!(reopened, vec!["chan_r".to_owned()]);
+	let watch = db.read(async |t| t.get_channel_parent_watch("chan_r").await)
+		.await.unwrap().unwrap();
+	assert!(watch.resolution_reason.is_none());
+	assert!(watch.spending_txid.is_none());
+	assert!(watch.armed_at.is_some(), "reopening does not disarm");
 }

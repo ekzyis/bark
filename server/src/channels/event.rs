@@ -267,20 +267,39 @@ async fn handle_event(
 		},
 
 		Event::ChannelReady { channel_id, counterparty_node_id, .. } => {
-			// No sanctioned path reaches readiness yet: funding
-			// confirmations are withheld until registration feeds them, so
-			// a ready channel means a confirmation reached the node some
-			// other way. Fail closed.
-			tracing::error!(
-				"channels: channel {} with {} became ready without registration; force-closing",
-				channel_id, counterparty_node_id,
-			);
-			let _ = channel_manager.force_close_broadcasting_latest_txn(
-				&channel_id,
-				&counterparty_node_id,
-				"channel became ready without registration".to_owned(),
-			);
-			Ok(())
+			// Readiness is sanctioned exactly when the row carries the
+			// release marker — the reconciler fed the confirmation off it.
+			// Anything else means a confirmation reached the node some
+			// unsanctioned way: fail closed.
+			let chan = channel_id.0.as_hex().to_string();
+			match db.read(async |tx| tx.get_channel_state(&chan).await).await {
+				Ok(Some(row)) if row.open_state == "registered" => {
+					tracing::info!(
+						"channels: channel {} with {} is ready", chan, counterparty_node_id,
+					);
+					Ok(())
+				},
+				Ok(_) => {
+					tracing::error!(
+						"channels: channel {} with {} became ready without registration; 						force-closing",
+						chan, counterparty_node_id,
+					);
+					let _ = channel_manager.force_close_broadcasting_latest_txn(
+						&channel_id,
+						&counterparty_node_id,
+						"channel became ready without registration".to_owned(),
+					);
+					Ok(())
+				},
+				Err(e) => {
+					// Server-local failure: replay once the database
+					// recovers rather than judging on missing state.
+					tracing::error!(
+						"channels: readiness check for {} failed: {:#}; replaying", chan, e,
+					);
+					Err(ReplayEvent())
+				},
+			}
 		},
 
 		Event::PaymentClaimable { payment_hash, .. } => {

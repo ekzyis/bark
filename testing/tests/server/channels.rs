@@ -54,11 +54,16 @@ struct UpgradeSetup {
 }
 
 /// Builds the client's upgrade cosign request for `setup` (nonces
-/// generated, bridge fields attached) and mirrors the reconstruction to
-/// derive the channel VTXO.
+/// generated, bridge fields attached), mirrors the reconstruction to
+/// derive the channel VTXO, and keeps the nonce'd builder so the caller
+/// can finish the signatures and register the chain.
 fn plan_upgrade(
 	setup: &UpgradeSetup, use_checkpoint: bool, bridge_nonce: musig::PublicNonce,
-) -> (ArkoorPackageCosignRequest<Vtxo<Full>>, Vtxo<Full>) {
+) -> (
+	ArkoorPackageCosignRequest<Vtxo<Full>>,
+	Vtxo<Full>,
+	ArkoorPackageBuilder<ark::arkoor::state::UserGeneratedNonces>,
+) {
 	let dest = ArkoorDestination {
 		total_amount: setup.vtxo.amount(),
 		policy: VtxoPolicy::new_channel_funding(setup.vtxo_keypair.public_key()),
@@ -75,13 +80,13 @@ fn plan_upgrade(
 	let channel_vtxo = builder.build_unsigned_vtxos()
 		.find(|v| matches!(v.policy(), VtxoPolicy::ChannelFunding(..)))
 		.expect("one channel destination");
-	let mut request =
-		builder.generate_user_nonces(&[setup.vtxo_keypair]).unwrap().cosign_request();
+	let builder = builder.generate_user_nonces(&[setup.vtxo_keypair]).unwrap();
+	let mut request = builder.cosign_request();
 	request.requests[0].bridge = Some(BridgeCosignRequest {
 		channel_id: setup.channel_id,
 		pub_nonce: bridge_nonce,
 	});
-	(request, channel_vtxo)
+	(request, channel_vtxo, builder)
 }
 
 /// Polls the daemon's block cursor until it has indexed `target_height`.
@@ -185,7 +190,7 @@ async fn open_by_upgrade_admission() {
 	};
 
 	let (_sn0, pn0) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (request, channel_vtxo) = plan_upgrade(&setup, false, pn0);
+	let (request, channel_vtxo, _) = plan_upgrade(&setup, false, pn0);
 	let err = rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request.clone()))
 		.await.unwrap_err();
 	assert!(err.message().contains("no channel this server is opening"), "err: {err}");
@@ -213,7 +218,7 @@ async fn open_by_upgrade_admission() {
 	// (depth 3 > 4 - 2).
 	// ------------------------------------------------------------------
 	let (_n, chk_nonce) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (chk_request, _chk_vtxo) = plan_upgrade(&setup, true, chk_nonce);
+	let (chk_request, _chk_vtxo, _) = plan_upgrade(&setup, true, chk_nonce);
 	let err = rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(chk_request))
 		.await.unwrap_err();
 	assert!(err.message().contains("split headroom"), "err: {err}");
@@ -223,7 +228,7 @@ async fn open_by_upgrade_admission() {
 	// finish, the atomic cosigned transition, the unarmed watch duty.
 	// ------------------------------------------------------------------
 	let (sec_nonce, pub_nonce) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (request, _) = plan_upgrade(&setup, false, pub_nonce);
+	let (request, _, _) = plan_upgrade(&setup, false, pub_nonce);
 	let response = rpc
 		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request.clone()))
 		.await.expect("admitted").into_inner();
@@ -299,7 +304,7 @@ async fn open_by_upgrade_admission() {
 	// Idempotent re-cosign of the same binding: fresh nonces, same state.
 	// ------------------------------------------------------------------
 	let (_sec2, pub2) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (retry, _) = plan_upgrade(&setup, false, pub2);
+	let (retry, _, _) = plan_upgrade(&setup, false, pub2);
 	let second = rpc
 		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(retry))
 		.await.expect("idempotent retry accepted").into_inner();
@@ -331,7 +336,7 @@ async fn open_by_upgrade_admission() {
 	};
 	let rogue = Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng());
 	let (_sn, pn) = musig::nonce_pair(&setup3.vtxo_keypair);
-	let (mut rogue_request, _) = plan_upgrade(&setup3, false, pn);
+	let (mut rogue_request, _, _) = plan_upgrade(&setup3, false, pn);
 	rogue_request.requests[0].outputs[0].policy =
 		VtxoPolicy::new_channel_funding(rogue.public_key());
 	let err = rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(rogue_request))
@@ -345,7 +350,7 @@ async fn open_by_upgrade_admission() {
 	setup3.channel_id = setup.channel_id;
 	setup3.channel_id_hex = setup.channel_id_hex.clone();
 	let (_sn, pn) = musig::nonce_pair(&setup3.vtxo_keypair);
-	let (other_backing, _) = plan_upgrade(&setup3, false, pn);
+	let (other_backing, _, _) = plan_upgrade(&setup3, false, pn);
 	let err = rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(other_backing))
 		.await.unwrap_err();
 	assert!(err.message().contains("not awaiting its upgrade"), "err: {err}");
@@ -382,7 +387,7 @@ async fn open_by_upgrade_admission() {
 		}).await.expect("seeded with a wrong funding txid");
 	}
 	let (_sn, pn) = musig::nonce_pair(&setup3.vtxo_keypair);
-	let (wrong_binding, _) = plan_upgrade(&setup3, false, pn);
+	let (wrong_binding, _, _) = plan_upgrade(&setup3, false, pn);
 	let err = rpc.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(wrong_binding))
 		.await.unwrap_err();
 	assert!(err.message().contains("reconstructed bridge"), "err: {err}");
@@ -395,7 +400,7 @@ async fn open_by_upgrade_admission() {
 	setup3.channel_id = *bitcoin::hashes::sha256::Hash::hash(b"reap-race").as_byte_array();
 	setup3.channel_id_hex = setup3.channel_id.as_hex().to_string();
 	let (sec3, pn3) = musig::nonce_pair(&setup3.vtxo_keypair);
-	let (race_request, channel_vtxo3) = plan_upgrade(&setup3, false, pn3);
+	let (race_request, channel_vtxo3, race_builder) = plan_upgrade(&setup3, false, pn3);
 	seed_awaiting_upgrade(&db, &setup3, &channel_vtxo3, channel_vtxo3.amount().to_sat() as i64)
 		.await;
 	// Hold the channel row's lock from a second connection while the
@@ -512,6 +517,41 @@ async fn open_by_upgrade_admission() {
 	assert_eq!(row3.open_state, "cosigned");
 
 	// ------------------------------------------------------------------
+	// Late registration: once the watch records a terminal chain-derived
+	// resolution for the backing input (written by the chain side under
+	// the same row lock registration takes), the upload refuses whole —
+	// and leaves the chain unregistered.
+	// ------------------------------------------------------------------
+	db.write(async |t| {
+		t.execute(
+			"UPDATE channel_parent_watch \
+			 SET resolution_reason = 'input_final_confirmed', spending_txid = 'ee01', \
+				block_hash = 'ff02', block_height = 42, resolved_at = NOW() \
+			 WHERE channel_id = $1",
+			&[&setup3.channel_id_hex],
+		).await?;
+		Ok(())
+	}).await.unwrap();
+	use ark::encode::ProtocolEncoding;
+	let signed3 = race_builder.user_cosign(&[setup3.vtxo_keypair], raced).unwrap()
+		.build_signed_vtxos();
+	let err = rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed3.iter().map(|v| v.serialize()).collect(),
+	}).await.unwrap_err();
+	assert!(err.message().contains("terminal"), "err: {err}");
+	let spend_state: String = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT spend_state::TEXT FROM vtxo WHERE vtxo_id = $1",
+			&[&channel_vtxo3.id().to_string()],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert_eq!(
+		spend_state, "unregistered",
+		"a refused upload must leave the whole chain unregistered",
+	);
+
+	// ------------------------------------------------------------------
 	// Refusal: the runway no longer exceeds the exit-possibility floor
 	// (floor = 4 + 12 + 18 = 34 at this daemon's config).
 	// ------------------------------------------------------------------
@@ -527,7 +567,7 @@ async fn open_by_upgrade_admission() {
 		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
 	};
 	let (_sn, pn) = musig::nonce_pair(&setup2.vtxo_keypair);
-	let (request2, channel_vtxo2) = plan_upgrade(&setup2, false, pn);
+	let (request2, channel_vtxo2, _) = plan_upgrade(&setup2, false, pn);
 	seed_awaiting_upgrade(&db, &setup2, &channel_vtxo2, channel_vtxo2.amount().to_sat() as i64)
 		.await;
 
@@ -548,7 +588,7 @@ async fn open_by_upgrade_admission() {
 // The open state machine, driven by a real Lightning establishment
 // ---------------------------------------------------------------------------
 
-mod client_node {
+pub(crate) mod client_node {
 	//! A minimal client-side Lightning node over the bark-channels
 	//! assembly: enough to open a channel against captaind. Its doubles
 	//! never persist and never broadcast — this client's whole life is one
@@ -744,7 +784,7 @@ async fn open_state_machine_via_real_establishment() {
 		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
 	};
 	let (_sn_plan, pn_plan) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (_plan_request, channel_vtxo) = plan_upgrade(&setup, false, pn_plan);
+	let (_plan_request, channel_vtxo, _) = plan_upgrade(&setup, false, pn_plan);
 
 	client.handles.channel_manager.create_channel(
 		started.node_id,
@@ -829,7 +869,7 @@ async fn open_state_machine_via_real_establishment() {
 	setup.channel_id = real_channel_id.0;
 	setup.channel_id_hex = chan_hex.clone();
 	let (sec_nonce, pub_nonce) = musig::nonce_pair(&setup.vtxo_keypair);
-	let (request, channel_vtxo) = plan_upgrade(&setup, false, pub_nonce);
+	let (request, channel_vtxo, reg_builder) = plan_upgrade(&setup, false, pub_nonce);
 	let response = rpc
 		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request))
 		.await.expect("admitted").into_inner();
@@ -923,6 +963,121 @@ async fn open_state_machine_via_real_establishment() {
 	assert_eq!(row.open_state, "cosigned");
 
 	// ------------------------------------------------------------------
+	// Registration: the client uploads the fully signed chain — the
+	// release marker and armed watch commit under the row lock, the
+	// reconciler feeds the bridge confirmation off the marker at the
+	// anchor's real height with its persisted synthetic position, and
+	// readiness flows end to end.
+	// ------------------------------------------------------------------
+	use ark::encode::ProtocolEncoding;
+	let signed = reg_builder.user_cosign(&[setup.vtxo_keypair], response).unwrap()
+		.build_signed_vtxos();
+	rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed.iter().map(|v| v.serialize()).collect(),
+	}).await.expect("registration accepted");
+
+	{
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+		loop {
+			let (state, fed): (String, bool) = db.read(async |t| {
+				let row = t.query_one(
+					"SELECT open_state, confirmation_fed_at IS NOT NULL FROM channel_state \
+					 WHERE channel_id = $1",
+					&[&chan_hex],
+				).await?;
+				Ok((row.get(0), row.get(1)))
+			}).await.unwrap();
+			if state == "registered" && fed {
+				break;
+			}
+			assert!(
+				std::time::Instant::now() < deadline,
+				"release never fed (state {}, fed {})", state, fed,
+			);
+			tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+		}
+	}
+	let (armed, height, tx_index): (bool, i32, i32) = db.read(async |t| {
+		let watch = t.query_one(
+			"SELECT armed_at IS NOT NULL FROM channel_parent_watch WHERE channel_id = $1",
+			&[&chan_hex],
+		).await?;
+		let scid = t.query_one(
+			"SELECT height, tx_index FROM channel_scid WHERE channel_id = $1",
+			&[&chan_hex],
+		).await?;
+		Ok((watch.get(0), scid.get(0), scid.get(1)))
+	}).await.unwrap();
+	assert!(armed, "registration arms the watch");
+	assert!(tx_index >= 2500, "the synthetic position stays above LDK's alias band");
+	assert!(height > 0);
+
+	// Readiness reaches the client: the server's channel_ready came off
+	// the fed confirmation, the client's came earlier off its own view.
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+	loop {
+		let event = tokio::time::timeout(
+			std::time::Duration::from_secs(20), client.events.recv(),
+		).await.expect("ready event").expect("open events");
+		if let lightning::events::Event::ChannelReady { channel_id, .. } = event {
+			assert_eq!(channel_id, real_channel_id);
+			break;
+		}
+		assert!(std::time::Instant::now() < deadline, "ChannelReady");
+	}
+	let usable = client.handles.channel_manager.list_usable_channels();
+	assert_eq!(usable.len(), 1, "the released channel is usable");
+
+	// The operability probe: a full HTLC round-trip. The server claims
+	// nothing — a random-hash probe crosses, is failed back after the
+	// complete commitment dance, and the channel stays usable. Machinery,
+	// not payment capability.
+	{
+		use lightning::routing::router::{Path, Route, RouteHop};
+		use lightning::types::features::{ChannelFeatures, NodeFeatures};
+		use lightning::ln::channelmanager::{PaymentId, RecipientOnionFields};
+		use lightning::types::payment::PaymentHash;
+		let hop_scid = usable[0].short_channel_id
+			.or(usable[0].outbound_scid_alias)
+			.expect("a usable channel has an scid or alias");
+		let route = Route {
+			paths: vec![Path {
+				hops: vec![RouteHop {
+					pubkey: started.node_id,
+					node_features: NodeFeatures::empty(),
+					short_channel_id: hop_scid,
+					channel_features: ChannelFeatures::empty(),
+					fee_msat: 10_000,
+					cltv_expiry_delta: 72,
+					maybe_announced_channel: false,
+				}],
+				blinded_tail: None,
+			}],
+			route_params: None,
+		};
+		client.handles.channel_manager.send_payment_with_route(
+			route,
+			PaymentHash([0x33; 32]),
+			RecipientOnionFields::spontaneous_empty(),
+			PaymentId([0x44; 32]),
+		).expect("the probe HTLC sends");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+		loop {
+			let event = tokio::time::timeout(
+				std::time::Duration::from_secs(20), client.events.recv(),
+			).await.expect("probe outcome").expect("open events");
+			if let lightning::events::Event::PaymentFailed { .. } = event {
+				break;
+			}
+			assert!(std::time::Instant::now() < deadline, "probe fail-back");
+		}
+		assert_eq!(
+			client.handles.channel_manager.list_usable_channels().len(), 1,
+			"the channel survives the probe usable",
+		);
+	}
+
+	// ------------------------------------------------------------------
 	// Open-side refusals: value pushed server-ward, and an announced
 	// channel. Each is rejected at the open request — the client sees its
 	// channel die and no row is ever born.
@@ -959,4 +1114,618 @@ async fn open_state_machine_via_real_establishment() {
 		Ok(row.get::<_, i64>(0))
 	}).await.unwrap();
 	assert_eq!(pending_before, pending_after, "refused opens must leave no record");
+
+	// ------------------------------------------------------------------
+	// Restart: the depth guard first refuses a bound that would strand
+	// the live channel; restored, the node reloads from postgres, the
+	// boot latch-clear re-feeds the released channel's confirmation
+	// (idempotent against whatever snapshot reloaded), and the channel
+	// comes back USABLE through a reestablish.
+	// ------------------------------------------------------------------
+	srv.stop().await.unwrap();
+	srv.config_mut().max_vtxo_exit_depth = 3; // the live channel needs 2 + 2
+	srv.start().await.expect_err("the depth guard must refuse the lowered bound");
+	srv.config_mut().max_vtxo_exit_depth = 4;
+	// Nor may the subsystem be turned off over a live channel: the
+	// monitors, the watch and the confirmation filter would all go blind.
+	let channels_cfg = std::mem::replace(
+		&mut srv.config_mut().channels,
+		server::config::OptionalService::Disabled,
+	);
+	srv.start().await.expect_err("disabling channels over a live channel must refuse");
+	srv.config_mut().channels = channels_cfg;
+	srv.start().await.expect("healthy restart at the restored bound");
+
+	let restarted = {
+		let log = std::fs::read_to_string(srv.config().data_dir.join("stdout.log")).unwrap();
+		let line = log.lines()
+			.filter(|l| l.contains("\"slog_id\":\"ChannelsSubsystemStarted\""))
+			.next_back()
+			.expect("restart startup event");
+		let value: serde_json::Value = serde_json::from_str(line).unwrap();
+		serde_json::from_value::<server_log::ChannelsSubsystemStarted>(
+			value["slog_data"].clone(),
+		).expect("decodable startup event")
+	};
+	let stream = tokio::net::TcpStream::connect(restarted.listen_address).await
+		.expect("dial the restarted listener");
+	tokio::spawn(lightning_net_tokio::setup_outbound(
+		client.handles.peer_manager.clone(),
+		restarted.node_id,
+		stream.into_std().unwrap(),
+	));
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+	loop {
+		if !client.handles.channel_manager.list_usable_channels().is_empty() {
+			break;
+		}
+		assert!(
+			std::time::Instant::now() < deadline,
+			"the released channel never reestablished after the restart",
+		);
+		tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+	}
+	let (state, fed): (String, bool) = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT open_state, confirmation_fed_at IS NOT NULL FROM channel_state \
+			 WHERE channel_id = $1",
+			&[&chan_hex],
+		).await?;
+		Ok((row.get(0), row.get(1)))
+	}).await.unwrap();
+	assert_eq!(state, "registered");
+	assert!(fed, "the boot re-feed re-marked the released channel");
+
+	// ------------------------------------------------------------------
+	// A foreclosure recorded while the daemon is down (the chain side
+	// writes exactly these rows) must close the LDK side AT ACTIVATION —
+	// before peers can talk — so the reconnecting client finds the
+	// channel gone rather than operable.
+	// ------------------------------------------------------------------
+	srv.stop().await.unwrap();
+	db.write(async |t| {
+		let watch = t.get_channel_parent_watch(&chan_hex).await?
+			.ok_or_else(|| anyhow::anyhow!("watch row"))?;
+		anyhow::ensure!(t.resolve_channel_parent_watch(
+			&watch.input_vtxo_id, "ancestor_swept", "ab12", "cd34", 77,
+		).await?);
+		anyhow::ensure!(t.mark_channel_terminal(&chan_hex).await?);
+		Ok(())
+	}).await.expect("foreclosure recorded while down");
+	srv.start().await.expect("restart over the recorded foreclosure");
+	// The ordering proof, straight from the daemon log: the terminal
+	// channel is logically closed BEFORE the subsystem announces itself
+	// started — and peer acceptance is spawned in that same activate()
+	// step, immediately before the announcement. So the close provably
+	// precedes any peer being served, and RPC readiness (which start()
+	// awaited) is later still.
+	let log = std::fs::read_to_string(srv.config().data_dir.join("stdout.log")).unwrap();
+	let lines: Vec<&str> = log.lines().collect();
+	let close_line = lines.iter().position(|l| {
+		l.contains("logically closing terminal channel") && l.contains(&chan_hex)
+	}).expect("the terminal close is logged");
+	let started_line = lines.iter().rposition(|l| {
+		l.contains("\"slog_id\":\"ChannelsSubsystemStarted\"")
+	}).expect("the activation event is logged");
+	assert!(
+		close_line < started_line,
+		"the terminal close must precede peer acceptance (close@{} started@{})",
+		close_line, started_line,
+	);
+	let restarted = {
+		let line = log.lines()
+			.filter(|l| l.contains("\"slog_id\":\"ChannelsSubsystemStarted\""))
+			.next_back()
+			.expect("activation event");
+		let value: serde_json::Value = serde_json::from_str(line).unwrap();
+		serde_json::from_value::<server_log::ChannelsSubsystemStarted>(
+			value["slog_data"].clone(),
+		).expect("decodable startup event")
+	};
+	let stream = tokio::net::TcpStream::connect(restarted.listen_address).await
+		.expect("dial the reactivated listener");
+	tokio::spawn(lightning_net_tokio::setup_outbound(
+		client.handles.peer_manager.clone(),
+		restarted.node_id,
+		stream.into_std().unwrap(),
+	));
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+	loop {
+		let event = tokio::time::timeout(
+			std::time::Duration::from_secs(20), client.events.recv(),
+		).await.expect("closure event").expect("open events");
+		if let lightning::events::Event::ChannelClosed { channel_id, .. } = event {
+			assert_eq!(channel_id, real_channel_id);
+			break;
+		}
+		assert!(std::time::Instant::now() < deadline, "the terminal channel must close");
+	}
+	assert!(
+		client.handles.channel_manager.list_channels().is_empty(),
+		"the reconnecting peer finds no channel",
+	);
+}
+
+/// The parent-exit watch, end to end against a REAL unroll: the client
+/// exits the inputs it already upgraded away. The armed (registered)
+/// channel's watch answers through the generic watchman — the registered
+/// transfer is progressed on-chain, CPFP-bumped — and resolves
+/// `responded` with the transfer as evidence; the unarmed (merely
+/// cosigned) channel's watch resolves terminally on the input's final
+/// exit, and a late registration then refuses on that REAL chain
+/// evidence.
+#[tokio::test]
+async fn channel_parent_exit_watch_lifecycle() {
+	let ctx = TestContext::new("server/channel_parent_exit_watch").await;
+	let srv = ctx.captaind("server")
+		.cfg(|cfg| {
+			cfg.rpc.public_address = "127.0.0.1:0".parse().unwrap();
+			cfg.max_vtxo_exit_depth = 4;
+			cfg.channels = server::config::OptionalService::Enabled(server::channels::Config {
+				listen_address: "127.0.0.1:0".parse().unwrap(),
+				..Default::default()
+			});
+			match &mut cfg.watchman {
+				server::config::OptionalService::Enabled(w) => {
+					// The suite drives both watchman loops promptly: the
+					// parent-exit response and the expiry claim are
+					// reactions, the expired-tree sweeps ride the sweep loop.
+					w.reaction_interval = std::time::Duration::from_secs(2);
+					w.sweep_interval = std::time::Duration::from_secs(2);
+				},
+				_ => panic!("the harness default runs the embedded watchman"),
+			}
+		})
+		.funded(btc(10))
+		.create()
+		.await;
+	let db = Db::connect_pool_only(&srv.config().postgres.clone()).await.expect("db");
+	let mut rpc = srv.get_public_rpc().await;
+	let mut log_progress = srv.subscribe_log::<server_log::ProgressBroadcast>();
+
+	// The embedded watchman pays for the response CPFP from its own
+	// wallet; fund it.
+	{
+		let mut wallet_rpc = srv.get_wallet_rpc().await;
+		let status = wallet_rpc.wallet_status(protos::Empty {}).await.unwrap().into_inner();
+		let address = status.watchman.expect("embedded watchman").address
+			.parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+			.unwrap()
+			.assume_checked();
+		ctx.bitcoind().fund_addr(address, btc(1)).await;
+		ctx.generate_blocks(1).await;
+	}
+
+	let bark = ctx.bark("bark".to_string(), &srv).funded(sat(3_000_000)).create().await;
+	bark.board(sat(500_000)).await;
+	bark.board(sat(400_000)).await;
+	bark.board(sat(300_000)).await;
+	bark.board(sat(250_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+	let bark_client = bark.client().await;
+	bark_client.maintenance().await.unwrap();
+
+	let mut vtxos = bark_client.vtxos().await.unwrap().into_iter();
+	let mut next_setup = || {
+		let bare = vtxos.next().expect("a vtxo").vtxo;
+		let channel_id: [u8; 32] = *bitcoin::hashes::sha256::Hash::hash(
+			bare.id().to_string().as_bytes(),
+		).as_byte_array();
+		(bare, channel_id)
+	};
+
+	// Channel 1: cosigned AND registered — its watch arms.
+	let (bare1, channel_id1) = next_setup();
+	let keypair1 = bark_client.pubkey_keypair(&bare1.user_pubkey()).await.unwrap().unwrap().1;
+	let setup1 = UpgradeSetup {
+		vtxo: bark_client.get_full_vtxo(bare1.id()).await.unwrap(),
+		vtxo_keypair: keypair1,
+		channel_id: channel_id1,
+		channel_id_hex: channel_id1.as_hex().to_string(),
+		funding_keypair_1: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+	};
+	let (sn1, pn1) = musig::nonce_pair(&setup1.vtxo_keypair);
+	let (request1, channel_vtxo1, builder1) = plan_upgrade(&setup1, false, pn1);
+	seed_awaiting_upgrade(&db, &setup1, &channel_vtxo1, channel_vtxo1.amount().to_sat() as i64)
+		.await;
+	let response1 = rpc
+		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request1))
+		.await.expect("cosigned").into_inner();
+	let response1 =
+		ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response1).unwrap();
+	use ark::encode::ProtocolEncoding;
+	let bridge1_partial = response1.responses[0].bridge.clone().expect("bridge cosign");
+	let signed1 = builder1.user_cosign(&[setup1.vtxo_keypair], response1).unwrap()
+		.build_signed_vtxos();
+	rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed1.iter().map(|v| v.serialize()).collect(),
+	}).await.expect("registered");
+	let armed: bool = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT armed_at IS NOT NULL FROM channel_parent_watch WHERE channel_id = $1",
+			&[&setup1.channel_id_hex],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert!(armed);
+	let transfer1_txid = channel_vtxo1.point().txid;
+
+	// Channel 2: cosigned only — its watch stays unarmed.
+	let (bare2, channel_id2) = next_setup();
+	let keypair2 = bark_client.pubkey_keypair(&bare2.user_pubkey()).await.unwrap().unwrap().1;
+	let setup2 = UpgradeSetup {
+		vtxo: bark_client.get_full_vtxo(bare2.id()).await.unwrap(),
+		vtxo_keypair: keypair2,
+		channel_id: channel_id2,
+		channel_id_hex: channel_id2.as_hex().to_string(),
+		funding_keypair_1: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+	};
+	let (_sn2, pn2) = musig::nonce_pair(&setup2.vtxo_keypair);
+	let (request2, channel_vtxo2, builder2) = plan_upgrade(&setup2, false, pn2);
+	seed_awaiting_upgrade(&db, &setup2, &channel_vtxo2, channel_vtxo2.amount().to_sat() as i64)
+		.await;
+	let response2 = rpc
+		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request2))
+		.await.expect("cosigned").into_inner();
+	let response2 =
+		ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response2).unwrap();
+
+	// Channel 4: cosigned only, held back for the OFFLINE foreclosure at
+	// the end (created now, while its runway is still comfortably above
+	// the floor).
+	let (bare4, channel_id4) = next_setup();
+	let keypair4 = bark_client.pubkey_keypair(&bare4.user_pubkey()).await.unwrap().unwrap().1;
+	let setup4 = UpgradeSetup {
+		vtxo: bark_client.get_full_vtxo(bare4.id()).await.unwrap(),
+		vtxo_keypair: keypair4,
+		channel_id: channel_id4,
+		channel_id_hex: channel_id4.as_hex().to_string(),
+		funding_keypair_1: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+	};
+	let (_sn4, pn4) = musig::nonce_pair(&setup4.vtxo_keypair);
+	let (request4, channel_vtxo4, builder4) = plan_upgrade(&setup4, false, pn4);
+	seed_awaiting_upgrade(&db, &setup4, &channel_vtxo4, channel_vtxo4.amount().to_sat() as i64)
+		.await;
+	let response4 = rpc
+		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request4))
+		.await.expect("cosigned").into_inner();
+	let response4 =
+		ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response4).unwrap();
+
+	// The unroll, adversarially: the client holds the presigned exit
+	// transactions and MINES them directly (a polite wallet would respect
+	// the registered spend and never exit channel 1's input; an attacker
+	// does not ask). Only to the exits confirming — the response must
+	// land inside the exit_delta window, and burning through it in one
+	// burst of blocks would outrun any real chain.
+	{
+		use bitcoin_ext::rpc::RpcApi;
+		use bitcoin::consensus::encode::serialize_hex;
+		let rpc = ctx.bitcoind().sync_client();
+		let miner = rpc.get_new_address(None, None).unwrap().assume_checked();
+		for vtxo in [&setup1.vtxo, &setup2.vtxo] {
+			for item in vtxo.transactions() {
+				let raw = serialize_hex(&item.tx);
+				rpc.call::<serde_json::Value>(
+					"generateblock",
+					&[miner.to_string().into(), vec![raw].into()],
+				).expect("mine the exit transaction");
+			}
+		}
+	}
+	let tip = ctx.bitcoind().get_block_count().await as u32;
+	srv.wait_for_sync_height(tip).await;
+	// Both exits must be visible to the watchman's frontier before the
+	// grace clock can even start.
+	{
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+		loop {
+			let confirmed: i64 = db.read(async |t| {
+				let row = t.query_one(
+					"SELECT COUNT(*) FROM vtxo WHERE vtxo_id = ANY($1) \
+					 AND confirmed_height IS NOT NULL",
+					&[&vec![setup1.vtxo.id().to_string(), setup2.vtxo.id().to_string()]],
+				).await?;
+				Ok(row.get(0))
+			}).await.unwrap();
+			if confirmed == 2 {
+				break;
+			}
+			assert!(
+				std::time::Instant::now() < deadline,
+				"the mined exits never reached the frontier ({} of 2)", confirmed,
+			);
+			tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+		}
+	}
+	// The progress grace period (2 blocks past the exit's confirmation).
+	ctx.generate_blocks(3).await;
+
+	// The armed watch answers: the watchman progresses the registered
+	// transfer (CPFP-bumped). The watchman re-broadcasts until the
+	// response lands, so drain to the transfer we expect — under a
+	// wall-clock deadline: unrelated rebroadcasts arrive every tick, so
+	// the per-receive wait alone never fires.
+	use ark_testing::util::FutureExt;
+	let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+	loop {
+		assert!(
+			std::time::Instant::now() < drain_deadline,
+			"the expected transfer progress never arrived",
+		);
+		let progress = log_progress.recv().wait_millis(90_000).await
+			.expect("progress broadcast");
+		if progress.txid == transfer1_txid {
+			break;
+		}
+	}
+
+	// Confirm the response; the watch resolves with it as evidence.
+	ctx.generate_blocks(2).await;
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+	loop {
+		let row: Option<(Option<String>, Option<String>)> = db.read(async |t| {
+			let row = t.query_opt(
+				"SELECT resolution_reason, spending_txid FROM channel_parent_watch \
+				 WHERE channel_id = $1",
+				&[&setup1.channel_id_hex],
+			).await?;
+			Ok(row.map(|r| (r.get(0), r.get(1))))
+		}).await.unwrap();
+		if let Some((Some(reason), Some(spending))) = row {
+			assert_eq!(reason, "responded");
+			assert_eq!(spending, transfer1_txid.to_string());
+			break;
+		}
+		assert!(std::time::Instant::now() < deadline, "armed watch resolution");
+		ctx.generate_blocks(1).await;
+		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+	}
+
+	// The unarmed watch resolved terminally on the input's final exit...
+	let (reason2, spending2): (String, String) = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT resolution_reason, spending_txid FROM channel_parent_watch \
+			 WHERE channel_id = $1",
+			&[&setup2.channel_id_hex],
+		).await?;
+		Ok((row.get(0), row.get(1)))
+	}).await.unwrap();
+	assert_eq!(reason2, "input_final_confirmed");
+	assert_eq!(spending2, setup2.vtxo.id().to_string().split(':').next().unwrap());
+
+	// ...and a late registration refuses on that REAL evidence, leaving
+	// the chain unregistered.
+	let signed2 = builder2.user_cosign(&[setup2.vtxo_keypair], response2).unwrap()
+		.build_signed_vtxos();
+	let err = rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed2.iter().map(|v| v.serialize()).collect(),
+	}).await.unwrap_err();
+	assert!(err.message().contains("terminal"), "err: {err}");
+	let spend_state: String = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT spend_state::TEXT FROM vtxo WHERE vtxo_id = $1",
+			&[&channel_vtxo2.id().to_string()],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert_eq!(spend_state, "unregistered");
+
+	// ------------------------------------------------------------------
+	// The SANCTIONED spend: the client finishes and mines the REAL bridge
+	// on channel 1's now-on-chain funding output. Not a foreclosure — the
+	// bridge is the one spender the record expects — and the block feed's
+	// withhold filter keeps the real confirmation from ever re-feeding
+	// the node. The row stays registered; the daemon stays healthy.
+	// ------------------------------------------------------------------
+	{
+		let bridge_sig = ark::channel::finish_bridge_cosign(
+			&setup1.vtxo_keypair,
+			sn1,
+			&pn1,
+			srv.ark_info().await.server_pubkey,
+			&bridge1_partial.pub_nonce,
+			&bridge1_partial.partial_sig,
+			channel_vtxo1.output_taproot().tap_tweak(),
+			ark::channel::bridge_sighash(
+				&ark::channel::bridge_tx(
+					channel_vtxo1.point(),
+					channel_vtxo1.amount(),
+					setup1.funding_keypair_1.public_key(),
+					setup1.funding_keypair_2.public_key(),
+					channel_vtxo1.exit_delta(),
+				),
+				bitcoin::TxOut {
+					value: channel_vtxo1.amount(),
+					script_pubkey: channel_vtxo1.output_script_pubkey(),
+				},
+			),
+		).expect("bridge aggregates");
+		let mut bridge = ark::channel::bridge_tx(
+			channel_vtxo1.point(),
+			channel_vtxo1.amount(),
+			setup1.funding_keypair_1.public_key(),
+			setup1.funding_keypair_2.public_key(),
+			channel_vtxo1.exit_delta(),
+		);
+		bridge.input[0].witness.push(bridge_sig.as_ref());
+		// The bridge's CSV (exit_delta past the transfer's confirmation).
+		ctx.generate_blocks(channel_vtxo1.exit_delta() as u32).await;
+		use bitcoin_ext::rpc::RpcApi;
+		use bitcoin::consensus::encode::serialize_hex;
+		let sync_rpc = ctx.bitcoind().sync_client();
+		let miner = sync_rpc.get_new_address(None, None).unwrap().assume_checked();
+		sync_rpc.call::<serde_json::Value>(
+			"generateblock",
+			&[miner.to_string().into(), vec![serialize_hex(&bridge)].into()],
+		).expect("mine the real bridge");
+		let tip = ctx.bitcoind().get_block_count().await as u32;
+		srv.wait_for_sync_height(tip).await;
+		ctx.generate_blocks(2).await;
+		let state: String = db.read(async |t| {
+			let row = t.query_one(
+				"SELECT open_state FROM channel_state WHERE channel_id = $1",
+				&[&setup1.channel_id_hex],
+			).await?;
+			Ok(row.get(0))
+		}).await.unwrap();
+		assert_eq!(state, "registered", "the bridge is the sanctioned spend, not a foreclosure");
+	}
+
+	// ------------------------------------------------------------------
+	// The offline foreclosure: channel 4 is cosigned, the daemon goes
+	// DOWN, and the input's final exit confirms while nobody is looking.
+	// Startup must walk the watch to terminal BEFORE anything activates —
+	// by the time start() returns, the row is already terminal and a late
+	// registration refuses.
+	// ------------------------------------------------------------------
+	let state4: String = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT open_state FROM channel_state WHERE channel_id = $1",
+			&[&setup4.channel_id_hex],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert_eq!(state4, "cosigned", "channel 4 must still be live going into the outage");
+	srv.stop().await.unwrap();
+	{
+		use bitcoin_ext::rpc::RpcApi;
+		use bitcoin::consensus::encode::serialize_hex;
+		let sync_rpc = ctx.bitcoind().sync_client();
+		let miner = sync_rpc.get_new_address(None, None).unwrap().assume_checked();
+		for item in setup4.vtxo.transactions() {
+			sync_rpc.call::<serde_json::Value>(
+				"generateblock",
+				&[miner.to_string().into(), vec![serialize_hex(&item.tx)].into()],
+			).expect("mine the exit while the daemon is down");
+		}
+	}
+	srv.start().await.expect("restart over the offline exit");
+
+	// start() returning means the watch catch-up already ran: terminal
+	// NOW, not after some later block.
+	let state4: String = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT open_state FROM channel_state WHERE channel_id = $1",
+			&[&setup4.channel_id_hex],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert_eq!(
+		state4, "terminal",
+		"the offline final exit must be terminal before the subsystem activates",
+	);
+	let signed4 = builder4.user_cosign(&[setup4.vtxo_keypair], response4).unwrap()
+		.build_signed_vtxos();
+	let mut rpc = srv.get_public_rpc().await;
+	let err = rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed4.iter().map(|v| v.serialize()).collect(),
+	}).await.unwrap_err();
+	assert!(err.message().contains("terminal") || err.message().contains("channel is"),
+		"err: {err}");
+
+	// The restarted daemon gets a fresh log subscription for the sections
+	// below.
+	let mut log_progress = srv.subscribe_log::<server_log::ProgressBroadcast>();
+
+	// ------------------------------------------------------------------
+	// The UNSANCTIONED spend: channel 3 walks the same open (registered,
+	// exit answered), but its bridge never lands — at expiry the watchman
+	// claims the channel VTXO output through the expiry leaf (the
+	// server's only unilateral recourse), and the foreclosure walks the
+	// row to terminal.
+	// ------------------------------------------------------------------
+	let (bare3, channel_id3) = next_setup();
+	let keypair3 = bark_client.pubkey_keypair(&bare3.user_pubkey()).await.unwrap().unwrap().1;
+	let setup3 = UpgradeSetup {
+		vtxo: bark_client.get_full_vtxo(bare3.id()).await.unwrap(),
+		vtxo_keypair: keypair3,
+		channel_id: channel_id3,
+		channel_id_hex: channel_id3.as_hex().to_string(),
+		funding_keypair_1: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+		funding_keypair_2: Keypair::new(&SECP, &mut bitcoin::secp256k1::rand::thread_rng()),
+	};
+	let (_sn3, pn3) = musig::nonce_pair(&setup3.vtxo_keypair);
+	let (request3, channel_vtxo3, builder3) = plan_upgrade(&setup3, false, pn3);
+	seed_awaiting_upgrade(&db, &setup3, &channel_vtxo3, channel_vtxo3.amount().to_sat() as i64)
+		.await;
+	let response3 = rpc
+		.request_arkoor_cosign(protos::ArkoorPackageCosignRequest::from(request3))
+		.await.expect("cosigned").into_inner();
+	let response3 =
+		ark::arkoor::package::ArkoorPackageCosignResponse::try_from(response3).unwrap();
+	let signed3 = builder3.user_cosign(&[setup3.vtxo_keypair], response3).unwrap()
+		.build_signed_vtxos();
+	rpc.register_vtxo_transactions(protos::RegisterVtxoTransactionsRequest {
+		vtxos: signed3.iter().map(|v| v.serialize()).collect(),
+	}).await.expect("registered");
+	{
+		use bitcoin_ext::rpc::RpcApi;
+		use bitcoin::consensus::encode::serialize_hex;
+		let sync_rpc = ctx.bitcoind().sync_client();
+		let miner = sync_rpc.get_new_address(None, None).unwrap().assume_checked();
+		for item in setup3.vtxo.transactions() {
+			sync_rpc.call::<serde_json::Value>(
+				"generateblock",
+				&[miner.to_string().into(), vec![serialize_hex(&item.tx)].into()],
+			).expect("mine the exit transaction");
+		}
+	}
+	let tip = ctx.bitcoind().get_block_count().await as u32;
+	srv.wait_for_sync_height(tip).await;
+	ctx.generate_blocks(3).await;
+	// Drain under a wall-clock deadline (see the first drain loop).
+	let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+	loop {
+		assert!(
+			std::time::Instant::now() < drain_deadline,
+			"the expected channel-3 progress never arrived",
+		);
+		let progress = log_progress.recv().wait_millis(90_000).await.expect("progress 3");
+		if progress.txid == channel_vtxo3.point().txid {
+			break;
+		}
+	}
+	ctx.generate_blocks(2).await;
+
+	// Expiry: mine to the channel VTXO's expiry and let the watchman's
+	// claim (the ChannelFunding expiry arm) foreclose it.
+	{
+		let tip = ctx.bitcoind().get_block_count().await as u32;
+		let target = channel_vtxo3.expiry_height();
+		if target > tip {
+			ctx.generate_blocks(target - tip + 1).await;
+		}
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+		loop {
+			let state: String = db.read(async |t| {
+				let row = t.query_one(
+					"SELECT open_state FROM channel_state WHERE channel_id = $1",
+					&[&setup3.channel_id_hex],
+				).await?;
+				Ok(row.get(0))
+			}).await.unwrap();
+			if state == "terminal" {
+				break;
+			}
+			if std::time::Instant::now() > deadline {
+				use bitcoin_ext::rpc::RpcApi;
+				let spent = ctx.bitcoind().sync_client()
+					.get_tx_out(&channel_vtxo3.point().txid, 0, Some(false))
+					.unwrap()
+					.is_none();
+				panic!(
+					"expiry never foreclosed channel 3 (state {}, channel output spent \
+					 on-chain: {})",
+					state, spent,
+				);
+			}
+			ctx.generate_blocks(1).await;
+			tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+		}
+	}
+
 }

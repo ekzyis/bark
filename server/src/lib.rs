@@ -448,10 +448,32 @@ impl Server {
 				deep_tip,
 				bitcoind.clone(),
 				&master_xpriv,
+				cfg.max_vtxo_exit_depth,
 			).await.context("failed to start the channels subsystem")?;
 			listeners.push(Box::new(subsystem.clone()));
 			Some(subsystem)
 		} else {
+			// Live channels bind LDK monitors, watch duties and the
+			// confirmation filter to the subsystem. Running without it
+			// while any exist would blind them all — and the shared block
+			// cursor keeps advancing, so the watch would skip blocks it
+			// can never revisit. Refuse to start; resolve or close the
+			// channels first (or re-enable [channels]).
+			let live = db.read(async |t| t.load_channel_states().await).await
+				.context("checking for live channels")?
+				.into_iter()
+				.filter(|row| matches!(
+					row.open_state.as_str(),
+					"cosigned" | "registered" | "terminal",
+				))
+				.count();
+			if live > 0 {
+				bail!(
+					"[channels] is disabled but {} live channel(s) exist; re-enable it or \
+					 resolve them first",
+					live,
+				);
+			}
 			None
 		};
 
@@ -492,6 +514,49 @@ impl Server {
 		} else {
 			None
 		};
+
+		// The channels subsystem stays dormant until the SYNC MANAGER has
+		// driven every listener (this one included) to its own observed
+		// chain tip — so each watch fact and foreclosure from the downtime
+		// is judged, and terminal channels are verifiably closed in LDK,
+		// before a peer can talk to a channel or a release can feed. The
+		// handoff is the sync manager's OWN state, not an external
+		// bitcoind poll: `sync_height` (how far listeners have processed)
+		// and `chain_tip` (what the poller last observed) are both set by
+		// the one sync loop, so their equality is a consistent "caught up
+		// to everything seen" with no cross-source divergence. A block
+		// mined after this barrier is ordinary live delivery — the same
+		// reactive path steady-state relies on — not a startup backlog.
+		if let Some(subsystem) = &channels {
+			let mut sync_height = sync_manager.sync_height_watcher();
+			let mut chain_tip = sync_manager.chain_tip_watcher();
+			loop {
+				let tip = *chain_tip.borrow_and_update();
+				let synced = *sync_height.borrow_and_update();
+				if synced == tip {
+					break;
+				}
+				// Wake on EITHER watcher: the tip can move toward the
+				// synced height (a reversal to the durable cursor) without
+				// any new delivery, so waiting on sync_height alone could
+				// sleep past convergence.
+				tokio::select! {
+					r = sync_height.changed() => r
+						.context("sync manager stopped before channels activation")?,
+					r = chain_tip.changed() => r
+						.context("sync manager stopped before channels activation")?,
+				}
+			}
+			subsystem.activate().await
+				.context("failed to activate the channels subsystem")?;
+			// The frontier is now caught up (it is one of the listeners
+			// the barrier awaited); nudge the watchman to run a pass
+			// against it NOW rather than wait out its interval, so an
+			// offline parent-exit response is driven promptly on restart.
+			if let Some(handle) = &watchman_handle {
+				handle.trigger_sweep();
+			}
+		}
 
 		let mailbox_manager = Arc::new(MailboxManager::new());
 
@@ -1015,11 +1080,81 @@ impl Server {
 		// overwritten regardless of state, which is safe because each vtxo was
 		// validated above as a fully-signed version of that id, and any valid
 		// fully-signed version serves recovery equally well.
+		//
+		// A channel-funding VTXO's registration additionally commits its
+		// channel's release marker and arms the parent-exit watch — in
+		// this SAME transaction, under the channel row's lock: the release
+		// decision and a chain-derived watch resolution must never
+		// interleave, and a late registration (the input's exit already
+		// terminal) refuses the whole upload.
+		let mut channel_vtxos = vtxos.iter()
+			.filter(|v| matches!(v.policy(), ark::VtxoPolicy::ChannelFunding(..)))
+			.cloned()
+			.collect::<Vec<_>>();
+		// Deterministic lock order across channels — and channel rows
+		// BEFORE the tree rows the update takes, matching admission's
+		// order (channel row, then inputs), so a concurrent idempotent
+		// cosign and a registration converge instead of deadlocking.
+		channel_vtxos.sort_by_key(|v| v.id().to_string());
 		let update = VtxoTreeUpdate::new()
 			.upsert_signed_tx(signed_txs)
 			.provide_signatures(vtxos)
 			.mark_vtxos_registered(registered_ids);
-		self.db.write(async |t| t.execute_vtxo_tree_update(update).await).await?;
+		// The chain-side release preconditions run BEFORE the transaction
+		// (RPC walks; database locks must never wait on the chain). The
+		// commit then serializes against block delivery on the channel
+		// subsystem's `chain_lock`, re-checking that no block was scanned
+		// since the preconditions ran — so the in-transaction resolution
+		// re-read (the late-refusal authority) cannot miss a foreclosure
+		// the preconditions did not see. A block scanned in between aborts
+		// transiently and the client retries.
+		// The subsystem and its captured epoch travel as ONE value: every
+		// channel VTXO implies "subsystem on, chain-locked, epoch-checked",
+		// and binding them makes those paths structurally inseparable.
+		let channel_ctx = if channel_vtxos.is_empty() {
+			None
+		} else {
+			let subsystem = self.channels().cloned().badarg(
+				"channel VTXOs cannot register: the [channels] subsystem is disabled",
+			)?;
+			// Captured BEFORE the first chain screen: a scan during the
+			// precondition walks invalidates their view, and the recheck
+			// under `chain_lock` at commit aborts on it.
+			let epoch = subsystem.scan_epoch();
+			for vtxo in &channel_vtxos {
+				crate::channels::registration::check_release_preconditions(
+					&self.db, &self.bitcoind, vtxo,
+				).await?;
+			}
+			Some((subsystem, epoch))
+		};
+		let _chain = match &channel_ctx {
+			Some((subsystem, _)) => Some(subsystem.lock_chain().await),
+			None => None,
+		};
+		if let Some((subsystem, epoch)) = &channel_ctx {
+			anyhow::ensure!(
+				subsystem.scan_epoch() == *epoch,
+				"the chain view changed during registration; retry",
+			);
+		}
+		self.db.write(async move |t| {
+			for vtxo in &channel_vtxos {
+				t.get_channel_state_by_backing_locked(&vtxo.id().to_string()).await?;
+			}
+			t.execute_vtxo_tree_update(update).await?;
+			for vtxo in &channel_vtxos {
+				crate::channels::registration::register_channel_backing(t, vtxo).await?;
+			}
+			Ok(())
+		}).await?;
+		drop(_chain);
+		if let Some((subsystem, _)) = &channel_ctx {
+			// The release marker just committed; the reconciler feeds off
+			// it (level-triggered — a missed nudge is repaired by the next
+			// block's).
+			subsystem.nudge_release();
+		}
 		Ok(())
 	}
 

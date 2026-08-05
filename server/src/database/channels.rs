@@ -130,6 +130,45 @@ impl ChannelStateRow {
 	}
 }
 
+/// A `channel_parent_watch` row: the parent-exit watch duty (§ the
+/// channels subsystem). Written unarmed at cosign, armed at registration,
+/// resolved with full chain evidence.
+#[derive(Debug, Clone)]
+pub struct ChannelParentWatchRow {
+	pub input_vtxo_id: String,
+	pub channel_id: String,
+	pub kind: String,
+	pub response_txids: Vec<String>,
+	pub armed_at: Option<chrono::DateTime<chrono::Utc>>,
+	pub resolution_reason: Option<String>,
+	pub spending_txid: Option<String>,
+	pub block_hash: Option<String>,
+	pub block_height: Option<i32>,
+	pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl ChannelParentWatchRow {
+	fn from_row(row: &tokio_postgres::Row) -> Self {
+		ChannelParentWatchRow {
+			input_vtxo_id: row.get("input_vtxo_id"),
+			channel_id: row.get("channel_id"),
+			kind: row.get("kind"),
+			response_txids: row.get("response_txids"),
+			armed_at: row.get("armed_at"),
+			resolution_reason: row.get("resolution_reason"),
+			spending_txid: row.get("spending_txid"),
+			block_hash: row.get("block_hash"),
+			block_height: row.get("block_height"),
+			resolved_at: row.get("resolved_at"),
+		}
+	}
+}
+
+const CHANNEL_PARENT_WATCH_COLUMNS: &str = "
+	input_vtxo_id, channel_id, kind, response_txids, armed_at,
+	resolution_reason, spending_txid, block_hash, block_height, resolved_at
+";
+
 const CHANNEL_STATE_COLUMNS: &str = "
 	channel_id, temporary_channel_id, counterparty, funding_satoshis,
 	funding_redeem_script, funding_txid, funding_vout, final_channel_type,
@@ -278,6 +317,31 @@ impl<'t> Tx<'t> {
 		Ok(row.as_ref().map(ChannelStateRow::from_row))
 	}
 
+	/// [`Self::get_channel_state`], looked up by the backing VTXO.
+	pub async fn get_channel_state_by_backing(
+		&self,
+		backing_vtxo: &str,
+	) -> anyhow::Result<Option<ChannelStateRow>> {
+		let row = self.query_opt(&format!("
+			SELECT {} FROM channel_state WHERE backing_vtxo = $1
+		", CHANNEL_STATE_COLUMNS), &[&backing_vtxo]).await?;
+		Ok(row.as_ref().map(ChannelStateRow::from_row))
+	}
+
+	/// [`Self::get_channel_state_locked`], looked up by the backing VTXO —
+	/// the registration path knows the VTXO it is registering, not the
+	/// channel id. Same locking rationale: the release decision must not
+	/// interleave with a concurrent watch resolution or close of the row.
+	pub async fn get_channel_state_by_backing_locked(
+		&self,
+		backing_vtxo: &str,
+	) -> anyhow::Result<Option<ChannelStateRow>> {
+		let row = self.query_opt(&format!("
+			SELECT {} FROM channel_state WHERE backing_vtxo = $1 FOR UPDATE
+		", CHANNEL_STATE_COLUMNS), &[&backing_vtxo]).await?;
+		Ok(row.as_ref().map(ChannelStateRow::from_row))
+	}
+
 	/// Admission passed and the bridge partial is being handed out: pin the
 	/// timing parameters, bind the backing VTXO, and write the (unarmed)
 	/// parent-exit watch row — one transaction, so no cosigned channel can
@@ -313,6 +377,237 @@ impl<'t> Tx<'t> {
 			VALUES ($1, $2, 'upgrade', $3)
 		", &[&input_vtxo_id, &channel_id, &response_txids]).await?;
 		Ok(true)
+	}
+
+	/// The backing chain registered and the release preconditions held (the
+	/// caller checked them under this row's lock): record the release
+	/// marker. Returns false if the row is not in `cosigned`.
+	pub async fn transition_channel_registered(&self, channel_id: &str) -> anyhow::Result<bool> {
+		let n = self.execute("
+			UPDATE channel_state
+			SET open_state = 'registered',
+				backing_registered_at = NOW(),
+				updated_at = NOW()
+			WHERE channel_id = $1 AND open_state = 'cosigned'
+		", &[&channel_id]).await?;
+		Ok(n == 1)
+	}
+
+	/// The channel's parent-exit watch row, if any. Read it under the
+	/// channel row's lock when the answer gates a transition.
+	pub async fn get_channel_parent_watch(
+		&self,
+		channel_id: &str,
+	) -> anyhow::Result<Option<ChannelParentWatchRow>> {
+		let row = self.query_opt(&format!("
+			SELECT {} FROM channel_parent_watch WHERE channel_id = $1
+		", CHANNEL_PARENT_WATCH_COLUMNS), &[&channel_id]).await?;
+		Ok(row.as_ref().map(ChannelParentWatchRow::from_row))
+	}
+
+	/// Arms the channel's parent-exit watch — the registration committed,
+	/// so from here a confirmed prefix of the input's exit chain demands
+	/// the retained response. Returns false if no unresolved, unarmed
+	/// watch exists for the channel.
+	pub async fn arm_channel_parent_watch(&self, channel_id: &str) -> anyhow::Result<bool> {
+		let n = self.execute("
+			UPDATE channel_parent_watch
+			SET armed_at = NOW(), updated_at = NOW()
+			WHERE channel_id = $1 AND armed_at IS NULL AND resolved_at IS NULL
+		", &[&channel_id]).await?;
+		Ok(n == 1)
+	}
+
+	/// Channels whose release marker is set but whose synthetic
+	/// confirmation has not been fed this process lifetime — the
+	/// level-triggered feed reconciler's work list.
+	pub async fn channels_awaiting_confirmation_feed(
+		&self,
+	) -> anyhow::Result<Vec<ChannelStateRow>> {
+		let rows = self.query(&format!("
+			SELECT {} FROM channel_state
+			WHERE open_state = 'registered' AND confirmation_fed_at IS NULL
+		", CHANNEL_STATE_COLUMNS), &[]).await?;
+		Ok(rows.iter().map(ChannelStateRow::from_row).collect())
+	}
+
+	/// The synthetic confirmation was fed this process lifetime: the
+	/// reconciler stops re-feeding the channel. A within-process latch
+	/// ONLY — boot clears every mark and re-feeds (idempotently), so no
+	/// durability ordering against the manager snapshot is ever needed.
+	pub async fn mark_channel_confirmation_fed(&self, channel_id: &str) -> anyhow::Result<bool> {
+		let n = self.execute("
+			UPDATE channel_state
+			SET confirmation_fed_at = NOW(), updated_at = NOW()
+			WHERE channel_id = $1 AND open_state = 'registered'
+				AND confirmation_fed_at IS NULL
+		", &[&channel_id]).await?;
+		Ok(n == 1)
+	}
+
+	/// Clears every release latch: run at subsystem ACTIVATION, before the
+	/// reconciler starts, so every registered channel is re-fed against
+	/// whatever manager snapshot reloaded. Safe because the feed is
+	/// idempotent under an unchanged anchor and the catch-up withdraws
+	/// moved ones.
+	pub async fn clear_channel_confirmation_feed_marks(&self) -> anyhow::Result<u64> {
+		let n = self.execute("
+			UPDATE channel_state
+			SET confirmation_fed_at = NULL, updated_at = NOW()
+			WHERE open_state = 'registered' AND confirmation_fed_at IS NOT NULL
+		", &[]).await?;
+		Ok(n)
+	}
+
+	/// The channel's synthetic SCID position: (height, tx_index), allocated
+	/// once and persisted BEFORE it is ever fed to the node — a crash
+	/// between allocation and feed recovers the same position from this
+	/// row, never from an already-serialized manager. The tx_index walks up
+	/// from the caller's txid-derived base (wrapping within the band) until
+	/// `(height, tx_index)` is unique; vout is fixed 0 so that pair is the
+	/// full-SCID key. Idempotent per channel.
+	pub async fn get_or_allocate_channel_scid(
+		&self,
+		channel_id: &str,
+		anchor_hash: &str,
+		height: i32,
+		base_index: i32,
+	) -> anyhow::Result<(i32, i32)> {
+		// LDK's own SCID aliases are drawn from tx indices 0..2500; the
+		// synthetic band starts above them.
+		const BAND_START: i64 = 2500;
+		const BAND_END: i64 = 1 << 24;
+		anyhow::ensure!(
+			(0..BAND_END).contains(&(height as i64)),
+			"anchor height {} does not fit the SCID encoding", height,
+		);
+		// An allocation that outlived its anchor (a reorg between
+		// allocating and feeding moved the backing's confirmation) is
+		// STALE: the height the node would derive no longer matches the
+		// uniqueness key. Only never-fed channels reach this path, so the
+		// position can simply be re-walked against the new anchor.
+		if let Some(row) = self.query_opt("
+			SELECT anchor_hash, height, tx_index FROM channel_scid WHERE channel_id = $1
+		", &[&channel_id]).await? {
+			let stored_hash: String = row.get(0);
+			if stored_hash == anchor_hash {
+				return Ok((row.get(1), row.get(2)));
+			}
+			self.execute("
+				DELETE FROM channel_scid WHERE channel_id = $1
+			", &[&channel_id]).await?;
+		}
+		for bump in 0..1024i64 {
+			let candidate =
+				(BAND_START + (base_index as i64 + bump) % (BAND_END - BAND_START)) as i32;
+			// Both UNIQUE constraints (channel_id; height,tx_index) land in
+			// the DO NOTHING, so no attempt can abort the transaction; the
+			// read-back decides which one hit.
+			self.execute("
+				INSERT INTO channel_scid
+					(channel_id, anchor_hash, height, tx_index, collision_bump)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT DO NOTHING
+			", &[&channel_id, &anchor_hash, &height, &candidate, &(bump as i32)]).await?;
+			let row = self.query_opt("
+				SELECT height, tx_index FROM channel_scid WHERE channel_id = $1
+			", &[&channel_id]).await?;
+			if let Some(row) = row {
+				return Ok((row.get(0), row.get(1)));
+			}
+			// The position belonged to another channel; walk the band.
+		}
+		anyhow::bail!("no free synthetic SCID position near base {}", base_index);
+	}
+
+	/// Every unresolved parent-exit watch, armed or not — the chain
+	/// side's per-block work list.
+	pub async fn load_unresolved_channel_parent_watches(
+		&self,
+	) -> anyhow::Result<Vec<ChannelParentWatchRow>> {
+		let rows = self.query(&format!("
+			SELECT {} FROM channel_parent_watch WHERE resolved_at IS NULL
+		", CHANNEL_PARENT_WATCH_COLUMNS), &[]).await?;
+		Ok(rows.iter().map(ChannelParentWatchRow::from_row).collect())
+	}
+
+	/// Records a watch's chain-derived resolution with its full evidence —
+	/// the reason, the confirmed spending transaction, and where it
+	/// confirmed — so a reorg past that block can identify and reopen it.
+	/// The caller holds the channel row's lock (the same one registration
+	/// takes): a resolution and a release decision must never interleave.
+	pub async fn resolve_channel_parent_watch(
+		&self,
+		input_vtxo_id: &str,
+		reason: &str,
+		spending_txid: &str,
+		block_hash: &str,
+		block_height: i32,
+	) -> anyhow::Result<bool> {
+		let n = self.execute("
+			UPDATE channel_parent_watch
+			SET resolution_reason = $2,
+				spending_txid = $3,
+				block_hash = $4,
+				block_height = $5,
+				resolved_at = NOW(),
+				updated_at = NOW()
+			WHERE input_vtxo_id = $1 AND resolved_at IS NULL
+		", &[&input_vtxo_id, &reason, &spending_txid, &block_hash, &block_height]).await?;
+		Ok(n == 1)
+	}
+
+	/// Reopens every chain-derived resolution recorded above the fork: the
+	/// evidence block is gone, so the duty is live again. Returns the
+	/// reopened watches' channel ids.
+	pub async fn reopen_channel_parent_watches_above(
+		&self,
+		fork_height: i32,
+	) -> anyhow::Result<Vec<String>> {
+		let rows = self.query("
+			UPDATE channel_parent_watch
+			SET resolution_reason = NULL,
+				spending_txid = NULL,
+				block_hash = NULL,
+				block_height = NULL,
+				resolved_at = NULL,
+				updated_at = NOW()
+			WHERE resolved_at IS NOT NULL AND block_height > $1
+			RETURNING channel_id
+		", &[&fork_height]).await?;
+		Ok(rows.into_iter().map(|row| row.get(0)).collect())
+	}
+
+	/// The virtual funding is permanently impossible (an expiry sweep took
+	/// the channel VTXO output, or an ancestor sweep foreclosed the
+	/// input): record the Ark-terminal transition. The LDK-side logical
+	/// close is level-triggered off this marker.
+	pub async fn mark_channel_terminal(&self, channel_id: &str) -> anyhow::Result<bool> {
+		let n = self.execute("
+			UPDATE channel_state
+			SET open_state = 'terminal', terminal_at = NOW(), updated_at = NOW()
+			WHERE channel_id = $1 AND open_state IN ('cosigned', 'registered')
+		", &[&channel_id]).await?;
+		Ok(n == 1)
+	}
+
+	/// Terminal rows, for the level-triggered logical-close reconciler
+	/// (re-driven until the restored manager no longer knows the channel).
+	pub async fn terminal_channels(&self) -> anyhow::Result<Vec<ChannelStateRow>> {
+		let rows = self.query(&format!("
+			SELECT {} FROM channel_state WHERE open_state = 'terminal'
+		", CHANNEL_STATE_COLUMNS), &[]).await?;
+		Ok(rows.iter().map(ChannelStateRow::from_row).collect())
+	}
+
+	/// Channel rows in the given states — for per-block work lists, which
+	/// must not scale with the all-time (terminal-included) channel count.
+	pub async fn channel_states_in(&self, states: &[&str]) -> anyhow::Result<Vec<ChannelStateRow>> {
+		let states = states.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+		let rows = self.query(&format!("
+			SELECT {} FROM channel_state WHERE open_state = ANY($1)
+		", CHANNEL_STATE_COLUMNS), &[&states]).await?;
+		Ok(rows.iter().map(ChannelStateRow::from_row).collect())
 	}
 
 	/// Every channel row, for restart reconciliation.

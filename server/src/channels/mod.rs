@@ -6,11 +6,15 @@
 //! the `bark-channels` crate; this module is
 //! the captaind-native glue behind its collaborator seams: postgres-backed
 //! persistence, the capture broadcaster, the chain feed, and the subsystem
-//! lifecycle. Opens are admitted — the durable open state machine walks
-//! opening → awaiting_upgrade → cosigned off the node's events and the
-//! upgrade cosign — but no channel becomes OPERATIONAL: the chain feed
-//! withholds every funding confirmation until the channel's registration
-//! feeds it, and nothing feeds one yet.
+//! lifecycle. The durable open state machine walks opening →
+//! awaiting_upgrade → cosigned → registered → terminal off the node's
+//! events, the upgrade cosign and the registration; the chain feed
+//! withholds every funding confirmation until the release reconciler
+//! feeds a registered channel's at its backing's real anchor; the
+//! parent-exit watch answers unrolls through the generic watchman and
+//! records resolutions the release is linearized against; foreclosed
+//! channels turn terminal and are logically closed. The subsystem starts
+//! DORMANT and activates only after full chain synchronization.
 
 mod admission;
 mod broadcaster;
@@ -19,6 +23,9 @@ mod db_executor;
 mod event;
 mod node;
 mod persist;
+pub(crate) mod registration;
+mod release;
+mod watch;
 
 pub use config::Config;
 pub use db_executor::DbExecutor;
@@ -27,6 +34,7 @@ pub use persist::{ManagerStore, MonitorPersister};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context};
 use bitcoin::block::Header as BlockHeader;
@@ -74,24 +82,93 @@ pub struct ChannelsSubsystem {
 	/// declares at `ChannelPending` is untrusted and filtering it would
 	/// let a peer blind the node to arbitrary transactions.
 	withheld_funding: Arc<Mutex<HashSet<Txid>>>,
+	/// Bumped by every reorg: a release pass snapshots it and aborts if it
+	/// moved — the reconciler and the reorg path are serialized on this
+	/// generation, so a feed can never ride a header the reorg just
+	/// invalidated.
+	chain_generation: AtomicU64,
+	/// Wakes the release reconciler: new blocks, fresh registrations, and
+	/// boot all nudge; the pass itself re-derives its whole work list.
+	release_nudge: tokio::sync::Notify,
+	/// Serializes every chain-view mutation of the node: block delivery,
+	/// the reorg withdrawal/backward-announce sequence, and the release
+	/// feed's validate-and-feed critical section. `Confirm`'s ordering
+	/// contract is over the WHOLE sequence of calls, so no two of these
+	/// may interleave; the generation counter below is only the cheap
+	/// abort signal for a queued release pass.
+	chain_lock: tokio::sync::Mutex<()>,
+	/// The unresolved parent-exit watches, in scanning shape (chains
+	/// derived from the input VTXOs' own bytes). Synced from the rows per
+	/// block; cleared on reorg.
+	watch_cache: Mutex<std::collections::HashMap<ark::VtxoId, watch::WatchEntry>>,
+	/// Every live channel VTXO's outpoint, mapped to (channel id, the
+	/// bridge txid — its one sanctioned spender). A confirmed foreign
+	/// spend forecloses the funding: the Ark-terminal transition.
+	foreclosure_cache: Mutex<std::collections::HashMap<bitcoin::OutPoint, (String, Txid)>>,
+	/// The bound-but-not-accepting peer socket, held between the dormant
+	/// start and [`Self::activate`].
+	pending_listener: Mutex<Option<tokio::net::TcpListener>>,
+	/// A monotonic epoch bumped on EVERY chain-view change this subsystem
+	/// applies — the end of both `on_block_added` and `on_reorg`, under
+	/// `chain_lock`. A plain height would be blind to an equal-height
+	/// reorg (branch A at H replaced by branch B at H); the epoch is a
+	/// true change token. Admission and registration capture it before
+	/// their chain screens and require it unchanged under `chain_lock` at
+	/// commit, proving no scan (block OR reorg) intervened before their
+	/// watch-row insert.
+	scan_epoch: AtomicU64,
 }
 
 impl ChannelsSubsystem {
 	/// Boots the node (fresh or restored), catches it up to the current
-	/// chain, starts its background event driver and its peer listener —
-	/// in that order: no event processing and no peer talks to a node
-	/// whose chain view is stale.
-	///
-	/// The returned subsystem must be registered as a
-	/// [`ChainEventListener`]; live sync resumes from the server's shared
-	/// block cursor, which can trail (or overlap) the backfill done here —
-	/// re-delivered blocks are fine, the feed is idempotent.
+	/// chain, and starts its background event driver — but returns
+	/// DORMANT: the peer socket is bound, not accepting, and no
+	/// reconciler runs. The driver only replays server-local LDK events;
+	/// nothing externally visible happens until [`Self::activate`], which
+	/// the server calls after the sync manager has driven every chain
+	/// listener (this one included) to the tip. The returned subsystem
+	/// must be registered as a [`ChainEventListener`] before that drive.
 	#[allow(clippy::too_many_arguments)] // a constructor taking exactly its collaborators
 	pub async fn start(
 		config: Config, rtmgr: RuntimeManager, db: Db, postgres_config: &PostgresConfig,
 		fee_estimator: Arc<FeeEstimator>, network: Network, deep_tip: BlockRef,
 		bitcoind: BitcoindClient, master_xpriv: &bitcoin::bip32::Xpriv,
+		max_vtxo_exit_depth: u16,
 	) -> anyhow::Result<Arc<Self>> {
+		// The config-decrease guard: a depth bound below what any LIVE
+		// channel's eventual downgrade needs strands it — no refresh
+		// exists for a channel VTXO to buy depth back. Refuse to start;
+		// the operator closes the channel first or restores the bound.
+		anyhow::ensure!(
+			max_vtxo_exit_depth >= 2,
+			"channels require max_vtxo_exit_depth >= 2 (configured {})", max_vtxo_exit_depth,
+		);
+		{
+			let rows = db.read(async |t| t.load_channel_states().await).await
+				.context("loading channel rows for the depth guard")?;
+			for row in rows {
+				if !matches!(row.open_state.as_str(), "cosigned" | "registered") {
+					continue;
+				}
+				let backing = row.backing_vtxo.as_deref()
+					.context("live channel row without backing")?
+					.parse::<ark::VtxoId>()
+					.context("stored backing vtxo id")?;
+				let vtxo = db.read(async |t| t.get_user_vtxo_by_id(backing).await).await
+					.context("loading a live channel's backing vtxo")?;
+				let needed = vtxo.vtxo.exit_depth()
+					.checked_add(admission::SPLIT_HEADROOM)
+					.context("depth arithmetic")?;
+				anyhow::ensure!(
+					needed <= max_vtxo_exit_depth,
+					"max_vtxo_exit_depth {} strands live channel {} (backing depth {} needs \
+					 {} through its closing downgrade): close the channel first or restore \
+					 the bound",
+					max_vtxo_exit_depth, row.channel_id, vtxo.vtxo.exit_depth(), needed,
+				);
+			}
+		}
+
 		let executor = DbExecutor::new(postgres_config)
 			.context("building the channels persistence executor")?;
 		let (handles, _broadcaster, logger) = node::load_or_build(
@@ -99,8 +176,9 @@ impl ChannelsSubsystem {
 		).await.context("booting the channel node")?;
 
 		// Bind the peer listener up front: a bind failure is a boot
-		// failure, not a delayed runtime surprise. Accepting starts only
-		// after the catch-up below.
+		// failure, not a delayed runtime surprise. ACCEPTING does not
+		// start here — it waits for [`Self::activate`], after the server
+		// has driven every listener to the tip.
 		let listener = tokio::net::TcpListener::bind(config.listen_address).await
 			.with_context(|| {
 				format!("binding the channels peer listener on {}", config.listen_address)
@@ -108,16 +186,26 @@ impl ChannelsSubsystem {
 		let bound_listen_address = listener.local_addr()
 			.context("reading the bound channels listener address")?;
 
-		// Every cosigned channel's bridge stays invisible to the node
-		// until its registration feeds it; the set must exist before ANY
-		// block reaches the node, so it is seeded from the rows first —
-		// and only from `cosigned` rows, whose funding txid the admission
+		// Every cosigned-or-later channel's bridge stays invisible to the
+		// BLOCK feed forever: the release feeds the one sanctioned
+		// confirmation directly, and a later real confirmation of the same
+		// bridge in some other block must not re-confirm it (the ordering
+		// LDK forbids). The set must exist before ANY block reaches the
+		// node, so it is seeded from the rows first — and only from
+		// cosigned/registered rows, whose funding txid the admission
 		// authenticated (a pre-cosign row's txid is peer-declared).
 		let withheld_funding = {
 			let rows = db.read(async |t| t.load_channel_states().await).await
 				.context("loading channel rows for the funding-confirmation filter")?;
 			rows.iter()
-				.filter(|row| row.open_state == "cosigned")
+				.filter(|row| {
+					// Every authenticated post-cosign bridge, terminal
+					// included: a crash before the terminal reconciliation
+					// plus a replacement chain carrying the real bridge
+					// must not re-confirm a synthetically confirmed
+					// transaction under another header.
+					matches!(row.open_state.as_str(), "cosigned" | "registered" | "terminal")
+				})
 				.filter_map(|row| row.funding_txid.as_deref())
 				.map(|txid| txid.parse::<Txid>()
 					.context("stored funding txid is not a txid"))
@@ -133,6 +221,13 @@ impl ChannelsSubsystem {
 			bound_listen_address,
 			announced_tip: Mutex::new(None),
 			withheld_funding: Arc::new(Mutex::new(withheld_funding)),
+			chain_generation: AtomicU64::new(0),
+			release_nudge: tokio::sync::Notify::new(),
+			chain_lock: tokio::sync::Mutex::new(()),
+			pending_listener: Mutex::new(None),
+			scan_epoch: AtomicU64::new(0),
+			watch_cache: Mutex::new(std::collections::HashMap::new()),
+			foreclosure_cache: Mutex::new(std::collections::HashMap::new()),
 		});
 
 		// Catch the node up to the current chain: live sync only delivers
@@ -252,12 +347,102 @@ impl ChannelsSubsystem {
 			});
 		}
 
-		subsystem.spawn_peer_listener(listener);
-		slog!(ChannelsSubsystemStarted,
-			node_id: subsystem.handles.node_id,
-			listen_address: bound_listen_address,
-		);
+		// The subsystem is DORMANT from here: the node follows the chain
+		// and the driver replays server-local events, but nothing
+		// externally visible runs — no peer acceptance, no release, no
+		// latch clear — until [`Self::activate`], which the server calls
+		// only after the sync manager has driven EVERY listener (this one
+		// included) to the actual chain tip. Whatever happened while the
+		// daemon was down is judged before anything can operate.
+		*subsystem.pending_listener.lock().unwrap() = Some(listener);
+
+		tracing::info!("channel node {} dormant, awaiting chain synchronization",
+			subsystem.handles.node_id);
 		Ok(subsystem)
+	}
+
+	/// Brings the subsystem LIVE — called by the server only once the
+	/// sync manager has driven every chain listener to the actual tip, so
+	/// every watch fact and foreclosure from the downtime is already
+	/// judged. Order matters and each step is fail-closed:
+	///
+	/// 1. terminal channels are logically closed in LDK and VERIFIED gone
+	///    from the manager — a peer must never reconnect to a channel
+	///    whose row is terminal;
+	/// 2. the release latches clear (boot re-feeds registered channels,
+	///    idempotently);
+	/// 3. the reconcilers start;
+	/// 4. peer acceptance starts, and the startup event is emitted.
+	pub async fn activate(self: &Arc<Self>) -> anyhow::Result<()> {
+		use bitcoin::hashes::hex::DisplayHex;
+		for attempt in 0.. {
+			// The close and its verification run UNDER `chain_lock`, so no
+			// block delivery mutates the manager between them — the close
+			// is against a stable, fully-synced view (the barrier the
+			// server awaited delivered the whole backlog). A channel that
+			// turns terminal AFTER activation is the ordinary reactive
+			// case the reconciler (spawned below) owns.
+			let closed_all = {
+				let _chain = self.chain_lock.lock().await;
+				self.reconcile_terminal_channels().await
+					.context("closing terminal channels at activation")?;
+				let terminal = self.db.read(async |t| t.terminal_channels().await).await?;
+				let live: std::collections::HashSet<String> = self.handles.channel_manager
+					.list_channels()
+					.into_iter()
+					.map(|details| details.channel_id.0.as_hex().to_string())
+					.collect();
+				!terminal.iter().any(|row| live.contains(&row.channel_id))
+			};
+			if closed_all {
+				break;
+			}
+			anyhow::ensure!(
+				attempt < 5,
+				"terminal channels did not leave the manager; refusing to activate",
+			);
+			tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+		}
+
+		let cleared = self.db
+			.write(async |t| t.clear_channel_confirmation_feed_marks().await)
+			.await
+			.context("clearing the release latches")?;
+		if cleared > 0 {
+			tracing::info!(
+				"channels: re-feeding {} registered channel(s) after reload", cleared,
+			);
+		}
+
+		{
+			let subsystem = self.clone();
+			let rtmgr = self.rtmgr.clone();
+			tokio::spawn(async move {
+				let _worker = rtmgr.spawn("ChannelsReleaseReconciler");
+				loop {
+					tokio::select! {
+						_ = subsystem.release_nudge.notified() => {},
+						_ = rtmgr.shutdown_signal() => break,
+					}
+					if let Err(e) = subsystem.reconcile_confirmation_feed().await {
+						tracing::error!("channels: release reconcile failed: {:#}", e);
+					}
+					if let Err(e) = subsystem.reconcile_terminal_channels().await {
+						tracing::error!("channels: terminal reconcile failed: {:#}", e);
+					}
+				}
+			});
+		}
+		self.nudge_release();
+
+		let listener = self.pending_listener.lock().unwrap().take()
+			.context("activate called twice")?;
+		self.spawn_peer_listener(listener);
+		slog!(ChannelsSubsystemStarted,
+			node_id: self.handles.node_id,
+			listen_address: self.bound_listen_address,
+		);
+		Ok(())
 	}
 
 	/// The node's public identity.
@@ -310,6 +495,25 @@ impl ChannelsSubsystem {
 		drop(withheld);
 		self.handles.channel_manager.transactions_confirmed(&header, &txdata, height);
 		self.handles.chain_monitor.transactions_confirmed(&header, &txdata, height);
+	}
+
+	/// Wakes the release reconciler; cheap and coalescing.
+	pub(crate) fn nudge_release(&self) {
+		self.release_nudge.notify_one();
+	}
+
+	/// The current scan epoch (see [`Self::scan_epoch`]).
+	pub(crate) fn scan_epoch(&self) -> u64 {
+		self.scan_epoch.load(Ordering::SeqCst)
+	}
+
+	/// Serializes a caller's critical section against block delivery: a
+	/// watch-row insert taken under this lock, having captured
+	/// [`Self::scan_epoch`] before its chain screens and re-checked it
+	/// unchanged under the lock, is guaranteed no scan (block or reorg)
+	/// intervened between the screens and the insert.
+	pub(crate) async fn lock_chain(&self) -> tokio::sync::MutexGuard<'_, ()> {
+		self.chain_lock.lock().await
 	}
 
 	/// Adds a funding transaction to the withheld set (idempotent). Only
@@ -407,6 +611,7 @@ mod test {
 #[async_trait::async_trait]
 impl ChainEventListener for Arc<ChannelsSubsystem> {
 	async fn on_block_added(&self, block: &BlockData) -> anyhow::Result<()> {
+		let _chain = self.chain_lock.lock().await;
 		let height = block.block_ref.height;
 		self.confirm_block_transactions(&block.block, height);
 
@@ -415,6 +620,12 @@ impl ChainEventListener for Arc<ChannelsSubsystem> {
 		event::reap_stale_opens(
 			&self.handles.channel_manager, &self.db, PENDING_OPEN_MAX_AGE_SECS,
 		).await;
+		// A new block can confirm a pending anchor or clear a deferred
+		// feed; the pass is cheap when the work list is empty.
+		self.nudge_release();
+		// The parent-exit watch pass: bookkeeping only (the response is
+		// the watchman's); errors propagate so the block is re-delivered.
+		self.process_parent_watches(block).await?;
 		// Live sync can re-deliver blocks the catch-up already fed (the
 		// shared cursor trails this node's view): confirmations above are
 		// idempotent, but the best block must never move backward outside
@@ -425,6 +636,10 @@ impl ChainEventListener for Arc<ChannelsSubsystem> {
 		if advances {
 			self.announce_best_block(&block.block.header, height);
 		}
+		// Every fact from this block is now applied; bump the scan epoch
+		// LAST, under the still-held chain lock, so a reader that takes
+		// the lock sees the new epoch only once the whole scan committed.
+		self.scan_epoch.fetch_add(1, Ordering::SeqCst);
 		Ok(())
 	}
 
@@ -434,6 +649,12 @@ impl ChainEventListener for Arc<ChannelsSubsystem> {
 	}
 
 	async fn on_reorg(&self, block_ref: BlockRef) -> anyhow::Result<()> {
+		// Invalidate any queued release pass FIRST — even one waiting on
+		// the chain lock re-checks the generation once it holds it — then
+		// take the lock so the withdrawal/backward-announce sequence can
+		// never interleave with a feed or a block delivery.
+		self.chain_generation.fetch_add(1, Ordering::SeqCst);
+		let _chain = self.chain_lock.lock().await;
 		let fork_height = block_ref.height;
 
 		// Resolve and VERIFY the fork anchor from the canonical chain
@@ -477,6 +698,13 @@ impl ChainEventListener for Arc<ChannelsSubsystem> {
 		// The one sanctioned backward move of the announced view.
 		self.announce_best_block(&header, fork_height);
 
+		// Watch resolutions whose evidence block just vanished are live
+		// duties again.
+		self.reopen_parent_watches_above(fork_height as i32).await?;
+
+		// A reorg is a chain-view change: bump the epoch so an in-flight
+		// admission/registration that screened the old branch aborts.
+		self.scan_epoch.fetch_add(1, Ordering::SeqCst);
 		Ok(())
 	}
 }
