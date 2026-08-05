@@ -19,7 +19,7 @@ use crate::encode::{
 	LengthPrefixedVector, OversizedVectorError, ProtocolDecodingError, ProtocolEncoding, ReadExt, WriteExt
 };
 use crate::error::IncorrectSigningKeyError;
-use crate::tree::{self, Tree};
+use crate::tree::{self, Tree, RADIX};
 use crate::vtxo::{self, Full, GenesisItem, GenesisTransition, HarkLeafVtxoPolicy, MaybePreimage, ServerVtxo, TapScriptClause};
 use crate::vtxo::policy::{check_block_delta, check_block_height, HarkLeaf_v0_VtxoPolicy};
 use crate::vtxo::policy::clause::TimelockSignClause;
@@ -186,6 +186,15 @@ impl VtxoTreeSpec {
 			return Err(ExcessiveTreeValueError);
 		}
 		Ok(ret)
+	}
+
+	/// The maximum number of leaves a tree can have so that a leaf cosigner with
+	/// `nb_cosign_nonces` secret nonces can still cosign its entire branch.
+	///
+	/// A cosigner needs one nonce per level of internal nodes, and every extra
+	/// level multiplies the number of leaves the tree can hold by [RADIX].
+	pub fn max_nb_leaves_for_nb_cosign_nonces(nb_cosign_nonces: usize) -> usize {
+		RADIX.saturating_pow(u32::try_from(nb_cosign_nonces).unwrap_or(u32::MAX))
 	}
 
 	pub fn nb_leaves(&self) -> usize {

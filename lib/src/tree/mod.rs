@@ -3,8 +3,8 @@ pub mod signed;
 
 use std::cmp;
 
-/// The max radix of this tree is 4.
-const RADIX: usize = 4;
+/// The max radix of the tree, i.e. the max number of children an internal node has.
+pub const RADIX: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct Node {
