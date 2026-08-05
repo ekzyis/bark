@@ -74,7 +74,7 @@ This endpoint does not need any parameter.
 > models::Send onchain_drain(onchain_drain_request)
 Drain on-chain wallet
 
-Sends the entire on-chain wallet balance to the specified address. The recipient receives the full balance minus transaction fees. Broadcasts immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+Sends the entire on-chain wallet balance to the specified address. The recipient receives the full balance minus transaction fees. Broadcasts immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 
 ### Parameters
 
@@ -104,7 +104,7 @@ Name | Type | Description  | Required | Notes
 > models::Send onchain_send(onchain_send_request)
 Send on-chain payment
 
-Sends the specified amount to an on-chain address. Broadcasts the transaction immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+Sends the specified amount to an on-chain address. Broadcasts the transaction immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 
 ### Parameters
 
@@ -134,7 +134,7 @@ Name | Type | Description  | Required | Notes
 > models::Send onchain_send_many(onchain_send_many_request)
 Send to multiple addresses
 
-Batches multiple payments into a single on-chain transaction. Each destination is formatted as `address:amount`. Broadcasts the transaction immediately at a fee rate targeting confirmation within three blocks and returns the transaction ID.
+Batches multiple payments into a single on-chain transaction. Each destination is formatted as `address:amount`. Broadcasts the transaction immediately at the `fee_rate` given in the request, or at a fee rate targeting confirmation within three blocks, and returns the transaction ID.
 
 ### Parameters
 

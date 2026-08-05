@@ -1,7 +1,11 @@
 use bitcoin::Amount;
 use bitcoincore_rpc::RpcApi;
 
-use ark_testing::{btc, sat, TestContext};
+use bark_json::cli::onchain::Send;
+use bitcoin_ext::FeeRateExt;
+use bitcoin_ext::rpc::BitcoinRpcExt;
+
+use ark_testing::{btc, require_bark_version, sat, TestContext};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 
 #[tokio::test]
@@ -105,6 +109,29 @@ async fn onchain_send_many() {
 	// Finally verify our balances
 	assert_eq!(recipient.onchain_balance().await, sat(1_500_000));
 	assert!(sender.onchain_balance().await < sat(8_500_000));
+}
+
+#[tokio::test]
+async fn onchain_send_with_explicit_fee_rate() {
+	require_bark_version!(> "0.4.0");
+	let ctx = TestContext::new("bark/onchain_send_with_explicit_fee_rate").await;
+	let srv = ctx.captaind("server").funded(btc(1)).create().await;
+	let sender = ctx.bark("bark_sender", &srv).funded(sat(1_000_000)).create().await;
+
+	// double the 5 sat/vB fallback estimate, so it can't be mistaken for it
+	let fee_rate = 10_000; // sat/kvB
+	let addr = ctx.bitcoind().get_new_address().to_string();
+	let amount = sat(200_000).to_string();
+	let res: Send = sender.run_json([
+		"onchain", "send", &addr, &amount, "--fee-rate", &fee_rate.to_string(),
+	]).await;
+
+	let paid = ctx.bitcoind().sync_client()
+		.estimate_mempool_feerate(res.txid)
+		.expect("mempool entry lookup failed")
+		.expect("send tx not in mempool")
+		.to_sat_per_kvb();
+	assert!(paid >= fee_rate && paid <= fee_rate + 1_000, "paid {} sat/kvB", paid);
 }
 
 #[tokio::test]

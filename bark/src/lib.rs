@@ -1134,10 +1134,14 @@ impl Wallet {
 
 		#[cfg(feature = "socks5-proxy")]
 		let chain_proxy = proxy_for_url(&config.socks5_proxy, chain_source.url())?;
-		let chain_source_client = ChainSource::new(
+		chain::validate_fee_rates(config.fallback_fee_rate, config.max_fee_rate)?;
+		let mut chain_source_client = ChainSource::new(
 			chain_source, properties.network, config.fallback_fee_rate,
 			#[cfg(feature = "socks5-proxy")] chain_proxy.as_deref(),
 		).await?;
+		if let Some(max) = config.max_fee_rate {
+			chain_source_client = chain_source_client.with_max_fee_rate(max)?;
+		}
 		let chain = Arc::new(chain_source_client);
 		chain.require_version().await
 			.context("provided chain source doesn't meet version requirement")?;
@@ -2083,10 +2087,15 @@ impl Wallet {
 	/// This will find all VTXOs that meets must-refresh criteria. Then, if there are some VTXOs to
 	/// refresh, it will also add those that meet should-refresh criteria.
 	pub async fn get_vtxos_to_refresh(&self) -> anyhow::Result<Vec<WalletVtxo>> {
+		// safe to cap: the rate only sizes the exit-cost heuristic, no tx pays it
+		let fee_rate = {
+			let estimate = self.inner.chain.fee_rates().await.fast;
+			self.inner.chain.max_fee_rate().map_or(estimate, |max| estimate.min(max))
+		};
 		let vtxos = self.spendable_vtxos_with(&RefreshStrategy::should_refresh_if_must(
 			self,
 			self.inner.chain.tip().await?,
-			self.inner.chain.fee_rates().await.fast,
+			fee_rate,
 		)).await?;
 		Ok(vtxos)
 	}

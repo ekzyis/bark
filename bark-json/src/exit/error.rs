@@ -1,8 +1,8 @@
-use bitcoin::{Amount, Txid};
+use bitcoin::{Amount, FeeRate, Txid};
 use thiserror::Error;
 
 use ark::VtxoId;
-use bitcoin_ext::BlockHeight;
+use bitcoin_ext::{BlockHeight, FeeRateExt};
 #[cfg(feature = "utoipa")]
 use utoipa::ToSchema;
 
@@ -127,6 +127,20 @@ pub enum ExitError {
 	#[error("Invalid Wallet State: {error}")]
 	InvalidWalletState { error: String },
 
+	#[error("Max Fee Rate Exceeded: The fee rate estimate of {} sat/kvB exceeds the configured \
+		maximum of {} sat/kvB; retry with an explicit fee rate to proceed",
+		estimate.to_sat_per_kvb(), max_fee_rate.to_sat_per_kvb())]
+	MaxFeeRateExceeded {
+		/// The rejected fee-rate estimate in sats/kvB
+		#[serde(with = "crate::serde_utils::fee_rate_sat_per_kvb")]
+		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
+		estimate: FeeRate,
+		/// The configured max fee rate in sats/kvB
+		#[serde(with = "crate::serde_utils::fee_rate_sat_per_kvb")]
+		#[cfg_attr(feature = "utoipa", schema(value_type = u64))]
+		max_fee_rate: FeeRate,
+	},
+
 	#[error("Missing Anchor Output: Malformed exit tx {txid}")]
 	MissingAnchorOutput { #[cfg_attr(feature = "utoipa", schema(value_type = String))] txid: Txid },
 
@@ -222,6 +236,9 @@ impl From<bark::exit::ExitError> for ExitError {
 			bark::exit::ExitError::InvalidWalletState { error } => {
 				ExitError::InvalidWalletState { error }
 			},
+			bark::exit::ExitError::MaxFeeRateExceeded { estimate, max_fee_rate } => {
+				ExitError::MaxFeeRateExceeded { estimate, max_fee_rate }
+			},
 			bark::exit::ExitError::MissingAnchorOutput { txid } => {
 				ExitError::MissingAnchorOutput { txid }
 			},
@@ -263,6 +280,25 @@ mod test {
 	fn json_roundtrip() {
 		let err = ExitError::InvalidWalletState { error: "none shall pass".into() };
 		let json = serde_json::to_string(&err).unwrap();
+		let err2 = serde_json::from_str::<ExitError>(&json).unwrap();
+		assert_eq!(err, err2);
+	}
+
+	// both fields are fee rates, so a silent swap in the From impl would compile
+	#[test]
+	fn max_fee_rate_exceeded_conversion_and_roundtrip() {
+		let estimate = FeeRate::from_sat_per_vb_u32(50);
+		let max_fee_rate = FeeRate::from_sat_per_vb_u32(40);
+		let err = ExitError::from(bark::exit::ExitError::MaxFeeRateExceeded {
+			estimate, max_fee_rate,
+		});
+		assert_eq!(err, ExitError::MaxFeeRateExceeded { estimate, max_fee_rate });
+
+		let json = serde_json::to_string(&err).unwrap();
+		// the wire format is sats/kvB, like the fee_rate request fields
+		let value = serde_json::from_str::<serde_json::Value>(&json).unwrap();
+		assert_eq!(value["estimate"], 50_000);
+		assert_eq!(value["max_fee_rate"], 40_000);
 		let err2 = serde_json::from_str::<ExitError>(&json).unwrap();
 		assert_eq!(err, err2);
 	}

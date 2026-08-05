@@ -166,6 +166,7 @@ Class | Method | HTTP request | Description
  - [ExitErrorOneOf28](docs/ExitErrorOneOf28.md)
  - [ExitErrorOneOf29](docs/ExitErrorOneOf29.md)
  - [ExitErrorOneOf3](docs/ExitErrorOneOf3.md)
+ - [ExitErrorOneOf30](docs/ExitErrorOneOf30.md)
  - [ExitErrorOneOf4](docs/ExitErrorOneOf4.md)
  - [ExitErrorOneOf5](docs/ExitErrorOneOf5.md)
  - [ExitErrorOneOf6](docs/ExitErrorOneOf6.md)

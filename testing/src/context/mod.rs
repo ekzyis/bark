@@ -568,6 +568,7 @@ impl TestContext {
 			htlc_recv_claim_delta: 18,
 			lightning_receive_claim_retries: 5,
 			fallback_fee_rate: Some(FeeRate::from_sat_per_vb_u32(5)),
+			max_fee_rate: None,
 			round_tx_required_confirmations: constants::ROUND_CONFIRMATIONS,
 			offboard_required_confirmations: constants::OFFBOARD_CONFIRMATIONS,
 			offboard_lost_tx_grace_period_secs: 3600,

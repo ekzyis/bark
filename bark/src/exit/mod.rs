@@ -938,7 +938,8 @@ impl Exit {
 	/// - `inputs`: Claimable unilateral exits.
 	/// - `wallet`: The bark wallet containing the keys needed to spend the unilateral exits.
 	/// - `address`: Destination address for the claim.
-	/// - `fee_rate_override`: Optional fee rate to use.
+	/// - `fee_rate_override`: Optional fee rate to use. Without it the regular fee-rate
+	///   estimate is used, failing if it exceeds [crate::Config::max_fee_rate].
 	///
 	/// Returns a PSBT ready to be broadcast.
 	pub async fn drain_exits(
@@ -1018,8 +1019,12 @@ impl Exit {
 			Ok(psbt)
 		};
 		let fee_amount = {
-			let fee_rate = fee_rate_override
-				.unwrap_or(guard.chain_source.fee_rates().await.regular);
+			let fee_rate = match fee_rate_override {
+				Some(fee_rate) => fee_rate,
+				None => guard.chain_source.check_fee_rate(
+					guard.chain_source.fee_rates().await.regular,
+				)?,
+			};
 			fee_rate * create_psbt(tx.clone()).await?
 				.extract_tx()
 				.map_err(|e| ExitError::InternalError {

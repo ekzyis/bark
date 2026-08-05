@@ -175,12 +175,18 @@ impl fmt::Display for ErrorResponse {
 
 impl From<anyhow::Error> for ErrorResponse {
 	fn from(error: anyhow::Error) -> Self {
+		// fixable client-side with an explicit fee_rate, so surface as a bad request
+		let max_fee_rate_exceeded = error.is::<bark::chain::MaxFeeRateExceededError>()
+			|| matches!(
+				error.downcast_ref::<bark::exit::ExitError>(),
+				Some(bark::exit::ExitError::MaxFeeRateExceeded { .. }),
+			);
 		if let Some(c) = error.downcast_ref::<NotFound>() {
 			Self::NotFound(NotFoundError {
 				resources: c.resources.clone(),
 				message: format!("{:#}", error),
 			})
-		} else if error.is::<BadRequest>() {
+		} else if error.is::<BadRequest>() || max_fee_rate_exceeded {
 			Self::BadRequest(BadRequestError {
 				message: format!("{:#}", error),
 			})
@@ -239,3 +245,31 @@ pub async fn route_not_found(path: String) -> (StatusCode, Json<String>) {
 
 // Convenience type alias for handlers that return anyhow::Result
 pub type HandlerResult<T> = Result<T, ErrorResponse>;
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	use bitcoin::FeeRate;
+
+	use bark::chain::MaxFeeRateExceededError;
+
+	// guard the 400 against regressing to a 500
+	#[test]
+	fn max_fee_rate_errors_map_to_bad_request() {
+		let err = MaxFeeRateExceededError {
+			estimate: FeeRate::from_sat_per_vb_u32(50),
+			max_fee_rate: FeeRate::from_sat_per_vb_u32(40),
+		};
+
+		// bare, as returned by the onchain handlers
+		let resp = ErrorResponse::from(anyhow::Error::from(err));
+		assert_eq!(resp.status_code(), StatusCode::BAD_REQUEST);
+
+		// wrapped in an exit error with handler context on top
+		let exit_err = anyhow::Error::from(bark::exit::ExitError::from(err))
+			.context("progress failed");
+		let resp = ErrorResponse::from(exit_err);
+		assert_eq!(resp.status_code(), StatusCode::BAD_REQUEST);
+	}
+}

@@ -1,12 +1,12 @@
-use bitcoin::{Amount, Txid};
+use bitcoin::{Amount, FeeRate, Txid};
 use bitcoin::address::FromScriptError;
 use thiserror::Error;
 
 use ark::VtxoId;
 use ark::vtxo::VtxoStandardnessError;
-use bitcoin_ext::BlockHeight;
+use bitcoin_ext::{BlockHeight, FeeRateExt};
 
-use crate::chain::BroadcastError;
+use crate::chain::{BroadcastError, MaxFeeRateExceededError};
 use crate::exit::models::ExitStateKind;
 use crate::exit::models::states::ExitTxStatus;
 
@@ -102,6 +102,14 @@ pub enum ExitError {
 	#[error("Invalid Wallet State: {error}")]
 	InvalidWalletState { error: String },
 
+	#[error("Max Fee Rate Exceeded: The fee rate estimate of {} sat/kvB exceeds the configured \
+		maximum of {} sat/kvB; retry with an explicit fee rate to proceed",
+		estimate.to_sat_per_kvb(), max_fee_rate.to_sat_per_kvb())]
+	MaxFeeRateExceeded {
+		estimate: FeeRate,
+		max_fee_rate: FeeRate,
+	},
+
 	#[error("Missing Anchor Output: Malformed exit tx {txid}")]
 	MissingAnchorOutput { txid: Txid },
 
@@ -136,5 +144,25 @@ pub enum ExitError {
 impl From<FromScriptError> for ExitError {
 	fn from(e: FromScriptError) -> Self {
 		ExitError::VtxoScriptPubKeyInvalid { error: e.to_string() }
+	}
+}
+
+impl From<MaxFeeRateExceededError> for ExitError {
+	fn from(e: MaxFeeRateExceededError) -> Self {
+		ExitError::MaxFeeRateExceeded { estimate: e.estimate, max_fee_rate: e.max_fee_rate }
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	// both fields are fee rates, so a silent swap would compile
+	#[test]
+	fn max_fee_rate_error_fields_preserved() {
+		let estimate = FeeRate::from_sat_per_vb_u32(50);
+		let max_fee_rate = FeeRate::from_sat_per_vb_u32(40);
+		let err = ExitError::from(MaxFeeRateExceededError { estimate, max_fee_rate });
+		assert_eq!(err, ExitError::MaxFeeRateExceeded { estimate, max_fee_rate });
 	}
 }
