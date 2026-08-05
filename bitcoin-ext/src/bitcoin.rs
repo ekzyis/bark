@@ -2,6 +2,7 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
+use bitcoin::amount::CheckedSum;
 use bitcoin::{
 	taproot, Address, AddressType, Amount, Denomination, FeeRate, OutPoint, ScriptBuf, TapNodeHash, Transaction, TxOut, Weight
 };
@@ -108,8 +109,24 @@ pub trait TransactionExt: Borrow<Transaction> {
 	}
 
 	/// Returns total output value of the transaction.
+	///
+	/// Returns [None] if the total overflows or exceeds [Amount::MAX_MONEY].
+	/// Use this instead of [TransactionExt::output_value] for any transaction
+	/// that didn't come out of consensus validation: output values are plain
+	/// u64s on the wire and nothing stops a peer from sending absurd ones.
+	fn checked_output_value(&self) -> Option<Amount> {
+		self.borrow().output.iter().map(|o| o.value).checked_sum()
+			.filter(|total| *total <= Amount::MAX_MONEY)
+	}
+
+	/// Returns total output value of the transaction.
+	///
+	/// # Panics
+	///
+	/// Panics if the total overflows or exceeds [Amount::MAX_MONEY].
+	/// See [TransactionExt::checked_output_value].
 	fn output_value(&self) -> Amount {
-		self.borrow().output.iter().map(|o| o.value).sum()
+		self.checked_output_value().expect("total output value exceeds MAX_MONEY")
 	}
 
 	/// Returns an iterator over all input and output UTXOs related to this tx.

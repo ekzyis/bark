@@ -49,7 +49,7 @@ use tracing::{info, trace, warn};
 
 use ark::{ServerVtxo, ServerVtxoPolicy, VtxoId};
 use ark::vtxo::policy::signing::VtxoSigner;
-use bitcoin_ext::{fee, BlockHeight, BlockRef, TxStatus, P2TR_DUST};
+use bitcoin_ext::{fee, BlockHeight, BlockRef, TransactionExt, TxStatus, P2TR_DUST};
 use bitcoin_ext::bdk::{WalletExt, KEYCHAIN};
 use bitcoin_ext::cpfp::MakeCpfpFees;
 use bitcoind_async_client::Client as BitcoindClient;
@@ -529,7 +529,8 @@ impl Watchman {
 		let txid = tx.compute_txid();
 		bcd::broadcast_tx(&self.bitcoind, &tx).await?;
 
-		let total_output_value = tx.output.iter().map(|o| o.value).sum::<Amount>();
+		let total_output_value = tx.checked_output_value()
+			.context("claim tx output value exceeds MAX_MONEY")?;
 		let total_input_value = vtxos.iter().map(|v| v.amount()).sum::<Amount>();
 		let fee = total_input_value.checked_sub(total_output_value)
 			.context("output larger than input amount")?;
