@@ -23,7 +23,7 @@ use server_rpc::protos;
 use server::database::Db;
 use server::vtxopool::VtxoTarget;
 
-use ark_testing::{Captaind, TestContext, btc, lightning_test, require_bark_version, sat};
+use ark_testing::{Captaind, TestContext, btc, lightning_test, sat};
 use ark_testing::constants::{BOARD_CONFIRMATIONS, ROUND_CONFIRMATIONS};
 use ark_testing::context::LightningPaymentSetup;
 use ark_testing::daemon::captaind::{self, ArkClient};
@@ -130,8 +130,6 @@ async fn server_settles_invoice_from_on_chain_htlc_preimage(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	require_bark_version!(> "0.1.4");
-
 	// Block cooperative settlement so the only path to settle
 	// the hold invoice is via on-chain preimage extraction.
 	#[derive(Clone)]
@@ -659,9 +657,6 @@ async fn server_claim_lightning_receive_is_idempotent(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	// LightningReceiveInfo changes between 0.2.5 and 0.2.6
-	require_bark_version!(> "0.3.0");
-
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let bark = Arc::new(ctx.bark("bark-1", srv).funded(btc(3)).create().await);
@@ -705,9 +700,6 @@ async fn server_returned_htlc_recv_vtxos_identical(
 	srv: &Captaind,
 	pay: impl AsyncFn(String),
 ) {
-	// LightningReceiveInfo changes between 0.2.5 and 0.2.6
-	require_bark_version!(> "0.3.0");
-
 	srv.wait_for_vtxopool(&ctx).await;
 
 	let bark = ctx.bark("bark-1", srv).funded(btc(3)).create().await;
@@ -1033,8 +1025,6 @@ async fn should_refuse_paying_invoice_whose_amount_is_higher_than_htlcs() {
 
 #[tokio::test]
 async fn should_refuse_ln_pay_input_vtxo_that_is_being_exited() {
-	require_bark_version!(> "0.1.4");
-
 	let ctx = TestContext::new("server/should_refuse_ln_pay_input_vtxo_that_is_being_exited").await;
 
 	trace!("Start lightningd-1");
