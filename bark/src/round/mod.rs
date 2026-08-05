@@ -780,6 +780,20 @@ async fn hark_vtxo_swap(
 ) -> Result<(), HarkForfeitError> {
 	let (mut srv, _) = wallet.require_server().await.map_err(HarkForfeitError::Err)?;
 
+	// Last line of defense before we give away our inputs: the forfeits we're
+	// about to sign buy us the preimage for `unlock_hash`, so if any of our new
+	// VTXOs is locked with a different hash, that preimage is worthless and both
+	// our inputs and our outputs are lost. Callers check this earlier too, but
+	// this is the point of no return so we check it here as well.
+	for vtxo in output_vtxos.iter() {
+		if vtxo.unlock_hash() != Some(unlock_hash) {
+			return Err(HarkForfeitError::Err(anyhow!(
+				"refusing to forfeit: new VTXO {} is locked with unlock hash {:?} \
+				instead of {}", vtxo.id(), vtxo.unlock_hash(), unlock_hash,
+			)));
+		}
+	}
+
 	// before we start make sure the server has our input vtxo signatures
 	wallet.register_vtxo_transactions_with_server(&participation.inputs).await
 		.context("couldn't send our input vtxo transactions to server")
@@ -877,6 +891,7 @@ fn check_round_matches_participation(
 	part: &RoundParticipation,
 	new_vtxos: &[Vtxo<Full>],
 	funding_tx: &Transaction,
+	unlock_hash: UnlockHash,
 ) -> anyhow::Result<()> {
 	ensure!(new_vtxos.len() == part.outputs.len(),
 		"unexpected number of VTXOs: got {}, expected {}", new_vtxos.len(), part.outputs.len(),
@@ -888,6 +903,13 @@ fn check_round_matches_participation(
 		);
 		ensure!(*vtxo.policy() == req.policy,
 			"unexpected VTXO policy: got {:?}, expected {:?}", vtxo.policy(), req.policy,
+		);
+		// If this isn't the hash the server gave us when we submitted our
+		// participation, the preimage we get for our forfeits won't unlock this
+		// VTXO and we'd lose both our inputs and this output.
+		ensure!(vtxo.unlock_hash() == Some(unlock_hash),
+			"unexpected VTXO unlock hash: got {:?}, expected {}",
+			vtxo.unlock_hash(), unlock_hash,
 		);
 
 		// We accept the VTXO if only the hArk transition (last) failure happens
@@ -1022,7 +1044,7 @@ async fn progress_delegated(
 		.map_err(HarkForfeitError::Err)?;
 
 	// Check that the vtxos match our participation in the exact order
-	check_round_matches_participation(participation, &new_vtxos, &funding_tx)
+	check_round_matches_participation(participation, &new_vtxos, &funding_tx, unlock_hash)
 		.context("new VTXOs received from server don't match our participation")
 		.map_err(HarkForfeitError::Err)?;
 
@@ -1072,6 +1094,7 @@ async fn progress_attempt(
 				&e.unsigned_round_tx,
 				&e.vtxos_spec,
 				&e.cosign_agg_nonces,
+				*unlock_hash,
 			).await {
 				Ok(()) => {
 					AttemptProgressResult::Updated {
@@ -1105,7 +1128,7 @@ async fn progress_attempt(
 			}
 
 			match construct_new_vtxos(
-				part, unsigned_round_tx, vtxos_spec, cosign_sigs,
+				part, unsigned_round_tx, vtxos_spec, cosign_sigs, *unlock_hash,
 			).await {
 				Ok(v) => AttemptProgressResult::Finished {
 					funding_tx: signed_round_tx.clone(),
@@ -1140,6 +1163,7 @@ async fn sign_vtxo_tree(
 	unsigned_round_tx: &Transaction,
 	vtxo_tree: &VtxoTreeSpec,
 	cosign_agg_nonces: &[musig::AggregatedNonce],
+	unlock_hash: UnlockHash,
 ) -> anyhow::Result<()> {
 	let (mut srv, ark_info) = wallet.require_server().await.context("server not available")?;
 
@@ -1172,6 +1196,18 @@ async fn sign_vtxo_tree(
 				"server didn't include our vtxo request {:?} with cosign pubkey {}",
 				req, key.public_key(),
 			))?;
+
+		// The unlock hash locks our new VTXO until we hand the server our
+		// forfeit signatures. If the server puts a hash of its own in our
+		// leaves, the preimage we get in return for those forfeits doesn't
+		// unlock them: our inputs are gone and the outputs can't be exited.
+		// So this has to be checked before we cosign anything.
+		let leaf_unlock_hash = vtxo_tree.vtxos[leaf_idx].unlock_hash;
+		ensure!(leaf_unlock_hash == unlock_hash,
+			"server locked our leaf {} with unlock hash {} instead of {}",
+			leaf_idx, leaf_unlock_hash, unlock_hash,
+		);
+
 		leaf_idxs.push(leaf_idx);
 	}
 
@@ -1205,6 +1241,7 @@ async fn construct_new_vtxos(
 	unsigned_round_tx: &Transaction,
 	vtxo_tree: &VtxoTreeSpec,
 	vtxo_cosign_sigs: &[schnorr::Signature],
+	unlock_hash: UnlockHash,
 ) -> anyhow::Result<Vec<Vtxo<Full>>> {
 	let round_txid = unsigned_round_tx.compute_txid();
 	let vtxos_utxo = OutPoint::new(round_txid, ROUND_TX_VTXO_TREE_VOUT);
@@ -1225,6 +1262,13 @@ async fn construct_new_vtxos(
 
 	let mut new_vtxos = vec![];
 	for (idx, req) in signed_vtxos.spec.spec.vtxos.iter().enumerate() {
+		// Every participation has its own unlock hash, so this both skips the
+		// leaves of other participants that happen to look like ours and makes
+		// sure we never pick up a leaf the server locked with a hash we don't
+		// have the preimage for.
+		if req.unlock_hash != unlock_hash {
+			continue;
+		}
 		if let Some(expected_idx) = expected_vtxos.iter().position(|r| **r == req.vtxo) {
 			let vtxo = signed_vtxos.build_vtxo(idx);
 
@@ -1994,7 +2038,13 @@ impl Wallet {
 mod test {
 	use super::*;
 
+	use bitcoin::hashes::sha256;
 	use bitcoin::secp256k1::Secp256k1;
+	use bitcoin::{absolute, transaction};
+
+	use ark::VtxoPolicy;
+	use ark::tree::signed::UnlockPreimage;
+	use ark::tree::signed::builder::SignedTreeBuilder;
 
 	fn pubkey() -> bitcoin::secp256k1::PublicKey {
 		let secp = Secp256k1::new();
@@ -2052,5 +2102,64 @@ mod test {
 
 		let taken = store.take(&key.public_key()).expect("nonces present");
 		assert_eq!(taken.len(), 0);
+	}
+
+	/// A server that locks our round outputs with an unlock hash other than the
+	/// one it handed us at submission time gets the preimage for our forfeits
+	/// while our outputs stay locked forever. Refuse such a round before any
+	/// forfeit signature leaves the wallet.
+	#[test]
+	fn delegated_round_requires_our_unlock_hash() {
+		let secp = Secp256k1::new();
+		let mut rng = rand::thread_rng();
+		let user_key = Keypair::new(&secp, &mut rng);
+		let user_cosign_key = Keypair::new(&secp, &mut rng);
+		let server_key = Keypair::new(&secp, &mut rng);
+		let server_cosign_key = Keypair::new(&secp, &mut rng);
+
+		let preimage: UnlockPreimage = [1u8; 32];
+		let unlock_hash = sha256::Hash::hash(&preimage);
+
+		let outputs = (0..2u64).map(|i| VtxoRequest {
+			amount: Amount::from_sat(10_000 + i),
+			policy: VtxoPolicy::new_pubkey(user_key.public_key()),
+		}).collect::<Vec<_>>();
+
+		// Build the tree the way the server does for a delegated participation.
+		let builder = SignedTreeBuilder::new(
+			outputs.iter().cloned(), user_cosign_key.public_key(), preimage, 100_000,
+			server_key.public_key(), server_cosign_key.public_key(), 24,
+		).unwrap();
+		let funding_tx = Transaction {
+			version: transaction::Version::TWO,
+			lock_time: absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![builder.funding_txout()],
+		};
+		let utxo = OutPoint::new(funding_tx.compute_txid(), 0);
+		let builder = builder.set_utxo(utxo).generate_user_nonces(&user_cosign_key);
+		let cosign = SignedTreeBuilder::new_for_cosign(
+			outputs.iter().cloned(), user_cosign_key.public_key(), preimage, 100_000,
+			server_key.public_key(), server_cosign_key.public_key(), 24, utxo,
+			builder.user_pub_nonces().to_vec(),
+		).unwrap().server_cosign(&server_cosign_key);
+		let new_vtxos = builder.build_tree(&cosign, &user_cosign_key).unwrap()
+			.into_cached_tree().output_vtxos().collect::<Vec<_>>();
+
+		let part = RoundParticipation {
+			inputs: vec![],
+			outputs,
+			unblinded_mailbox_id: None,
+		};
+
+		check_round_matches_participation(&part, &new_vtxos, &funding_tx, unlock_hash)
+			.expect("an honest round should be accepted");
+
+		let other_hash = sha256::Hash::hash(&[2u8; 32]);
+		let err = check_round_matches_participation(&part, &new_vtxos, &funding_tx, other_hash)
+			.expect_err("a swapped unlock hash must be rejected");
+		assert!(err.to_string().contains("unexpected VTXO unlock hash"),
+			"unexpected error: {err:#}",
+		);
 	}
 }
