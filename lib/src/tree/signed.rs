@@ -572,7 +572,6 @@ impl UnsignedVtxoTree {
 	/// Aggregate nonces expected for all nodes, ordered from leaves to root.
 	/// Secret nonces expected for branch, ordered from leaf to root.
 	///
-	/// Returns [None] if the vtxo request is not part of the tree.
 	/// Returned signatures over the branch from leaf to root.
 	//TODO(stevenroose) streamline indices of nonces and sigs
 	pub fn cosign_branch(
@@ -581,12 +580,24 @@ impl UnsignedVtxoTree {
 		leaf_idx: usize,
 		cosign_key: &Keypair,
 		cosign_sec_nonces: Vec<SecretNonce>,
-	) -> Result<Vec<PartialSignature>, IncorrectSigningKeyError> {
-		let req = self.spec.vtxos.get(leaf_idx).expect("leaf idx out of bounds");
+	) -> Result<Vec<PartialSignature>, CosignBranchError> {
+		let req = self.spec.vtxos.get(leaf_idx)
+			.ok_or(CosignBranchError::LeafIdxOutOfBounds {
+				leaf_idx, nb_leaves: self.nb_leaves(),
+			})?;
 		if Some(cosign_key.public_key()) != req.cosign_pubkey {
 			return Err(IncorrectSigningKeyError {
 				required: req.cosign_pubkey,
 				provided: cosign_key.public_key(),
+			}.into());
+		}
+
+		// Both the shape of the tree and the aggregate nonces come from the round
+		// coordinator, so we check they agree before we start indexing into them.
+		if cosign_agg_nonces.len() != self.nb_internal_nodes() {
+			return Err(CosignBranchError::WrongNbAggNonces {
+				got: cosign_agg_nonces.len(),
+				expected: self.nb_internal_nodes(),
 			});
 		}
 
@@ -599,7 +610,13 @@ impl UnsignedVtxoTree {
 			// musig requires us to use the owned SecNonce type to prevent footgun
 			// by reusing secret nonces.
 			let sec_nonce = loop {
-				let next = nonce_iter.next().expect("level overflow");
+				// A tree deeper than the number of nonces we have can't be
+				// signed. This happens when the coordinator proposes a tree
+				// deeper than the nonce count it advertised.
+				let next = nonce_iter.next()
+					.ok_or(CosignBranchError::NotEnoughSecretNonces {
+						level: node.internal_level(),
+					})?;
 				if next.0 == node.internal_level() {
 					break next.1;
 				}
@@ -863,6 +880,31 @@ impl UnsignedVtxoTree {
 			cosign_sigs: signatures,
 		}
 	}
+}
+
+/// Error returned from [UnsignedVtxoTree::cosign_branch].
+///
+/// All variants except [CosignBranchError::LeafIdxOutOfBounds] indicate that the
+/// round coordinator sent us a tree or a set of nonces we can't sign.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CosignBranchError {
+	#[error("leaf idx {leaf_idx} out of bounds, tree has {nb_leaves} leaves")]
+	LeafIdxOutOfBounds {
+		leaf_idx: usize,
+		nb_leaves: usize,
+	},
+	#[error("{0}")]
+	IncorrectSigningKey(#[from] IncorrectSigningKeyError),
+	/// The tree is deeper than the number of secret nonces we have.
+	#[error("not enough secret nonces to sign branch, missing nonce for level {level}")]
+	NotEnoughSecretNonces {
+		level: usize,
+	},
+	#[error("got {got} cosign aggregate nonces, expected {expected}")]
+	WrongNbAggNonces {
+		got: usize,
+		expected: usize,
+	},
 }
 
 /// Error returned from cosigning a VTXO tree.
@@ -2207,6 +2249,72 @@ mod test {
 
 		assert_eq!(spec.leaf_idx_of_locked_req(&req, hash1), Some(0));
 		assert_eq!(spec.leaf_idx_of_locked_req(&req, hash2), Some(2));
+	}
+
+	/// The round coordinator controls the tree shape and the aggregate nonces, so
+	/// cosigning must error rather than panic when they don't fit.
+	#[test]
+	fn cosign_branch_rejects_bad_server_input() {
+		let secp = secp256k1::Secp256k1::new();
+		let mut rand = rand::rngs::StdRng::seed_from_u64(42);
+
+		let server_key = Keypair::new(&secp, &mut rand);
+		let cosign_keys = iter::repeat_with(|| Keypair::new(&secp, &mut rand))
+			.take(16).collect::<Vec<_>>();
+		let leaves = cosign_keys.iter().map(|cosign_key| VtxoLeafSpec {
+			vtxo: VtxoRequest {
+				amount: Amount::from_sat(100_000),
+				policy: VtxoPolicy::new_pubkey(Keypair::new(&secp, &mut rand).public_key()),
+			},
+			cosign_pubkey: Some(cosign_key.public_key()),
+			unlock_hash: sha256::Hash::from_byte_array(rand.r#gen()),
+		}).collect::<Vec<_>>();
+
+		let point = "0000000000000000000000000000000000000000000000000000000000000001:1"
+			.parse().unwrap();
+		let tree = VtxoTreeSpec::new(
+			leaves, server_key.public_key(), 100_000, 2016, vec![],
+		).unwrap().into_unsigned_tree(point);
+
+		// 16 leaves gives a tree of 2 internal levels, so 2 nonces per branch.
+		let nb_internal = tree.nb_internal_nodes();
+		let sec_nonces = |key| iter::repeat_with(|| musig::nonce_pair(key).0)
+			.take(2).collect::<Vec<_>>();
+		let agg_nonces = |n| iter::repeat_with(|| {
+			musig::nonce_agg(&[&musig::nonce_pair(&server_key).1])
+		}).take(n).collect::<Vec<_>>();
+
+		// The honest case works.
+		let key = &cosign_keys[0];
+		tree.cosign_branch(&agg_nonces(nb_internal), 0, key, sec_nonces(key))
+			.expect("honest cosigning should work");
+
+		// Truncated aggregate nonces used to index out of bounds.
+		assert_eq!(
+			tree.cosign_branch(&agg_nonces(nb_internal - 1), 0, key, sec_nonces(key)),
+			Err(CosignBranchError::WrongNbAggNonces {
+				got: nb_internal - 1, expected: nb_internal,
+			}),
+		);
+
+		// A tree deeper than our nonce count used to panic with "level overflow".
+		let one_nonce = vec![musig::nonce_pair(key).0];
+		assert_eq!(
+			tree.cosign_branch(&agg_nonces(nb_internal), 0, key, one_nonce),
+			Err(CosignBranchError::NotEnoughSecretNonces { level: 1 }),
+		);
+
+		// Out-of-range leaf indices error instead of panicking.
+		assert_eq!(
+			tree.cosign_branch(&agg_nonces(nb_internal), 16, key, sec_nonces(key)),
+			Err(CosignBranchError::LeafIdxOutOfBounds { leaf_idx: 16, nb_leaves: 16 }),
+		);
+
+		// And signing someone else's leaf still fails on the key check.
+		assert!(matches!(
+			tree.cosign_branch(&agg_nonces(nb_internal), 1, key, sec_nonces(key)),
+			Err(CosignBranchError::IncorrectSigningKey(_)),
+		));
 	}
 
 	#[test]
