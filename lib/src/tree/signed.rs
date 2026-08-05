@@ -213,9 +213,40 @@ impl VtxoTreeSpec {
 	/// Get the leaf index of the given vtxo request.
 	///
 	/// Note that in the case of duplicate vtxo requests, this function can
-	/// return any of the indices of these requests.
+	/// return any of the indices of these requests. Prefer
+	/// [VtxoTreeSpec::leaf_idx_of_cosigned_req] or
+	/// [VtxoTreeSpec::leaf_idx_of_locked_req], which identify the leaf
+	/// unambiguously.
 	pub fn leaf_idx_of_req(&self, vtxo_request: &VtxoRequest) -> Option<usize> {
 		self.vtxos.iter().position(|e| e.vtxo == *vtxo_request)
+	}
+
+	/// Get the leaf index of the given vtxo request cosigned with the given key.
+	///
+	/// Interactive participants use a fresh cosign key for every request they
+	/// make, so the cosign pubkey identifies the leaf even when the same request
+	/// occurs multiple times in the tree.
+	pub fn leaf_idx_of_cosigned_req(
+		&self,
+		vtxo_request: &VtxoRequest,
+		cosign_pubkey: PublicKey,
+	) -> Option<usize> {
+		self.vtxos.iter().position(|e| {
+			e.cosign_pubkey == Some(cosign_pubkey) && e.vtxo == *vtxo_request
+		})
+	}
+
+	/// Get the leaf index of the given vtxo request locked with the given hash.
+	///
+	/// Every round participation has its own unlock hash, so this distinguishes
+	/// identical requests made by different participations. Note that identical
+	/// requests within a single participation still can't be told apart.
+	pub fn leaf_idx_of_locked_req(
+		&self,
+		vtxo_request: &VtxoRequest,
+		unlock_hash: UnlockHash,
+	) -> Option<usize> {
+		self.vtxos.iter().position(|e| e.unlock_hash == unlock_hash && e.vtxo == *vtxo_request)
 	}
 
 	/// Calculate the total value needed in the tree.
@@ -2133,6 +2164,49 @@ mod test {
 		assert_eq!(max.checked_total_required_value(), Some(Amount::MAX_MONEY));
 		let decoded = VtxoTreeSpec::deserialize(&max.serialize()).unwrap();
 		assert_eq!(decoded.total_required_value(), Amount::MAX_MONEY);
+	}
+
+	/// Identical requests must be told apart by their cosign pubkey, or an
+	/// interactive participant signs the wrong branch for its second output.
+	#[test]
+	fn leaf_idx_of_duplicate_reqs() {
+		let secp = secp256k1::Secp256k1::new();
+		let mut rand = rand::rngs::StdRng::seed_from_u64(42);
+
+		let user_key = Keypair::new(&secp, &mut rand);
+		let server_key = Keypair::new(&secp, &mut rand);
+		let cosign1 = Keypair::new(&secp, &mut rand);
+		let cosign2 = Keypair::new(&secp, &mut rand);
+		let hash1 = sha256::Hash::from_byte_array(rand.r#gen());
+		let hash2 = sha256::Hash::from_byte_array(rand.r#gen());
+
+		let req = VtxoRequest {
+			amount: Amount::from_sat(100_000),
+			policy: VtxoPolicy::new_pubkey(user_key.public_key()),
+		};
+		let leaf = |cosign: &Keypair, unlock_hash| VtxoLeafSpec {
+			vtxo: req.clone(),
+			cosign_pubkey: Some(cosign.public_key()),
+			unlock_hash,
+		};
+
+		let spec = VtxoTreeSpec::new(
+			vec![leaf(&cosign1, hash1), leaf(&cosign2, hash1), leaf(&cosign1, hash2)],
+			server_key.public_key(),
+			100_000,
+			2016,
+			vec![],
+		).unwrap();
+
+		// The plain lookup can only ever find the first of the three.
+		assert_eq!(spec.leaf_idx_of_req(&req), Some(0));
+
+		assert_eq!(spec.leaf_idx_of_cosigned_req(&req, cosign1.public_key()), Some(0));
+		assert_eq!(spec.leaf_idx_of_cosigned_req(&req, cosign2.public_key()), Some(1));
+		assert_eq!(spec.leaf_idx_of_cosigned_req(&req, server_key.public_key()), None);
+
+		assert_eq!(spec.leaf_idx_of_locked_req(&req, hash1), Some(0));
+		assert_eq!(spec.leaf_idx_of_locked_req(&req, hash2), Some(2));
 	}
 
 	#[test]

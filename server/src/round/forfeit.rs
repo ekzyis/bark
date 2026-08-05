@@ -182,7 +182,7 @@ impl Server {
 				.context("round not found for participation")?;
 			let tree = round.signed_tree.into_cached_tree();
 			let output_vtxo_ids = part.outputs.iter().map(|output| {
-				let idx = tree.spec.spec.leaf_idx_of_req(&output.vtxo_request)
+				let idx = tree.spec.spec.leaf_idx_of_locked_req(&output.vtxo_request, unlock_hash)
 					.with_context(|| format!("output req not in round {}", round_id))?;
 				Ok(tree.build_vtxo(idx).id())
 			}).collect::<anyhow::Result<Vec<_>>>()?;

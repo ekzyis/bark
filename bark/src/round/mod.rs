@@ -1165,7 +1165,8 @@ async fn sign_vtxo_tree(
 	// would require sharing the server connection across futures, which
 	// isn't worth the complexity for a per-output RPC.
 	for ((req, key), sec) in participation.outputs.iter().zip(cosign_keys).zip(secret_nonces) {
-		let leaf_idx = unsigned_vtxos.spec.leaf_idx_of_req(req).expect("req included");
+		let leaf_idx = unsigned_vtxos.spec.leaf_idx_of_cosigned_req(req, key.public_key())
+			.expect("request is included");
 		let part_sigs = unsigned_vtxos.cosign_branch(
 			&cosign_agg_nonces, leaf_idx, key, sec,
 		).context("failed to cosign branch: our request not part of tree")?;

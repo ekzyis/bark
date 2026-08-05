@@ -692,7 +692,7 @@ impl rpc::server::ArkService for Server {
 			let mut output_vtxos = Vec::with_capacity(part.outputs.len());
 			let tree = round.signed_tree.into_cached_tree();
 			for output in &part.outputs {
-				let idx = tree.spec.spec.leaf_idx_of_req(&output.vtxo_request)
+				let idx = tree.spec.spec.leaf_idx_of_locked_req(&output.vtxo_request, unlock_hash)
 					.with_context(|| format!("output req {:?} not in round {}", output.vtxo_request, round.id))?;
 				output_vtxos.push(tree.build_vtxo(idx).serialize());
 			}
