@@ -1141,9 +1141,19 @@ async fn sign_vtxo_tree(
 	vtxo_tree: &VtxoTreeSpec,
 	cosign_agg_nonces: &[musig::AggregatedNonce],
 ) -> anyhow::Result<()> {
-	let (mut srv, _) = wallet.require_server().await.context("server not available")?;
+	let (mut srv, ark_info) = wallet.require_server().await.context("server not available")?;
 
 	let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
+
+	// The server shapes the tree, so before we build it we check that it's a
+	// tree we can actually cosign. We only generated `nb_round_nonces` nonces
+	// per output, which caps the depth and hence the number of leaves.
+	let max_nb_leaves = VtxoTreeSpec::max_nb_leaves_for_nb_cosign_nonces(ark_info.nb_round_nonces);
+	ensure!(vtxo_tree.nb_leaves() <= max_nb_leaves,
+		"server proposed a vtxo tree with {} leaves, we can only cosign up to {} \
+		with the {} nonces per output it asked us for",
+		vtxo_tree.nb_leaves(), max_nb_leaves, ark_info.nb_round_nonces,
+	);
 
 	// We zip these below to check every output, so a short vec would silently
 	// skip outputs instead of rejecting the proposal.
