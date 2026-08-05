@@ -33,7 +33,9 @@ slow_test = []
 
 [dependencies]
 lightning.workspace = true
+lightning-net-tokio.workspace = true
 ark-lib = { path = "../lib", features = ["test-util"] }
+bark-channels = { path = "../bark-channels" }
 bark-server = { path = "../server" }
 bark-server-log = { path = "../server-log" }
 bark-server-rpc = { path = "../server-rpc", features = ["server"] }

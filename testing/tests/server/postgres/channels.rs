@@ -1,4 +1,5 @@
 use server::database::Db;
+use server::database::channels::{ChannelOpeningAdmission, ChannelPromotion};
 
 use ark_testing::TestContext;
 
@@ -157,4 +158,310 @@ async fn ldk_persistence_seams_and_constraints() {
 		advanced_without_pins.is_err(),
 		"a cosigned row without its pinned parameters must be refused",
 	);
+}
+
+/// The durable open state machine's transitions, driven at the database
+/// seam: birth at `opening`, rekey + funding ingredients at
+/// `awaiting_upgrade`, the atomic cosigned+watch transition, the per-peer
+/// pending bound, and the reaper's refusal to touch post-cosign rows.
+#[tokio::test]
+async fn channel_state_machine_transitions() {
+	let mut ctx = TestContext::new_minimal("postgresd/channel_state_machine").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Birth before accept, keyed by the temporary id.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_a", "peer_1", 1_000_000, 4, 64).await)
+		.await.expect("opening row");
+	assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	// An exact duplicate is the crash-replay carve-out and proceeds;
+	// a mismatched one is a collision and refuses.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_a", "peer_1", 1_000_000, 4, 64).await)
+		.await.expect("exact replay tolerated");
+	assert_eq!(admitted, ChannelOpeningAdmission::ExactReplay);
+	db.write(async |t| t.admit_channel_opening("temp_a", "peer_1", 2_000_000, 4, 64).await)
+		.await.expect_err("mismatched duplicate refused");
+
+	// The pending bound applies to FRESH opens only: at the cap, a new
+	// open is refused while the exact replay still passes.
+	for i in 0..4 {
+		let temp = format!("temp_cap_{}", i);
+		let admitted = db
+			.write(async |t| t.admit_channel_opening(&temp, "peer_2", 100_000, 4, 64).await)
+			.await.unwrap();
+		assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	}
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_cap_fresh", "peer_2", 100_000, 4, 64).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::OverLimit);
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_cap_0", "peer_2", 100_000, 4, 64).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::ExactReplay, "replay-at-cap must pass");
+
+	// Concurrent fresh opens cannot squeeze past the bound together: the
+	// count and insert serialize on the admission advisory lock (READ
+	// COMMITTED alone would let two concurrent counts both pass).
+	let concurrent = (0..8).map(|i| {
+		let db = db.clone();
+		tokio::spawn(async move {
+			let temp = format!("temp_race_{}", i);
+			db.write(async |t| t.admit_channel_opening(&temp, "peer_race", 100_000, 4, 64).await)
+				.await.unwrap()
+		})
+	}).collect::<Vec<_>>();
+	let mut inserted = 0;
+	let mut over = 0;
+	for task in concurrent {
+		match task.await.unwrap() {
+			ChannelOpeningAdmission::Inserted => inserted += 1,
+			ChannelOpeningAdmission::OverLimit => over += 1,
+			other => panic!("unexpected admission outcome {:?}", other),
+		}
+	}
+	assert_eq!((inserted, over), (4, 4), "exactly the bound may insert");
+	let rows: i64 = db.read(async |t| {
+		let row = t.query_one(
+			"SELECT COUNT(*) FROM channel_state WHERE counterparty = 'peer_race'", &[],
+		).await?;
+		Ok(row.get(0))
+	}).await.unwrap();
+	assert_eq!(rows, 4);
+
+	// The per-peer pending bound sees it.
+	let pending = db.read(async |t| t.count_pending_channel_opens("peer_1").await).await.unwrap();
+	assert_eq!(pending, 1);
+
+	// Rekey to the final id with the funding ingredients.
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_a", "chan_a", "52210203", "aa11", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::Promoted);
+	// An exact replay of the same promotion (LDK's documented crash-replay
+	// window: the handler committed, the event's removal did not) is a
+	// no-op, not a contradiction...
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_a", "chan_a", "52210203", "aa11", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::AlreadyApplied);
+	// ...while a replay whose ingredients mismatch the record is one, as
+	// is a promotion for a temporary id that was never tracked.
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_a", "chan_a", "52210203", "bb22", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::Contradiction);
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_zz", "chan_zz", "52210203", "aa11", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::Contradiction);
+	// Rekeying onto an OCCUPIED final id (reachable cross-peer: LDK's own
+	// collision check is per-peer) is a contradiction, not an error — an
+	// error would replay the event forever.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_squat", "peer_2", 100_000, 99, 99).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_squat", "chan_a", "52210203", "cc33", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::Contradiction);
+	// The squatter's force-close then reports the OCCUPIED id — its
+	// cleanup must not take the occupying peer's row (deletes are
+	// qualified by counterparty), and the squatter's own row goes by its
+	// temporary id.
+	let deleted = db
+		.write(async |t| t.delete_channel_pre_cosign("chan_a", "peer_2").await)
+		.await.unwrap();
+	assert!(!deleted, "the squatter's close must not delete the occupying peer's row");
+	assert!(
+		db.read(async |t| t.get_channel_state("chan_a").await).await.unwrap().is_some(),
+		"the occupied row survives the squatter's close",
+	);
+	let deleted = db
+		.write(async |t| t.delete_channel_pre_cosign("temp_squat", "peer_2").await)
+		.await.unwrap();
+	assert!(deleted, "the squatter's own row is dropped");
+
+	let row = db.read(async |t| t.get_channel_state("chan_a").await).await.unwrap().unwrap();
+	assert_eq!(row.open_state, "awaiting_upgrade");
+	assert_eq!(row.temporary_channel_id.as_deref(), Some("temp_a"));
+	assert_eq!(row.funding_satoshis, 1_000_000);
+	assert_eq!(row.funding_txid.as_deref(), Some("aa11"));
+
+	// The cosigned transition pins the parameters, binds the backing and
+	// writes the (unarmed) watch row atomically.
+	let cosigned = db.write(async |t| t.transition_channel_cosigned(
+		"chan_a", 144, 48, "vtxo_backing_a", "vtxo_input_a", &["resp_tx".to_owned()],
+	).await).await.unwrap();
+	assert!(cosigned);
+	let row = db.read(async |t| t.get_channel_state("chan_a").await).await.unwrap().unwrap();
+	assert_eq!(row.open_state, "cosigned");
+	assert_eq!(row.pinned_exit_delta, Some(144));
+	assert_eq!(row.backing_vtxo.as_deref(), Some("vtxo_backing_a"));
+	// Not in awaiting_upgrade anymore: a repeat transition reports false.
+	let again = db.write(async |t| t.transition_channel_cosigned(
+		"chan_a", 144, 48, "vtxo_backing_a", "vtxo_input_a", &["resp_tx".to_owned()],
+	).await).await.unwrap();
+	assert!(!again);
+	// The promotion-replay carve-out holds through later states too.
+	let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+		"temp_a", "chan_a", "52210203", "aa11", 0, "1020",
+	).await).await.unwrap();
+	assert_eq!(promoted, ChannelPromotion::AlreadyApplied);
+
+	// The watch row exists, unarmed, carrying its response.
+	let (armed, kind): (Option<chrono::DateTime<chrono::Utc>>, String) =
+		db.read(async |t| {
+			let row = t.query_one(
+				"SELECT armed_at, kind FROM channel_parent_watch WHERE input_vtxo_id = $1",
+				&[&"vtxo_input_a"],
+			).await?;
+			Ok((row.get(0), row.get(1)))
+		}).await.unwrap();
+	assert!(armed.is_none(), "the watch arms at registration, not at cosign");
+	assert_eq!(kind, "upgrade");
+
+	// The reaper touches only pre-cosign rows — and it marks, it does not
+	// delete: the row leaves only when the LDK-side close lands.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_b", "peer_1", 500_000, 4, 64).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	let reaping = db.write(async |t| t.mark_stale_channel_openings_reaping(0).await)
+		.await.unwrap();
+	assert!(
+		reaping.contains(&("temp_b".to_owned(), "peer_1".to_owned())),
+		"the stale open is marked (got {:?})", reaping,
+	);
+	assert!(
+		!reaping.iter().any(|(id, _)| id == "chan_a"),
+		"a cosigned channel is never marked",
+	);
+	let row = db.read(async |t| t.get_channel_state("temp_b").await).await.unwrap().unwrap();
+	assert_eq!(row.open_state, "reaping");
+	assert!(
+		db.read(async |t| t.get_channel_state("chan_a").await).await.unwrap().is_some(),
+		"a cosigned channel is never reaped",
+	);
+	// Marked rows come back on every call — the close retries until it
+	// lands — and still occupy the peer's pending budget meanwhile.
+	let reaping = db.write(async |t| t.mark_stale_channel_openings_reaping(0).await)
+		.await.unwrap();
+	assert!(
+		reaping.contains(&("temp_b".to_owned(), "peer_1".to_owned())),
+		"a marked row is returned again until its close lands (got {:?})", reaping,
+	);
+	let pending = db.read(async |t| t.count_pending_channel_opens("peer_1").await).await.unwrap();
+	assert_eq!(pending, 1, "a reaping row still counts against its peer");
+	// The close landing deletes it like any pre-cosign row — the closed
+	// peer's own row only.
+	let deleted = db
+		.write(async |t| t.delete_channel_pre_cosign("temp_b", "peer_other").await)
+		.await.unwrap();
+	assert!(!deleted, "another peer's close must not take this row");
+	let deleted = db
+		.write(async |t| t.delete_channel_pre_cosign("temp_b", "peer_1").await)
+		.await.unwrap();
+	assert!(deleted);
+	assert!(db.read(async |t| t.get_channel_state("temp_b").await).await.unwrap().is_none());
+	let pending = db.read(async |t| t.count_pending_channel_opens("peer_1").await).await.unwrap();
+	assert_eq!(pending, 0, "cosigned rows are no longer pending");
+}
+
+/// One backing output funds at most one channel, ever: admission's
+/// row-level checks compare a channel only against ITS OWN recorded
+/// backing, so the cross-channel half of the invariant is the database's
+/// partial unique index — a second cosign onto an already-bound backing
+/// aborts its transaction, and the refused channel is left intact to
+/// cosign a different backing.
+#[tokio::test]
+async fn channel_backing_vtxo_binds_one_channel() {
+	let mut ctx = TestContext::new_minimal("postgresd/channel_backing_unique").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	for (temp, chan, funding) in [("temp_a", "chan_a", "aa11"), ("temp_b", "chan_b", "bb22")] {
+		let admitted = db
+			.write(async |t| t.admit_channel_opening(temp, "peer_1", 1_000_000, 4, 64).await)
+			.await.unwrap();
+		assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+		let promoted = db.write(async |t| t.promote_channel_to_awaiting_upgrade(
+			temp, chan, "52210203", funding, 0, "1020",
+		).await).await.unwrap();
+		assert_eq!(promoted, ChannelPromotion::Promoted);
+	}
+
+	let cosigned = db.write(async |t| t.transition_channel_cosigned(
+		"chan_a", 144, 48, "vtxo_backing_x", "vtxo_input_a", &["resp_a".to_owned()],
+	).await).await.unwrap();
+	assert!(cosigned);
+
+	// The same backing against a DIFFERENT channel: the unique index
+	// refuses, aborting the whole transaction.
+	db.write(async |t| t.transition_channel_cosigned(
+		"chan_b", 144, 48, "vtxo_backing_x", "vtxo_input_b", &["resp_b".to_owned()],
+	).await).await.expect_err("a bound backing must not cosign a second channel");
+
+	// The refusal left channel B untouched and still able to cosign its
+	// own backing.
+	let row = db.read(async |t| t.get_channel_state("chan_b").await).await.unwrap().unwrap();
+	assert_eq!(row.open_state, "awaiting_upgrade");
+	assert!(row.backing_vtxo.is_none());
+	let cosigned = db.write(async |t| t.transition_channel_cosigned(
+		"chan_b", 144, 48, "vtxo_backing_y", "vtxo_input_b", &["resp_b".to_owned()],
+	).await).await.unwrap();
+	assert!(cosigned);
+}
+
+/// The global half of the pending-open bound: node identities are free,
+/// so a fresh peer is refused once TOTAL pending opens hit the cap, while
+/// the exact-replay carve-out still passes.
+#[tokio::test]
+async fn channel_pending_open_global_cap() {
+	let mut ctx = TestContext::new_minimal("postgresd/channel_global_cap").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Per-peer 4, global 6: two identities fill the global cap without
+	// either exhausting its own allowance... (peer_a: 4, peer_b: 2).
+	for i in 0..4 {
+		let temp = format!("temp_a_{}", i);
+		let admitted = db
+			.write(async |t| t.admit_channel_opening(&temp, "peer_a", 100_000, 4, 6).await)
+			.await.unwrap();
+		assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	}
+	for i in 0..2 {
+		let temp = format!("temp_b_{}", i);
+		let admitted = db
+			.write(async |t| t.admit_channel_opening(&temp, "peer_b", 100_000, 4, 6).await)
+			.await.unwrap();
+		assert_eq!(admitted, ChannelOpeningAdmission::Inserted);
+	}
+
+	// ...so a THIRD identity with zero pending opens is refused by the
+	// global half alone.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_c_0", "peer_c", 100_000, 4, 6).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::OverLimit);
+	// peer_b is under ITS bound too: the refusal is global.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_b_2", "peer_b", 100_000, 4, 6).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::OverLimit);
+	// The crash-replay carve-out bypasses both halves.
+	let admitted = db
+		.write(async |t| t.admit_channel_opening("temp_a_0", "peer_a", 100_000, 4, 6).await)
+		.await.unwrap();
+	assert_eq!(admitted, ChannelOpeningAdmission::ExactReplay);
 }

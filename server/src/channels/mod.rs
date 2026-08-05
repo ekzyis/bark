@@ -6,9 +6,13 @@
 //! the `bark-channels` crate; this module is
 //! the captaind-native glue behind its collaborator seams: postgres-backed
 //! persistence, the capture broadcaster, the chain feed, and the subsystem
-//! lifecycle. No opens are admitted yet — the node boots, restores its
-//! state, follows the chain, listens for peers, and refuses everything.
+//! lifecycle. Opens are admitted — the durable open state machine walks
+//! opening → awaiting_upgrade → cosigned off the node's events and the
+//! upgrade cosign — but no channel becomes OPERATIONAL: the chain feed
+//! withholds every funding confirmation until the channel's registration
+//! feeds it, and nothing feeds one yet.
 
+mod admission;
 mod broadcaster;
 mod config;
 mod db_executor;
@@ -20,12 +24,13 @@ pub use config::Config;
 pub use db_executor::DbExecutor;
 pub use persist::{ManagerStore, MonitorPersister};
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context};
 use bitcoin::block::Header as BlockHeader;
-use bitcoin::{Block, Network, Transaction};
+use bitcoin::{Block, Network, Transaction, Txid};
 use bitcoind_async_client::Client as BitcoindClient;
 use bitcoind_async_client::traits::Reader;
 
@@ -41,11 +46,13 @@ use crate::sync::{BlockData, ChainEventListener, RawMempool};
 use crate::system::RuntimeManager;
 
 
+/// How long a pre-cosign open may sit before it is reaped: its LDK side
+/// closed, and its row removed once that close lands.
+const PENDING_OPEN_MAX_AGE_SECS: i64 = 3600;
+
 pub struct ChannelsSubsystem {
-	// Read by the admission and watch paths as they arrive; the listener
-	// address was already consumed at bind time.
-	#[allow(dead_code)]
 	config: Config,
+	db: Db,
 	handles: Handles,
 	rtmgr: RuntimeManager,
 	bitcoind: BitcoindClient,
@@ -57,6 +64,16 @@ pub struct ChannelsSubsystem {
 	/// re-delivered (cursor-overlap) blocks confirm transactions but never
 	/// regress the view.
 	announced_tip: Mutex<Option<BlockRef>>,
+	/// Funding transactions the chain feed must NOT confirm to the node:
+	/// every COSIGNED channel's bridge, until its registration feeds the
+	/// confirmation — an unfiltered feed would walk a
+	/// cosigned-but-unregistered channel to operational on a real bridge
+	/// confirmation. Only admission may insert (and boot, from `cosigned`
+	/// rows, before any replay): the bridge txid is authenticated there by
+	/// the server's own reconstruction, whereas the funding txid a peer
+	/// declares at `ChannelPending` is untrusted and filtering it would
+	/// let a peer blind the node to arbitrary transactions.
+	withheld_funding: Arc<Mutex<HashSet<Txid>>>,
 }
 
 impl ChannelsSubsystem {
@@ -91,13 +108,31 @@ impl ChannelsSubsystem {
 		let bound_listen_address = listener.local_addr()
 			.context("reading the bound channels listener address")?;
 
+		// Every cosigned channel's bridge stays invisible to the node
+		// until its registration feeds it; the set must exist before ANY
+		// block reaches the node, so it is seeded from the rows first —
+		// and only from `cosigned` rows, whose funding txid the admission
+		// authenticated (a pre-cosign row's txid is peer-declared).
+		let withheld_funding = {
+			let rows = db.read(async |t| t.load_channel_states().await).await
+				.context("loading channel rows for the funding-confirmation filter")?;
+			rows.iter()
+				.filter(|row| row.open_state == "cosigned")
+				.filter_map(|row| row.funding_txid.as_deref())
+				.map(|txid| txid.parse::<Txid>()
+					.context("stored funding txid is not a txid"))
+				.collect::<anyhow::Result<HashSet<Txid>>>()?
+		};
+
 		let subsystem = Arc::new(ChannelsSubsystem {
 			config,
+			db: db.clone(),
 			handles,
 			rtmgr: rtmgr.clone(),
 			bitcoind: bitcoind.clone(),
 			bound_listen_address,
 			announced_tip: Mutex::new(None),
+			withheld_funding: Arc::new(Mutex::new(withheld_funding)),
 		});
 
 		// Catch the node up to the current chain: live sync only delivers
@@ -196,7 +231,7 @@ impl ChannelsSubsystem {
 		// signing, so it takes the server down with it.
 		let driver = bark_channels::driver::run(
 			Arc::new(ManagerStore::new(db.clone())) as bark_channels::driver::ManagerStore,
-			event::make_event_handler(subsystem.handles.channel_manager.clone()),
+			event::make_event_handler(subsystem.handles.channel_manager.clone(), db.clone()),
 			subsystem.handles.channel_manager.clone(),
 			subsystem.handles.chain_monitor.clone(),
 			subsystem.handles.peer_manager.clone(),
@@ -218,9 +253,9 @@ impl ChannelsSubsystem {
 		}
 
 		subsystem.spawn_peer_listener(listener);
-		tracing::info!(
-			"channels subsystem started: node {} listening on {}",
-			subsystem.handles.node_id, bound_listen_address,
+		slog!(ChannelsSubsystemStarted,
+			node_id: subsystem.handles.node_id,
+			listen_address: bound_listen_address,
 		);
 		Ok(subsystem)
 	}
@@ -228,6 +263,10 @@ impl ChannelsSubsystem {
 	/// The node's public identity.
 	pub fn node_id(&self) -> bitcoin::secp256k1::PublicKey {
 		self.handles.node_id
+	}
+
+	pub(crate) fn config(&self) -> &Config {
+		&self.config
 	}
 
 	/// Where the peer listener actually accepts (resolves a configured
@@ -257,10 +296,28 @@ impl ChannelsSubsystem {
 	fn confirm_block_transactions(&self, block: &Block, height: BlockHeight) {
 		let header = block.header;
 		// LDK txdata positions are the transactions' indices within the
-		// block (the coinbase is index 0 and is present in txdata).
-		let txdata: Vec<(usize, &Transaction)> = block.txdata.iter().enumerate().collect();
+		// block (the coinbase is index 0 and is present in txdata); a
+		// subset with original positions is valid, which is what makes
+		// withholding work.
+		let withheld = self.withheld_funding.lock().unwrap();
+		let txdata: Vec<(usize, &Transaction)> = if withheld.is_empty() {
+			block.txdata.iter().enumerate().collect()
+		} else {
+			block.txdata.iter().enumerate()
+				.filter(|(_, tx)| !withheld.contains(&tx.compute_txid()))
+				.collect()
+		};
+		drop(withheld);
 		self.handles.channel_manager.transactions_confirmed(&header, &txdata, height);
 		self.handles.chain_monitor.transactions_confirmed(&header, &txdata, height);
+	}
+
+	/// Adds a funding transaction to the withheld set (idempotent). Only
+	/// admission calls this — with the bridge txid its own reconstruction
+	/// authenticated, right where the cosign binds it — and only
+	/// registration ever feeds the confirmation.
+	pub(crate) fn withhold_funding_confirmations(&self, txid: Txid) {
+		self.withheld_funding.lock().unwrap().insert(txid);
 	}
 
 	/// Announces a new best block to both components and records it. Only
@@ -352,6 +409,12 @@ impl ChainEventListener for Arc<ChannelsSubsystem> {
 	async fn on_block_added(&self, block: &BlockData) -> anyhow::Result<()> {
 		let height = block.block_ref.height;
 		self.confirm_block_transactions(&block.block, height);
+
+		// Once per block is a fine cadence for the hour-scale pending-open
+		// timeout.
+		event::reap_stale_opens(
+			&self.handles.channel_manager, &self.db, PENDING_OPEN_MAX_AGE_SECS,
+		).await;
 		// Live sync can re-deliver blocks the catch-up already fed (the
 		// shared cursor trails this node's view): confirmations above are
 		// idempotent, but the best block must never move backward outside

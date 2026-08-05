@@ -4,6 +4,7 @@ mod block_index;
 mod lightning;
 mod mailbox;
 mod offboard;
+mod channels;
 mod postgres;
 mod postgres_migrations;
 mod registration;

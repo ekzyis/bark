@@ -104,12 +104,35 @@ pub async fn get_vtxos_by_id(
 	ids: &[VtxoId],
 ) -> anyhow::Result<Vec<VtxoState<Full, ServerVtxoPolicy>>>
 {
-	let statement = tx.prepare_typed("
+	get_vtxos_by_id_inner(tx, ids, false).await
+}
+
+/// [`get_vtxos_by_id`] with the rows locked (`FOR UPDATE`) for the rest of
+/// the transaction, so a spend decision made on them cannot interleave
+/// with a concurrent ban or spend of the same rows.
+pub async fn get_vtxos_by_id_locked(
+	tx: &PgTransaction<'_>,
+	ids: &[VtxoId],
+) -> anyhow::Result<Vec<VtxoState<Full, ServerVtxoPolicy>>>
+{
+	get_vtxos_by_id_inner(tx, ids, true).await
+}
+
+async fn get_vtxos_by_id_inner(
+	tx: &PgTransaction<'_>,
+	ids: &[VtxoId],
+	lock: bool,
+) -> anyhow::Result<Vec<VtxoState<Full, ServerVtxoPolicy>>>
+{
+	// Locked reads sort first: concurrent transactions locking
+	// overlapping sets then acquire row locks in one deterministic order
+	// instead of deadlocking. Callers reorder to argument order below.
+	let statement = tx.prepare_typed(&format!("
 		SELECT id, vtxo_id, vtxo, expiry, oor_spent_txid, spent_in_round, offboarded_in,
 			banned_until_height, spend_state::TEXT AS spend_state, created_at, updated_at
 		FROM vtxo
-		WHERE vtxo_id = ANY($1);
-	", &[Type::TEXT_ARRAY]).await?;
+		WHERE vtxo_id = ANY($1){}
+	", if lock { " ORDER BY vtxo_id FOR UPDATE" } else { "" }), &[Type::TEXT_ARRAY]).await?;
 
 	let id_str = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
 	let rows = tx.query(&statement, &[&id_str]).await
