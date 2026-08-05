@@ -29,6 +29,9 @@ pub struct BarkClient {
 	datadir: PathBuf,
 	/// Passed as `--url`; `None` exercises the default-address path.
 	base_url: Option<String>,
+	/// Kill any daemon still holding the datadir lock when this wrapper
+	/// drops, so a failed `bark start` test never leaks a barkd.
+	reap_daemon: bool,
 	counter: AtomicUsize,
 }
 
@@ -38,8 +41,16 @@ impl BarkClient {
 			name: name.as_ref().to_string(),
 			datadir,
 			base_url,
+			reap_daemon: false,
 			counter: AtomicUsize::new(0),
 		}
+	}
+
+	/// Mark this wrapper as the owner of a daemon it starts: on drop, a
+	/// barkd still holding the datadir lock is killed.
+	pub fn owning_daemon(mut self) -> Self {
+		self.reap_daemon = true;
+		self
 	}
 
 	pub fn cmd() -> Command {
@@ -57,6 +68,16 @@ impl BarkClient {
 	pub fn barkd_pid(&self) -> Option<u32> {
 		std::fs::read_to_string(self.datadir.join("barkd.lock")).ok()?
 			.trim().parse().ok()
+	}
+
+	/// The stamped pid, but only while a daemon actually holds the lock.
+	fn running_barkd_pid(&self) -> Option<u32> {
+		let file = std::fs::File::open(self.datadir.join("barkd.lock")).ok()?;
+		match file.try_lock() {
+			// We took the lock ourselves, so no daemon holds it.
+			Ok(()) => None,
+			Err(_) => self.barkd_pid(),
+		}
 	}
 
 	pub async fn run<I, S>(&self, args: I) -> String
@@ -134,6 +155,21 @@ impl BarkClient {
 				"bark client command failed with {}: '{}'\nstderr: {}",
 				status, command_str, stderr.trim(),
 			)
+		}
+	}
+}
+
+impl Drop for BarkClient {
+	fn drop(&mut self) {
+		if !self.reap_daemon {
+			return;
+		}
+		if let Some(pid) = self.running_barkd_pid() {
+			trace!("{}: reaping leaked barkd (pid {})", self.name, pid);
+			let _ = nix::sys::signal::kill(
+				nix::unistd::Pid::from_raw(pid as i32),
+				nix::sys::signal::Signal::SIGKILL,
+			);
 		}
 	}
 }
