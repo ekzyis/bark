@@ -835,7 +835,7 @@ impl CollectingPayments {
 			expiry_height,
 			srv.config.vtxo_exit_delta,
 			vec![self.cosign_key.public_key()],
-		);
+		).map_err(|e| RoundError::Recoverable(anyhow::anyhow!(e)))?;
 
 		let funding_tx = FundingTxSpec {
 			tree_output: TxOut {

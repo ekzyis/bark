@@ -3,6 +3,7 @@
 use std::{cmp, fmt, io, iter};
 use std::collections::{HashMap, VecDeque};
 
+use bitcoin::amount::CheckedSum;
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::{
 	taproot, Amount, OutPoint, ScriptBuf, Sequence, TapLeafHash, Transaction, TxIn, TxOut, Txid, Weight, Witness
@@ -152,16 +153,39 @@ enum ChildSpec<'a> {
 	},
 }
 
+/// Error returned when constructing a [VtxoTreeSpec] whose leaf amounts
+/// total more than [Amount::MAX_MONEY].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("total value of the tree leaves exceeds MAX_MONEY")]
+pub struct ExcessiveTreeValueError;
+
 impl VtxoTreeSpec {
+	/// Create a new [VtxoTreeSpec].
+	///
+	/// # Errors
+	///
+	/// Returns [ExcessiveTreeValueError] if the leaf amounts total more than
+	/// [Amount::MAX_MONEY]. The [ProtocolEncoding] decoder rejects such specs
+	/// for the same reason.
+	///
+	/// # Panics
+	///
+	/// Panics if `vtxos` is empty.
 	pub fn new(
 		vtxos: Vec<VtxoLeafSpec>,
 		server_pubkey: PublicKey,
 		expiry_height: BlockHeight,
 		exit_delta: BlockDelta,
 		global_cosign_pubkeys: Vec<PublicKey>,
-	) -> VtxoTreeSpec {
+	) -> Result<VtxoTreeSpec, ExcessiveTreeValueError> {
 		assert_ne!(vtxos.len(), 0);
-		VtxoTreeSpec { vtxos, server_pubkey, expiry_height, exit_delta, global_cosign_pubkeys }
+		let ret = VtxoTreeSpec {
+			vtxos, server_pubkey, expiry_height, exit_delta, global_cosign_pubkeys,
+		};
+		if ret.checked_total_required_value().is_none() {
+			return Err(ExcessiveTreeValueError);
+		}
+		Ok(ret)
 	}
 
 	pub fn nb_leaves(&self) -> usize {
@@ -198,8 +222,29 @@ impl VtxoTreeSpec {
 	///
 	/// This accounts for
 	/// - all vtxos getting their value
+	///
+	/// Returns [None] if the total exceeds [Amount::MAX_MONEY].
+	///
+	/// We check this invariant on ::decode and ::new, so this is only a utility method.
+	fn checked_total_required_value(&self) -> Option<Amount> {
+		self.vtxos.iter().map(|d| d.vtxo.amount).checked_sum()
+			.filter(|total| *total <= Amount::MAX_MONEY)
+	}
+
+	/// Calculate the total value needed in the tree.
+	///
+	/// This accounts for
+	/// - all vtxos getting their value
+	///
+	/// # Panics
+	///
+	/// Panics if the total exceeds [Amount::MAX_MONEY]. Both [VtxoTreeSpec::new]
+	/// and the [ProtocolEncoding] decoder reject such specs, so this can't
+	/// happen for a spec that was created or received through either.
 	pub fn total_required_value(&self) -> Amount {
-		self.vtxos.iter().map(|d| d.vtxo.amount).sum::<Amount>()
+		self.checked_total_required_value()
+			// should have been enforced in ::new and ::decode
+			.expect("total value of the tree leaves exceeds MAX_MONEY")
 	}
 
 	/// Calculate the taproot spend info for a leaf node
@@ -1409,7 +1454,7 @@ pub mod builder {
 			if reqs.len() < 2 {
 				return Err(SignedTreeBuilderError("need to have at least 2 VTXOs in tree"));
 			}
-			Ok(VtxoTreeSpec::new(
+			VtxoTreeSpec::new(
 				reqs,
 				server_pubkey,
 				expiry_height,
@@ -1417,6 +1462,8 @@ pub mod builder {
 				// NB we place server last because then it looks closer like
 				// a regular user-signed tree which Vtxo::validate relies on
 				vec![cosign_pubkey, server_cosign_pubkey],
+			).map_err(|_| SignedTreeBuilderError(
+				"total value of the tree leaves exceeds MAX_MONEY",
 			))
 		}
 
@@ -1663,7 +1710,18 @@ impl ProtocolEncoding for VtxoTreeSpec {
 				"vtxo tree spec must have at least one leaf",
 			));
 		}
-		Ok(VtxoTreeSpec { vtxos, expiry_height, server_pubkey, exit_delta, global_cosign_pubkeys })
+		let ret = VtxoTreeSpec {
+			vtxos, expiry_height, server_pubkey, exit_delta, global_cosign_pubkeys,
+		};
+		// Leaf amounts are unbounded u64s on the wire, so without this check the
+		// tree's value arithmetic can overflow and panic. Rejecting here keeps
+		// every consumer of a decoded spec safe.
+		if ret.checked_total_required_value().is_none() {
+			return Err(ProtocolDecodingError::invalid(
+				"total value of the vtxo tree spec leaves exceeds MAX_MONEY",
+			));
+		}
+		Ok(ret)
 	}
 }
 
@@ -1800,7 +1858,7 @@ mod test {
 			101_000,
 			2016,
 			vec![server_cosign_key.public_key()],
-		);
+		).unwrap();
 		assert_eq!(spec.nb_leaves(), nb_leaves);
 		assert_eq!(spec.total_required_value().to_sat(), 2700000);
 		let nb_nodes = spec.nb_nodes();
@@ -2007,7 +2065,7 @@ mod test {
 			cosign_pubkey: Some(pk2),
 			unlock_hash: hash,
 		};
-		let spec = VtxoTreeSpec::new(vec![leaf], pk1, 100_000, 2016, vec![]);
+		let spec = VtxoTreeSpec::new(vec![leaf], pk1, 100_000, 2016, vec![]).unwrap();
 		encoding_roundtrip(&spec);
 
 		// Empty the vtxos and verify decode rejects it.
@@ -2017,6 +2075,64 @@ mod test {
 			.expect_err("decoding a VtxoTreeSpec with zero vtxos must fail");
 		let msg = err.to_string();
 		assert!(msg.contains("at least one leaf"), "unexpected error message: {msg}");
+	}
+
+	/// A tree spec whose leaf amounts don't fit in an [Amount] must be rejected by
+	/// the decoder, because everything downstream sums them without checking.
+	#[test]
+	fn vtxo_tree_spec_rejects_amount_overflow() {
+		let pk1: PublicKey = "020aceb65eed0ee5c512d3718e6f4bd868a7efb58ede7899ffd9bcba09555d4eb8"
+			.parse().unwrap();
+		let pk2: PublicKey = "02e4ed0ca35c3b8a2ff675b9b23f4961964b57e130afa607e32a83d2d9a510622b"
+			.parse().unwrap();
+		let hash = sha256::Hash::from_str(
+			"4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+		).unwrap();
+
+		let leaf = |amount| VtxoLeafSpec {
+			vtxo: VtxoRequest { amount, policy: VtxoPolicy::new_pubkey(pk1) },
+			cosign_pubkey: Some(pk2),
+			unlock_hash: hash,
+		};
+
+		// A tree of two u64::MAX leaves overflows the u64 satoshi sum.
+		let overflow = VtxoTreeSpec {
+			vtxos: vec![leaf(Amount::from_sat(u64::MAX)); 2],
+			server_pubkey: pk1,
+			expiry_height: 100_000,
+			exit_delta: 2016,
+			global_cosign_pubkeys: vec![],
+		};
+		assert_eq!(overflow.checked_total_required_value(), None);
+		let err = VtxoTreeSpec::deserialize(&overflow.serialize())
+			.expect_err("decoding a VtxoTreeSpec with overflowing amounts must fail");
+		assert!(err.to_string().contains("MAX_MONEY"), "unexpected error: {err}");
+
+		// The constructor refuses such a spec too, with an error instead of a panic.
+		assert_eq!(
+			VtxoTreeSpec::new(
+				vec![leaf(Amount::from_sat(u64::MAX)); 2], pk1, 100_000, 2016, vec![],
+			).expect_err("constructing a VtxoTreeSpec with overflowing amounts must fail"),
+			ExcessiveTreeValueError,
+		);
+
+		// A tree that sums to more than MAX_MONEY without overflowing u64 too.
+		let too_much = VtxoTreeSpec {
+			vtxos: vec![leaf(Amount::MAX_MONEY); 2],
+			..overflow
+		};
+		assert_eq!(too_much.checked_total_required_value(), None);
+		VtxoTreeSpec::deserialize(&too_much.serialize())
+			.expect_err("decoding a VtxoTreeSpec totalling over MAX_MONEY must fail");
+
+		// Exactly MAX_MONEY is fine.
+		let max = VtxoTreeSpec {
+			vtxos: vec![leaf(Amount::MAX_MONEY)],
+			..too_much
+		};
+		assert_eq!(max.checked_total_required_value(), Some(Amount::MAX_MONEY));
+		let decoded = VtxoTreeSpec::deserialize(&max.serialize()).unwrap();
+		assert_eq!(decoded.total_required_value(), Amount::MAX_MONEY);
 	}
 
 	#[test]
