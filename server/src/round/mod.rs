@@ -175,12 +175,18 @@ fn validate_payment_amounts(
 		}
 	}
 
+	// track outputs to reject duplicates
+	let mut out_set = HashSet::new();
 	let mut out_sum = Amount::ZERO;
 	for output in outputs {
 		let output = output.as_ref();
 
 		if output.amount < P2TR_DUST {
 			return badarg!("vtxo amount must be at least {}", P2TR_DUST);
+		}
+
+		if !out_set.insert(output.clone()) {
+			return badarg!("duplicate vtxo request: {:?}", output);
 		}
 
 		match output.policy {
@@ -2068,6 +2074,28 @@ mod tests {
 		// Nothing upstream bounds the amount when max_vtxo_amount is None.
 		state.validate_payment_data(&input_ids, &outputs).unwrap();
 		validate_payment_amounts(&inputs, &outputs).unwrap_err();
+	}
+
+	// Two identical vtxo requests in one participation map to the same leaf in the
+	// round's VTXO tree, so we'd hand the user the same VTXO twice and swallow the
+	// value of the second request.
+	#[test]
+	fn test_register_payment_duplicate_output() {
+		let state = create_collecting_payments(2);
+
+		let inputs = vec![VTXO_VECTORS.round1_vtxo.clone()];
+		let amount = inputs[0].amount().to_sat() / 4;
+		let output = create_signed_req(amount, &state.round_data);
+
+		// Two distinct requests of the same amount are fine.
+		let distinct = vec![output.clone(), create_signed_req(amount, &state.round_data)];
+		validate_payment_amounts(&inputs, &distinct).unwrap();
+
+		// The same request twice is not, even with distinct cosign keys.
+		let mut duplicate = create_signed_req(amount, &state.round_data);
+		duplicate.vtxo = output.vtxo.clone();
+		let err = validate_payment_amounts(&inputs, &[output, duplicate]).unwrap_err();
+		assert!(err.to_string().contains("duplicate vtxo request"), "unexpected error: {err:#}");
 	}
 
 	#[test]
