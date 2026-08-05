@@ -1145,17 +1145,24 @@ async fn sign_vtxo_tree(
 
 	let vtxos_utxo = OutPoint::new(unsigned_round_tx.compute_txid(), ROUND_TX_VTXO_TREE_VOUT);
 
-	// Check that the proposal contains our inputs.
-	let mut my_vtxos = participation.outputs.iter().collect::<Vec<_>>();
-	for vtxo_req in vtxo_tree.iter_vtxos() {
-		if let Some(i) = my_vtxos.iter().position(|v| {
-			v.policy == vtxo_req.vtxo.policy && v.amount == vtxo_req.vtxo.amount
-		}) {
-			my_vtxos.swap_remove(i);
-		}
-	}
-	if !my_vtxos.is_empty() {
-		bail!("server didn't include all of our vtxos, missing: {:?}", my_vtxos);
+	// We zip these below to check every output, so a short vec would silently
+	// skip outputs instead of rejecting the proposal.
+	ensure!(cosign_keys.len() == participation.outputs.len()
+		&& secret_nonces.len() == participation.outputs.len(),
+		"attempt state is inconsistent: {} outputs, {} cosign keys, {} nonce sets",
+		participation.outputs.len(), cosign_keys.len(), secret_nonces.len(),
+	);
+
+	// Find the leaf for each of our outputs
+	// Do this first so that a failure doesn't mean we did half the server comms.
+	let mut leaf_idxs = Vec::with_capacity(participation.outputs.len());
+	for (req, key) in participation.outputs.iter().zip(cosign_keys) {
+		let leaf_idx = vtxo_tree.leaf_idx_of_cosigned_req(req, key.public_key())
+			.with_context(|| format!(
+				"server didn't include our vtxo request {:?} with cosign pubkey {}",
+				req, key.public_key(),
+			))?;
+		leaf_idxs.push(leaf_idx);
 	}
 
 	let unsigned_vtxos = vtxo_tree.clone().into_unsigned_tree(vtxos_utxo);
@@ -1164,12 +1171,10 @@ async fn sign_vtxo_tree(
 	// one Vec<SecretNonce> into cosign_branch per output. Going parallel
 	// would require sharing the server connection across futures, which
 	// isn't worth the complexity for a per-output RPC.
-	for ((req, key), sec) in participation.outputs.iter().zip(cosign_keys).zip(secret_nonces) {
-		let leaf_idx = unsigned_vtxos.spec.leaf_idx_of_cosigned_req(req, key.public_key())
-			.expect("request is included");
+	for ((leaf_idx, key), sec) in leaf_idxs.into_iter().zip(cosign_keys).zip(secret_nonces) {
 		let part_sigs = unsigned_vtxos.cosign_branch(
 			&cosign_agg_nonces, leaf_idx, key, sec,
-		).context("failed to cosign branch: our request not part of tree")?;
+		).context("failed to cosign our branch of the vtxo tree")?;
 
 		info!("Sending {} partial vtxo cosign signatures for pk {}",
 			part_sigs.len(), key.public_key(),
