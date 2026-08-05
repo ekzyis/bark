@@ -1,0 +1,8 @@
+- Add `bark start` to launch barkd in the background
+  Spawns a detached barkd on the datadir, listening on its default
+  address (or an explicit loopback `--url`), and waits until it serves
+  requests. Concurrent starts are serialized so only one daemon comes up.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
+- Add `bark logs [--follow]` to read the started daemon's log
+  A barkd launched by `bark start` logs to `barkd.log` in the datadir.
+  [#XXXX](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/XXXX)
