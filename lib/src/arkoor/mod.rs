@@ -104,6 +104,33 @@ pub enum ArkoorConstructionError {
 	TooManyInputs,
 	#[error("Total amount overflowed while allocating outputs to inputs")]
 	Overflow,
+	#[error("A channel-funding VTXO cannot be created by this construction")]
+	UnauthorizedChannelFundingOutput,
+	#[error("A channel-funding VTXO cannot be spent by this construction")]
+	UnauthorizedChannelFundingInput,
+	#[error("A channel open admits exactly one channel-funding destination, as a normal output")]
+	InvalidChannelFundingDestinations,
+}
+
+/// Authorization for arkoor constructions that create or spend a
+/// channel-funding VTXO.
+///
+/// A channel-funding VTXO may be created or spent only through an explicitly
+/// authorized construction: [ArkoorBuilder] refuses a channel-funding
+/// destination unless the caller supplies [ChannelAuthorization::UpgradeOutput]
+/// (a channel open) and refuses a channel-funding input unless the caller
+/// supplies [ChannelAuthorization::DowngradeInput] (a channel close),
+/// fail-closed. Because the parameter is required, every construction site
+/// makes this decision consciously; [ChannelAuthorization::None] is the
+/// correct value everywhere outside the channel open and close flows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelAuthorization {
+	/// No channel-funding construction is authorized.
+	None,
+	/// Authorizes creating a channel-funding destination (channel open).
+	UpgradeOutput,
+	/// Authorizes spending a channel-funding input (channel close).
+	DowngradeInput,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -159,10 +186,38 @@ pub struct ArkoorDestination {
 	pub policy: VtxoPolicy,
 }
 
+/// The channel fields riding an arkoor cosign request.
+///
+/// A channel open carries the channel identifier and the user's public
+/// nonce for the bridge cosign alongside the arkoor transfer. They travel
+/// as one group so that a half-present pair is unrepresentable and no
+/// package transformation can separate them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCosignRequest {
+	/// The channel identifier, opaque at this layer.
+	pub channel_id: [u8; 32],
+	/// The user's public nonce for the bridge cosign.
+	pub pub_nonce: musig::PublicNonce,
+}
+
+/// The channel fields riding an arkoor cosign response: the server's
+/// nonce and partial signature for the bridge cosign, grouped like
+/// [BridgeCosignRequest].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCosignResponse {
+	/// The server's public nonce for the bridge cosign.
+	pub pub_nonce: musig::PublicNonce,
+	/// The server's partial signature on the bridge sighash.
+	pub partial_sig: musig::PartialSignature,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArkoorCosignResponse {
 	pub server_pub_nonces: Vec<musig::PublicNonce>,
 	pub server_partial_sigs: Vec<musig::PartialSignature>,
+	/// The bridge cosign half of a channel open, absent on every other
+	/// flow.
+	pub bridge: Option<BridgeCosignResponse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +228,9 @@ pub struct ArkoorCosignRequest<V> {
 	pub isolated_outputs: Vec<ArkoorDestination>,
 	pub use_checkpoint: bool,
 	pub attestation: ArkoorCosignAttestation,
+	/// The bridge cosign half of a channel open, absent on every other
+	/// flow.
+	pub bridge: Option<BridgeCosignRequest>,
 }
 
 impl<V> ArkoorCosignRequest<V> {
@@ -191,6 +249,7 @@ impl<V> ArkoorCosignRequest<V> {
 			isolated_outputs,
 			use_checkpoint,
 			attestation,
+			bridge: None,
 		}
 	}
 
@@ -228,14 +287,15 @@ impl ArkoorCosignRequest<VtxoId> {
 			return Err("Input vtxo id does not match the provided vtxo id")
 		}
 
-		Ok(ArkoorCosignRequest::new_with_attestation(
-			self.user_pub_nonces,
-			vtxo,
-			self.outputs,
-			self.isolated_outputs,
-			self.use_checkpoint,
-			self.attestation,
-		))
+		Ok(ArkoorCosignRequest {
+			user_pub_nonces: self.user_pub_nonces,
+			input: vtxo,
+			outputs: self.outputs,
+			isolated_outputs: self.isolated_outputs,
+			use_checkpoint: self.use_checkpoint,
+			attestation: self.attestation,
+			bridge: self.bridge,
+		})
 	}
 }
 
@@ -970,6 +1030,47 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 		}
 	}
 
+	/// Enforce the channel-funding admission invariant.
+	///
+	/// A channel-funding VTXO may be created or spent only through an
+	/// explicitly authorized construction (see [ChannelAuthorization]).
+	/// Enforced here, at the constructor every arkoor flow builds through,
+	/// so no caller can mint or spend one without consciously opting in —
+	/// and note that a channel-funding VTXO can never be spent *into* a
+	/// channel-funding destination, since a single authorization value never
+	/// grants both sides.
+	fn validate_channel_authorization<G>(
+		input: &Vtxo<G>,
+		outputs: &[ArkoorDestination],
+		isolation_outputs: &[ArkoorDestination],
+		authorization: ChannelAuthorization,
+	) -> Result<(), ArkoorConstructionError> {
+		let nb_channel_outputs = outputs.iter()
+			.filter(|o| matches!(o.policy, VtxoPolicy::ChannelFunding { .. }))
+			.count();
+		let channel_isolated = isolation_outputs.iter()
+			.any(|o| matches!(o.policy, VtxoPolicy::ChannelFunding { .. }));
+
+		if (nb_channel_outputs > 0 || channel_isolated)
+			&& authorization != ChannelAuthorization::UpgradeOutput
+		{
+			return Err(ArkoorConstructionError::UnauthorizedChannelFundingOutput);
+		}
+		// The authorization names a policy kind, so the builder bounds the
+		// shape itself: a channel open admits exactly one channel-funding
+		// destination, and never as an isolated output.
+		if channel_isolated || nb_channel_outputs > 1 {
+			return Err(ArkoorConstructionError::InvalidChannelFundingDestinations);
+		}
+
+		let channel_input = matches!(input.policy(), VtxoPolicy::ChannelFunding { .. });
+		if channel_input && authorization != ChannelAuthorization::DowngradeInput {
+			return Err(ArkoorConstructionError::UnauthorizedChannelFundingInput);
+		}
+
+		Ok(())
+	}
+
 	fn validate_amounts<G>(
 		input: &Vtxo<G>,
 		outputs: &[ArkoorDestination],
@@ -1047,8 +1148,9 @@ impl ArkoorBuilder<state::Initial> {
 		input: Vtxo<Full>,
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(input, outputs, isolated_outputs, true)
+		Self::new(input, outputs, isolated_outputs, true, channel_authorization)
 	}
 
 	/// Create builder without checkpoint transaction
@@ -1056,8 +1158,9 @@ impl ArkoorBuilder<state::Initial> {
 		input: Vtxo<Full>,
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(input, outputs, isolated_outputs, false)
+		Self::new(input, outputs, isolated_outputs, false, channel_authorization)
 	}
 
 	/// Create builder with checkpoint and automatic dust isolation
@@ -1067,20 +1170,22 @@ impl ArkoorBuilder<state::Initial> {
 	pub fn new_with_checkpoint_isolate_dust(
 		input: Vtxo<Full>,
 		outputs: Vec<ArkoorDestination>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new_isolate_dust(input, outputs, true)
+		Self::new_isolate_dust(input, outputs, true, channel_authorization)
 	}
 
 	pub(crate) fn new_isolate_dust(
 		input: Vtxo<Full>,
 		outputs: Vec<ArkoorDestination>,
 		use_checkpoints: bool,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
 		// fast track if they're either all dust or all non dust
 		if outputs.iter().all(|v| v.total_amount >= P2TR_DUST)
 			|| outputs.iter().all(|v| v.total_amount < P2TR_DUST)
 		{
-			return Self::new(input, outputs, vec![], use_checkpoints);
+			return Self::new(input, outputs, vec![], use_checkpoints, channel_authorization);
 		}
 
 		// else split them up by dust limit
@@ -1089,13 +1194,13 @@ impl ArkoorBuilder<state::Initial> {
 
 		let dust_sum = dust.iter().map(|o| o.total_amount).sum::<Amount>();
 		if dust_sum >= P2TR_DUST {
-			return Self::new(input, non_dust, dust, use_checkpoints);
+			return Self::new(input, non_dust, dust, use_checkpoints, channel_authorization);
 		}
 
 		// if breaking would result in additional dust, just accept
 		let non_dust_sum = non_dust.iter().map(|o| o.total_amount).sum::<Amount>();
 		if non_dust_sum < P2TR_DUST * 2 {
-			return Self::new(input, outputs, vec![], use_checkpoints);
+			return Self::new(input, outputs, vec![], use_checkpoints, channel_authorization);
 		}
 
 		// now it get's interesting, we need to break a vtxo in two
@@ -1121,11 +1226,11 @@ impl ArkoorBuilder<state::Initial> {
 			// we want to push it to the front
 			dust.insert(0, dust_piece);
 
-			return Self::new(input, non_dust, dust, use_checkpoints);
+			return Self::new(input, non_dust, dust, use_checkpoints, channel_authorization);
 		} else {
 			// No viable split found, allow mixing without isolation
 			let all_outputs = non_dust.into_iter().chain(dust).collect();
-			return Self::new(input, all_outputs, vec![], use_checkpoints);
+			return Self::new(input, all_outputs, vec![], use_checkpoints, channel_authorization);
 		}
 	}
 
@@ -1134,7 +1239,14 @@ impl ArkoorBuilder<state::Initial> {
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<Self, ArkoorConstructionError> {
+		// A channel-funding VTXO in either role needs its explicit
+		// authorization before anything else is considered.
+		Self::validate_channel_authorization(
+			&input, &outputs, &isolated_outputs, channel_authorization,
+		)?;
+
 		// Do some validation on the amounts
 		Self::validate_amounts(&input, &outputs, &isolated_outputs)?;
 
@@ -1339,6 +1451,7 @@ impl ArkoorBuilder<state::Initial> {
 impl<'a> ArkoorBuilder<state::ServerCanCosign> {
 	pub fn from_cosign_request(
 		cosign_request: ArkoorCosignRequest<Vtxo<Full>>,
+		channel_authorization: ChannelAuthorization,
 	) -> Result<ArkoorBuilder<state::ServerCanCosign>, ArkoorSigningError> {
 		cosign_request.verify_attestation()
 			.map_err(ArkoorSigningError::InvalidAttestation)?;
@@ -1348,6 +1461,7 @@ impl<'a> ArkoorBuilder<state::ServerCanCosign> {
 			cosign_request.outputs,
 			cosign_request.isolated_outputs,
 			cosign_request.use_checkpoint,
+			channel_authorization,
 		)
 			.map_err(ArkoorSigningError::ArkoorConstructionError)?
 			.set_user_pub_nonces(cosign_request.user_pub_nonces.clone())?;
@@ -1403,6 +1517,7 @@ impl ArkoorBuilder<state::ServerSigned> {
 				.expect("state invariant").clone(),
 			server_partial_sigs: self.server_partial_sigs.as_ref()
 				.expect("state invariant").clone(),
+			bridge: None,
 		}
 	}
 }
@@ -1738,6 +1853,7 @@ mod test {
 			alice_vtxo.clone(),
 			dest.clone(),
 			vec![], // no isolation outputs
+			ChannelAuthorization::None,
 		).expect("Valid arkoor request");
 
 		verify_builder(&user_builder, &alice_vtxo, &dest, &[]);
@@ -1746,7 +1862,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -1820,7 +1936,7 @@ mod test {
 		let user_builder = ArkoorBuilder::new_with_checkpoint(
 			alice_vtxo.clone(),
 			outputs.clone(),
-			dust_outputs.clone(),
+			dust_outputs.clone(), ChannelAuthorization::None,
 		).expect("Valid arkoor request with dust isolation");
 
 		verify_builder(&user_builder, &alice_vtxo, &outputs, &dust_outputs);
@@ -1838,7 +1954,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -1908,6 +2024,7 @@ mod test {
 			alice_vtxo.clone(),
 			dest.clone(),
 			vec![], // no isolation outputs
+			ChannelAuthorization::None,
 		).expect("Valid arkoor request");
 
 		verify_builder(&user_builder, &alice_vtxo, &dest, &[]);
@@ -1916,7 +2033,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -1990,7 +2107,7 @@ mod test {
 		let user_builder = ArkoorBuilder::new_without_checkpoint(
 			alice_vtxo.clone(),
 			outputs.clone(),
-			dust_outputs.clone(),
+			dust_outputs.clone(), ChannelAuthorization::None,
 		).expect("Valid arkoor request with dust isolation");
 
 		verify_builder(&user_builder, &alice_vtxo, &outputs, &dust_outputs);
@@ -2009,7 +2126,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -2068,7 +2185,7 @@ mod test {
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}; 10
 			],
-			vec![],
+			vec![], ChannelAuthorization::None,
 		).unwrap();
 
 		// empty outputs vec is not allowed (need at least one normal output)
@@ -2080,7 +2197,7 @@ mod test {
 					total_amount: Amount::from_sat(100),  // < 330 sats (P2TR_DUST)
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}; 10
-			],
+			], ChannelAuthorization::None,
 		);
 		match res_empty {
 			Err(ArkoorConstructionError::NoOutputs) => {},
@@ -2101,7 +2218,7 @@ mod test {
 					total_amount: Amount::from_sat(170),
 					policy: VtxoPolicy::new_pubkey(alice_keypair.public_key())
 				}; 2
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// mixing with isolation sum < 330 should fail
@@ -2122,7 +2239,7 @@ mod test {
 					total_amount: Amount::from_sat(100),
 					policy: VtxoPolicy::new_pubkey(alice_keypair.public_key())
 				}; 2  // sum = 200, which is < 330
-			],
+			], ChannelAuthorization::None,
 		);
 		match res_mixed_small {
 			Err(ArkoorConstructionError::Dust) => {},
@@ -2172,7 +2289,7 @@ mod test {
 		let result = ArkoorBuilder::new_with_checkpoint(
 			alice_vtxo.clone(),
 			outputs.clone(),
-			dust_outputs.clone(),
+			dust_outputs.clone(), ChannelAuthorization::None,
 		);
 		match result {
 			Err(ArkoorConstructionError::Dust) => {},
@@ -2215,7 +2332,7 @@ mod test {
 		let user_builder = ArkoorBuilder::new_with_checkpoint(
 			alice_vtxo.clone(),
 			dust_outputs,
-			vec![],
+			vec![], ChannelAuthorization::None,
 		).expect("Valid arkoor request for all-dust case");
 
 		// Verify dust isolation is NOT active (all-dust case, no mixing)
@@ -2235,7 +2352,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -2306,7 +2423,7 @@ mod test {
 		let user_builder = ArkoorBuilder::new_with_checkpoint(
 			alice_vtxo.clone(),
 			dust_outputs,
-			vec![],
+			vec![], ChannelAuthorization::None,
 		).expect("Valid arkoor request for non-dust to dust case");
 
 		// Verify dust isolation is NOT active (all-dust case, no mixing)
@@ -2326,7 +2443,7 @@ mod test {
 		let cosign_request = user_builder.cosign_request();
 
 		// The server will cosign the request
-		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request)
+		let server_builder = ArkoorBuilder::from_cosign_request(cosign_request, ChannelAuthorization::None)
 			.expect("Invalid cosign request")
 			.server_cosign(&server_keypair)
 			.expect("Incorrect key");
@@ -2391,7 +2508,7 @@ mod test {
 					total_amount: Amount::from_sat(500),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should not have dust isolation active
@@ -2432,7 +2549,7 @@ mod test {
 					total_amount: Amount::from_sat(200),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should not have dust isolation active (all dust)
@@ -2478,7 +2595,7 @@ mod test {
 					total_amount: Amount::from_sat(200),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should have dust isolation active
@@ -2524,7 +2641,7 @@ mod test {
 					total_amount: Amount::from_sat(100),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should have dust isolation active (split successful)
@@ -2576,7 +2693,7 @@ mod test {
 					total_amount: Amount::from_sat(100),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should not have dust isolation (mixing allowed)
@@ -2622,7 +2739,7 @@ mod test {
 					total_amount: Amount::from_sat(170),
 					policy: VtxoPolicy::new_pubkey(bob_keypair.public_key())
 				}
-			],
+			], ChannelAuthorization::None,
 		).unwrap();
 
 		// Should have dust isolation active (340 >= 330)
@@ -2668,7 +2785,183 @@ mod test {
 			},
 		];
 
-		let result = ArkoorBuilder::new_with_checkpoint(alice_vtxo, outputs, vec![]);
+		let result = ArkoorBuilder::new_with_checkpoint(alice_vtxo, outputs, vec![], ChannelAuthorization::None);
 		assert_eq!(result.err(), Some(ArkoorConstructionError::Overflow));
+	}
+
+	#[test]
+	fn channel_funding_destination_requires_upgrade_authorization() {
+		let alice_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+		let server_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+
+		let (_funding_tx, alice_vtxo) = DummyTestVtxoSpec {
+			amount: Amount::from_sat(10_000),
+			fee: Amount::ZERO,
+			expiry_height: 1000,
+			exit_delta: 128,
+			user_keypair: alice_keypair.clone(),
+			server_keypair: server_keypair.clone(),
+		}.build();
+
+		let channel_dest = ArkoorDestination {
+			total_amount: Amount::from_sat(10_000),
+			policy: VtxoPolicy::new_channel_funding(alice_keypair.public_key()),
+		};
+
+		// Refused fail-closed without the channel-open authorization…
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo.clone(),
+			vec![channel_dest.clone()],
+			vec![],
+			ChannelAuthorization::None,
+		);
+		assert_eq!(res.err(), Some(ArkoorConstructionError::UnauthorizedChannelFundingOutput));
+
+		// …including as an isolated output…
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo.clone(),
+			vec![ArkoorDestination {
+				total_amount: Amount::from_sat(9_000),
+				policy: VtxoPolicy::new_pubkey(alice_keypair.public_key()),
+			}],
+			vec![ArkoorDestination {
+				total_amount: Amount::from_sat(1_000),
+				policy: VtxoPolicy::new_channel_funding(alice_keypair.public_key()),
+			}],
+			ChannelAuthorization::None,
+		);
+		assert_eq!(res.err(), Some(ArkoorConstructionError::UnauthorizedChannelFundingOutput));
+
+		// …and the channel-close authorization does not grant creation.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo.clone(),
+			vec![channel_dest.clone()],
+			vec![],
+			ChannelAuthorization::DowngradeInput,
+		);
+		assert_eq!(res.err(), Some(ArkoorConstructionError::UnauthorizedChannelFundingOutput));
+
+		// The channel-open authorization admits it.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo,
+			vec![channel_dest],
+			vec![],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert!(res.is_ok());
+	}
+
+	#[test]
+	fn channel_funding_destination_shape_is_constrained() {
+		// Even with the channel-open authorization, a channel open admits
+		// exactly one channel-funding destination, and only as a normal
+		// output: the authorization names a policy kind, so the builder
+		// itself must bound the shape.
+		let alice_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+		let server_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+
+		let (_funding_tx, alice_vtxo) = DummyTestVtxoSpec {
+			amount: Amount::from_sat(10_000),
+			fee: Amount::ZERO,
+			expiry_height: 1000,
+			exit_delta: 128,
+			user_keypair: alice_keypair.clone(),
+			server_keypair: server_keypair.clone(),
+		}.build();
+		let channel_dest = |amount: u64| ArkoorDestination {
+			total_amount: Amount::from_sat(amount),
+			policy: VtxoPolicy::new_channel_funding(alice_keypair.public_key()),
+		};
+
+		// An isolated channel-funding destination is never admitted.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo.clone(),
+			vec![ArkoorDestination {
+				total_amount: Amount::from_sat(9_000),
+				policy: VtxoPolicy::new_pubkey(alice_keypair.public_key()),
+			}],
+			vec![channel_dest(1_000)],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert_eq!(
+			res.err(),
+			Some(ArkoorConstructionError::InvalidChannelFundingDestinations),
+		);
+
+		// Neither is more than one channel-funding destination.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			alice_vtxo,
+			vec![channel_dest(6_000), channel_dest(4_000)],
+			vec![],
+			ChannelAuthorization::UpgradeOutput,
+		);
+		assert_eq!(
+			res.err(),
+			Some(ArkoorConstructionError::InvalidChannelFundingDestinations),
+		);
+	}
+
+	#[test]
+	fn channel_funding_input_requires_downgrade_authorization() {
+		let alice_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+		let server_keypair = Keypair::new(&SECP, &mut rand::thread_rng());
+
+		let (_funding_tx, board_vtxo) = DummyTestVtxoSpec {
+			amount: Amount::from_sat(10_000),
+			fee: Amount::ZERO,
+			expiry_height: 1000,
+			exit_delta: 128,
+			user_keypair: alice_keypair.clone(),
+			server_keypair: server_keypair.clone(),
+		}.build();
+		let mut channel_vtxo = board_vtxo;
+		channel_vtxo.policy = VtxoPolicy::new_channel_funding(alice_keypair.public_key());
+
+		let split = vec![
+			ArkoorDestination {
+				total_amount: Amount::from_sat(6_000),
+				policy: VtxoPolicy::new_pubkey(alice_keypair.public_key()),
+			},
+			ArkoorDestination {
+				total_amount: Amount::from_sat(4_000),
+				policy: VtxoPolicy::new_pubkey(server_keypair.public_key()),
+			},
+		];
+
+		// Refused fail-closed without the channel-close authorization…
+		let res = ArkoorBuilder::new_with_checkpoint(
+			channel_vtxo.clone(), split.clone(), vec![], ChannelAuthorization::None,
+		);
+		assert_eq!(res.err(), Some(ArkoorConstructionError::UnauthorizedChannelFundingInput));
+
+		// …and the channel-open authorization does not grant spending.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			channel_vtxo.clone(), split.clone(), vec![], ChannelAuthorization::UpgradeOutput,
+		);
+		assert_eq!(res.err(), Some(ArkoorConstructionError::UnauthorizedChannelFundingInput));
+
+		// The channel-close authorization admits the split.
+		let res = ArkoorBuilder::new_with_checkpoint(
+			channel_vtxo.clone(), split, vec![], ChannelAuthorization::DowngradeInput,
+		);
+		assert!(res.is_ok());
+
+		// A channel-funding VTXO can never be spent into a channel-funding
+		// destination, whichever single authorization is supplied.
+		let channel_dest = vec![ArkoorDestination {
+			total_amount: Amount::from_sat(10_000),
+			policy: VtxoPolicy::new_channel_funding(alice_keypair.public_key()),
+		}];
+		let auths = [
+			ChannelAuthorization::None,
+			ChannelAuthorization::UpgradeOutput,
+			ChannelAuthorization::DowngradeInput,
+		];
+		for auth in auths {
+			let res = ArkoorBuilder::new_with_checkpoint(
+				channel_vtxo.clone(), channel_dest.clone(), vec![], auth,
+			);
+			assert!(res.is_err(), "channel input to channel output admitted under {:?}", auth);
+		}
 	}
 }

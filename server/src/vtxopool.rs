@@ -14,6 +14,7 @@ use tracing::{debug, error, info, warn};
 use ark::{ServerVtxo, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::arkoor::ArkoorDestination;
 use ark::vtxo::Full;
+use ark::arkoor::ChannelAuthorization;
 use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::tree::signed::{LeafVtxoCosignContext, UnlockPreimage};
 use ark::tree::signed::builder::SignedTreeBuilder;
@@ -332,6 +333,7 @@ impl VtxoPool {
 		let builder = ArkoorPackageBuilder::new_without_checkpoints(
 			input_vtxos.into_iter().map(|v| v.into_inner()),
 			vec![dest.clone(), change_dest],
+			ChannelAuthorization::None,
 		).context("arkoor builder error")?;
 		let builder = builder.cosign_both(&keys, srv.server_key.leak_ref())
 			.context("error cosigning arkoor")?;

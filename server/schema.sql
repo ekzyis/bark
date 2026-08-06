@@ -7,7 +7,6 @@
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
@@ -505,6 +504,135 @@ CREATE TABLE public.captaind_block (
 
 
 --
+-- Name: channel_parent_watch; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.channel_parent_watch (
+    id bigint NOT NULL,
+    input_vtxo_id text NOT NULL,
+    channel_id text NOT NULL,
+    kind text NOT NULL,
+    response_txids text[] NOT NULL,
+    armed_at timestamp with time zone,
+    resolution_reason text,
+    spending_txid text,
+    block_hash text,
+    block_height integer,
+    resolved_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT channel_parent_watch_kind_check CHECK ((kind = 'upgrade'::text)),
+    CONSTRAINT channel_parent_watch_resolution_complete CHECK ((((resolved_at IS NULL) AND (resolution_reason IS NULL) AND (spending_txid IS NULL) AND (block_hash IS NULL) AND (block_height IS NULL)) OR ((resolved_at IS NOT NULL) AND (resolution_reason IS NOT NULL) AND (spending_txid IS NOT NULL) AND (block_hash IS NOT NULL) AND (block_height IS NOT NULL)))),
+    CONSTRAINT channel_parent_watch_resolution_reason_check CHECK ((resolution_reason = ANY (ARRAY['responded'::text, 'input_final_confirmed'::text, 'ancestor_swept'::text]))),
+    CONSTRAINT channel_parent_watch_response_txids_check CHECK ((cardinality(response_txids) >= 1))
+);
+
+
+--
+-- Name: channel_parent_watch_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.channel_parent_watch_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: channel_parent_watch_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.channel_parent_watch_id_seq OWNED BY public.channel_parent_watch.id;
+
+
+--
+-- Name: channel_scid; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.channel_scid (
+    id bigint NOT NULL,
+    channel_id text NOT NULL,
+    anchor_hash text NOT NULL,
+    height integer NOT NULL,
+    tx_index integer NOT NULL,
+    collision_bump integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT channel_scid_collision_bump_check CHECK ((collision_bump >= 0)),
+    CONSTRAINT channel_scid_height_check CHECK (((height >= 0) AND (height <= 16777215))),
+    CONSTRAINT channel_scid_tx_index_check CHECK (((tx_index >= 2500) AND (tx_index <= 16777215)))
+);
+
+
+--
+-- Name: channel_scid_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.channel_scid_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: channel_scid_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.channel_scid_id_seq OWNED BY public.channel_scid.id;
+
+
+--
+-- Name: channel_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.channel_state (
+    id bigint NOT NULL,
+    channel_id text NOT NULL,
+    temporary_channel_id text,
+    counterparty text NOT NULL,
+    funding_satoshis bigint NOT NULL,
+    funding_redeem_script text,
+    funding_txid text,
+    funding_vout integer,
+    final_channel_type text,
+    pinned_exit_delta integer,
+    pinned_max_vtxo_exit_depth integer,
+    backing_vtxo text,
+    open_state text NOT NULL,
+    backing_registered_at timestamp with time zone,
+    confirmation_fed_at timestamp with time zone,
+    terminal_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT channel_state_open_state_check CHECK ((open_state = ANY (ARRAY['opening'::text, 'awaiting_upgrade'::text, 'reaping'::text, 'cosigned'::text, 'registered'::text, 'terminal'::text]))),
+    CONSTRAINT channel_state_pins_present CHECK (((open_state = ANY (ARRAY['opening'::text, 'awaiting_upgrade'::text, 'reaping'::text])) OR ((pinned_exit_delta IS NOT NULL) AND (pinned_max_vtxo_exit_depth IS NOT NULL) AND (backing_vtxo IS NOT NULL))))
+);
+
+
+--
+-- Name: channel_state_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.channel_state_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: channel_state_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.channel_state_id_seq OWNED BY public.channel_state.id;
+
+
+--
 -- Name: checkpoint_state; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -773,6 +901,52 @@ CREATE SEQUENCE public.integration_token_integration_token_id_seq
 --
 
 ALTER SEQUENCE public.integration_token_integration_token_id_seq OWNED BY public.integration_token.id;
+
+
+--
+-- Name: ldk_channel_manager; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ldk_channel_manager (
+    id integer DEFAULT 0 NOT NULL,
+    manager bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ldk_channel_manager_id_check CHECK ((id = 0))
+);
+
+
+--
+-- Name: ldk_channel_monitor; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ldk_channel_monitor (
+    id bigint NOT NULL,
+    monitor_name text NOT NULL,
+    monitor bytea NOT NULL,
+    archived_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: ldk_channel_monitor_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ldk_channel_monitor_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ldk_channel_monitor_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ldk_channel_monitor_id_seq OWNED BY public.ldk_channel_monitor.id;
 
 
 --
@@ -1393,6 +1567,27 @@ ALTER TABLE ONLY public.arkoor_mailbox ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
+-- Name: channel_parent_watch id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_parent_watch ALTER COLUMN id SET DEFAULT nextval('public.channel_parent_watch_id_seq'::regclass);
+
+
+--
+-- Name: channel_scid id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_scid ALTER COLUMN id SET DEFAULT nextval('public.channel_scid_id_seq'::regclass);
+
+
+--
+-- Name: channel_state id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_state ALTER COLUMN id SET DEFAULT nextval('public.channel_state_id_seq'::regclass);
+
+
+--
 -- Name: ephemeral_tweak id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1432,6 +1627,13 @@ ALTER TABLE ONLY public.integration_token ALTER COLUMN id SET DEFAULT nextval('p
 --
 
 ALTER TABLE ONLY public.integration_token_config ALTER COLUMN id SET DEFAULT nextval('public.integration_token_config_integration_token_config_id_seq'::regclass);
+
+
+--
+-- Name: ldk_channel_monitor id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ldk_channel_monitor ALTER COLUMN id SET DEFAULT nextval('public.ldk_channel_monitor_id_seq'::regclass);
 
 
 --
@@ -1551,6 +1753,62 @@ ALTER TABLE ONLY public.captaind_block
 
 
 --
+-- Name: channel_parent_watch channel_parent_watch_input_vtxo_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_parent_watch
+    ADD CONSTRAINT channel_parent_watch_input_vtxo_id_key UNIQUE (input_vtxo_id);
+
+
+--
+-- Name: channel_parent_watch channel_parent_watch_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_parent_watch
+    ADD CONSTRAINT channel_parent_watch_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: channel_scid channel_scid_channel_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_scid
+    ADD CONSTRAINT channel_scid_channel_id_key UNIQUE (channel_id);
+
+
+--
+-- Name: channel_scid channel_scid_height_tx_index_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_scid
+    ADD CONSTRAINT channel_scid_height_tx_index_key UNIQUE (height, tx_index);
+
+
+--
+-- Name: channel_scid channel_scid_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_scid
+    ADD CONSTRAINT channel_scid_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: channel_state channel_state_channel_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_state
+    ADD CONSTRAINT channel_state_channel_id_key UNIQUE (channel_id);
+
+
+--
+-- Name: channel_state channel_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.channel_state
+    ADD CONSTRAINT channel_state_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: checkpoint_state checkpoint_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1620,6 +1878,30 @@ ALTER TABLE ONLY public.integration_token_config
 
 ALTER TABLE ONLY public.integration_token
     ADD CONSTRAINT integration_token_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ldk_channel_manager ldk_channel_manager_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ldk_channel_manager
+    ADD CONSTRAINT ldk_channel_manager_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ldk_channel_monitor ldk_channel_monitor_monitor_name_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ldk_channel_monitor
+    ADD CONSTRAINT ldk_channel_monitor_monitor_name_key UNIQUE (monitor_name);
+
+
+--
+-- Name: ldk_channel_monitor ldk_channel_monitor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ldk_channel_monitor
+    ADD CONSTRAINT ldk_channel_monitor_pkey PRIMARY KEY (id);
 
 
 --
@@ -1778,6 +2060,20 @@ CREATE INDEX arkoor_mailbox_pubkey_ix ON public.arkoor_mailbox USING btree (pubk
 --
 
 CREATE UNIQUE INDEX arkoor_mailbox_vtxo_id_uix ON public.arkoor_mailbox USING btree (vtxo_id);
+
+
+--
+-- Name: channel_parent_watch_unresolved_ix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX channel_parent_watch_unresolved_ix ON public.channel_parent_watch USING btree (channel_id) WHERE (resolved_at IS NULL);
+
+
+--
+-- Name: channel_state_backing_vtxo_ux; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX channel_state_backing_vtxo_ux ON public.channel_state USING btree (backing_vtxo) WHERE (backing_vtxo IS NOT NULL);
 
 
 --

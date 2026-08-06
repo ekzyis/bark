@@ -6,6 +6,7 @@ use bitcoin::Txid;
 use ark::util::IteratorExt;
 use ark::{Vtxo, VtxoId, VtxoPolicy, ServerVtxo};
 use ark::vtxo::Full;
+use ark::arkoor::ChannelAuthorization;
 use ark::arkoor::state::{ServerCanCosign, ServerSigned};
 use ark::arkoor::package::{
 	ArkoorPackageCosignRequest, ArkoorPackageCosignResponse, ArkoorPackageBuilder,
@@ -43,6 +44,7 @@ impl Server {
 		&self,
 		params: ArkoorCosignRequestValidationParams,
 		cosign_req: ArkoorPackageCosignRequest<Vtxo<Full>>,
+		authorization: ChannelAuthorization,
 	) -> anyhow::Result<ArkoorPackageBuilder<ServerCanCosign>> {
 		// this we can check before creating the builder
 
@@ -60,7 +62,9 @@ impl Server {
 		}
 
 		// then we create the builder
-		let ret = match ArkoorPackageBuilder::from_cosign_request(cosign_req) {
+		let ret = match ArkoorPackageBuilder::from_cosign_request(
+			cosign_req, authorization,
+		) {
 			Ok(ret) => ret,
 			Err((idx, e)) => {
 				return badarg!("invalid cosign request at index #{idx}: {e}");
@@ -149,6 +153,20 @@ impl Server {
 		&self,
 		request: ArkoorPackageCosignRequest<VtxoId>,
 	) -> anyhow::Result<ArkoorPackageCosignResponse> {
+		// A part carrying the channel fields is an open-by-upgrade and
+		// takes the channel admission path; at most one such part may
+		// exist in a package.
+		let channel_parts = request.requests.iter().enumerate()
+			.filter(|(_, r)| r.bridge.is_some())
+			.map(|(idx, _)| idx)
+			.collect::<Vec<_>>();
+		if let Some(&part_idx) = channel_parts.first() {
+			if channel_parts.len() > 1 {
+				return badarg!("at most one channel part per package");
+			}
+			return self.cosign_oor_upgrade(request, part_idx).await;
+		}
+
 		let input_vtxo_ids = request.inputs().cloned().collect::<Vec<VtxoId>>();
 		let input_vtxo_states = self.db.read(async |t| t.get_user_vtxos_by_id(&input_vtxo_ids).await).await?;
 
@@ -163,6 +181,7 @@ impl Server {
 				VtxoPolicy::ServerHtlcRecv( ..) | VtxoPolicy::ServerHtlcRecv_v0(..) => {
 					return badarg!("server htlc recv vtxo not supported");
 				},
+				VtxoPolicy::ChannelFunding( ..) => return badarg!("channel funding vtxo not supported"),
 			}
 		}
 
@@ -175,7 +194,7 @@ impl Server {
 			disallow_unnecessary_dust: true,
 			max_input_exit_depth: Some(self.config.max_vtxo_exit_depth),
 		};
-		let builder = self.validate_cosign_request(validation, request)
+		let builder = self.validate_cosign_request(validation, request, ChannelAuthorization::None)
 			.badarg("invalid cosign request")?;
 
 		// Check spendability now that we have the spending txids from the

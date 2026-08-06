@@ -18,7 +18,7 @@ use tracing::{error, info, trace, warn};
 use uuid::Uuid;
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest, ServerVtxo};
-use ark::arkoor::ArkoorDestination;
+use ark::arkoor::{ArkoorDestination, ChannelAuthorization};
 use ark::vtxo::Full;
 use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignResponse};
 use ark::attestations::LightningReceiveAttestation;
@@ -241,7 +241,7 @@ impl Server {
 			disallow_unnecessary_dust: true,
 			max_input_exit_depth: Some(self.config.max_vtxo_exit_depth),
 		};
-		let builder = self.validate_cosign_request(validation, request)
+		let builder = self.validate_cosign_request(validation, request, ChannelAuthorization::None)
 			.badarg("invalid cosign request")?;
 
 		// Check that the input vtxos are actually spendable
@@ -443,7 +443,7 @@ impl Server {
 			disallow_unnecessary_dust: false, // don't need this check if max output is 1
 			max_input_exit_depth: None, // recovery op, exempt from the depth limit
 		};
-		let builder = self.validate_cosign_request(validation, cosign_request)
+		let builder = self.validate_cosign_request(validation, cosign_request, ChannelAuthorization::None)
 			.badarg("invalid cosign request")?;
 
 		let attempt = db.read(async |t|
@@ -950,7 +950,7 @@ impl Server {
 			disallow_unnecessary_dust: false, // don't need this check if max output is 1
 			max_input_exit_depth: None, // recovery op, exempt from the depth limit
 		};
-		let builder = self.validate_cosign_request(validation, cosign_request)
+		let builder = self.validate_cosign_request(validation, cosign_request, ChannelAuthorization::None)
 			.badarg("invalid cosign request")?;
 
 		// Record the preimage in the settler so the watchman signer/policy

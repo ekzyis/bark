@@ -3266,7 +3266,8 @@
           "ln_receive_anti_dos_required",
           "fees",
           "max_vtxo_exit_depth",
-          "max_offboard_inputs"
+          "max_offboard_inputs",
+          "supports_channels"
         ],
         "properties": {
           "fees": {
@@ -3345,6 +3346,10 @@
           "server_pubkey": {
             "type": "string",
             "description": "The Ark server pubkey"
+          },
+          "supports_channels": {
+            "type": "boolean",
+            "description": "Whether the server supports Lightning-channel VTXOs"
           },
           "vtxo_exit_delta": {
             "$ref": "#/components/schemas/u16",

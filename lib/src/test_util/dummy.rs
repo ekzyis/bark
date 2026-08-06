@@ -8,7 +8,7 @@ use bitcoin::secp256k1::Keypair;
 
 use bitcoin_ext::{BlockHeight, BlockDelta};
 
-use crate::Vtxo;
+use crate::{Vtxo, VtxoPolicy};
 use crate::vtxo::Full;
 use crate::board::BoardBuilder;
 
@@ -97,6 +97,17 @@ impl DummyTestVtxoSpec {
 		let server_cosign_response = server_builder.server_cosign(&self.server_keypair);
 
 		let vtxo = user_builder.build_vtxo(&server_cosign_response, &self.user_keypair).unwrap();
+		(funding_tx, vtxo)
+	}
+
+	/// Build the vtxo, then swap in the given policy.
+	///
+	/// The result deliberately does not validate against its genesis: it
+	/// exists so admission tests can present a vtxo carrying a policy the
+	/// honest constructors would never produce.
+	pub fn build_with_policy(&self, policy: VtxoPolicy) -> (Transaction, Vtxo<Full>) {
+		let (funding_tx, mut vtxo) = self.build();
+		vtxo.policy = policy;
 		(funding_tx, vtxo)
 	}
 }

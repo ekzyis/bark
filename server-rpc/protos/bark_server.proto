@@ -110,7 +110,10 @@ message ArkInfo {
 
 	uint32 max_offboard_inputs = 20;
 
-	// last index: 20
+	// Whether the server supports Lightning-channel VTXOs.
+	bool supports_channels = 21;
+
+	// last index: 21
 }
 
 message OffboardFeeRateResponse {
@@ -243,6 +246,10 @@ message ArkoorCosignRequest {
 	repeated ArkoorDestination isolated_outputs = 4;
 	bool use_checkpoint = 5;
 	bytes attestation = 6;
+	// The bridge cosign half of a channel open. Present together with
+	// bridge_pub_nonce or not at all; a half-present pair is rejected.
+	optional bytes channel_id = 7;
+	optional bytes bridge_pub_nonce = 8;
 }
 
 message ArkoorPackageCosignRequest {
@@ -252,6 +259,10 @@ message ArkoorPackageCosignRequest {
 message ArkoorCosignResponse {
 	repeated bytes server_pub_nonces = 1;
 	repeated bytes server_partial_sigs = 2;
+	// The bridge cosign half of a channel open. Present together with
+	// bridge_partial_sig or not at all; a half-present pair is rejected.
+	optional bytes bridge_pub_nonce = 3;
+	optional bytes bridge_partial_sig = 4;
 }
 
 message ArkoorPackageCosignResponse {

@@ -52,6 +52,9 @@ impl Migration for Migration0021 {
 				VtxoPolicy::ServerHtlcRecv(_) => true,
 				VtxoPolicy::ServerHtlcSend_v0(_) => true,
 				VtxoPolicy::ServerHtlcRecv_v0(_) => true,
+				// Cannot exist in a database this migration runs on: the
+				// policy postdates it.
+				VtxoPolicy::ChannelFunding(_) => false,
 			};
 			let movement_id = match (is_htlc, state) {
 				(true, VtxoState::Locked { holder: Some(VtxoLockHolder::Movement { id }) }) => id,

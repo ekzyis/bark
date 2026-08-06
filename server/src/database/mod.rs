@@ -6,6 +6,7 @@ mod embedded {
 
 mod ban;
 pub mod block;
+pub mod channels;
 pub mod data_migrations;
 pub mod watchman;
 pub mod intman;
@@ -65,9 +66,10 @@ const DEFAULT_DATABASE: &str = "postgres";
 /// computing `hashtext(...)` at runtime and makes every lock site
 /// grep-able.
 #[repr(i64)]
-enum AdvisoryLock {
+pub(crate) enum AdvisoryLock {
 	MailboxWrite = 1,
 	HtlcSettlementWrite = 2,
+	ChannelOpenAdmission = 3,
 }
 
 /// A stored bitcoin tx with txid pre-calculated
@@ -215,6 +217,14 @@ impl Db {
 		db.run_migrations().await?;
 
 		Ok(db)
+	}
+
+	/// Connect a pool WITHOUT running migrations: for auxiliary pools onto a
+	/// database the primary [`Self::connect`] already migrated (e.g. the
+	/// channels subsystem's dedicated persistence pool).
+	pub async fn connect_pool_only(config: &PostgresConfig) -> anyhow::Result<Self> {
+		let pool = Self::pool_connect(&config.name, config).await?;
+		Ok(Db { pool })
 	}
 
 	pub async fn create(config: &PostgresConfig) -> anyhow::Result<Self> {
@@ -399,6 +409,21 @@ impl<'t> Tx<'t> {
 			Ok(v) => Ok(v),
 			Err(v) => bail!("requested VTXO {} is not a user VTXO", v.vtxo_id),
 		}).collect::<anyhow::Result<_, _>>()?)
+	}
+
+	/// [`Self::get_user_vtxos_by_id`] with the rows locked (`FOR UPDATE`)
+	/// for the rest of the transaction: a spend decision and the marking it
+	/// implies must not interleave with a concurrent ban or spend of the
+	/// same rows.
+	pub async fn get_user_vtxos_by_id_locked(
+		&self,
+		ids: &[VtxoId],
+	) -> anyhow::Result<Vec<VtxoState>> {
+		let vs = query::get_vtxos_by_id_locked(self, ids).await?;
+		vs.into_iter().map(|v| match v.try_into_user_vtxo_state() {
+			Ok(v) => Ok(v),
+			Err(v) => bail!("requested VTXO {} is not a user VTXO", v.vtxo_id),
+		}).collect()
 	}
 
 	pub async fn execute_vtxo_tree_update(

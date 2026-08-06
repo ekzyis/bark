@@ -145,6 +145,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bark-bitcoin-ext",
+ "bark-channels",
  "bark-cln-rpc",
  "bark-json",
  "bark-rest",
@@ -165,6 +166,8 @@ dependencies = [
  "futures",
  "lazy_static",
  "libc",
+ "lightning",
+ "lightning-net-tokio",
  "log",
  "nix",
  "parking_lot",
@@ -342,6 +345,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-channels"
+version = "0.6.0"
+dependencies = [
+ "bitcoin",
+ "lightning",
+ "lightning-background-processor",
+ "lightning-net-tokio",
+ "lightning-rapid-gossip-sync",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "bark-cli"
 version = "0.6.0"
 dependencies = [
@@ -454,6 +470,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "bark-bitcoin-ext",
+ "bark-channels",
  "bark-cln-rpc",
  "bark-server-log",
  "bark-server-rpc",
@@ -481,6 +498,7 @@ dependencies = [
  "lazy_static",
  "lightning",
  "lightning-invoice",
+ "lightning-net-tokio",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-semantic-conventions",
@@ -2602,9 +2620,9 @@ dependencies = [
 
 [[package]]
 name = "lightning"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c90397b635e3ece6b9a723fb470a46cb9b3592f217d72e40540a5fada00289d"
+checksum = "63a1ab99a13ab3343a9b4d1d25c455bf72322819fc5a5f05c5182e704528a583"
 dependencies = [
  "bech32",
  "bitcoin",
@@ -2614,6 +2632,21 @@ dependencies = [
  "lightning-invoice",
  "lightning-macros",
  "lightning-types",
+ "possiblyrandom",
+]
+
+[[package]]
+name = "lightning-background-processor"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "994fb200e17bbe125491cbe3f35602180a360484b9763837b9ea2130b7293b5f"
+dependencies = [
+ "bitcoin",
+ "bitcoin-io",
+ "bitcoin_hashes",
+ "lightning",
+ "lightning-liquidity",
+ "lightning-rapid-gossip-sync",
  "possiblyrandom",
 ]
 
@@ -2630,6 +2663,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightning-liquidity"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42278510c9f71f32c6e292085747d1f9649f8a88a8d9dc32c0440da3c1356345"
+dependencies = [
+ "bitcoin",
+ "chrono",
+ "lightning",
+ "lightning-invoice",
+ "lightning-macros",
+ "lightning-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lightning-macros"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2638,6 +2687,29 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "lightning-net-tokio"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8055737e3d2d06240a3fdf10e26b2716110fcea90011a0839e8e82fc6e58ff5e"
+dependencies = [
+ "bitcoin",
+ "lightning",
+ "tokio",
+]
+
+[[package]]
+name = "lightning-rapid-gossip-sync"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f38ac84d6862b3eaf5129c68a5df0fb8f1760adfccbaafadc18da140325f1168"
+dependencies = [
+ "bitcoin",
+ "bitcoin-io",
+ "bitcoin_hashes",
+ "lightning",
 ]
 
 [[package]]

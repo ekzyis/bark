@@ -64,10 +64,11 @@ pub(crate) use self::genesis::{GenesisItem, GenesisTransition};
 pub use self::genesis::TransitionKind;
 
 pub use self::policy::{
-	PubkeyVtxoPolicy, CheckpointVtxoPolicy, ExpiryVtxoPolicy, HarkLeafVtxoPolicy,
-	HarkLeaf_v0_VtxoPolicy,
+	ChannelFundingVtxoPolicy, PubkeyVtxoPolicy, CheckpointVtxoPolicy, ExpiryVtxoPolicy,
+	HarkLeafVtxoPolicy, HarkLeaf_v0_VtxoPolicy,
 	ServerHtlcRecv_v0_VtxoPolicy, ServerHtlcSend_v0_VtxoPolicy, ServerHtlcRecvVtxoPolicy,
 	ServerHtlcSendVtxoPolicy,
+	CHANNEL_FUNDING_DOMAIN_MARKER,
 };
 pub use self::policy::clause::{
 	VtxoClause, DelayedSignClause, DelayedTimelockSignClause, HashDelaySignClause,
@@ -1041,6 +1042,9 @@ const VTXO_POLICY_HARK_LEAF: u8 = 0x0a;
 /// The byte used to encode the [ServerVtxoPolicy::HarkForfeit] output type.
 const VTXO_POLICY_HARK_FORFEIT: u8 = 0x0b;
 
+/// The byte used to encode the [VtxoPolicy::ChannelFunding] output type.
+const VTXO_POLICY_CHANNEL_FUNDING: u8 = 0x0c;
+
 impl ProtocolEncoding for VtxoPolicy {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		match self {
@@ -1077,6 +1081,10 @@ impl ProtocolEncoding for VtxoPolicy {
 				payment_hash.to_sha256_hash().encode(w)?;
 				w.emit_u32(*htlc_expiry)?;
 				w.emit_u16(*htlc_expiry_delta)?;
+			},
+			Self::ChannelFunding(ChannelFundingVtxoPolicy { user_pubkey }) => {
+				w.emit_u8(VTXO_POLICY_CHANNEL_FUNDING)?;
+				user_pubkey.encode(w)?;
 			},
 		}
 		Ok(())
@@ -1136,6 +1144,10 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry_delta"))?;
 			Ok(VtxoPolicy::ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
 		},
+		VTXO_POLICY_CHANNEL_FUNDING => {
+			let user_pubkey = PublicKey::decode(r)?;
+			Ok(VtxoPolicy::ChannelFunding(ChannelFundingVtxoPolicy { user_pubkey }))
+		},
 
 		// IMPORTANT:
 		// When adding a new user vtxo policy variant, don't forget
@@ -1190,7 +1202,8 @@ impl ProtocolEncoding for ServerVtxoPolicy {
 		let type_byte = r.read_u8()?;
 		match type_byte {
 			VTXO_POLICY_PUBKEY | VTXO_POLICY_SERVER_HTLC_SEND | VTXO_POLICY_SERVER_HTLC_RECV
-				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0 =>
+				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0
+				| VTXO_POLICY_CHANNEL_FUNDING =>
 			{
 				Ok(Self::User(decode_vtxo_policy(type_byte, r)?))
 			},

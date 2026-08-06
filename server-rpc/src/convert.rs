@@ -9,7 +9,10 @@ use bitcoin::{self, Amount, FeeRate, OutPoint, ScriptBuf, Transaction, Txid};
 
 use ark::{musig, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::policy::check_block_delta;
-use ark::arkoor::{ArkoorCosignRequest, ArkoorCosignResponse, ArkoorDestination};
+use ark::arkoor::{
+	ArkoorCosignRequest, ArkoorCosignResponse, ArkoorDestination, BridgeCosignRequest,
+	BridgeCosignResponse,
+};
 use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignResponse};
 use ark::attestations::{
 	ArkoorCosignAttestation, DelegatedRoundParticipationAttestation, LightningReceiveAttestation, OffboardRequestAttestation, RoundAttemptAttestation, VtxoStatusAttestation
@@ -160,6 +163,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
+			supports_channels: v.supports_channels,
 		}
 	}
 }
@@ -196,6 +200,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			fees: v.fees.ok_or("missing fees")?.try_into()?,
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
 				.map_err(|_| "invalid max_vtxo_exit_depth")?,
+			supports_channels: v.supports_channels,
 		})
 	}
 }
@@ -609,6 +614,8 @@ impl<V: VtxoRef> From<ArkoorCosignRequest<V>> for protos::ArkoorCosignRequest {
 				.collect::<Vec<_>>(),
 			use_checkpoint: v.use_checkpoint,
 			attestation: v.attestation.serialize().to_vec(),
+			channel_id: v.bridge.as_ref().map(|b| b.channel_id.to_vec()),
+			bridge_pub_nonce: v.bridge.as_ref().map(|b| b.pub_nonce.serialize().to_vec()),
 		}
 	}
 }
@@ -617,22 +624,34 @@ impl<V: VtxoRef> From<ArkoorCosignRequest<V>> for protos::ArkoorCosignRequest {
 impl TryFrom<protos::ArkoorCosignRequest> for ArkoorCosignRequest<VtxoId> {
 	type Error = ConvertError;
 	fn try_from(v: protos::ArkoorCosignRequest) -> Result<Self, Self::Error> {
-		let req = Self::new_with_attestation(
-			v.user_pub_nonces.into_iter()
+		// The channel fields are a group: a half-present pair is a
+		// protocol violation, never a silent None.
+		let bridge = match (v.channel_id, v.bridge_pub_nonce) {
+			(None, None) => None,
+			(Some(channel_id), Some(pub_nonce)) => Some(BridgeCosignRequest {
+				channel_id: <[u8; 32]>::try_from(&channel_id[..])
+					.map_err(|_| "invalid channel_id length")?,
+				pub_nonce: musig::PublicNonce::from_bytes(&pub_nonce)?,
+			}),
+			_ => return Err("channel_id and bridge_pub_nonce must be present together".into()),
+		};
+
+		Ok(Self {
+			user_pub_nonces: v.user_pub_nonces.into_iter()
 				.map(|n| musig::PublicNonce::from_bytes(&n))
 				.collect::<Result<Vec<_>, _>>()?,
-			VtxoId::from_bytes(&v.input_vtxo_id)?,
-			v.outputs.into_iter()
+			input: VtxoId::from_bytes(&v.input_vtxo_id)?,
+			outputs: v.outputs.into_iter()
 				.map(|output| ArkoorDestination::try_from(output))
 				.collect::<Result<Vec<_>, _>>()?,
-			v.isolated_outputs.into_iter()
+			isolated_outputs: v.isolated_outputs.into_iter()
 				.map(|output| ArkoorDestination::try_from(output))
 				.collect::<Result<Vec<_>, _>>()?,
-			v.use_checkpoint,
-			ArkoorCosignAttestation::deserialize(&v.attestation)
+			use_checkpoint: v.use_checkpoint,
+			attestation: ArkoorCosignAttestation::deserialize(&v.attestation)
 				.map_err(|_| "Failed to parse attestation")?,
-		);
-		Ok(req)
+			bridge,
+		})
 	}
 }
 
@@ -669,6 +688,8 @@ impl From<ArkoorCosignResponse> for protos::ArkoorCosignResponse {
 		Self {
 			server_pub_nonces: v.server_pub_nonces.into_iter().map(|p| p.serialize().to_vec()).collect::<Vec<_>>(),
 			server_partial_sigs: v.server_partial_sigs.into_iter().map(|p| p.serialize().to_vec()).collect::<Vec<_>>(),
+			bridge_pub_nonce: v.bridge.as_ref().map(|b| b.pub_nonce.serialize().to_vec()),
+			bridge_partial_sig: v.bridge.as_ref().map(|b| b.partial_sig.serialize().to_vec()),
 		}
 	}
 }
@@ -676,9 +697,21 @@ impl From<ArkoorCosignResponse> for protos::ArkoorCosignResponse {
 impl TryFrom<protos::ArkoorCosignResponse> for ArkoorCosignResponse {
 	type Error = ConvertError;
 	fn try_from(v: protos::ArkoorCosignResponse) -> Result<Self, Self::Error> {
+		// The channel fields are a group: a half-present pair is a
+		// protocol violation, never a silent None.
+		let bridge = match (v.bridge_pub_nonce, v.bridge_partial_sig) {
+			(None, None) => None,
+			(Some(pub_nonce), Some(partial_sig)) => Some(BridgeCosignResponse {
+				pub_nonce: musig::PublicNonce::from_bytes(&pub_nonce)?,
+				partial_sig: musig::PartialSignature::from_bytes(&partial_sig)?,
+			}),
+			_ => return Err("bridge_pub_nonce and bridge_partial_sig must be present together".into()),
+		};
+
 		Ok(Self {
 			server_pub_nonces: v.server_pub_nonces.into_iter().map(|n| musig::PublicNonce::from_bytes(&n)).collect::<Result<Vec<_>, _>>()?,
 			server_partial_sigs: v.server_partial_sigs.into_iter().map(|n| musig::PartialSignature::from_bytes(&n)).collect::<Result<Vec<_>, _>>()?,
+			bridge,
 		})
 	}
 }
@@ -798,6 +831,7 @@ mod test {
 			offboard_feerate_sat_vkb: 1000,
 			fees: None,
 			max_vtxo_exit_depth: 5,
+			supports_channels: false,
 			max_offboard_inputs: 10,
 		}
 	}
@@ -839,5 +873,161 @@ mod test {
 		let mut proto = baseline_ark_info_proto();
 		proto.htlc_expiry_delta = u32::MAX;
 		assert!(ark::ArkInfo::try_from(proto).is_err());
+	}
+
+	fn test_keypair() -> bitcoin::key::Keypair {
+		bitcoin::key::Keypair::from_str(
+			"5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a",
+		).unwrap()
+	}
+
+	fn test_cosign_request() -> ArkoorCosignRequest<VtxoId> {
+		let keypair = test_keypair();
+		ArkoorCosignRequest::new_with_attestation(
+			vec![musig::nonce_pair(&keypair).1],
+			VtxoId::from(OutPoint::null()),
+			vec![ArkoorDestination {
+				total_amount: Amount::from_sat(1_000),
+				policy: VtxoPolicy::new_pubkey(keypair.public_key()),
+			}],
+			vec![],
+			true,
+			ArkoorCosignAttestation::deserialize(&[7u8; 64]).unwrap(),
+		)
+	}
+
+	#[test]
+	fn arkoor_cosign_request_bridge_pair_roundtrip() {
+		use ark::arkoor::BridgeCosignRequest;
+
+		// Without the pair: absent on the wire, absent after decoding.
+		let proto = protos::ArkoorCosignRequest::from(test_cosign_request());
+		assert!(proto.channel_id.is_none());
+		assert!(proto.bridge_pub_nonce.is_none());
+		let decoded = ArkoorCosignRequest::<VtxoId>::try_from(proto).unwrap();
+		assert!(decoded.bridge.is_none());
+
+		// With the pair: both fields ride the wire and decode back as a group.
+		let mut req = test_cosign_request();
+		let (_sec_nonce, pub_nonce) = musig::nonce_pair(&test_keypair());
+		req.bridge = Some(BridgeCosignRequest { channel_id: [9u8; 32], pub_nonce });
+		let proto = protos::ArkoorCosignRequest::from(req);
+		assert_eq!(proto.channel_id.as_deref(), Some(&[9u8; 32][..]));
+		assert_eq!(proto.bridge_pub_nonce.as_deref(), Some(&pub_nonce.serialize()[..]));
+		let decoded = ArkoorCosignRequest::<VtxoId>::try_from(proto).unwrap();
+		let bridge = decoded.bridge.expect("the pair decodes");
+		assert_eq!(bridge.channel_id, [9u8; 32]);
+		assert_eq!(bridge.pub_nonce.serialize(), pub_nonce.serialize());
+	}
+
+	#[test]
+	fn arkoor_cosign_request_bridge_half_present_rejected() {
+		use ark::arkoor::BridgeCosignRequest;
+
+		let mut req = test_cosign_request();
+		let (_sec_nonce, pub_nonce) = musig::nonce_pair(&test_keypair());
+		req.bridge = Some(BridgeCosignRequest { channel_id: [9u8; 32], pub_nonce });
+		let full = protos::ArkoorCosignRequest::from(req);
+
+		// A half-present or malformed pair is a protocol violation, never a
+		// silent None.
+		let mut only_id = full.clone();
+		only_id.bridge_pub_nonce = None;
+		assert!(ArkoorCosignRequest::<VtxoId>::try_from(only_id).is_err());
+
+		let mut only_nonce = full.clone();
+		only_nonce.channel_id = None;
+		assert!(ArkoorCosignRequest::<VtxoId>::try_from(only_nonce).is_err());
+
+		let mut bad_id = full.clone();
+		bad_id.channel_id = Some(vec![9u8; 31]);
+		assert!(ArkoorCosignRequest::<VtxoId>::try_from(bad_id).is_err());
+
+		let mut bad_nonce = full.clone();
+		bad_nonce.bridge_pub_nonce = Some(vec![0u8; 5]);
+		assert!(ArkoorCosignRequest::<VtxoId>::try_from(bad_nonce).is_err());
+	}
+
+	#[test]
+	fn arkoor_cosign_response_bridge_pair_roundtrip() {
+		use ark::arkoor::BridgeCosignResponse;
+
+		let keypair = test_keypair();
+		let (_sec_nonce, user_nonce) = musig::nonce_pair(&keypair);
+		let (server_nonce, partial_sig) = musig::deterministic_partial_sign(
+			&keypair, [keypair.public_key()], &[&user_nonce], [1u8; 32], None,
+		);
+
+		// Without the pair.
+		let resp = ArkoorCosignResponse {
+			server_pub_nonces: vec![server_nonce],
+			server_partial_sigs: vec![partial_sig],
+			bridge: None,
+		};
+		let proto = protos::ArkoorCosignResponse::from(resp);
+		assert!(proto.bridge_pub_nonce.is_none());
+		assert!(proto.bridge_partial_sig.is_none());
+		let decoded = ArkoorCosignResponse::try_from(proto).unwrap();
+		assert!(decoded.bridge.is_none());
+
+		// With the pair.
+		let resp = ArkoorCosignResponse {
+			server_pub_nonces: vec![server_nonce],
+			server_partial_sigs: vec![partial_sig],
+			bridge: Some(BridgeCosignResponse {
+				pub_nonce: server_nonce,
+				partial_sig,
+			}),
+		};
+		let proto = protos::ArkoorCosignResponse::from(resp);
+		assert_eq!(proto.bridge_pub_nonce.as_deref(), Some(&server_nonce.serialize()[..]));
+		assert_eq!(proto.bridge_partial_sig.as_deref(), Some(&partial_sig.serialize()[..]));
+		let decoded = ArkoorCosignResponse::try_from(proto.clone()).unwrap();
+		let bridge = decoded.bridge.expect("the pair decodes");
+		assert_eq!(bridge.pub_nonce.serialize(), server_nonce.serialize());
+		assert_eq!(bridge.partial_sig.serialize(), partial_sig.serialize());
+
+		// Half-present is a protocol violation.
+		let mut only_nonce = proto.clone();
+		only_nonce.bridge_partial_sig = None;
+		assert!(ArkoorCosignResponse::try_from(only_nonce).is_err());
+		let mut only_sig = proto;
+		only_sig.bridge_pub_nonce = None;
+		assert!(ArkoorCosignResponse::try_from(only_sig).is_err());
+	}
+
+	#[test]
+	fn ark_info_supports_channels_roundtrip() {
+		let keypair = test_keypair();
+		let info = ark::ArkInfo {
+			network: bitcoin::Network::Regtest,
+			server_pubkey: keypair.public_key(),
+			mailbox_pubkey: keypair.public_key(),
+			round_interval: Duration::from_secs(60),
+			nb_round_nonces: 1,
+			vtxo_exit_delta: 12,
+			vtxo_expiry_delta: 100,
+			htlc_send_expiry_delta: 100,
+			htlc_expiry_delta: 6,
+			max_vtxo_amount: None,
+			required_board_confirmations: 1,
+			max_user_invoice_cltv_delta: 50,
+			min_board_amount: Amount::ZERO,
+			#[allow(deprecated)]
+			offboard_feerate: FeeRate::from_sat_per_kwu(250),
+			max_offboard_inputs: 10,
+			ln_receive_anti_dos_required: false,
+			fees: ark::fees::FeeSchedule::default(),
+			max_vtxo_exit_depth: 5,
+			supports_channels: false,
+		};
+
+		let proto = protos::ArkInfo::from(info.clone());
+		assert!(!proto.supports_channels);
+		assert!(!ark::ArkInfo::try_from(proto.clone()).unwrap().supports_channels);
+
+		let mut proto = proto;
+		proto.supports_channels = true;
+		assert!(ark::ArkInfo::try_from(proto).unwrap().supports_channels);
 	}
 }

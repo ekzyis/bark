@@ -106,6 +106,7 @@ async fn request_htlc_revocation(
 	let builder = ark::arkoor::package::ArkoorPackageBuilder::new_claim_all_with_checkpoints(
 		htlc_vtxos.iter().cloned(),
 		ark::VtxoPolicy::new_pubkey(revocation_pubkey),
+		ark::arkoor::ChannelAuthorization::None,
 	).unwrap().generate_user_nonces(&keypairs).unwrap();
 
 	let cosign_request =
@@ -341,6 +342,7 @@ async fn request_second_htlc_cosign(
 
 	let builder = ark::arkoor::package::ArkoorPackageBuilder::new_with_checkpoints(
 		htlc_vtxos.clone(), outputs,
+		ark::arkoor::ChannelAuthorization::None,
 	).unwrap().generate_user_nonces(&keypairs).unwrap();
 
 	let mut srv_rpc = srv.get_public_rpc().await;
@@ -1081,6 +1083,7 @@ async fn refuse_receive_claim_after_incoming_htlc_expiry() {
 		ark::VtxoPolicy::new_pubkey(
 			Keypair::new(&SECP, &mut bip39::rand::thread_rng()).public_key(),
 		),
+		ark::arkoor::ChannelAuthorization::None,
 	)
 	.unwrap()
 	.generate_user_nonces(&[keypair])

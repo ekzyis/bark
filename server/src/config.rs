@@ -55,6 +55,14 @@ impl<T: Default> OptionalService<T> {
 	}
 }
 
+impl<T> Default for OptionalService<T> {
+	/// Absent means disabled: adding an optional service must never break
+	/// an existing configuration file that predates it.
+	fn default() -> Self {
+		Self::Disabled
+	}
+}
+
 impl<T> From<T> for OptionalService<T> {
 	fn from(cfg: T) -> Self {
 	    Self::Enabled(cfg)
@@ -350,6 +358,11 @@ pub struct Config {
 	/// Config for the Watchman process.
 	pub watchman: OptionalService<crate::watchman::Config>,
 
+	/// Config for the channels subsystem (the embedded Lightning node).
+	/// Absent means disabled, so configs predating the subsystem parse.
+	#[serde(default)]
+	pub channels: OptionalService<crate::channels::Config>,
+
 	/// Config for the VtxoPool process
 	pub vtxopool: vtxopool::Config,
 
@@ -559,6 +572,16 @@ impl Config {
 	pub fn validate(&self) -> anyhow::Result<()> {
 		self.bitcoind.validate()?;
 		self.fees.validate()?;
+		if let Some(channels) = self.channels.enabled() {
+			channels.validate()?;
+			// Channels-enabled implies watch-running: the parent-exit
+			// response (progressing the registered transfer when a backing
+			// input's exit confirms) rides the embedded watchman — without
+			// it a registered channel's capacity is clawable.
+			if self.watchman.enabled().is_none() {
+				bail!("Invalid configuration: [channels] requires the embedded [watchman]");
+			}
+		}
 
 		if self.offboard_check_interval > self.offboard_session_timeout {
 			bail!("Invalid configuration: offboard_check_interval ({:?}) may not \
@@ -715,6 +738,17 @@ mod test {
 		cfg.bitcoind.cookie = Some(".cookie".into());
 
 		cfg.validate().expect("error validating default config");
+	}
+
+	#[test]
+	fn channels_require_the_embedded_watchman() {
+		let mut cfg = Config::load(DEFAULT_CAPTAIND_CONFIG_PATH)
+			.expect("error loading config");
+		cfg.bitcoind.cookie = Some(".cookie".into());
+		cfg.channels = OptionalService::Enabled(crate::channels::Config::default());
+		cfg.watchman = OptionalService::Disabled;
+		let err = cfg.validate().expect_err("channels without a watch must refuse");
+		assert!(err.to_string().contains("requires the embedded"), "err: {err}");
 	}
 
 	#[test]

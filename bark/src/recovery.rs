@@ -452,6 +452,15 @@ impl Wallet {
 		// or invalid) is a non-decision, so it's a failure, not a clean skip.
 		let mut owned = Vec::with_capacity(matched.len());
 		for (vtxo, keypair) in matched {
+			// A channel-funding VTXO is not generic wallet balance: its
+			// funds live behind its channel's bridge and cannot be
+			// recovered as an ordinary spendable VTXO. That decision is
+			// terminal, so it is a skip, not a failure to retry.
+			if vtxo.policy().as_channel_funding().is_some() {
+				warn!("Recovery vtxo {} is a channel-funding VTXO; not recoverable as ordinary balance", vtxo.id());
+				report.push_skipped(&vtxo);
+				continue;
+			}
 			if let Err(e) = self.validate_vtxo(&vtxo).await {
 				warn!("Could not validate recovery vtxo {}: {:#}", vtxo.id(), e);
 				report.push_failed(vtxo.id(), Some(vtxo.amount()));
