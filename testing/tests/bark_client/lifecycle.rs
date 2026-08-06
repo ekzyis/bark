@@ -106,6 +106,8 @@ async fn stop_stops_the_daemon() {
 /// is configured for, and the lifecycle commands drive it end to end.
 #[tokio::test]
 async fn start_launches_barkd() {
+	require_bark_version!(> "0.5.0");
+
 	let ctx = TestContext::new("bark_client/start_launches_barkd").await;
 
 	let datadir = ctx.datadir.join("barkd1");
@@ -139,6 +141,8 @@ async fn start_launches_barkd() {
 /// and the losers report it instead of racing barkd's own datadir lock.
 #[tokio::test]
 async fn concurrent_starts_launch_one_daemon() {
+	require_bark_version!(> "0.5.0");
+
 	let ctx = TestContext::new("bark_client/concurrent_starts_launch_one_daemon").await;
 
 	let datadir = ctx.datadir.join("barkd1");
@@ -167,6 +171,8 @@ async fn concurrent_starts_launch_one_daemon() {
 /// A crashed daemon holds nothing: `bark start` replaces it.
 #[tokio::test]
 async fn start_replaces_crashed_daemon() {
+	require_bark_version!(> "0.5.0");
+
 	let ctx = TestContext::new("bark_client/start_replaces_crashed_daemon").await;
 
 	let datadir = ctx.datadir.join("barkd1");
