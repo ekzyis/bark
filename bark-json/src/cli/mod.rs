@@ -79,6 +79,8 @@ pub struct ArkInfo {
 	pub max_vtxo_exit_depth: u16,
 	/// The maximum number of inputs for an offboard
 	pub max_offboard_inputs: usize,
+	/// Whether the server supports Lightning-channel VTXOs
+	pub supports_channels: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -111,6 +113,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			fees: v.fees.clone().into(),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			max_offboard_inputs: v.max_offboard_inputs,
+			supports_channels: v.supports_channels,
 		}
 	}
 }
@@ -568,6 +571,7 @@ mod test {
 				fees: j.fees.into(),
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
 				max_offboard_inputs: j.max_offboard_inputs,
+				supports_channels: j.supports_channels,
 			}
 		}
 	}

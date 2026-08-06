@@ -8,10 +8,11 @@ use bitcoin::{Amount, FeeRate, OutPoint, Psbt, ScriptBuf, SignedAmount, Transact
 use bitcoin::secp256k1::Keypair;
 use tracing::{error, warn};
 
-use ark::{musig, VtxoId};
+use ark::{musig, Vtxo, VtxoId, VtxoPolicy};
 use ark::attestations::OffboardRequestAttestation;
 use ark::fees::{validate_and_subtract_fee_min_dust, VtxoFeeInfo};
 use ark::offboard::{OffboardForfeitContext, OffboardRequest};
+use ark::vtxo::Full;
 use bitcoin_ext::P2TR_DUST;
 use server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL;
 
@@ -26,6 +27,22 @@ use crate::wallet::{BdkWalletExt, PersistedWallet, WalletUtxosGuard};
 pub struct OffboardResponse {
 	pub offboard_tx: Transaction,
 	pub forfeit_cosign_nonces: Vec<musig::PublicNonce>,
+}
+
+/// A channel-funding VTXO never reaches an on-chain exit through an
+/// offboard: it is spent only by its presigned bridge transaction or the
+/// server's expiry sweep.
+fn validate_offboard_input_policy(vtxo: &Vtxo<Full>) -> anyhow::Result<()> {
+	match vtxo.policy() {
+		VtxoPolicy::Pubkey { .. }
+			| VtxoPolicy::ServerHtlcSend { .. }
+			| VtxoPolicy::ServerHtlcRecv { .. }
+			| VtxoPolicy::ServerHtlcSend_v0 { .. }
+			| VtxoPolicy::ServerHtlcRecv_v0 { .. } => Ok(()),
+		VtxoPolicy::ChannelFunding { .. } => {
+			badarg!("channel funding vtxo cannot be offboarded")
+		},
+	}
 }
 
 /// The state for a pending offboard session
@@ -188,6 +205,7 @@ impl Server {
 		let tip = self.chain_tip().height;
 		for v in &vtxos {
 			v.check_spendable(tip)?;
+			validate_offboard_input_policy(&v.vtxo)?;
 		}
 
 		// A unilateral exit doesn't touch our db, so an exited vtxo still looks
@@ -531,5 +549,24 @@ impl Server {
 		}
 
 		Ok(signed_tx)
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	use ark::test_util::dummy::DummyTestVtxoSpec;
+
+	#[test]
+	fn channel_funding_input_cannot_offboard() {
+		let (_tx, vtxo) = DummyTestVtxoSpec::default().build();
+		assert!(validate_offboard_input_policy(&vtxo).is_ok());
+
+		let user_pubkey = vtxo.policy().user_pubkey();
+		let (_tx, channel_vtxo) = DummyTestVtxoSpec::default()
+			.build_with_policy(VtxoPolicy::new_channel_funding(user_pubkey));
+		let err = validate_offboard_input_policy(&channel_vtxo).unwrap_err();
+		assert!(err.to_string().contains("cannot be offboarded"), "{}", err);
 	}
 }

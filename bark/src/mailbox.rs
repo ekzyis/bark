@@ -309,6 +309,14 @@ impl Wallet {
 				continue;
 			}
 
+			// A channel-funding VTXO is not generic wallet balance and can
+			// never legitimately arrive through the mailbox.
+			if vtxo.policy().as_channel_funding().is_some() {
+				error!("Received channel-funding VTXO {} through the mailbox; refusing it", vtxo.id());
+				invalid_vtxos.push(bytes);
+				continue;
+			}
+
 			valid_vtxos.push(vtxo);
 		}
 

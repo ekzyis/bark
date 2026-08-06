@@ -19,7 +19,7 @@ use bitcoin::secp256k1::PublicKey;
 use bitcoin::{Amount, SignedAmount};
 use log::{debug, error, info, trace, warn};
 
-use ark::arkoor::ArkoorDestination;
+use ark::arkoor::{ArkoorDestination, ChannelAuthorization};
 use ark::arkoor::package::{ArkoorPackageBuilder, ArkoorPackageCosignResponse};
 use ark::lightning::{Invoice, PaymentHash, PaymentStatus, Preimage};
 use ark::mailbox::MailboxIdentifier;
@@ -407,6 +407,7 @@ pub(crate) async fn request_lightning_send_htlcs(
 	let builder = ArkoorPackageBuilder::new_with_checkpoints(
 		full_inputs.clone(),
 		outputs,
+		ChannelAuthorization::None,
 	)
 		.context("Failed to construct arkoor package")?
 		.generate_user_nonces(&input_keypairs)
@@ -653,6 +654,7 @@ pub(crate) async fn revoke_lightning_send_htlcs(
 	let builder = ArkoorPackageBuilder::new_claim_all_with_checkpoints(
 		htlc_vtxos.iter().cloned(),
 		revocation_claim_policy,
+		ChannelAuthorization::None,
 	)
 		.context("Failed to construct arkoor package")?
 		.generate_user_nonces(&htlc_keypairs)

@@ -175,6 +175,8 @@ pub enum VtxoPolicyKind {
 	/// hArk forfeit tx output policy
 	#[allow(non_camel_case_types)]
 	HarkForfeit_v0,
+	/// The backing output of a Lightning-channel VTXO.
+	ChannelFunding,
 }
 
 impl fmt::Display for VtxoPolicyKind {
@@ -192,6 +194,7 @@ impl fmt::Display for VtxoPolicyKind {
 			Self::HarkLeaf_v0 => f.write_str("hark-leaf"),
 			Self::HarkForfeit => f.write_str("hark-forfeit-v1"),
 			Self::HarkForfeit_v0 => f.write_str("hark-forfeit"),
+			Self::ChannelFunding => f.write_str("channel-funding"),
 		}
 	}
 }
@@ -212,6 +215,7 @@ impl FromStr for VtxoPolicyKind {
 			"hark-leaf" => Self::HarkLeaf_v0,
 			"hark-forfeit-v1" => Self::HarkForfeit,
 			"hark-forfeit" => Self::HarkForfeit_v0,
+			"channel-funding" => Self::ChannelFunding,
 			_ => return Err(format!("unknown VtxoPolicyKind: {}", s)),
 		})
 	}
@@ -822,6 +826,102 @@ impl From<ServerHtlcRecvVtxoPolicy> for VtxoPolicy {
 	}
 }
 
+/// The constant carried in the channel-funding domain-marker tapleaf.
+///
+/// The BIP-340 tagged hash of the empty message under the tag
+/// `ark/channel-funding-domain-v1`, i.e.
+/// `sha256(sha256(tag) || sha256(tag))`. A single fixed constant makes
+/// every implementation derive the same channel-funding output key.
+pub const CHANNEL_FUNDING_DOMAIN_MARKER: [u8; 32] = [
+	0xf1, 0x13, 0x3d, 0xc9, 0x7a, 0xcd, 0x5b, 0x91,
+	0x16, 0x50, 0x24, 0x96, 0x44, 0xae, 0x9e, 0x73,
+	0x45, 0xfc, 0x26, 0xdf, 0x8e, 0xa5, 0x00, 0x66,
+	0x2f, 0x2f, 0xb3, 0x8c, 0xe5, 0x5e, 0xa6, 0x09,
+];
+
+/// Policy for the backing output of a Lightning-channel VTXO.
+///
+/// This output is *not* the channel's funding outpoint: the funds reach the
+/// Lightning commitment through a presigned bridge transaction that spends
+/// this output, and a channel VTXO is actualized only through that bridge —
+/// never through a VTXO-level claim.
+///
+/// This will build a taproot with 2 spending paths:
+/// 1. The keyspend path allows Alice and Server to collaborate to spend
+/// the VTXO. The bridge transaction is presigned over this path.
+///
+/// 2. The script-spend path allows Server to sweep the VTXO after the
+/// expiry height, when the VTXO's tree is left to time out.
+///
+/// A third leaf, the constant [CHANNEL_FUNDING_DOMAIN_MARKER] behind an
+/// `OP_RETURN`, is provably unspendable and never revealed on-chain: only
+/// its leaf hash contributes to the output key. It exists so that a
+/// channel-funding output key differs from a board funding output's for the
+/// same keys and expiry — a distinct VTXO type carries a distinct,
+/// non-colliding output construction, so a cosignature produced over one
+/// type's output can never be a valid cosignature over another's.
+///
+/// There is no user unilateral-exit leaf: a channel VTXO's unilateral-exit
+/// delay rides on the bridge transaction's input, not on a VTXO leaf.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChannelFundingVtxoPolicy {
+	pub user_pubkey: PublicKey,
+}
+
+impl From<ChannelFundingVtxoPolicy> for VtxoPolicy {
+	fn from(policy: ChannelFundingVtxoPolicy) -> Self {
+		Self::ChannelFunding(policy)
+	}
+}
+
+impl ChannelFundingVtxoPolicy {
+	/// The unspendable domain-marker tapleaf script:
+	/// `OP_RETURN <`[CHANNEL_FUNDING_DOMAIN_MARKER]`>`.
+	pub fn domain_marker_script() -> ScriptBuf {
+		bitcoin::script::Builder::new()
+			.push_opcode(bitcoin::opcodes::all::OP_RETURN)
+			.push_slice(CHANNEL_FUNDING_DOMAIN_MARKER)
+			.into_script()
+	}
+
+	/// Allows Server to sweep the VTXO after the expiry height.
+	pub fn server_sweeping_clause(
+		&self,
+		expiry_height: BlockHeight,
+		server_pubkey: PublicKey,
+	) -> TimelockSignClause {
+		TimelockSignClause { pubkey: server_pubkey, timelock_height: expiry_height }
+	}
+
+	/// The spendable clauses: only the server expiry sweep.
+	///
+	/// The domain-marker leaf is not a clause: it is provably unspendable
+	/// and appears only as the sibling hash in the expiry clause's control
+	/// block.
+	pub fn clauses(
+		&self,
+		expiry_height: BlockHeight,
+		server_pubkey: PublicKey,
+	) -> Vec<VtxoClause> {
+		vec![self.server_sweeping_clause(expiry_height, server_pubkey).into()]
+	}
+
+	pub fn taproot(
+		&self,
+		server_pubkey: PublicKey,
+		expiry_height: BlockHeight,
+	) -> taproot::TaprootSpendInfo {
+		let combined_pk = musig::combine_keys([self.user_pubkey, server_pubkey])
+			.x_only_public_key().0;
+		let server_sweeping_clause = self.server_sweeping_clause(expiry_height, server_pubkey);
+
+		taproot::TaprootBuilder::new()
+			.add_leaf(1, server_sweeping_clause.tapscript()).unwrap()
+			.add_leaf(1, Self::domain_marker_script()).unwrap()
+			.finalize(&SECP, combined_pk).unwrap()
+	}
+}
+
 /// The server-only VTXO policy on hArk forfeit txs
 ///
 /// This policy allows the server to claim the forfeited coins by revealing
@@ -975,6 +1075,10 @@ pub enum VtxoPolicy {
 	/// A VTXO that represents an HTLC with the Ark server to receive money.
 	#[allow(non_camel_case_types)]
 	ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy),
+	/// The backing output of a Lightning-channel VTXO, spent only by the
+	/// presigned bridge transaction or the server's expiry sweep — never
+	/// through a VTXO-level claim.
+	ChannelFunding(ChannelFundingVtxoPolicy),
 }
 
 impl VtxoPolicy {
@@ -1009,9 +1113,20 @@ impl VtxoPolicy {
 		})
 	}
 
+	pub fn new_channel_funding(user_pubkey: PublicKey) -> Self {
+		Self::ChannelFunding(ChannelFundingVtxoPolicy { user_pubkey })
+	}
+
 	pub fn as_pubkey(&self) -> Option<&PubkeyVtxoPolicy> {
 		match self {
 			Self::Pubkey(v) => Some(v),
+			_ => None,
+		}
+	}
+
+	pub fn as_channel_funding(&self) -> Option<&ChannelFundingVtxoPolicy> {
+		match self {
+			Self::ChannelFunding(v) => Some(v),
 			_ => None,
 		}
 	}
@@ -1038,6 +1153,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => VtxoPolicyKind::ServerHtlcRecv,
 			Self::ServerHtlcSend_v0 { .. } => VtxoPolicyKind::ServerHtlcSend_v0,
 			Self::ServerHtlcRecv_v0 { .. } => VtxoPolicyKind::ServerHtlcRecv_v0,
+			Self::ChannelFunding { .. } => VtxoPolicyKind::ChannelFunding,
 		}
 	}
 
@@ -1049,12 +1165,13 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => false,
 			Self::ServerHtlcSend_v0 { .. } => false,
 			Self::ServerHtlcRecv_v0 { .. } => false,
+			Self::ChannelFunding { .. } => false,
 		}
 	}
 
 	/// The public key used to cosign arkoor txs spending a [Vtxo](crate::Vtxo)
 	/// with this output.
-	/// Returns [None] for HTLC policies.
+	/// Returns [None] for HTLC and channel-funding policies.
 	pub fn arkoor_pubkey(&self) -> Option<PublicKey> {
 		match self {
 			Self::Pubkey(PubkeyVtxoPolicy { user_pubkey }) => Some(*user_pubkey),
@@ -1062,6 +1179,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => None,
 			Self::ServerHtlcSend_v0 { .. } => None,
 			Self::ServerHtlcRecv_v0 { .. } => None,
+			Self::ChannelFunding { .. } => None,
 		}
 	}
 
@@ -1073,6 +1191,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, .. }) => *user_pubkey,
 			Self::ServerHtlcSend_v0(ServerHtlcSend_v0_VtxoPolicy { user_pubkey, .. }) => *user_pubkey,
 			Self::ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy { user_pubkey, .. }) => *user_pubkey,
+			Self::ChannelFunding(ChannelFundingVtxoPolicy { user_pubkey }) => *user_pubkey,
 		}
 	}
 
@@ -1082,13 +1201,13 @@ impl VtxoPolicy {
 		exit_delta: BlockDelta,
 		expiry_height: BlockHeight,
 	) -> taproot::TaprootSpendInfo {
-		let _ = expiry_height; // not used by user-facing policies
 		match self {
 			Self::Pubkey(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcSend(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcRecv(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcSend_v0(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcRecv_v0(policy) => policy.taproot(server_pubkey, exit_delta),
+			Self::ChannelFunding(policy) => policy.taproot(server_pubkey, expiry_height),
 		}
 	}
 
@@ -1117,7 +1236,7 @@ impl VtxoPolicy {
 	pub fn clauses(
 		&self,
 		exit_delta: u16,
-		_expiry_height: BlockHeight,
+		expiry_height: BlockHeight,
 		server_pubkey: PublicKey,
 	) -> Vec<VtxoClause> {
 		match self {
@@ -1126,6 +1245,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv(policy) => policy.clauses(exit_delta, server_pubkey),
 			Self::ServerHtlcSend_v0(policy) => policy.clauses(exit_delta, server_pubkey),
 			Self::ServerHtlcRecv_v0(policy) => policy.clauses(exit_delta, server_pubkey),
+			Self::ChannelFunding(policy) => policy.clauses(expiry_height, server_pubkey),
 		}
 	}
 }
@@ -1351,7 +1471,8 @@ impl Policy for ServerVtxoPolicy {
 mod tests {
 	use std::str::FromStr;
 
-	use bitcoin::hashes::{sha256, Hash};
+	use bitcoin::hashes::{sha256, Hash, HashEngine};
+	use bitcoin::hex::DisplayHex;
 	use bitcoin::key::Keypair;
 	use bitcoin::sighash::{self, SighashCache};
 	use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, TxIn, TxOut, Txid, Witness};
@@ -1455,6 +1576,237 @@ mod tests {
 
 		// Verify the transaction
 		verify_tx(&[tx_in], 0, &tx).expect("unlock clause spending should be valid");
+	}
+
+	#[test]
+	fn test_channel_funding_kind_strings() {
+		assert_eq!(VtxoPolicyKind::ChannelFunding.to_string(), "channel-funding");
+		assert_eq!(
+			VtxoPolicyKind::from_str("channel-funding").unwrap(),
+			VtxoPolicyKind::ChannelFunding,
+		);
+	}
+
+	#[test]
+	fn test_channel_funding_domain_marker_constant() {
+		// The marker constant is the BIP-340 tagged hash of the empty message:
+		// sha256(sha256(tag) || sha256(tag) || "").
+		let tag = sha256::Hash::hash(b"ark/channel-funding-domain-v1");
+		let mut engine = sha256::Hash::engine();
+		engine.input(&tag[..]);
+		engine.input(&tag[..]);
+		let derived = sha256::Hash::from_engine(engine);
+		assert_eq!(CHANNEL_FUNDING_DOMAIN_MARKER, derived.to_byte_array());
+
+		// Exact script bytes: OP_RETURN <32-byte marker>.
+		assert_eq!(
+			ChannelFundingVtxoPolicy::domain_marker_script().as_bytes().as_hex().to_string(),
+			"6a20f1133dc97acd5b911650249644ae9e7345fc26df8ea500662f2fb38ce55ea609",
+		);
+	}
+
+	#[test]
+	fn test_channel_funding_taproot_vector() {
+		// Pinned against an independent implementation of BIP-327 key
+		// aggregation and BIP-341 taptree derivation, so that any
+		// implementation of this construction arrives at the same output key.
+		let policy = ChannelFundingVtxoPolicy { user_pubkey: USER_KEYPAIR.public_key() };
+		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), 100_000);
+
+		assert_eq!(
+			taproot.internal_key().serialize().as_hex().to_string(),
+			"dbfa69325320933390f803dd02756f799bf3aba545a2a5cd4e7d9a5b518c8b6b",
+		);
+		assert_eq!(
+			taproot.merkle_root().unwrap().to_string(),
+			"35ff24adf4543b15ede379ef1eeabde507773811f6e46f20f4656b1721cd60c1",
+		);
+		assert_eq!(
+			taproot.script_pubkey().as_bytes().as_hex().to_string(),
+			"5120e499208d6bfc34d3a9116d261adad8caef9e714e06b024a18cbf4e16821acf68",
+		);
+
+		// The enum plumbing must reach the same output and actually use the
+		// expiry height (exit_delta plays no role in this policy).
+		let policy = VtxoPolicy::new_channel_funding(USER_KEYPAIR.public_key());
+		assert_eq!(
+			policy.script_pubkey(SERVER_KEYPAIR.public_key(), 24, 100_000),
+			taproot.script_pubkey(),
+		);
+		assert_ne!(
+			policy.script_pubkey(SERVER_KEYPAIR.public_key(), 24, 100_001),
+			taproot.script_pubkey(),
+		);
+	}
+
+	#[test]
+	fn test_channel_funding_policy_methods() {
+		let policy = VtxoPolicy::new_channel_funding(USER_KEYPAIR.public_key());
+
+		assert_eq!(policy.policy_type(), VtxoPolicyKind::ChannelFunding);
+		assert_eq!(policy.user_pubkey(), USER_KEYPAIR.public_key());
+		// Not spendable in ordinary arkoor constructions.
+		assert!(!policy.is_arkoor_compatible());
+		assert_eq!(policy.arkoor_pubkey(), None);
+
+		// A single clause: the server expiry sweep. No user exit clause —
+		// the unilateral exit delay rides on the bridge transaction's input,
+		// not on a VTXO leaf. The marker leaf is not a clause: it is not
+		// spendable, so it only ever appears as a control-block sibling.
+		let clauses = policy.clauses(24, 100_000, SERVER_KEYPAIR.public_key());
+		assert_eq!(clauses.len(), 1);
+		assert!(matches!(clauses[0], VtxoClause::TimelockSign(..)));
+		assert_eq!(clauses[0].pubkey(), SERVER_KEYPAIR.public_key());
+	}
+
+	#[test]
+	fn test_channel_funding_policy_encoding() {
+		use crate::encode::ProtocolEncoding;
+
+		let policy = VtxoPolicy::new_channel_funding(USER_KEYPAIR.public_key());
+		crate::test_util::encoding_roundtrip(&policy);
+
+		// Exact wire bytes: the type byte 0x0c followed by the 33-byte user key.
+		let encoded = policy.serialize();
+		assert_eq!(
+			encoded.as_hex().to_string(),
+			"0c0211a9aea871acf1856624be241802401b0790a269b2fb24a6a8e3fb2899d14086",
+		);
+
+		// The server-side decoder must accept the same bytes as a user policy.
+		let server_policy = ServerVtxoPolicy::deserialize(&encoded).unwrap();
+		assert_eq!(server_policy, ServerVtxoPolicy::User(policy));
+	}
+
+	#[test]
+	fn test_unknown_vtxo_policy_type_byte_rejected() {
+		use crate::encode::ProtocolEncoding;
+
+		// 0xff rather than the next likely allocation, so this test outlives
+		// future policy additions.
+		let mut bytes = vec![0xff];
+		bytes.extend_from_slice(&USER_KEYPAIR.public_key().serialize());
+		assert!(VtxoPolicy::deserialize(&bytes).is_err());
+		assert!(ServerVtxoPolicy::deserialize(&bytes).is_err());
+	}
+
+	#[test]
+	fn test_channel_funding_differs_from_board_funding() {
+		use bitcoin::secp256k1::Message;
+
+		let user = USER_KEYPAIR.public_key();
+		let server = SERVER_KEYPAIR.public_key();
+		let expiry_height = 100_000;
+
+		let policy = ChannelFundingVtxoPolicy { user_pubkey: user };
+		let channel = policy.taproot(server, expiry_height);
+
+		// The board funding output for the same (user, server, expiry).
+		let combined = musig::combine_keys([user, server]).x_only_public_key().0;
+		let board = crate::tree::signed::cosign_taproot(combined, server, expiry_height);
+
+		// Same cooperative internal key, but the domain marker separates the
+		// output keys: a channel-funding output is deliberately not the bare
+		// board construction.
+		assert_eq!(channel.internal_key(), board.internal_key());
+		assert_ne!(channel.script_pubkey(), board.script_pubkey());
+
+		// A key-path cosignature produced for one output key must not
+		// validate for the other.
+		let msg = [42u8; 32];
+		let sig = musig::cosign_both(
+			&USER_KEYPAIR,
+			&SERVER_KEYPAIR,
+			msg,
+			Some(board.tap_tweak().to_byte_array()),
+		);
+		let board_key = board.output_key().to_x_only_public_key();
+		let channel_key = channel.output_key().to_x_only_public_key();
+		let msg = Message::from_digest(msg);
+		assert!(SECP.verify_schnorr(&sig, &msg, &board_key).is_ok());
+		assert!(SECP.verify_schnorr(&sig, &msg, &channel_key).is_err());
+	}
+
+	#[test]
+	fn test_channel_funding_expiry_clause_spend() {
+		let policy = ChannelFundingVtxoPolicy { user_pubkey: USER_KEYPAIR.public_key() };
+		let expiry_height = 100_000;
+
+		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), expiry_height);
+		let expiry_clause = policy.server_sweeping_clause(expiry_height, SERVER_KEYPAIR.public_key());
+
+		let tx_in = TxOut {
+			script_pubkey: taproot.script_pubkey(),
+			value: Amount::from_sat(1_000_000),
+		};
+
+		let mut tx = transaction();
+		tx.lock_time = expiry_clause.locktime();
+		tx.input.push(TxIn {
+			previous_output: OutPoint::new(Txid::all_zeros(), 0),
+			script_sig: ScriptBuf::default(),
+			sequence: Sequence::ZERO,
+			witness: Witness::new(),
+		});
+
+		// The control block must carry exactly one sibling hash — the marker
+		// leaf — on top of the 33-byte base: the marker never surfaces as a
+		// script, only as these 32 bytes.
+		let cb = taproot
+			.control_block(&(expiry_clause.tapscript(), taproot::LeafVersion::TapScript))
+			.expect("script is in taproot");
+		assert_eq!(cb.serialize().len(), 65);
+		assert_eq!(
+			cb.serialize()[33..].as_hex().to_string(),
+			"2fdae66821e720bf4270be7676c96aaaa3bbf710caff836c2e2e242e44e5805e",
+		);
+
+		let leaf_hash = TapLeafHash::from_script(
+			&expiry_clause.tapscript(),
+			taproot::LeafVersion::TapScript,
+		);
+		let mut shc = SighashCache::new(&tx);
+		let sighash = shc.taproot_script_spend_signature_hash(
+			0, &sighash::Prevouts::All(&[tx_in.clone()]), leaf_hash, sighash::TapSighashType::Default,
+		).expect("all prevouts provided");
+
+		let signature = SECP.sign_schnorr(&sighash.into(), &*SERVER_KEYPAIR);
+		tx.input[0].witness = expiry_clause.witness(&signature, &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("expiry clause spending should be valid");
+	}
+
+	#[test]
+	fn test_channel_funding_marker_leaf_unspendable() {
+		let policy = ChannelFundingVtxoPolicy { user_pubkey: USER_KEYPAIR.public_key() };
+		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), 100_000);
+		let marker_script = ChannelFundingVtxoPolicy::domain_marker_script();
+
+		let tx_in = TxOut {
+			script_pubkey: taproot.script_pubkey(),
+			value: Amount::from_sat(1_000_000),
+		};
+
+		let mut tx = transaction();
+		tx.input.push(TxIn {
+			previous_output: OutPoint::new(Txid::all_zeros(), 0),
+			script_sig: ScriptBuf::default(),
+			sequence: Sequence::ZERO,
+			witness: Witness::new(),
+		});
+
+		// The leaf exists in the tree, so a control block can be produced —
+		// but OP_RETURN fails script execution immediately, making the leaf
+		// provably unspendable.
+		let cb = taproot
+			.control_block(&(marker_script.clone(), taproot::LeafVersion::TapScript))
+			.expect("script is in taproot");
+		tx.input[0].witness = Witness::from_slice(&[
+			marker_script.as_bytes(),
+			&cb.serialize(),
+		]);
+
+		assert!(verify_tx(&[tx_in], 0, &tx).is_err());
 	}
 
 	#[test]

@@ -7,7 +7,7 @@ pub use self::selection::{FilterVtxos, RefreshStrategy, VtxoFilter};
 pub use self::state::{VtxoLockHolder, VtxoState, VtxoStateKind, WalletVtxo};
 
 use log::{debug, error, trace};
-use ark::{ProtocolEncoding, Vtxo};
+use ark::{ProtocolEncoding, Vtxo, VtxoPolicy};
 use ark::vtxo::{Full, VtxoRef};
 
 use crate::Wallet;
@@ -195,6 +195,23 @@ impl Wallet {
 		state: &VtxoState,
 	) -> anyhow::Result<()> {
 		let vtxos = vtxos.into_iter().map(|v| (v, state)).collect::<Vec<_>>();
+		for (vtxo, _) in &vtxos {
+			// A channel-funding VTXO is not generic wallet balance: it can
+			// only be spent through its channel's bridge or sanctioned
+			// close, none of which this wallet state carries. Refuse to
+			// represent one as an ordinary VTXO.
+			match vtxo.policy() {
+				VtxoPolicy::Pubkey { .. }
+					| VtxoPolicy::ServerHtlcSend { .. }
+					| VtxoPolicy::ServerHtlcRecv { .. }
+					| VtxoPolicy::ServerHtlcSend_v0 { .. }
+					| VtxoPolicy::ServerHtlcRecv_v0 { .. } => {},
+				VtxoPolicy::ChannelFunding { .. } => bail!(
+					"refusing to store channel-funding VTXO {} as a wallet VTXO",
+					vtxo.id(),
+				),
+			}
+		}
 		if let Err(e) = self.inner.db.store_vtxos(&vtxos).await {
 			error!("An error occurred while storing {} VTXOs: {:#}", vtxos.len(), e);
 			error!("Raw VTXOs for debugging:");
