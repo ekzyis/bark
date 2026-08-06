@@ -590,6 +590,57 @@ service BanAdminService {
 	rpc ListBannedVtxos(core.Empty) returns (ListBannedVtxosResponse) {}
 }
 
+service NurseryAdminService {
+	// Report of the txs the nursery is following up on. By default only
+	// unconfirmed, non-abandoned txs are returned; the request flags add
+	// the rest.
+	rpc ListNurseryTxs(ListNurseryTxsRequest) returns (ListNurseryTxsResponse) {}
+	// Fee bump a nursery tx now with a CPFP child, regardless of the
+	// automatic bump heuristic. Only available on captaind, which holds
+	// the wallet the bump spends from.
+	rpc BumpNurseryTx(BumpNurseryTxRequest) returns (core.Empty) {}
+	// Admit defeat on a nursery tx that can no longer make it onchain.
+	//
+	// The nursery stops following up on the tx and stops emitting the
+	// missed-deadline warning for it.
+	rpc AdmitDefeat(AdmitDefeatRequest) returns (core.Empty) {}
+}
+
+message ListNurseryTxsRequest {
+	bool include_confirmed = 1;
+	bool include_abandoned = 2;
+}
+
+message NurseryTxInfo {
+	string txid = 1;
+	// round | offboard | vtxopool | internal
+	string kind = 2;
+	// Whether the tx is currently in the node's mempool.
+	bool in_mempool = 3;
+	uint32 must_confirm_before_height = 4;
+	optional uint32 confirmed_at_height = 5;
+	// Number of CPFP fee bumps so far and the current bump child.
+	uint32 bump_count = 6;
+	optional string last_bump_txid = 7;
+	// Unix timestamps in seconds.
+	uint64 created_at = 8;
+	optional uint64 abandoned_at = 9;
+}
+
+message ListNurseryTxsResponse {
+	repeated NurseryTxInfo txs = 1;
+}
+
+message BumpNurseryTxRequest {
+	string txid = 1;
+	// Target package feerate; the kind's estimator target when omitted.
+	optional uint64 fee_rate_sat_per_kvb = 2;
+}
+
+message AdmitDefeatRequest {
+	string txid = 1;
+}
+
 message BanVtxoRequest {
 	bytes vtxo_id = 1;
 	uint32 ban_blocks = 2;

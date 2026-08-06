@@ -26,8 +26,7 @@ use crate::config::watchmand::Config;
 use crate::database::{self, BlockTable};
 use crate::sync::{ChainEventListener, SyncManager};
 use crate::system::RuntimeManager;
-use crate::txindex::TxIndex;
-use crate::txindex::broadcast::TxNursery;
+use crate::nursery::TxNursery;
 use crate::utils::InstrumentedLock;
 use crate::wallet::{PersistedWallet, WalletKind, MNEMONIC_FILE};
 use crate::ln::settler::HtlcSettler;
@@ -43,7 +42,6 @@ pub struct Daemon {
 	rtmgr: RuntimeManager,
 	#[allow(unused)]
 	sync_manager: SyncManager,
-	pub txindex: TxIndex,
 	pub tx_nursery: TxNursery,
 	#[allow(unused)]
 	watchman_wallet: InstrumentedLock<PersistedWallet>,
@@ -153,20 +151,9 @@ impl Daemon {
 		let _startup_worker = rtmgr.spawn("Bootstrapping");
 		rtmgr.run_shutdown_signal_listener(Duration::from_secs(60));
 
-		let txindex = TxIndex::start(
-			deep_tip,
-			rtmgr.clone(),
-			bitcoind.clone(),
-			cfg.txindex_check_interval,
-			db.clone(),
-		);
-
-		let tx_nursery = TxNursery::start(
-			rtmgr.clone(),
-			txindex.clone(),
-			bitcoind.clone(),
-			cfg.transaction_rebroadcast_interval,
-		);
+		// No bumper: fee bumping spends from the rounds wallet, which
+		// only captaind holds.
+		let tx_nursery = TxNursery::new(db.clone(), bitcoind.clone(), None);
 
 		let fee_estimator = fee_estimator::start(
 			rtmgr.clone(),
@@ -195,6 +182,9 @@ impl Daemon {
 			VtxoExitFrontier::init(db.clone(), htlc_settler.clone()).await?,
 		));
 
+		// The nursery follow-up runs in captaind, which broadcasts every
+		// nursery tx and holds the rounds wallet needed to fee bump them.
+		// The nursery handle here only serves the AdmitDefeat admin RPC.
 		let listeners: Vec<Box<dyn ChainEventListener>> = vec![
 			Box::new(watchman_wallet.clone()),
 			Box::new(frontier.clone()),
@@ -251,7 +241,7 @@ impl Daemon {
 		let watchman_handle = watchman.start(rtmgr.clone());
 
 		Ok(Self {
-			rtmgr, sync_manager, txindex, tx_nursery, watchman_wallet, frontier, watchman_handle,
+			rtmgr, sync_manager, tx_nursery, watchman_wallet, frontier, watchman_handle,
 		})
 	}
 

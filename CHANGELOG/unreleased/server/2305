@@ -1,0 +1,22 @@
+- The TxNursery now guarantees follow-up on every tx it broadcasts
+  Round funding, offboard, vtxo pool issuance and internal wallet txs are
+  persisted in the new `nursery_tx` table before broadcast, rebroadcast on
+  every mempool update until they confirm, and follow-up survives restarts.
+  Previously each tx was broadcast exactly once and a failure was only
+  logged, which could leave a round funding tx unconfirmed forever.
+  [#2305](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2305)
+  - Stuck txs are fee bumped automatically with a CPFP child spending
+    their wallet change once they risk missing their confirmation
+    deadline; configurable under the new `[nursery_cpfp]` config section.
+  - Once a tx misses its deadline (`nursery_confirm_deadline_blocks`,
+    default 6), the operator is warned on every new block until the tx
+    confirms or they intervene.
+  - New `NurseryAdminService` admin RPCs: `ListNurseryTxs` reports every
+    tracked tx (kind, mempool presence, deadline, bump history),
+    `BumpNurseryTx` forces a fee bump at a chosen feerate, and
+    `AdmitDefeat` stops the follow-up and warnings for a hopeless tx.
+  - Txs that were already stuck before this upgrade are not backfilled
+    into the nursery; rebroadcast or bump those manually.
+  - **BREAKING:** config: `transaction_rebroadcast_interval` and
+    `txindex_check_interval` were removed; follow-up is driven by chain
+    events now.

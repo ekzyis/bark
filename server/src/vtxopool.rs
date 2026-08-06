@@ -23,6 +23,7 @@ use crate::database::vtxopool::PoolVtxo;
 use crate::database::tree::VtxoTreeUpdate;
 use crate::wallet::BdkWalletExt;
 use crate::{database, telemetry, Server, SECP};
+use crate::nursery::NurseryTxKind;
 
 
 /// Type used to express a vtxo issuance target for the [VtxoPool]
@@ -596,8 +597,6 @@ impl Process {
 		self.srv.db.write(async |t| {
 			t.add_funding_vtxos_to_frontier(txid, None).await
 				.context("failed to add vtxopool vtxos to frontier")?;
-			t.upsert_bitcoin_transaction(txid, &tx).await
-				.context("error storing unbroadcasted vtxo issuance funding tx")?;
 			t.store_vtxopool_vtxos(&pool_vtxos).await.context("storing pool vtxos")?;
 			Ok(())
 		}).await?;
@@ -606,10 +605,9 @@ impl Process {
 
 		slog!(FinishedPoolIssuance, txid: funding_txid, total_count: requests.len(), total_amount);
 
-		self.srv.tx_nursery.broadcast_tx(tx).await
-			.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
-
-		//TODO(stevenroose) should ensure tx gets confirmed
+		self.srv.tx_nursery.broadcast_tx(
+			tx, NurseryTxKind::VtxoPool, self.srv.nursery_confirm_deadline(),
+		).await.with_context(|| format!("error broadcasting vtxopool issuance tx {}", txid))?;
 
 		Ok(())
 	}

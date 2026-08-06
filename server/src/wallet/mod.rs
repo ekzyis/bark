@@ -1,22 +1,28 @@
 pub mod sync;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::{fmt, ops};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use bdk_wallet::Wallet;
+use bdk_wallet::chain::CanonicalizationParams;
 use bip39::Mnemonic;
-use bitcoin::{bip32, Address, Amount, FeeRate, Network, OutPoint, ScriptBuf, Psbt, Transaction};
+use bitcoin::{
+	bip32, Address, Amount, FeeRate, Network, OutPoint, ScriptBuf, Psbt, Transaction, Txid, Weight,
+};
 use bitcoin::hex::DisplayHex;
 use bitcoind_async_client::Client as BitcoindClient;
 use tracing::error;
 
 use bitcoin_ext::BlockRef;
-use bitcoin_ext::bdk::{TrustedBalance, WalletExt, KEYCHAIN};
+use bitcoin_ext::bdk::{
+	CpfpInternalError, CpfpPackageInfo, TrustedBalance, WalletExt, KEYCHAIN,
+};
+use bitcoin_ext::cpfp::MakeCpfpFees;
 
 use crate::bitcoin_blocklist::BitcoinAddressBlocklist;
 use crate::bitcoind as bcd;
@@ -289,6 +295,120 @@ impl PersistedWallet {
 	pub fn has_trusted_balance(&self, amount: Amount) -> bool {
 		self.balance().trusted >= amount
 	}
+
+	/// Find the CPFP anchor for the given unconfirmed wallet tx.
+	///
+	/// Later wallet txs may already spend the tx's change, so the anchor
+	/// is the wallet-owned unspent output at the tip of its unconfirmed
+	/// descendant chain: a child spending that output lifts the whole
+	/// chain. Returns None when the tx is not unconfirmed-canonical in
+	/// the wallet or no descendant has a wallet-owned unspent output
+	/// (e.g. sub-dust change was dropped), in which case CPFP is not
+	/// possible.
+	pub fn resolve_cpfp_anchor(&self, txid: Txid) -> anyhow::Result<Option<CpfpAnchor>> {
+		let wallet = &self.wallet;
+		let chain = wallet.local_chain();
+		let chain_tip = wallet.latest_checkpoint().block_id();
+
+		// One canonical snapshot: the tx handle of every unconfirmed
+		// canonical tx, and the canonical spender of each outpoint.
+		let mut unconfirmed = HashMap::<Txid, Arc<Transaction>>::new();
+		let mut spends = HashMap::<OutPoint, Txid>::new();
+		for ctx in wallet.tx_graph().list_canonical_txs(
+			chain, chain_tip, CanonicalizationParams::default(),
+		) {
+			if ctx.chain_position.is_confirmed() {
+				continue;
+			}
+			for input in ctx.tx_node.tx.input.iter() {
+				spends.insert(input.previous_output, ctx.tx_node.txid);
+			}
+			unconfirmed.insert(ctx.tx_node.txid, ctx.tx_node.tx.clone());
+		}
+
+		// Walk down the chain of wallet-owned outputs to its tip.
+		let Some(mut tip_tx) = unconfirmed.get(&txid).cloned() else {
+			return Ok(None);
+		};
+		let mut tip_txid = txid;
+		// Bounded by Core's default mempool descendant limit.
+		'walk: for _ in 0..25 {
+			let owned = tip_tx.output.iter().enumerate()
+				.filter(|(_, out)| wallet.is_mine(out.script_pubkey.clone()))
+				.map(|(vout, _)| OutPoint::new(tip_txid, vout as u32))
+				.collect::<Vec<_>>();
+
+			if let Some(anchor) = owned.iter().find(|op| !spends.contains_key(op)) {
+				// The package a child lifts is the tip's whole
+				// unconfirmed ancestor closure.
+				let mut package_fee = Amount::ZERO;
+				let mut package_weight = Weight::ZERO;
+				let mut queue = vec![tip_txid];
+				let mut seen = HashSet::new();
+				while let Some(id) = queue.pop() {
+					if !seen.insert(id) {
+						continue;
+					}
+					let tx = unconfirmed.get(&id).expect("queued from unconfirmed set");
+					package_fee += wallet.calculate_fee(tx)
+						.with_context(|| format!("can't calculate fee of wallet tx {}", id))?;
+					package_weight += tx.weight();
+					for input in tx.input.iter() {
+						if unconfirmed.contains_key(&input.previous_output.txid) {
+							queue.push(input.previous_output.txid);
+						}
+					}
+				}
+				return Ok(Some(CpfpAnchor {
+					anchor: *anchor,
+					tip_tx,
+					package: CpfpPackageInfo { package_fee, package_weight },
+				}));
+			}
+
+			// All owned outputs are spent: follow the first spender.
+			for op in owned {
+				if let Some(spender) = spends.get(&op) {
+					tip_tx = unconfirmed.get(spender).expect("spender is unconfirmed-canonical").clone();
+					tip_txid = *spender;
+					continue 'walk;
+				}
+			}
+			// No owned outputs at all; nothing to spend a child from.
+			return Ok(None);
+		}
+		bail!("unconfirmed descendant chain of {} deeper than 25 txs", txid);
+	}
+
+	/// Build and sign a CPFP child spending the resolved anchor, lifting
+	/// its whole unconfirmed package to the requested fees.
+	///
+	/// Extra inputs come from confirmed, trusted, unlocked funds only.
+	/// The child is neither committed to the wallet nor persisted; the
+	/// caller does that after its final checks.
+	pub fn make_signed_cpfp_spending(
+		&mut self,
+		anchor: &CpfpAnchor,
+		fees: MakeCpfpFees,
+	) -> Result<Transaction, CpfpInternalError> {
+		let unspendable = self.unavailable_outputs(self.min_trusted_confs);
+		WalletExt::make_signed_cpfp_spending(
+			&mut self.wallet, anchor.anchor, unspendable, anchor.package, fees,
+		)
+	}
+}
+
+/// The CPFP anchor for a stuck wallet tx, found by
+/// [PersistedWallet::resolve_cpfp_anchor]: the wallet-owned unspent
+/// output at the tip of the tx's unconfirmed descendant chain, plus the
+/// unconfirmed ancestor package a child spending it would lift.
+#[derive(Debug, Clone)]
+pub struct CpfpAnchor {
+	pub anchor: OutPoint,
+	/// The tx holding the anchor output; broadcast it together with the
+	/// child when it isn't in the mempool.
+	pub tip_tx: Arc<Transaction>,
+	pub package: CpfpPackageInfo,
 }
 
 impl ops::Deref for PersistedWallet {
