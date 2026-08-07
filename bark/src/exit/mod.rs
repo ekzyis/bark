@@ -124,7 +124,10 @@ pub use self::models::{
 	ChildTransactionInfo, ExitError, ExitState, ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState,
 	ExitProcessingState, ExitAwaitingDeltaState, ExitClaimableState, ExitClaimInProgressState,
 	ExitClaimedState, ExitVtxoAlreadySpentState, ExitCanceledState, ExitStateKind,
-	ExitProgressStatus, ExitTransactionStatus,
+	ExitProgressStatus, ExitTransactionStatus, ChannelBroadcast, ChannelExitDriver,
+	ChannelExitPayload, ChannelPendingClaim, ChannelSweepEntry, ChannelSweepKind,
+	ExitChannelBridgeState, ExitChannelCommitmentState, ExitChannelSweptState,
+	ExitChannelClaimedState, ObtainedCommitment,
 };
 pub use self::vtxo::ExitVtxo;
 
@@ -312,21 +315,67 @@ impl ExitInner {
 	) -> anyhow::Result<ExitTransactionStatus> {
 		let mut transactions = Vec::new();
 		if include_transactions {
-			let vtxo = self.persister.get_full_vtxo(entry.vtxo_id).await
-				.context("failed to retrieve VTXO for exit")?
-				.with_context(|| format!("failed to retrieve VTXO for exit {}", entry.vtxo_id))?;
-			for tx in vtxo.transactions() {
-				let txid = tx.tx.compute_txid();
+			// A channel exit's transactions come from its payload (chain +
+			// bridge); the store never holds its VTXO.
+			let vtxo = match &entry.channel_data {
+				Some(payload) => {
+					use ark::ProtocolEncoding;
+					<ark::Vtxo<ark::vtxo::Full>>::deserialize(&payload.vtxo)
+						.context("undecodable channel exit payload VTXO")?
+				},
+				None => self.persister.get_full_vtxo(entry.vtxo_id).await
+					.context("failed to retrieve VTXO for exit")?
+					.with_context(|| {
+						format!("failed to retrieve VTXO for exit {}", entry.vtxo_id)
+					})?,
+			};
+			// The channel tail's transactions (bridge, commitment, sweeps)
+			// are part of the exit story too. The bytes ride along so the
+			// no-package fallback below can render them; a finality-deep
+			// terminal deliberately dropped its bytes and is skipped when
+			// nothing tracks it anymore.
+			let mut listed: Vec<(bitcoin::Txid, Option<bitcoin::Transaction>)> =
+				vtxo.transactions()
+					.map(|item| (item.tx.compute_txid(), Some(item.tx)))
+					.collect();
+			if let Some(payload) = &entry.channel_data {
+				let mut bridge: bitcoin::Transaction =
+					bitcoin::consensus::encode::deserialize(&payload.bridge_tx)
+						.context("undecodable bridge in channel payload")?;
+				bridge.input[0].witness.push(&payload.bridge_signature);
+				listed.push((bridge.compute_txid(), Some(bridge)));
+			}
+			match &entry.state {
+				ExitState::ChannelCommitment(state) => {
+					listed.push((state.commitment_txid, Some(state.commitment_tx.clone())));
+					listed.extend(
+						state.sweeps.iter().map(|sweep| (sweep.txid, Some(sweep.tx.clone()))),
+					);
+				},
+				ExitState::ChannelSwept(state) => {
+					listed.push((state.commitment_txid, Some(state.commitment_tx.clone())));
+					listed.extend(
+						state.sweeps.iter().map(|sweep| (sweep.txid, Some(sweep.tx.clone()))),
+					);
+				},
+				ExitState::ChannelClaimed(state) => {
+					listed.push((state.commitment.0, None));
+					listed.extend(state.sweeps.iter().map(|(txid, _)| (*txid, None)));
+				},
+				_ => {},
+			}
+			for (txid, tx) in listed {
 				if let Some(package) = self.tx_manager.try_get_package(txid) {
 					transactions.push(package.read().await.clone());
 					continue;
 				}
+				let Some(tx) = tx else { continue };
 				let child = self.persister.get_exit_child_tx(txid).await
 					.context("failed to retrieve child tx for exit")?;
 				transactions.push(ExitTransactionPackage {
 					exit: TransactionInfo {
 						txid,
-						tx: tx.tx,
+						tx,
 					},
 					child: child.map(|(tx, origin)| ChildTransactionInfo {
 						origin,
@@ -395,7 +444,14 @@ impl Exit {
 		inner.exit_vtxos.reserve(exit_vtxo_entries.len());
 
 		for entry in exit_vtxo_entries {
-			if let Some(vtxo) = inner.persister.get_wallet_vtxo(entry.vtxo_id).await? {
+			// A channel exit hydrates from its own payload — the wallet
+			// store refuses channel-funding VTXOs by design, so this
+			// branch runs BEFORE any store access.
+			if entry.channel_data.is_some() {
+				let mut exit = ExitVtxo::from_stored_channel(entry)?;
+				exit.initialize(&mut inner.tx_manager, &*inner.persister).await?;
+				inner.exit_vtxos.push(exit);
+			} else if let Some(vtxo) = inner.persister.get_wallet_vtxo(entry.vtxo_id).await? {
 				let mut exit = ExitVtxo::from_entry(entry, &vtxo);
 				exit.initialize(&mut inner.tx_manager, &*inner.persister).await?;
 				inner.exit_vtxos.push(exit);
@@ -489,6 +545,10 @@ impl Exit {
 			Some(ExitState::Claimed(_)) => true,
 			Some(ExitState::VtxoAlreadySpent(_)) => false,
 			Some(ExitState::Canceled(_)) => false,
+			Some(ExitState::ChannelBridge(_)) => true,
+			Some(ExitState::ChannelCommitment(_)) => true,
+			Some(ExitState::ChannelSwept(_)) => true,
+			Some(ExitState::ChannelClaimed(_)) => true,
 			None => false,
 		}
 	}
@@ -611,9 +671,112 @@ impl Exit {
 	/// - [ExitError::NotExiting] if the VTXO never had an exit.
 	/// - [ExitError::CannotCancelExit] if the exit has progressed past its abortable window.
 	/// - [ExitError::ExitTxAlreadyBroadcast] if the final exit tx is already on the network.
+	/// Starts a CHANNEL exit atomically under the exit lock: the compound
+	/// SQL initiation (record CAS + entry + movement) runs, then the
+	/// resulting entry is adopted into live tracking — all while holding
+	/// the write lock, so a concurrent generic cancellation cannot act on
+	/// the exit between its creation and its adoption. The closure returns
+	/// the freshly stored entry.
+	#[cfg(feature = "channels")]
+	pub(crate) async fn start_channel_exit(
+		&self,
+		vtxo_id: VtxoId,
+		initiate: impl std::future::Future<Output = anyhow::Result<StoredExit>>,
+	) -> anyhow::Result<()> {
+		let mut guard = self.inner.write().await;
+		let entry = initiate.await?;
+		debug_assert_eq!(entry.vtxo_id, vtxo_id);
+		if guard.exit_vtxos.iter().any(|ev| ev.id() == vtxo_id) {
+			return Ok(());
+		}
+		let mut exit = ExitVtxo::from_stored_channel(entry)?;
+		let inner = &mut *guard;
+		exit.initialize(&mut inner.tx_manager, &*inner.persister).await?;
+		inner.exit_vtxos.push(exit);
+		Ok(())
+	}
+
+	/// Cancels a CHANNEL exit atomically under the exit lock: the state
+	/// is re-checked with progress ticks excluded, the compound SQL
+	/// inverse (entry + movement + record) runs first, then the exit
+	/// leaves live tracking and its transactions leave the manager. The
+	/// compound op is idempotent, so a crash at any point leaves either
+	/// the full exit or the full cancellation.
+	#[cfg(feature = "channels")]
+	pub(crate) async fn cancel_channel_exit(
+		&self,
+		vtxo_id: VtxoId,
+		compound_cancel: impl FnOnce() -> anyhow::Result<()>,
+	) -> anyhow::Result<()> {
+		let mut guard = self.inner.write().await;
+		// Re-check under the lock: no progress tick can be running.
+		let entry = guard.persister.get_exit_vtxo_entry(&vtxo_id).await?;
+		if let Some(entry) = &entry {
+			match &entry.state {
+				ExitState::ChannelBridge(_)
+					| ExitState::ChannelCommitment(_)
+					| ExitState::ChannelSwept(_)
+					| ExitState::ChannelClaimed(_) => {
+					anyhow::bail!(
+						"the exit of {} is past its bridge; it can only complete", vtxo_id,
+					);
+				},
+				state => anyhow::ensure!(
+					state.is_cancelable(),
+					"the exit of {} has broadcast its chain; it can only complete", vtxo_id,
+				),
+			}
+		}
+		compound_cancel()?;
+		if let Some(position) = guard.exit_vtxos.iter().position(|ev| ev.id() == vtxo_id) {
+			let exit = guard.exit_vtxos.remove(position);
+			let mut to_untrack = exit.txids().cloned().unwrap_or_default();
+			// The bridge is tracked in the manager but kept out of
+			// `txids`; untrack it here (cancel is only valid pre-bridge,
+			// so the commitment is not yet tracked).
+			if let Some(payload) = exit.channel_data() {
+				if let Ok(bridge) = bitcoin::consensus::encode::deserialize::<bitcoin::Transaction>(
+					&payload.bridge_tx,
+				) {
+					to_untrack.push(bridge.compute_txid());
+				}
+			}
+			guard.tx_manager.untrack_vtxo_exits(&to_untrack).await;
+		}
+		Ok(())
+	}
+
 	pub async fn cancel_exit(&self, vtxo_id: VtxoId) -> anyhow::Result<(), ExitError> {
 		let mut guard = self.inner.write().await;
 		let inner = &mut *guard;
+
+		// A channel exit's cancellation is a compound operation owned by
+		// the wallet (record + movement + entry in one transaction); the
+		// generic path would strand the channel record. The check is under
+		// the SAME write lock the channel start/cancel take, so a
+		// concurrent channel start cannot slip its entry in after the
+		// check passes. A read failure REFUSES — assuming "not a channel"
+		// and proceeding could strand the record.
+		match inner.persister.get_exit_vtxo_entry(&vtxo_id).await {
+			Ok(Some(entry)) if entry.channel_data.is_some() => {
+				return Err(ExitError::InternalError {
+					error: format!(
+						"exit {} unrolls a channel; cancel it through the wallet's \
+						channel cancellation",
+						vtxo_id,
+					),
+				});
+			},
+			Ok(_) => {},
+			Err(e) => {
+				return Err(ExitError::InternalError {
+					error: format!(
+						"cannot determine whether exit {} unrolls a channel: {:#}",
+						vtxo_id, e,
+					),
+				});
+			},
+		}
 
 		let idx = match inner.exit_vtxos.iter().position(|ev| ev.id() == vtxo_id) {
 			Some(idx) => idx,
@@ -764,6 +927,18 @@ impl Exit {
 		ev: &ExitVtxo,
 		state_changed: bool,
 	) {
+		// The channel arm branches BEFORE any wallet-store access: a
+		// channel-funding VTXO never lives there, so its bookkeeping is
+		// the channel record — not `mark_vtxos_as_exited`. Level-
+		// triggered: re-run every tick until both the record and the
+		// movement flip, so a failed best-effort finish retries durably.
+		if ev.channel_data().is_some() {
+			if matches!(ev.state(), ExitState::ChannelClaimed(_)) {
+				Self::reconcile_channel_terminal(wallet, movements, ev).await;
+			}
+			return;
+		}
+
 		if ev.state().warrants_exited_vtxo() {
 			if let Err(e) = wallet.mark_vtxos_as_exited([ev.id()]).await {
 				error!("Failed to mark VTXO {} as Exited: {:#}", ev.id(), e);
@@ -785,6 +960,69 @@ impl Exit {
 				movement_id, new_status, e,
 			);
 		}
+	}
+
+	/// The channel exit's terminal bookkeeping: the record closes and the
+	/// movement finishes. Both idempotent, both retried by the caller's
+	/// level trigger until they stick.
+	#[cfg(feature = "channels")]
+	async fn reconcile_channel_terminal(
+		wallet: &Wallet, movements: &MovementManager, ev: &ExitVtxo,
+	) {
+		let Some(payload) = ev.channel_data() else { return };
+		match wallet.channel_node() {
+			Ok(node) => {
+				use crate::channels::persist::ChannelRecordState;
+				if let Err(e) = node.store().set_channel_record_state(
+					&payload.channel_id,
+					&[ChannelRecordState::Exiting],
+					ChannelRecordState::Closed,
+				) {
+					error!(
+						"Failed to close channel record {}: {:#}", payload.channel_id, e,
+					);
+				}
+			},
+			Err(e) => error!("Channel exit terminal without a node: {:#}", e),
+		}
+		if let Some(movement_id) = ev.movement_id() {
+			match wallet.inner.db.get_movement_by_id(movement_id).await {
+				Ok(movement) if movement.status == MovementStatus::Pending => {
+					// The movement records what the exit delivered: the
+					// swept total (received on-chain) against the backing
+					// VTXO the channel consumed.
+					let claimed = match ev.state() {
+						ExitState::ChannelClaimed(s) => s.claimed_sat,
+						_ => 0,
+					};
+					let update = crate::movement::update::MovementUpdate::new()
+						.effective_balance(
+							bitcoin::SignedAmount::from_sat(claimed as i64),
+						);
+					if let Err(e) = movements
+						.finish_movement_with_update(
+							movement_id, MovementStatus::Successful, update,
+						).await
+					{
+						error!(
+							"Failed to finish channel exit movement {}: {:#}", movement_id, e,
+						);
+					}
+				},
+				Ok(_) => {},
+				Err(e) => error!("Failed to load exit movement {}: {:#}", movement_id, e),
+			}
+		}
+	}
+
+	#[cfg(not(feature = "channels"))]
+	async fn reconcile_channel_terminal(
+		_wallet: &Wallet, _movements: &MovementManager, ev: &ExitVtxo,
+	) {
+		error!(
+			"Channel exit {} reached terminal on a build without channel support",
+			ev.id(),
+		);
 	}
 
 	/// For use when syncing. Pending exits will be initialized, the network status of each
@@ -828,6 +1066,48 @@ impl Exit {
 		let guard = self.inner.read().await;
 		let mut requests = Vec::new();
 		for ev in &guard.exit_vtxos {
+			// Channel exits extend the surface BY STATE: the bridge and
+			// the selected commitment are bumpable parents exactly like
+			// exit-chain transactions (all P2A), tracked in the same
+			// transaction manager.
+			// Only the P2A-anchored parents: the bridge and the selected
+			// commitment. Sweeps pay their own fee (LDK's spender builds
+			// them at the target rate) and broadcast directly — no anchor,
+			// nothing to bump.
+			let channel_parents: Vec<ExitTx> = match ev.state() {
+				ExitState::ChannelBridge(s) if s.confirmed.is_none() => vec![ExitTx {
+					txid: s.bridge_txid,
+					status: ExitTxStatus::AwaitingCpfpBroadcast,
+				}],
+				ExitState::ChannelCommitment(s) if s.confirmed.is_none() => vec![ExitTx {
+					txid: s.commitment_txid,
+					status: ExitTxStatus::AwaitingCpfpBroadcast,
+				}],
+				_ => vec![],
+			};
+			if !channel_parents.is_empty() {
+				for tx in &channel_parents {
+					let package = match guard.tx_manager.get_package(tx.txid) {
+						Ok(p) => p,
+						Err(_) => continue,
+					};
+					let rbf_requirement =
+						match guard.tx_manager.get_child_status(tx.txid).await {
+							Ok(Some(c)) => c.fee_info.map(|fi| RbfRequirement {
+								min_fee_rate: fi.fee_rate,
+								current_package_fee: fi.total_fee,
+							}),
+							_ => None,
+						};
+					let exit_tx = package.read().await.exit.tx.clone();
+					requests.push(ExitCpfpRequest {
+						vtxo_id: ev.id(),
+						exit_tx,
+						rbf_requirement,
+					});
+				}
+				continue;
+			}
 			let ExitState::Processing(s) = ev.state() else { continue };
 			for tx in &s.transactions {
 				let rbf_requirement = match &tx.status {

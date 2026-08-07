@@ -73,6 +73,7 @@ impl fmt::Display for RoundMovement {
 #[cfg(feature = "channels")]
 pub(crate) enum ChannelMovement {
 	Open,
+	Exit,
 }
 
 #[cfg(feature = "channels")]
@@ -80,6 +81,7 @@ impl fmt::Display for ChannelMovement {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
 			ChannelMovement::Open => f.write_str("open"),
+			ChannelMovement::Exit => f.write_str("exit"),
 		}
 	}
 }

@@ -158,6 +158,12 @@ impl DaemonProcess {
 		if let Err(e) = self.wallet.reconcile_channel_feeds().await {
 			warn!("An error occurred while reconciling channel confirmations: {e:#}");
 		}
+		if let Err(e) = self.wallet.maintain_channel_deadlines().await {
+			warn!("An error occurred while checking channel deadlines: {e:#}");
+		}
+		if let Err(e) = self.wallet.reconcile_channel_exits().await {
+			warn!("An error occurred while reconciling channel exits: {e:#}");
+		}
 	}
 
 	/// Sync onchain wallet

@@ -35,7 +35,7 @@ CREATE TABLE bark_exit_states (
 				vtxo_id TEXT PRIMARY KEY,
 				state TEXT NOT NULL,
 				history TEXT NOT NULL
-			, movement_id INTEGER REFERENCES bark_movements(id));
+			, movement_id INTEGER REFERENCES bark_movements(id), channel_data TEXT);
 CREATE TABLE bark_vtxo_key (
 				public_key TEXT NOT NULL PRIMARY KEY,
 				idx INTEGER NOT NULL UNIQUE
@@ -245,7 +245,7 @@ CREATE TABLE bark_ldk_spendable_output (
 				seen_at TEXT NOT NULL DEFAULT (datetime('now')),
 				abandoned_at TEXT,
 				abandoned_feerate_sat_per_kwu INTEGER
-			);
+			, sweep_txid TEXT, sweep_tx BLOB);
 CREATE TABLE bark_ldk_channel_close_event (
 				claim_id TEXT PRIMARY KEY,
 				channel_id TEXT NOT NULL,
@@ -283,7 +283,7 @@ CREATE TABLE bark_channel (
 				close_reason TEXT,
 				created_at TEXT NOT NULL DEFAULT (datetime('now')),
 				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-			);
+			, pinned_claim_slack INTEGER NOT NULL DEFAULT 65535);
 CREATE UNIQUE INDEX bark_channel_scid_ux
 			ON bark_channel (scid_height, scid_tx_index)
 			WHERE scid_height IS NOT NULL;
@@ -294,4 +294,10 @@ CREATE TABLE bark_channel_establishment (
 				funding_vout INTEGER NOT NULL,
 				funding_redeem_script BLOB,
 				seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);
+CREATE TABLE bark_ldk_expected_maturity (
+				channel_id TEXT NOT NULL,
+				amount_sat INTEGER NOT NULL,
+				seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+				PRIMARY KEY (channel_id, amount_sat)
 			);

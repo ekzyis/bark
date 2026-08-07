@@ -42,6 +42,11 @@ pub struct ExitVtxo {
 	history: Vec<ExitState>,
 	txids: Option<Vec<Txid>>,
 	movement_id: Option<MovementId>,
+	/// Present exactly when this exit unrolls a channel-funding VTXO: the
+	/// wallet store refuses that policy by design, so every VTXO load
+	/// hydrates from this payload instead, and the state machine branches
+	/// into the channel tail.
+	channel_data: Option<crate::exit::ChannelExitPayload>,
 }
 
 impl ExitVtxo {
@@ -60,6 +65,25 @@ impl ExitVtxo {
 			history: vec![],
 			txids: None,
 			movement_id,
+			channel_data: None,
+		}
+	}
+
+	/// Create a new channel exit: the backing VTXO and everything else the
+	/// machine needs rides `channel_data` (the wallet store never holds a
+	/// channel-funding VTXO).
+	pub fn new_channel(
+		vtxo: &Vtxo<Full>, tip: u32, movement_id: MovementId,
+		channel_data: crate::exit::ChannelExitPayload,
+	) -> Self {
+		Self {
+			vtxo_id: vtxo.id(),
+			amount: vtxo.amount(),
+			state: ExitState::new_start(tip),
+			history: vec![],
+			txids: None,
+			movement_id: Some(movement_id),
+			channel_data: Some(channel_data),
 		}
 	}
 
@@ -78,7 +102,31 @@ impl ExitVtxo {
 			history: entry.history,
 			txids: None,
 			movement_id: entry.movement_id,
+			channel_data: entry.channel_data,
 		}
+	}
+
+	/// Reconstruct a CHANNEL exit from its stored entry alone — the
+	/// backing VTXO lives in the payload, never the wallet store.
+	pub fn from_stored_channel(entry: StoredExit) -> anyhow::Result<Self, ExitError> {
+		let payload = entry.channel_data.clone().ok_or_else(|| ExitError::InternalError {
+			error: format!("exit entry {} carries no channel payload", entry.vtxo_id),
+		})?;
+		let vtxo = payload_vtxo(entry.vtxo_id, &payload)?;
+		Ok(ExitVtxo {
+			vtxo_id: entry.vtxo_id,
+			amount: vtxo.amount(),
+			state: entry.state,
+			history: entry.history,
+			txids: None,
+			movement_id: entry.movement_id,
+			channel_data: entry.channel_data,
+		})
+	}
+
+	/// The channel exit payload, when this exit unrolls a channel.
+	pub fn channel_data(&self) -> Option<&crate::exit::ChannelExitPayload> {
+		self.channel_data.as_ref()
 	}
 
 	/// Returns the ID of the tracked [Vtxo].
@@ -132,6 +180,57 @@ impl ExitVtxo {
 		persister: &dyn BarkPersister,
 	) -> anyhow::Result<(), ExitError> {
 		trace!("Initializing VTXO for exit {}", self.vtxo_id);
+		if let Some(payload) = self.channel_data.clone() {
+			// A channel exit initializes from the payload's SIGNED chain
+			// plus the bridge — never `vtxo.transactions()` (the funding
+			// VTXO's own view has no bridge). The chain txids drive the
+			// generic `Processing` walk; the bridge is tracked for its
+			// later broadcast but excluded from that walk — it cannot
+			// confirm before the delta elapses.
+			use ark::ProtocolEncoding;
+			let mut txids = Vec::with_capacity(payload.signed_chain.len());
+			for bytes in &payload.signed_chain {
+				let vtxo = <ark::Vtxo<ark::vtxo::Full>>::deserialize(bytes)
+					.map_err(|e| ExitError::InternalError {
+						error: format!("undecodable chain entry in channel payload: {}", e),
+					})?;
+				for item in vtxo.transactions() {
+					let txid = item.tx.compute_txid();
+					if !txids.contains(&txid) {
+						tx_manager.track_exit_tx(item.tx).await?;
+						txids.push(txid);
+					}
+				}
+			}
+			let mut bridge: bitcoin::Transaction =
+				bitcoin::consensus::encode::deserialize(&payload.bridge_tx)
+					.map_err(|e| ExitError::InternalError {
+						error: format!("undecodable bridge in channel payload: {}", e),
+					})?;
+			bridge.input[0].witness.push(&payload.bridge_signature);
+			// The bridge is tracked in the manager (so the CPFP loop can
+			// bump it during ChannelBridge) but is deliberately NOT added
+			// to `txids`: `Start`/`Processing` walk `exit_txids`, and the
+			// bridge must not be confirmed/CPFP'd before its CSV delta
+			// elapses. Cancellation untracks it explicitly (it is only
+			// cancelable pre-bridge, where the commitment does not exist).
+			tx_manager.track_exit_tx(bridge).await?;
+			// A reloaded channel tail re-tracks its COMMITMENT (a
+			// P2A-anchored parent the CPFP loop bumps in ChannelCommitment)
+			// — also NOT in `txids`, for the same reason. Sweeps are never
+			// tracked: they pay their own fee and broadcast directly.
+			match &self.state {
+				ExitState::ChannelCommitment(state) => {
+					tx_manager.track_exit_tx(state.commitment_tx.clone()).await?;
+				},
+				ExitState::ChannelSwept(state) => {
+					tx_manager.track_exit_tx(state.commitment_tx.clone()).await?;
+				},
+				_ => {},
+			}
+			self.txids = Some(txids);
+			return Ok(());
+		}
 		let vtxo = self.get_full_vtxo(persister).await?;
 		self.txids = Some(tx_manager.track_vtxo_exits(&vtxo).await?);
 		Ok(())
@@ -163,6 +262,17 @@ impl ExitVtxo {
 		}
 
 		let vtxo = self.get_vtxo(&*wallet.inner.db).await?;
+		// A channel exit needs its driver; refusing to progress without
+		// one beats progressing wrong (the node may be disabled or
+		// stopped — the exit resumes when it is back).
+		let channel_driver = match &self.channel_data {
+			Some(_) => Some(wallet.channel_exit_driver().map_err(|e| {
+				ExitError::InternalError {
+					error: format!("channel exit has no driver: {:#}", e),
+				}
+			})?),
+			None => None,
+		};
 		const MAX_ITERATIONS: usize = 100;
 		for _ in 0..MAX_ITERATIONS {
 			let mut context = ProgressContext {
@@ -170,6 +280,12 @@ impl ExitVtxo {
 				exit_txids: self.txids.as_ref().unwrap(),
 				wallet,
 				tx_manager,
+				channel: self.channel_data.as_ref().map(|payload| {
+					crate::exit::progress::ChannelProgressContext {
+						payload,
+						driver: channel_driver.as_ref().unwrap().as_ref(),
+					}
+				}),
 			};
 			// Attempt to move to the next state, which may or may not generate a new state
 			trace!("Progressing VTXO {} at height {}", self.id(), wallet.inner.chain.tip().await.unwrap());
@@ -211,7 +327,34 @@ impl ExitVtxo {
 		self.update_state_if_newer(ExitState::new_canceled(tip), persister).await
 	}
 
+	/// The exit machine's ONE VTXO-loading seam (bare form): a channel
+	/// exit hydrates from its payload — the wallet store refuses
+	/// channel-funding VTXOs by design — and everything else loads from
+	/// the store. Every surface of the exit machine routes through this
+	/// pair; nothing in the exit code calls the store's VTXO getters
+	/// directly.
 	pub async fn get_vtxo(&self, persister: &dyn BarkPersister) -> anyhow::Result<WalletVtxo, ExitError> {
+		if let Some(payload) = &self.channel_data {
+			// A payload-hydrated view: the store never holds this VTXO. The
+			// state is a synthetic non-Spent lock (the progress driver's
+			// pre-state check must not read it as spent; nothing else may
+			// interpret it — channel exits never flip wallet-store state).
+			let vtxo = payload_vtxo(self.vtxo_id, payload)?;
+			let exit_depth = vtxo.exit_depth();
+			let exit_tx_weight = vtxo.transactions()
+				.map(|item| item.tx.weight())
+				.sum();
+			return Ok(WalletVtxo {
+				vtxo: vtxo.to_bare(),
+				state: crate::vtxo::VtxoState::Locked {
+					holder: self.movement_id
+						.map(|id| crate::vtxo::VtxoLockHolder::Movement { id }),
+				},
+				exit_depth,
+				exit_tx_weight,
+				registered: true,
+			});
+		}
 		persister.get_wallet_vtxo(self.vtxo_id).await
 			.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
 			.ok_or_else(|| ExitError::InternalError {
@@ -220,12 +363,15 @@ impl ExitVtxo {
 	}
 
 	/// Hydrate the underlying [Vtxo] including its full unilateral exit
-	/// chain. Used by exit-specific code paths that need to construct or
-	/// inspect the actual exit transactions.
+	/// chain — the full-form half of the loading seam (see
+	/// [ExitVtxo::get_vtxo]).
 	pub async fn get_full_vtxo(
 		&self,
 		persister: &dyn BarkPersister,
 	) -> anyhow::Result<Vtxo<Full>, ExitError> {
+		if let Some(payload) = &self.channel_data {
+			return payload_vtxo(self.vtxo_id, payload);
+		}
 		persister.get_full_vtxo(self.vtxo_id).await
 			.map_err(|e| ExitError::InvalidWalletState { error: e.to_string() })?
 			.ok_or_else(|| ExitError::InternalError {
@@ -254,4 +400,24 @@ impl ExitVtxo {
 				vtxo_id: self.id(), error: e.to_string(),
 			})
 	}
+}
+
+/// Decodes the payload's backing VTXO, pinning its identity to the exit's.
+fn payload_vtxo(
+	vtxo_id: VtxoId, payload: &crate::exit::ChannelExitPayload,
+) -> anyhow::Result<Vtxo<Full>, ExitError> {
+	use ark::ProtocolEncoding;
+	let vtxo = <Vtxo<Full>>::deserialize(&payload.vtxo)
+		.map_err(|e| ExitError::InternalError {
+			error: format!("undecodable channel exit payload VTXO: {}", e),
+		})?;
+	if vtxo.id() != vtxo_id {
+		return Err(ExitError::InternalError {
+			error: format!(
+				"channel exit payload VTXO {} does not match the exit entry {}",
+				vtxo.id(), vtxo_id,
+			),
+		});
+	}
+	Ok(vtxo)
 }

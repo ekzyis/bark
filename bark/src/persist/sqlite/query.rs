@@ -778,9 +778,12 @@ pub fn store_mailbox_checkpoint(conn: &Connection, checkpoint: u64) -> anyhow::R
 }
 
 pub fn store_exit_vtxo_entry(tx: &rusqlite::Transaction, exit: &StoredExit) -> anyhow::Result<()> {
+	// The channel payload column is deliberately NOT in the upsert's
+	// update set: state updates never touch it — it is written once at
+	// initiation and read until the exit ends.
 	let query = r"
-		INSERT INTO bark_exit_states (vtxo_id, state, history, movement_id)
-		VALUES (?1, ?2, ?3, ?4)
+		INSERT INTO bark_exit_states (vtxo_id, state, history, movement_id, channel_data)
+		VALUES (?1, ?2, ?3, ?4, ?5)
 		ON CONFLICT (vtxo_id) DO UPDATE
 		SET
 			state = EXCLUDED.state,
@@ -795,8 +798,14 @@ pub fn store_exit_vtxo_entry(tx: &rusqlite::Transaction, exit: &StoredExit) -> a
 	let history = serde_json::to_string(&exit.history)
 		.map_err(|e| anyhow::format_err!("Exit VTXO {} history can't be serialized: {}", id, e))?;
 	let movement_id = exit.movement_id.map(|m| m.0);
+	let channel_data = exit.channel_data.as_ref()
+		.map(|payload| serde_json::to_string(payload))
+		.transpose()
+		.map_err(|e| anyhow::format_err!(
+			"Exit VTXO {} channel payload can't be serialized: {}", id, e,
+		))?;
 
-	tx.execute(query, (id, state, history, movement_id))?;
+	tx.execute(query, (id, state, history, movement_id, channel_data))?;
 	Ok(())
 }
 
@@ -807,19 +816,25 @@ pub fn remove_exit_vtxo_entry(tx: &rusqlite::Transaction, id: &VtxoId) -> anyhow
 	Ok(())
 }
 
+fn exit_row_to_stored(row: &rusqlite::Row) -> anyhow::Result<StoredExit> {
+	let vtxo_id = VtxoId::from_str(&row.get::<usize, String>(0)?)?;
+	let state = serde_json::from_str::<ExitState>(&row.get::<usize, String>(1)?)?;
+	let history = serde_json::from_str::<Vec<ExitState>>(&row.get::<usize, String>(2)?)?;
+	let movement_id = row.get::<usize, Option<u32>>(3)?.map(MovementId::new);
+	let channel_data = row.get::<usize, Option<String>>(4)?
+		.map(|payload| serde_json::from_str(&payload))
+		.transpose()?;
+	Ok(StoredExit { vtxo_id, state, history, movement_id, channel_data })
+}
+
 pub fn get_exit_vtxo_entries(conn: &Connection) -> anyhow::Result<Vec<StoredExit>> {
 	let mut statement = conn.prepare(
-		"SELECT vtxo_id, state, history, movement_id FROM bark_exit_states;",
+		"SELECT vtxo_id, state, history, movement_id, channel_data FROM bark_exit_states;",
 	)?;
 	let mut rows = statement.query([])?;
 	let mut result = Vec::new();
 	while let Some(row) = rows.next()? {
-		let vtxo_id = VtxoId::from_str(&row.get::<usize, String>(0)?)?;
-		let state = serde_json::from_str::<ExitState>(&row.get::<usize, String>(1)?)?;
-		let history = serde_json::from_str::<Vec<ExitState>>(&row.get::<usize, String>(2)?)?;
-		let movement_id = row.get::<usize, Option<u32>>(3)?.map(MovementId::new);
-
-		result.push(StoredExit { vtxo_id, state, history, movement_id });
+		result.push(exit_row_to_stored(row)?);
 	}
 
 	Ok(result)
@@ -827,16 +842,11 @@ pub fn get_exit_vtxo_entries(conn: &Connection) -> anyhow::Result<Vec<StoredExit
 
 pub fn get_exit_vtxo_entry(conn: &Connection, id: &VtxoId) -> anyhow::Result<Option<StoredExit>> {
 	let mut statement = conn.prepare(
-		"SELECT vtxo_id, state, history, movement_id FROM bark_exit_states WHERE vtxo_id = ?1;",
+		"SELECT vtxo_id, state, history, movement_id, channel_data FROM bark_exit_states 		WHERE vtxo_id = ?1;",
 	)?;
 	let mut rows = statement.query([id.to_string()])?;
 	if let Some(row) = rows.next()? {
-		let vtxo_id = VtxoId::from_str(&row.get::<usize, String>(0)?)?;
-		let state = serde_json::from_str::<ExitState>(&row.get::<usize, String>(1)?)?;
-		let history = serde_json::from_str::<Vec<ExitState>>(&row.get::<usize, String>(2)?)?;
-		let movement_id = row.get::<usize, Option<u32>>(3)?.map(MovementId::new);
-
-		Ok(Some(StoredExit { vtxo_id, state, history, movement_id }))
+		Ok(Some(exit_row_to_stored(row)?))
 	} else {
 		Ok(None)
 	}
@@ -852,7 +862,7 @@ pub fn get_exit_vtxo_entries_with_states(
 
 	let placeholders = iter::repeat("?").take(states.len()).collect::<Vec<_>>().join(", ");
 	let sql = format!(
-		"SELECT vtxo_id, state, history, movement_id FROM bark_exit_states \
+		"SELECT vtxo_id, state, history, movement_id, channel_data FROM bark_exit_states \
 		WHERE json_extract(state, '$.type') IN ({});",
 		placeholders,
 	);
@@ -861,12 +871,7 @@ pub fn get_exit_vtxo_entries_with_states(
 	let mut rows = statement.query(params)?;
 	let mut result = Vec::new();
 	while let Some(row) = rows.next()? {
-		let vtxo_id = VtxoId::from_str(&row.get::<usize, String>(0)?)?;
-		let state = serde_json::from_str::<ExitState>(&row.get::<usize, String>(1)?)?;
-		let history = serde_json::from_str::<Vec<ExitState>>(&row.get::<usize, String>(2)?)?;
-		let movement_id = row.get::<usize, Option<u32>>(3)?.map(MovementId::new);
-
-		result.push(StoredExit { vtxo_id, state, history, movement_id });
+		result.push(exit_row_to_stored(row)?);
 	}
 
 	Ok(result)
@@ -1085,7 +1090,7 @@ mod test {
 	#[test]
 	fn test_update_vtxo_state() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		let tx = conn.transaction().unwrap();
 		let vtxo_1 = &VTXO_VECTORS.board_vtxo;
@@ -1118,7 +1123,7 @@ mod test {
 	#[test]
 	fn test_store_vtxo_idempotent() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		let tx = conn.transaction().unwrap();
 		let vtxo = &VTXO_VECTORS.board_vtxo;
@@ -1151,7 +1156,7 @@ mod test {
 	#[test]
 	fn test_update_vtxo_state_idempotent() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		let tx = conn.transaction().unwrap();
 		let vtxo = &VTXO_VECTORS.board_vtxo;
@@ -1197,7 +1202,7 @@ mod test {
 	#[test]
 	fn test_mark_vtxos_registered() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		let tx = conn.transaction().unwrap();
 		let vtxo_1 = &VTXO_VECTORS.board_vtxo;
@@ -1229,7 +1234,7 @@ mod test {
 	#[test]
 	fn test_get_unregistered_vtxo_ids() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		let tx = conn.transaction().unwrap();
 		let spendable = &VTXO_VECTORS.board_vtxo;
@@ -1257,7 +1262,7 @@ mod test {
 	#[test]
 	fn test_mailbox_checkpoint_stores_correct_value() {
 		let (_, mut conn) = in_memory_db();
-		MigrationContext{}.do_all_migrations(&mut conn).unwrap();
+		MigrationContext::new().do_all_migrations(&mut conn).unwrap();
 
 		// Initial checkpoint should be 0
 		let initial = get_mailbox_checkpoint(&conn).unwrap();

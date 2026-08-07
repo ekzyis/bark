@@ -3648,6 +3648,32 @@
           }
         ]
       },
+      "ChannelSweep": {
+        "type": "object",
+        "description": "One sweep of a channel exit's commitment state.",
+        "required": [
+          "txid",
+          "kind"
+        ],
+        "properties": {
+          "confirmed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockRef"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "txid": {
+            "type": "string"
+          }
+        }
+      },
       "ChildTransactionInfo": {
         "type": "object",
         "description": "Represents a child transaction for an exit transaction package with information about the origin\nof the transaction",
@@ -3835,6 +3861,134 @@
         "properties": {
           "tip_height": {
             "$ref": "#/components/schemas/u32"
+          }
+        }
+      },
+      "ExitChannelBridgeState": {
+        "type": "object",
+        "description": "A channel exit's bridge state: broadcasting and confirming the bridge.",
+        "required": [
+          "tip_height",
+          "bridge_txid"
+        ],
+        "properties": {
+          "bridge_txid": {
+            "type": "string"
+          },
+          "confirmed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockRef"
+              }
+            ]
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitChannelClaimedState": {
+        "type": "object",
+        "description": "A completed channel exit: everything finality-deep.",
+        "required": [
+          "tip_height",
+          "commitment_txid",
+          "commitment_confirmed",
+          "sweeps",
+          "claimed_sat"
+        ],
+        "properties": {
+          "claimed_sat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The total value the sweeps delivered, in sat.",
+            "minimum": 0
+          },
+          "commitment_confirmed": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "commitment_txid": {
+            "type": "string"
+          },
+          "sweeps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelSweep"
+            }
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitChannelCommitmentState": {
+        "type": "object",
+        "description": "A channel exit's commitment state: confirming the commitment and\nsweeping its outputs.",
+        "required": [
+          "tip_height",
+          "commitment_txid",
+          "sweeps"
+        ],
+        "properties": {
+          "commitment_txid": {
+            "type": "string"
+          },
+          "confirmed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockRef"
+              }
+            ]
+          },
+          "sweeps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelSweep"
+            }
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExitChannelSweptState": {
+        "type": "object",
+        "description": "A channel exit with everything swept, awaiting finality depth.",
+        "required": [
+          "tip_height",
+          "commitment_txid",
+          "commitment_confirmed",
+          "sweeps"
+        ],
+        "properties": {
+          "commitment_confirmed": {
+            "$ref": "#/components/schemas/BlockRef"
+          },
+          "commitment_txid": {
+            "type": "string"
+          },
+          "sweeps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelSweep"
+            }
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -4887,6 +5041,90 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitChannelBridgeState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "channel-bridge"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitChannelCommitmentState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "channel-commitment"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitChannelSweptState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "channel-swept"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitChannelClaimedState"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "channel-claimed"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "A utility type to wrap ExitState children so they can be easily serialized. This also helps with\ndebugging a lot!"
@@ -4902,7 +5140,11 @@
           "claim-in-progress",
           "claimed",
           "vtxo-already-spent",
-          "canceled"
+          "canceled",
+          "channel-bridge",
+          "channel-commitment",
+          "channel-swept",
+          "channel-claimed"
         ]
       },
       "ExitStatusRequest": {

@@ -42,6 +42,8 @@ mod m0041_offboard_action_checkpoint;
 mod m0042_vtxo_registered;
 mod m0043_channel_node;
 mod m0044_channel_record;
+mod m0045_channel_exit;
+mod m0046_expected_maturity;
 
 use anyhow::Context;
 use log::debug;
@@ -91,14 +93,28 @@ use m0041_offboard_action_checkpoint::Migration0041;
 use m0042_vtxo_registered::Migration0042;
 use m0043_channel_node::Migration0043;
 use m0044_channel_record::Migration0044;
+use m0045_channel_exit::Migration0045;
+use m0046_expected_maturity::Migration0046;
 
-pub struct MigrationContext {}
+pub struct MigrationContext {
+	/// Run migrations only up to this schema version (inclusive) —
+	/// [`i64::MAX`] for a full run. Lets a test build a database exactly
+	/// as an older build would have left it, then upgrade it.
+	max_version: i64,
+}
 
 impl MigrationContext {
 
 	/// Creates a new migration context
 	pub fn new() -> Self {
-		MigrationContext {}
+		MigrationContext { max_version: i64::MAX }
+	}
+
+	/// A context that stops after `max_version` — a database exactly as
+	/// the build that shipped that version would have left it.
+	#[cfg(test)]
+	pub fn up_to(max_version: i64) -> Self {
+		MigrationContext { max_version }
 	}
 
 	/// Perform all initliazation scripts
@@ -152,6 +168,8 @@ impl MigrationContext {
 		self.try_migration(conn, &Migration0042{})?;
 		self.try_migration(conn, &Migration0043{})?;
 		self.try_migration(conn, &Migration0044{})?;
+		self.try_migration(conn, &Migration0045{})?;
+		self.try_migration(conn, &Migration0046{})?;
 
 		Ok(())
 	}
@@ -182,6 +200,11 @@ impl MigrationContext {
 
 		let current_version = self.get_current_version(&tx)?;
 		let from_version = migration.from_version();
+
+		if migration.to_version() > self.max_version {
+			tx.commit().context("Failed to commit transaction")?;
+			return Ok(());
+		}
 
 		if current_version == from_version {
 			debug!("Performing migration {}", migration.summary());
@@ -306,7 +329,7 @@ mod test {
 
 		// Perform the migrations and confirm it took effect
 		migs.do_all_migrations(&mut conn).unwrap();
-		assert_current_version(&conn, 44).unwrap();
+		assert_current_version(&conn, 46).unwrap();
 
 		assert!(table_exists(&conn, "bark_vtxo").unwrap());
 		assert!(table_exists(&conn, "bark_vtxo_state").unwrap());

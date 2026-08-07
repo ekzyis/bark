@@ -31,6 +31,7 @@ use ark::VtxoId;
 use bark_channels::node::Signer;
 
 use crate::actions::WalletActionCheckpoint;
+use crate::persist::models::StoredExit;
 
 /// A durably captured `BumpTransaction::ChannelClose` event — the complete
 /// payload, persisted before the event is acknowledged (LDK does not
@@ -83,6 +84,7 @@ pub struct ChannelRecord {
 	pub funding_redeem_script: Vec<u8>,
 	pub pinned_exit_delta: u16,
 	pub pinned_max_vtxo_exit_depth: u16,
+	pub pinned_claim_slack: u16,
 	pub expiry_height: u32,
 	/// The synthetic confirmation position, allocated and persisted
 	/// before the node is ever fed it.
@@ -154,8 +156,62 @@ pub trait ChannelNodeStore: Send + Sync + 'static {
 	fn upsert_spendable_output(
 		&self, outpoint: OutPoint, descriptor: &[u8], channel_id: Option<&str>,
 	) -> anyhow::Result<()>;
+	/// EVERY persisted descriptor for the channel (its outpoint, the
+	/// active sweep attempt when one was built, and the abandoned flag).
+	/// Not filtered by any swept marker: swept-ness is derived from the
+	/// exit state's confirmed sweeps, so terminal accounting rests only
+	/// on durable state.
+	fn channel_spendable_outputs(
+		&self, channel_id: &str,
+	) -> anyhow::Result<Vec<SpendableOutputRow>>;
+	/// Persist the output's active sweep attempt (built once, reused on
+	/// every pump).
+	fn set_spendable_output_attempt(
+		&self, outpoint: OutPoint, sweep_txid: Txid, sweep_tx: &[u8],
+	) -> anyhow::Result<()>;
+	/// Clear every attempt of the channel's outputs — the commitment
+	/// changed under them.
+	fn reset_spendable_output_attempts(&self, channel_id: &str) -> anyhow::Result<()>;
+	/// Mark the output abandoned as uneconomical at `feerate_sat_per_kwu`.
+	/// Abandonment suppresses sweep attempts, never terminal accounting:
+	/// the output remains a counted obligation until a confirmed sweep
+	/// spends it (or rates fall and it is revisited).
+	fn mark_spendable_output_abandoned(
+		&self, outpoint: OutPoint, feerate_sat_per_kwu: u32,
+	) -> anyhow::Result<()>;
+	/// Un-abandon outputs whose recorded refusal feerate exceeds the
+	/// current one — rates fell enough to retry.
+	fn revisit_abandoned_spendable_outputs(
+		&self, channel_id: &str, current_feerate_sat_per_kwu: u32,
+	) -> anyhow::Result<()>;
+
+	/// Record a claimable output the channel monitor announced (a
+	/// `ClaimableAwaitingConfirmations` balance of `amount_sat`): an output
+	/// that will, once its best block advances past the maturity height,
+	/// drop from the monitor's balances and enqueue a `SpendableOutputs`
+	/// event whose descriptor the node's background event handler
+	/// persists. Called BEFORE every
+	/// monitor best-block advance, so each output is captured while its
+	/// balance is still reported; idempotent per (channel, amount) — the
+	/// same balance is observed on every tick of the CSV window, and a
+	/// reorg re-announces it at a fresh maturity height but the same amount.
+	fn record_expected_maturity(
+		&self, channel_id: &str, amount_sat: u64,
+	) -> anyhow::Result<()>;
+	/// How many distinct claimable outputs the monitor has ever announced
+	/// for the channel: the number of `SpendableOutputs` descriptors that
+	/// MUST be persisted before an empty claim view can be trusted as
+	/// terminal (a matured output drops from the balances before the
+	/// event handler persists its descriptor, so an empty view alone does
+	/// not prove the claim was handled).
+	fn count_expected_maturities(&self, channel_id: &str) -> anyhow::Result<u64>;
 
 	fn upsert_channel_close_event(&self, event: &ChannelCloseEventRecord) -> anyhow::Result<()>;
+	/// Every captured close event for the channel — a reorg recovery must
+	/// be able to re-read captures the exit already consumed.
+	fn channel_close_events(&self, channel_id: &str)
+		-> anyhow::Result<Vec<ChannelCloseEventRecord>>;
+
 	/// Atomically lock the input VTXO under the action's id and write the
 	/// action's initial checkpoint — one transaction, so no window exists
 	/// where either half is visible without the other (a checkpointed
@@ -194,6 +250,23 @@ pub trait ChannelNodeStore: Send + Sync + 'static {
 	/// (logged by the caller).
 	fn observe_channel_close(&self, channel_id: &str, reason: &str) -> anyhow::Result<()>;
 
+	/// Atomically start a channel exit — one transaction: compare-and-set
+	/// the channel record `ready -> exiting`, insert the exit entry (the
+	/// initial state plus the channel payload in its own column), and
+	/// create the pending movement linked to both. Retry contract: a
+	/// record already `exiting` with its entry present reuses them (the
+	/// existing movement id is returned, `created` false); any other
+	/// state refuses rather than resurrecting.
+	fn initiate_channel_exit(
+		&self, channel_id: &str, entry: &StoredExit,
+	) -> anyhow::Result<(crate::movement::MovementId, bool)>;
+
+	/// The atomic inverse, valid only before the bridge broadcast (the
+	/// caller checks the exit state): remove the exit entry, cancel its
+	/// movement, restore the record `exiting -> ready`. Idempotent — a
+	/// repeat on an already-canceled exit is a no-op.
+	fn cancel_channel_exit(&self, channel_id: &str, vtxo_id: VtxoId) -> anyhow::Result<()>;
+
 	/// Durably capture `ChannelPending`'s establishment context BEFORE
 	/// the event is acknowledged — the funding redeem script exists only
 	/// in that event, and the open must adopt the channel across a crash
@@ -208,6 +281,17 @@ pub trait ChannelNodeStore: Send + Sync + 'static {
 	fn delete_channel_establishment_by_channel_id(
 		&self, channel_id: &str,
 	) -> anyhow::Result<()>;
+}
+
+/// One persisted spendable output of a channel, with its active sweep
+/// attempt when one exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpendableOutputRow {
+	pub outpoint: OutPoint,
+	pub descriptor: Vec<u8>,
+	pub sweep_txid: Option<Txid>,
+	pub sweep_tx: Option<Vec<u8>>,
+	pub abandoned: bool,
 }
 
 /// The durable capture of LDK's `ChannelPending` event for an open.

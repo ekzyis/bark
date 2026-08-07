@@ -7,11 +7,18 @@ pub use self::package::{
 	ChildTransactionInfo, ExitCpfpRequest, ExitTransactionPackage, FeeInfo, RbfRequirement,
 	TransactionInfo,
 };
+pub mod channel;
+
+pub use self::channel::{
+	ChannelBroadcast, ChannelExitDriver, ChannelExitPayload, ChannelPendingClaim,
+	ObtainedCommitment,
+};
 pub use self::error::ExitError;
 pub use self::states::{
 	ExitTx, ExitTxStatus, ExitTxOrigin, ExitStartState, ExitProcessingState, ExitAwaitingDeltaState,
 	ExitClaimableState, ExitClaimInProgressState, ExitClaimedState, ExitVtxoAlreadySpentState,
-	ExitCanceledState,
+	ExitCanceledState, ChannelSweepEntry, ChannelSweepKind, ExitChannelBridgeState,
+	ExitChannelCommitmentState, ExitChannelSweptState, ExitChannelClaimedState,
 };
 
 use std::fmt;
@@ -45,6 +52,16 @@ pub enum ExitState {
 	/// ancestor transactions may already be on-chain. The VTXO is untouched and stays spendable,
 	/// so a new exit can be started later.
 	Canceled(ExitCanceledState),
+	/// Channel exit: the bridge is being broadcast, fee-bumped and confirmed. Channel exits
+	/// never occupy the generic post-delta states — this replaces `Claimable` onward.
+	ChannelBridge(ExitChannelBridgeState),
+	/// Channel exit: a commitment transaction is being confirmed and its outputs swept.
+	ChannelCommitment(ExitChannelCommitmentState),
+	/// Channel exit: every known sweep confirmed — a recovering terminal that re-validates its
+	/// block hashes each tick and demotes on reorg.
+	ChannelSwept(ExitChannelSweptState),
+	/// Channel exit terminal: everything finality-deep; evidence retained, bytes dropped.
+	ChannelClaimed(ExitChannelClaimedState),
 }
 
 /// A flat, data-free discriminator for [ExitState]. Useful for filtering exits by state without
@@ -63,6 +80,10 @@ pub enum ExitStateKind {
 	Claimed,
 	VtxoAlreadySpent,
 	Canceled,
+	ChannelBridge,
+	ChannelCommitment,
+	ChannelSwept,
+	ChannelClaimed,
 }
 
 impl ExitStateKind {
@@ -76,6 +97,10 @@ impl ExitStateKind {
 		ExitStateKind::Claimed,
 		ExitStateKind::VtxoAlreadySpent,
 		ExitStateKind::Canceled,
+		ExitStateKind::ChannelBridge,
+		ExitStateKind::ChannelCommitment,
+		ExitStateKind::ChannelSwept,
+		ExitStateKind::ChannelClaimed,
 	];
 
 	/// List of the states in which an exit is still live and actionable.
@@ -85,6 +110,11 @@ impl ExitStateKind {
 		ExitStateKind::AwaitingDelta,
 		ExitStateKind::Claimable,
 		ExitStateKind::ClaimInProgress,
+		ExitStateKind::ChannelBridge,
+		ExitStateKind::ChannelCommitment,
+		// A recovering terminal: it must reload and keep re-validating its
+		// confirmations until they are finality-deep.
+		ExitStateKind::ChannelSwept,
 	];
 
 	/// List of the states in which an exit is finished and will never progress again. A canceled
@@ -93,6 +123,7 @@ impl ExitStateKind {
 		ExitStateKind::Claimed,
 		ExitStateKind::VtxoAlreadySpent,
 		ExitStateKind::Canceled,
+		ExitStateKind::ChannelClaimed,
 	];
 
 	/// The stable string tag for this kind. It matches [ExitState]'s serde `type` discriminator,
@@ -108,6 +139,10 @@ impl ExitStateKind {
 			ExitStateKind::Claimed => "claimed",
 			ExitStateKind::VtxoAlreadySpent => "vtxo-already-spent",
 			ExitStateKind::Canceled => "canceled",
+			ExitStateKind::ChannelBridge => "channel-bridge",
+			ExitStateKind::ChannelCommitment => "channel-commitment",
+			ExitStateKind::ChannelSwept => "channel-swept",
+			ExitStateKind::ChannelClaimed => "channel-claimed",
 		}
 	}
 }
@@ -130,6 +165,10 @@ impl ExitState {
 			ExitState::Claimed(_) => ExitStateKind::Claimed,
 			ExitState::VtxoAlreadySpent(_) => ExitStateKind::VtxoAlreadySpent,
 			ExitState::Canceled(_) => ExitStateKind::Canceled,
+			ExitState::ChannelBridge(_) => ExitStateKind::ChannelBridge,
+			ExitState::ChannelCommitment(_) => ExitStateKind::ChannelCommitment,
+			ExitState::ChannelSwept(_) => ExitStateKind::ChannelSwept,
+			ExitState::ChannelClaimed(_) => ExitStateKind::ChannelClaimed,
 		}
 	}
 
@@ -219,6 +258,11 @@ impl ExitState {
 			ExitState::Start(_) => true,
 			ExitState::Processing(_) => true,
 			ExitState::AwaitingDelta(_) => true,
+			// The channel tail is pending until the true terminal — the
+			// recovering terminal included (it can still demote).
+			ExitState::ChannelBridge(_) => true,
+			ExitState::ChannelCommitment(_) => true,
+			ExitState::ChannelSwept(_) => true,
 			_ => false,
 		}
 	}
@@ -259,6 +303,13 @@ impl ExitState {
 			},
 			ExitState::AwaitingDelta(_) => true,
 			ExitState::ClaimInProgress(_) => true,
+			ExitState::ChannelBridge(s) => s.confirmed.is_none(),
+			ExitState::ChannelCommitment(s) => {
+				s.confirmed.is_none()
+					|| s.sweeps.iter().any(|sweep| sweep.confirmed.is_none())
+			},
+			// Awaiting finality depth; still confirmation-bound.
+			ExitState::ChannelSwept(_) => true,
 			_ => false,
 		}
 	}
@@ -291,6 +342,14 @@ impl ExitState {
 			ExitState::Claimed(_) => true,
 			ExitState::VtxoAlreadySpent(_) => false,
 			ExitState::Canceled(_) => false,
+			// Channel exits reach these states only past a confirmed
+			// genesis chain; the reconcile branches on the channel payload
+			// before any store access, so these arms are defensive — a
+			// channel exit never drives a wallet-store state flip.
+			ExitState::ChannelBridge(_) => true,
+			ExitState::ChannelCommitment(_) => true,
+			ExitState::ChannelSwept(_) => true,
+			ExitState::ChannelClaimed(_) => true,
 		}
 	}
 }
@@ -345,8 +404,14 @@ mod test {
 	}
 
 	/// One [ExitState] per variant, for tests that need to cover the whole enum.
-	fn all_states() -> [ExitState; 8] {
+	fn all_states() -> [ExitState; 12] {
 		let block_ref = BlockRef { height: 1, hash: bitcoin::BlockHash::all_zeros() };
+		let dummy_tx = bitcoin::Transaction {
+			version: bitcoin::transaction::Version(3),
+			lock_time: bitcoin::absolute::LockTime::ZERO,
+			input: vec![],
+			output: vec![],
+		};
 		[
 			ExitState::new_start(1),
 			ExitState::new_processing(1, [txid(1)]),
@@ -356,6 +421,34 @@ mod test {
 			ExitState::new_claimed(1, txid(1), block_ref),
 			ExitState::new_vtxo_already_spent(1),
 			ExitState::new_canceled(1),
+			ExitState::ChannelBridge(ExitChannelBridgeState {
+				tip_height: 1, bridge_txid: txid(1), confirmed: Some(block_ref),
+			}),
+			ExitState::ChannelCommitment(ExitChannelCommitmentState {
+				tip_height: 1,
+				commitment_txid: txid(1),
+				commitment_tx: dummy_tx.clone(),
+				confirmed: None,
+				sweeps: vec![ChannelSweepEntry {
+					txid: txid(2),
+					tx: dummy_tx.clone(),
+					kind: ChannelSweepKind::ToLocal,
+					confirmed: None,
+				}],
+			}),
+			ExitState::ChannelSwept(ExitChannelSweptState {
+				tip_height: 1,
+				commitment_txid: txid(1),
+				commitment_tx: dummy_tx,
+				commitment_confirmed: block_ref,
+				sweeps: vec![],
+			}),
+			ExitState::ChannelClaimed(ExitChannelClaimedState {
+				tip_height: 1,
+				commitment: (txid(1), block_ref),
+				sweeps: vec![(txid(2), block_ref)],
+				claimed_sat: 1_000,
+			}),
 		]
 	}
 
@@ -421,6 +514,10 @@ mod test {
 			ExitStateKind::Claimed => {},
 			ExitStateKind::VtxoAlreadySpent => {},
 			ExitStateKind::Canceled => {},
+			ExitStateKind::ChannelBridge => {},
+			ExitStateKind::ChannelCommitment => {},
+			ExitStateKind::ChannelSwept => {},
+			ExitStateKind::ChannelClaimed => {},
 		}
 
 		// Every state's kind appears in ALL exactly once.
@@ -439,7 +536,8 @@ mod test {
 				kind,
 				ExitStateKind::Claimed
 				| ExitStateKind::VtxoAlreadySpent
-				| ExitStateKind::Canceled,
+				| ExitStateKind::Canceled
+				| ExitStateKind::ChannelClaimed,
 			);
 			assert_eq!(
 				ExitStateKind::LIVE_STATES.contains(&kind), live,

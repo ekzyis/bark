@@ -199,7 +199,7 @@ pub struct SettledLightningReceive {
 /// `StoredExit` is a lightweight data transfer object tailored for storage backends. It captures
 /// the VTXO ID, the current state, the full history of the unilateral exit, and a pointer
 /// back to the pending movement that records this exit.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredExit {
 	/// Identifier of the VTXO being exited.
 	pub vtxo_id: VtxoId,
@@ -210,6 +210,11 @@ pub struct StoredExit {
 	/// The movement that records this exit. `None` for exits created before
 	/// movement tracking was wired up.
 	pub movement_id: Option<MovementId>,
+	/// The channel exit payload, present exactly when this exit unrolls a
+	/// channel-funding VTXO (which the wallet store refuses by design —
+	/// this payload is what hydrates every VTXO load instead). Stored in
+	/// its own column; state updates never touch it.
+	pub channel_data: Option<crate::exit::ChannelExitPayload>,
 }
 
 impl StoredExit {
@@ -220,6 +225,7 @@ impl StoredExit {
 			state: exit.state().clone(),
 			history: exit.history().clone(),
 			movement_id: exit.movement_id(),
+			channel_data: exit.channel_data().cloned(),
 		}
 	}
 }

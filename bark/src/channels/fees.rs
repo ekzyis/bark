@@ -27,6 +27,11 @@ impl CachedFeeEstimator {
 	pub fn update(&self, sat_per_kw: u32) {
 		self.sat_per_kw.store(sat_per_kw.max(FLOOR_SAT_PER_KW), Ordering::Relaxed);
 	}
+
+	/// The current cached rate, for callers outside LDK's trait.
+	pub fn current_sat_per_kw(&self) -> u32 {
+		self.sat_per_kw.load(Ordering::Relaxed)
+	}
 }
 
 impl FeeEstimator for CachedFeeEstimator {

@@ -60,6 +60,13 @@ impl ProgressStep {
 			ExitState::Claimed(_) => ProgressStep::Done,
 			ExitState::VtxoAlreadySpent(_) => ProgressStep::Done,
 			ExitState::Canceled(_) => ProgressStep::Done,
+			// Channel states are tick-driven: confirmations and sweeps
+			// arrive with blocks or node events, never from re-running the
+			// step in a tight loop.
+			ExitState::ChannelBridge(_) => ProgressStep::Done,
+			ExitState::ChannelCommitment(_) => ProgressStep::Done,
+			ExitState::ChannelSwept(_) => ProgressStep::Done,
+			ExitState::ChannelClaimed(_) => ProgressStep::Done,
 		}
 	}
 }
@@ -83,6 +90,16 @@ pub(crate) struct ProgressContext<'a> {
 	pub exit_txids: &'a Vec<Txid>,
 	pub wallet: &'a Wallet,
 	pub tx_manager: &'a mut ExitTransactionManager,
+	/// Present exactly when this exit unrolls a channel: the persisted
+	/// payload plus the driver seam to the channel node. Generic states
+	/// ignore it entirely.
+	pub channel: Option<ChannelProgressContext<'a>>,
+}
+
+/// The channel half of a progressing exit's context.
+pub(crate) struct ChannelProgressContext<'a> {
+	pub payload: &'a crate::exit::ChannelExitPayload,
+	pub driver: &'a dyn crate::exit::ChannelExitDriver,
 }
 
 impl<'a> ProgressContext<'a> {

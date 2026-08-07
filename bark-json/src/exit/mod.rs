@@ -9,6 +9,7 @@ use crate::exit::states::{
 	ExitAwaitingDeltaState, ExitProcessingState, ExitClaimInProgressState, ExitClaimableState,
 	ExitClaimedState, ExitStartState, ExitTx, ExitVtxoAlreadySpentState, ExitCanceledState,
 };
+use crate::primitives::BlockRef;
 
 /// A utility type to wrap ExitState children so they can be easily serialized. This also helps with
 /// debugging a lot!
@@ -24,6 +25,66 @@ pub enum ExitState {
 	Claimed(ExitClaimedState),
 	VtxoAlreadySpent(ExitVtxoAlreadySpentState),
 	Canceled(ExitCanceledState),
+	ChannelBridge(ExitChannelBridgeState),
+	ChannelCommitment(ExitChannelCommitmentState),
+	ChannelSwept(ExitChannelSweptState),
+	ChannelClaimed(ExitChannelClaimedState),
+}
+
+/// A channel exit's bridge state: broadcasting and confirming the bridge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitChannelBridgeState {
+	pub tip_height: u32,
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub bridge_txid: bitcoin::Txid,
+	pub confirmed: Option<BlockRef>,
+}
+
+/// One sweep of a channel exit's commitment state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ChannelSweep {
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub txid: bitcoin::Txid,
+	pub kind: String,
+	pub confirmed: Option<BlockRef>,
+}
+
+/// A channel exit's commitment state: confirming the commitment and
+/// sweeping its outputs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitChannelCommitmentState {
+	pub tip_height: u32,
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub commitment_txid: bitcoin::Txid,
+	pub confirmed: Option<BlockRef>,
+	pub sweeps: Vec<ChannelSweep>,
+}
+
+/// A channel exit with everything swept, awaiting finality depth.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitChannelSweptState {
+	pub tip_height: u32,
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub commitment_txid: bitcoin::Txid,
+	pub commitment_confirmed: BlockRef,
+	pub sweeps: Vec<ChannelSweep>,
+}
+
+/// A completed channel exit: everything finality-deep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(ToSchema))]
+pub struct ExitChannelClaimedState {
+	pub tip_height: u32,
+	#[cfg_attr(feature = "utoipa", schema(value_type = String))]
+	pub commitment_txid: bitcoin::Txid,
+	pub commitment_confirmed: BlockRef,
+	pub sweeps: Vec<ChannelSweep>,
+	/// The total value the sweeps delivered, in sat.
+	pub claimed_sat: u64,
 }
 
 impl From<bark::exit::ExitState> for ExitState {
@@ -62,7 +123,57 @@ impl From<bark::exit::ExitState> for ExitState {
 			bark::exit::ExitState::Canceled(s) => ExitState::Canceled(
 				ExitCanceledState { tip_height: s.tip_height },
 			),
+			bark::exit::ExitState::ChannelBridge(s) => ExitState::ChannelBridge(
+				ExitChannelBridgeState {
+					tip_height: s.tip_height,
+					bridge_txid: s.bridge_txid,
+					confirmed: s.confirmed.map(Into::into),
+				},
+			),
+			bark::exit::ExitState::ChannelCommitment(s) => ExitState::ChannelCommitment(
+				ExitChannelCommitmentState {
+					tip_height: s.tip_height,
+					commitment_txid: s.commitment_txid,
+					confirmed: s.confirmed.map(Into::into),
+					sweeps: s.sweeps.into_iter().map(channel_sweep).collect(),
+				},
+			),
+			bark::exit::ExitState::ChannelSwept(s) => ExitState::ChannelSwept(
+				ExitChannelSweptState {
+					tip_height: s.tip_height,
+					commitment_txid: s.commitment_txid,
+					commitment_confirmed: s.commitment_confirmed.into(),
+					sweeps: s.sweeps.into_iter().map(channel_sweep).collect(),
+				},
+			),
+			bark::exit::ExitState::ChannelClaimed(s) => ExitState::ChannelClaimed(
+				ExitChannelClaimedState {
+					tip_height: s.tip_height,
+					commitment_txid: s.commitment.0,
+					commitment_confirmed: s.commitment.1.into(),
+					claimed_sat: s.claimed_sat,
+					sweeps: s.sweeps.into_iter()
+						.map(|(txid, block)| ChannelSweep {
+							txid,
+							kind: "confirmed".to_owned(),
+							confirmed: Some(block.into()),
+						})
+						.collect(),
+				},
+			),
 		}
+	}
+}
+
+fn channel_sweep(sweep: bark::exit::ChannelSweepEntry) -> ChannelSweep {
+	ChannelSweep {
+		txid: sweep.txid,
+		kind: match sweep.kind {
+			bark::exit::ChannelSweepKind::ToLocal => "to-local".to_owned(),
+			bark::exit::ChannelSweepKind::StaticPayment => "static-payment".to_owned(),
+			bark::exit::ChannelSweepKind::Justice => "justice".to_owned(),
+		},
+		confirmed: sweep.confirmed.map(Into::into),
 	}
 }
 
@@ -80,6 +191,10 @@ pub enum ExitStateKind {
 	Claimed,
 	VtxoAlreadySpent,
 	Canceled,
+	ChannelBridge,
+	ChannelCommitment,
+	ChannelSwept,
+	ChannelClaimed,
 }
 
 impl From<bark::exit::ExitStateKind> for ExitStateKind {
@@ -93,6 +208,10 @@ impl From<bark::exit::ExitStateKind> for ExitStateKind {
 			bark::exit::ExitStateKind::Claimed => ExitStateKind::Claimed,
 			bark::exit::ExitStateKind::VtxoAlreadySpent => ExitStateKind::VtxoAlreadySpent,
 			bark::exit::ExitStateKind::Canceled => ExitStateKind::Canceled,
+			bark::exit::ExitStateKind::ChannelBridge => ExitStateKind::ChannelBridge,
+			bark::exit::ExitStateKind::ChannelCommitment => ExitStateKind::ChannelCommitment,
+			bark::exit::ExitStateKind::ChannelSwept => ExitStateKind::ChannelSwept,
+			bark::exit::ExitStateKind::ChannelClaimed => ExitStateKind::ChannelClaimed,
 		}
 	}
 }
@@ -108,6 +227,10 @@ impl std::fmt::Display for ExitStateKind {
 			ExitStateKind::Claimed => "claimed",
 			ExitStateKind::VtxoAlreadySpent => "vtxo-already-spent",
 			ExitStateKind::Canceled => "canceled",
+			ExitStateKind::ChannelBridge => "channel-bridge",
+			ExitStateKind::ChannelCommitment => "channel-commitment",
+			ExitStateKind::ChannelSwept => "channel-swept",
+			ExitStateKind::ChannelClaimed => "channel-claimed",
 		};
 		f.write_str(s)
 	}

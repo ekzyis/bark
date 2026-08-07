@@ -1202,7 +1202,8 @@ impl Wallet {
 					.context("fetching the tip block")?
 					.context("tip block unknown to the chain source")?
 					.header;
-				node.advance_chain_view(&tip_header, tip.height);
+				node.advance_chain_view(&tip_header, tip.height)
+					.context("re-establishing the channel node's chain view")?;
 				Some(Arc::new(node))
 			},
 			None => None,
@@ -1254,6 +1255,24 @@ impl Wallet {
 	/// Returns the config used to create/load the bark [Wallet].
 	pub fn config(&self) -> &Config {
 		&self.inner.config
+	}
+
+	/// The stored unilateral-exit entry for a VTXO, if one exists.
+	pub async fn exit_entry(
+		&self, vtxo_id: &VtxoId,
+	) -> anyhow::Result<Option<crate::persist::models::StoredExit>> {
+		self.inner.db.get_exit_vtxo_entry(vtxo_id).await
+	}
+
+	/// The channel exit driver on a build without the channels feature:
+	/// always an error — a channel exit checkpoint can only come from a
+	/// channels-enabled build, and progressing it without the node would
+	/// be progressing blind.
+	#[cfg(not(feature = "channels"))]
+	pub(crate) fn channel_exit_driver(
+		&self,
+	) -> anyhow::Result<Arc<dyn crate::exit::ChannelExitDriver>> {
+		anyhow::bail!("this build has no channel support; enable the `channels` feature")
 	}
 
 	/// Retrieves the [WalletProperties] of the current bark [Wallet].

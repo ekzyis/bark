@@ -10,3 +10,18 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [profile.ci-merge-train]
 slow-timeout = { period = "60s", terminate-after = 5 }
 retries = 3
+
+# The channel exit e2e drive a real CSV maturity plus a deep finality
+# horizon (~250 blocks against live bitcoind), so they legitimately run
+# for several minutes; the override applies to every profile.
+[[profile.default.overrides]]
+filter = 'test(channel_unilateral_exit_end_to_end) | test(channel_exit_recovers_from_commitment_reorg) | test(mixed_exits_and_second_channel_stays_open)'
+slow-timeout = { period = "120s", terminate-after = 8 }
+
+[[profile.ci.overrides]]
+filter = 'test(channel_unilateral_exit_end_to_end) | test(channel_exit_recovers_from_commitment_reorg) | test(mixed_exits_and_second_channel_stays_open)'
+slow-timeout = { period = "120s", terminate-after = 8 }
+
+[[profile.ci-merge-train.overrides]]
+filter = 'test(channel_unilateral_exit_end_to_end) | test(channel_exit_recovers_from_commitment_reorg) | test(mixed_exits_and_second_channel_stays_open)'
+slow-timeout = { period = "120s", terminate-after = 8 }

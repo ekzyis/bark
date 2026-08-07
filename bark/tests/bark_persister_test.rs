@@ -227,6 +227,8 @@ impl BarkPersister for Dummy {
 				}),
 				history: Vec::<ExitState>::new(),
 				movement_id: None,
+			
+				channel_data: None,
 			}
 		]))
 	}

@@ -33,8 +33,6 @@ use ark::arkoor::package::ArkoorPackageBuilder;
 use ark::vtxo::Full;
 #[cfg(feature = "channels")]
 use bitcoin::hashes::hex::DisplayHex;
-#[cfg(feature = "channels")]
-use bitcoin::hashes::Hash;
 
 #[cfg(feature = "channels")]
 use crate::Wallet;
@@ -733,6 +731,7 @@ async fn run_cosign(
 		funding_redeem_script: funding_redeem_script.to_bytes(),
 		pinned_exit_delta: input.exit_delta(),
 		pinned_max_vtxo_exit_depth: open.pinned_max_vtxo_exit_depth,
+		pinned_claim_slack: open.pinned_claim_slack,
 		expiry_height: input.expiry_height(),
 		scid: None,
 		state: crate::channels::persist::ChannelRecordState::Cosigned,

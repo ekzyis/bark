@@ -29,7 +29,7 @@ use bitcoin::consensus::encode::serialize as serialize_tx;
 use bitcoin::hashes::hex::DisplayHex;
 use bitcoin::secp256k1::rand;
 use bitcoin::{FeeRate, Network};
-use log::{debug, error, info, warn};
+use log::{debug, error, info, trace, warn};
 use tokio_util::sync::CancellationToken;
 
 use lightning::chain::BestBlock;
@@ -115,9 +115,16 @@ pub struct ChannelNode {
 	fee_estimator: Arc<CachedFeeEstimator>,
 	logger: NodeLogger,
 	stash: Arc<EstablishmentStash>,
+	/// True only while [`ChannelNode::run_driver`] is actually running —
+	/// set on entry, cleared on return. An uncancelled stop token does
+	/// NOT prove the driver runs (a freshly loaded node, or manual-sync
+	/// mode where the daemon never spawns it, leaves it dormant), and a
+	/// dormant driver persists no monitor events — so channel-exit
+	/// progress must gate on THIS, not just the token.
+	driver_running: Arc<std::sync::atomic::AtomicBool>,
 	/// Cancelled to stop the driver — by daemon shutdown, or by a failed
-	/// monitor persist (the node fails closed rather than signing over
-	/// state that is not durably backed).
+	/// monitor/descriptor/close persist (the node fails closed rather
+	/// than running over state that is not durably backed).
 	stop: CancellationToken,
 }
 
@@ -217,6 +224,7 @@ impl ChannelNode {
 		Ok(ChannelNode {
 			handles, store, fee_estimator, logger, stop,
 			stash: Arc::new(EstablishmentStash::default()),
+			driver_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 		})
 	}
 
@@ -373,13 +381,45 @@ impl ChannelNode {
 		);
 	}
 
+	/// Snapshots every monitor's announced maturities into the durable
+	/// expectation ledger. MUST run before any monitor best-block advance:
+	/// the local monitor only matures an output — dropping its balance and
+	/// enqueuing the `SpendableOutputs` event whose descriptor a later
+	/// drain persists — when we feed it the crossing block, so a
+	/// pre-advance snapshot observes every maturity at least once while its
+	/// balance is still reported. Failing to persist a maturity is fatal:
+	/// the exit would later mistake an unrecorded, matured-but-undrained
+	/// output for an empty claim view and finalize before sweeping it, so
+	/// the caller fails closed.
+	fn snapshot_expected_maturities(&self) -> anyhow::Result<()> {
+		use lightning::chain::channelmonitor::Balance;
+		for channel_id in self.handles.chain_monitor.list_monitors() {
+			let monitor = match self.handles.chain_monitor.get_monitor(channel_id) {
+				Ok(monitor) => monitor,
+				Err(()) => continue,
+			};
+			let chan_hex = channel_id.0.as_hex().to_string();
+			for balance in monitor.get_claimable_balances() {
+				if let Balance::ClaimableAwaitingConfirmations { amount_satoshis, .. } = balance {
+					self.store().record_expected_maturity(&chan_hex, amount_satoshis)
+						.context("recording an announced maturity")?;
+				}
+			}
+		}
+		Ok(())
+	}
+
 	/// Re-establishes the node's chain view at the current tip. Called
 	/// after load (before the driver runs) and safe any time: a fresh
 	/// build is already at the tip and the call no-ops.
-	pub(crate) fn advance_chain_view(&self, tip_header: &bitcoin::block::Header, tip_height: u32) {
+	pub(crate) fn advance_chain_view(
+		&self, tip_header: &bitcoin::block::Header, tip_height: u32,
+	) -> anyhow::Result<()> {
 		use lightning::chain::Confirm;
+		self.snapshot_expected_maturities()?;
 		self.handles.channel_manager.best_block_updated(tip_header, tip_height);
 		self.handles.chain_monitor.best_block_updated(tip_header, tip_height);
+		Ok(())
 	}
 
 	/// Whether a channel monitor exists for `channel_id` and watches the
@@ -404,15 +444,17 @@ impl ChannelNode {
 		&self, anchor_header: &bitcoin::block::Header, anchor_height: u32, tx_index: u32,
 		signed_bridge: &bitcoin::Transaction, tip_header: &bitcoin::block::Header,
 		tip_height: u32,
-	) {
+	) -> anyhow::Result<()> {
 		use lightning::chain::Confirm;
 		let txdata = [(tx_index as usize, signed_bridge)];
 		self.handles.channel_manager
 			.transactions_confirmed(anchor_header, &txdata, anchor_height);
 		self.handles.chain_monitor
 			.transactions_confirmed(anchor_header, &txdata, anchor_height);
+		self.snapshot_expected_maturities()?;
 		self.handles.channel_manager.best_block_updated(tip_header, tip_height);
 		self.handles.chain_monitor.best_block_updated(tip_header, tip_height);
+		Ok(())
 	}
 
 	/// The node's identity on the BOLT peer network.
@@ -421,9 +463,22 @@ impl ChannelNode {
 	}
 
 	/// The token that stops the driver; cancelled internally when a
-	/// monitor persist fails (the node fails closed).
+	/// monitor or descriptor/close persist fails (the node fails closed).
 	pub fn stop_token(&self) -> CancellationToken {
 		self.stop.clone()
+	}
+
+	/// Whether the node is healthy enough for a channel exit to progress:
+	/// its driver is actually RUNNING (not merely constructed — a dormant
+	/// node in manual-sync mode, or one whose driver crashed, persists no
+	/// monitor events) AND it has not stopped itself over a failed
+	/// persist. The exit's terminal accounting reads the
+	/// descriptors/close events the driver durably captures, so a
+	/// not-running or stopped node makes the exit fail closed (retryable)
+	/// until a live driver is back.
+	pub(crate) fn is_healthy(&self) -> bool {
+		self.driver_running.load(std::sync::atomic::Ordering::SeqCst)
+			&& !self.stop.is_cancelled()
 	}
 
 	/// Refreshes the cached fee estimate LDK reads; called from the
@@ -431,6 +486,7 @@ impl ChannelNode {
 	pub fn update_fee_rate(&self, rate: FeeRate) {
 		self.fee_estimator.update(rate.to_sat_per_kwu().try_into().unwrap_or(u32::MAX));
 	}
+
 
 	/// Runs the node's background driver (event processing, timer ticks,
 	/// manager persistence) until [`Self::stop_token`] is cancelled.
@@ -441,6 +497,7 @@ impl ChannelNode {
 	/// no longer be trusted to match its memory, so it must not be run
 	/// again (the daemon's entry guard enforces that).
 	pub async fn run_driver(&self) {
+		use std::sync::atomic::Ordering;
 		let handler = make_event_handler(
 			self.store.clone(),
 			self.handles.channel_manager.clone(),
@@ -449,6 +506,10 @@ impl ChannelNode {
 		);
 		let manager_store: bark_channels::driver::ManagerStore =
 			Arc::new(NodeManagerStore::new(self.store.clone()));
+		// Mark the driver live for the whole run: `is_healthy` — which
+		// gates channel-exit progress — requires this, so an exit never
+		// advances against a dormant node whose events nothing drains.
+		self.driver_running.store(true, Ordering::SeqCst);
 		let res = bark_channels::driver::run(
 			manager_store,
 			handler,
@@ -458,6 +519,7 @@ impl ChannelNode {
 			self.logger.clone(),
 			self.stop.clone(),
 		).await;
+		self.driver_running.store(false, Ordering::SeqCst);
 		match res {
 			Ok(()) => info!("channel node driver stopped"),
 			Err(e) => {
@@ -590,9 +652,15 @@ async fn handle_event(
 					outpoint, &bytes, channel_id.as_deref(),
 				) {
 					error!(
-						"persisting spendable output {} failed: {:#}; replaying",
+						"persisting spendable output {} failed: {:#}; stopping the node",
 						outpoint, e,
 					);
+					// Fail closed: LDK drops this output from the monitor's
+					// claimable balances the moment it emits the event, so a
+					// persistently-lost descriptor would let an exit reach
+					// terminal without it. Stopping the node fails the exit
+					// closed (its progress is health-gated) until recovery.
+					stop.cancel();
 					return Err(ReplayEvent());
 				}
 				info!("captured spendable channel output {}", outpoint);
@@ -605,6 +673,37 @@ async fn handle_event(
 			package_target_feerate_sat_per_1000_weight, commitment_tx,
 			commitment_tx_fee_satoshis, anchor_descriptor, pending_htlcs,
 		}) => {
+			// The capture's identities must be internally consistent
+			// BEFORE anything durable happens: the commitment txid is
+			// computed from the bytes (not trusted), and when a channel
+			// record exists its counterparty must match the event's — a
+			// mismatch is structural corruption, so the node fails closed
+			// with the event unconsumed rather than persisting a lie.
+			{
+				let chan_hex = channel_id.0.as_hex().to_string();
+				match store.get_channel_record(&chan_hex) {
+					Ok(Some(record))
+						if record.counterparty_node_id
+							!= counterparty_node_id.to_string() =>
+					{
+						error!(
+							"channel {}: close event names counterparty {} but the \
+							record says {}; stopping the node",
+							chan_hex, counterparty_node_id, record.counterparty_node_id,
+						);
+						stop.cancel();
+						return Err(ReplayEvent());
+					},
+					Ok(_) => {},
+					Err(e) => {
+						error!(
+							"loading channel record {} failed: {:#}; replaying",
+							chan_hex, e,
+						);
+						return Err(ReplayEvent());
+					},
+				}
+			}
 			// The complete payload is captured durably before ack; the
 			// exit machinery owns fee attachment and broadcast from there.
 			// LDK may re-emit for the same claim with fresher fee figures:
@@ -630,9 +729,12 @@ async fn handle_event(
 				},
 				Err(e) => {
 					error!(
-						"persisting channel-close claim {} failed: {:#}; replaying",
+						"persisting channel-close claim {} failed: {:#}; stopping the node",
 						record.claim_id, e,
 					);
+					// Fail closed: the exit obtains its commitment from this
+					// capture, so a persistently-lost one must not pass silently.
+					stop.cancel();
 					Err(ReplayEvent())
 				},
 			}
@@ -714,6 +816,320 @@ async fn handle_event(
 			debug!("channel node event (no action): {:?}", other);
 			Ok(())
 		},
+	}
+}
+
+/// The exit machine's driver over the embedded node — the implementation
+/// of the exit crate's LDK-free seam. Durability lives in the exit state,
+/// the channel record, and the node's durable queues; this type only
+/// moves data between them and the live node.
+pub(crate) struct NodeExitDriver {
+	node: Arc<ChannelNode>,
+	chain: Arc<crate::chain::ChainSource>,
+	onchain: Option<Arc<tokio::sync::RwLock<dyn crate::onchain::OnchainWalletTrait>>>,
+}
+
+impl NodeExitDriver {
+	/// The sweep destination: a fresh address from the on-chain wallet.
+	async fn sweep_destination(&self) -> anyhow::Result<bitcoin::ScriptBuf> {
+		let onchain = self.onchain.as_ref()
+			.context("sweeping a channel exit requires an on-chain wallet")?;
+		let address = onchain.write().await.address().await
+			.context("deriving a sweep destination")?;
+		Ok(address.script_pubkey())
+	}
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+impl crate::exit::ChannelExitDriver for NodeExitDriver {
+	async fn feed_confirmation(
+		&self, _channel_id: &str, tx: &bitcoin::Transaction, header: bitcoin::block::Header,
+		height: bitcoin_ext::BlockHeight, tx_index: u32,
+	) -> anyhow::Result<()> {
+		use lightning::chain::Confirm;
+		let txdata = [(tx_index as usize, tx)];
+		self.node.handles.channel_manager.transactions_confirmed(&header, &txdata, height);
+		self.node.handles.chain_monitor.transactions_confirmed(&header, &txdata, height);
+		Ok(())
+	}
+
+	async fn feed_unconfirmation(
+		&self, _channel_id: &str, txid: bitcoin::Txid,
+	) -> anyhow::Result<()> {
+		use lightning::chain::Confirm;
+		self.node.handles.channel_manager.transaction_unconfirmed(&txid);
+		self.node.handles.chain_monitor.transaction_unconfirmed(&txid);
+		Ok(())
+	}
+
+	async fn obtain_commitment(
+		&self, channel_id: &str, _funding_txid: bitcoin::Txid,
+	) -> anyhow::Result<Option<crate::exit::ObtainedCommitment>> {
+		// The durable close-event capture is the commitment source: its
+		// bytes came off the live monitor at emission time, never a
+		// pre-close snapshot. (A counterparty commitment cannot currently
+		// reach the chain — the server's broadcaster captures and never
+		// relays — so `Theirs` stays structurally supported but
+		// unobtainable here until a counterparty can actually broadcast.)
+		let captures = self.node.store().channel_close_events(channel_id)
+			.context("loading close-event captures")?;
+		if let Some(capture) = captures.last() {
+			let tx: bitcoin::Transaction =
+				bitcoin::consensus::encode::deserialize(&capture.commitment_tx)
+					.context("undecodable captured commitment")?;
+			return Ok(Some(crate::exit::ObtainedCommitment::Ours(tx)));
+		}
+
+		// No capture yet: force-close (idempotent — LDK errors on an
+		// already-closed channel, which we ignore) and wait for the
+		// handler's durable capture.
+		let record = self.node.store().get_channel_record(channel_id)?
+			.context("no channel record for the exiting channel")?;
+		let counterparty: bitcoin::secp256k1::PublicKey =
+			record.counterparty_node_id.parse()
+				.context("corrupt counterparty in the channel record")?;
+		let ldk_channel_id = {
+			let decoded = <Vec<u8> as bitcoin::hashes::hex::FromHex>::from_hex(channel_id)
+				.ok().filter(|b| b.len() == 32)
+				.context("corrupt channel id")?;
+			let mut bytes = [0u8; 32];
+			bytes.copy_from_slice(&decoded);
+			lightning::ln::types::ChannelId(bytes)
+		};
+		match self.node.handles.channel_manager.force_close_broadcasting_latest_txn(
+			&ldk_channel_id, &counterparty, "unilateral exit".to_owned(),
+		) {
+			Ok(()) => info!("channel {}: force-close initiated for the exit", channel_id),
+			// The only benign refusal: LDK no longer knows the channel —
+			// it already closed, and the monitor regenerates the bump
+			// event (and with it the capture) after any restart, so
+			// pending is eventually consistent.
+			Err(lightning::util::errors::APIError::ChannelUnavailable { err }) => debug!(
+				"channel {}: force-close says unavailable ({}); its close event \
+				capture is pending",
+				channel_id, err,
+			),
+			Err(e) => error!(
+				"channel {}: force-close failed unexpectedly: {:?}; retrying next tick",
+				channel_id, e,
+			),
+		}
+		Ok(None)
+	}
+
+	async fn pump(
+		&self, channel_id: &str, tip: bitcoin_ext::BlockHeight,
+	) -> anyhow::Result<Vec<crate::exit::ChannelBroadcast>> {
+		use lightning::chain::Confirm;
+
+		// Keep the node's chain view current — sweep timers (CSV
+		// maturities) only fire as the best block advances. Snapshot the
+		// monitor's announced maturities into the durable expectation
+		// ledger FIRST: the advance may mature an output, dropping its
+		// balance and enqueuing a descriptor the terminal check cannot yet
+		// see, so the ledger must capture it while it is still reported.
+		let tip_ref = self.chain.tip_ref().await.context("chain tip")?;
+		// Advance only when the tip has genuinely moved past the node's
+		// current best block (and is not racing ahead of the exit's synced
+		// view). The monitor matures outputs only on a real advance, so
+		// snapshotting balances and re-feeding the header on every pump — the
+		// daemon drives far more often than blocks are mined — is wasted work
+		// that contends with the driver for the monitor lock.
+		let current_best = self.node.handles.channel_manager.current_best_block().height;
+		if tip_ref.height > current_best && tip_ref.height <= tip + 1 {
+			let tip_header = self.chain.block(tip_ref.hash).await
+				.context("fetching the tip block")?
+				.context("tip block unknown to the chain source")?
+				.header;
+			self.node.snapshot_expected_maturities()?;
+			self.node.handles.channel_manager.best_block_updated(&tip_header, tip_ref.height);
+			self.node.handles.chain_monitor.best_block_updated(&tip_header, tip_ref.height);
+		}
+		// The monitor's events (SpendableOutputs, close bumps) are drained
+		// and persisted solely by the node's background driver — the single
+		// reliable owner. A synchronous drain here would silently no-op
+		// under LDK's per-monitor `is_processing_pending_events` guard when
+		// the driver holds it, so it is not attempted. The exit's terminal
+		// accounting instead requires a persisted descriptor for every
+		// maturity the ledger recorded (so an output that matured but whose
+		// descriptor the driver has not yet persisted still blocks
+		// terminal) and fails closed if the driver stopped over a persist
+		// failure.
+
+		// The current fee estimate governs both new sweeps and revisiting
+		// abandoned ones (rates fell enough to retry).
+		let feerate = self.node.fee_estimator.current_sat_per_kw();
+		self.node.store().revisit_abandoned_spendable_outputs(channel_id, feerate)
+			.context("revisiting abandoned outputs")?;
+
+		// The channel's matured outputs: exactly ONE sweep attempt per
+		// output, built through LDK's own spender (correct nSequence and
+		// witness, fee paid from the swept value itself — no anchor, no
+		// CPFP), persisted and returned verbatim on every later pump so
+		// the exit re-broadcasts the SAME txid rather than a competing
+		// one. An output that cannot cover its own claim fee is abandoned
+		// (kept for audit, un-abandoned when rates fall); an immature CSV
+		// just retries next tick. Sweeps are NOT the LDK broadcast queue's
+		// business — that queue is LDK-originated transactions (the
+		// force-closed commitment, latent justice), which the exit
+		// obtains from the durable close capture, not the queue.
+		let mut sweeps = Vec::new();
+		for row in self.node.store().channel_spendable_outputs(channel_id)? {
+			if row.abandoned {
+				continue;
+			}
+			let descriptor = {
+				use lightning::util::ser::Readable;
+				let mut cursor = std::io::Cursor::new(row.descriptor.as_slice());
+				match lightning::sign::SpendableOutputDescriptor::read(&mut cursor) {
+					Ok(descriptor) => descriptor,
+					Err(e) => {
+						error!("undecodable spendable output {}: {:?}", row.outpoint, e);
+						continue;
+					},
+				}
+			};
+			// The sweep's kind is the descriptor's own shape: our
+			// commitment's delayed output, or our balance on a counterparty
+			// commitment.
+			let sweep_kind = match &descriptor {
+				lightning::sign::SpendableOutputDescriptor::DelayedPaymentOutput(_) =>
+					crate::exit::ChannelSweepKind::ToLocal,
+				lightning::sign::SpendableOutputDescriptor::StaticPaymentOutput(_)
+				| lightning::sign::SpendableOutputDescriptor::StaticOutput { .. } =>
+					crate::exit::ChannelSweepKind::StaticPayment,
+			};
+			if let (Some(txid), Some(tx_bytes)) = (row.sweep_txid, &row.sweep_tx) {
+				// The active attempt, returned verbatim.
+				match bitcoin::consensus::encode::deserialize::<bitcoin::Transaction>(tx_bytes) {
+					Ok(tx) => sweeps.push(crate::exit::ChannelBroadcast {
+						txid, tx, sweep_kind,
+					}),
+					Err(e) => error!("undecodable stored sweep attempt {}: {}", txid, e),
+				}
+				continue;
+			}
+			// The uneconomical floor: a claim spends ~150 vB; an output
+			// below its own claim fee cannot pay for itself standalone.
+			let descriptor_value = match &descriptor {
+				lightning::sign::SpendableOutputDescriptor::StaticOutput { output, .. } =>
+					output.value,
+				lightning::sign::SpendableOutputDescriptor::DelayedPaymentOutput(d) =>
+					d.output.value,
+				lightning::sign::SpendableOutputDescriptor::StaticPaymentOutput(d) =>
+					d.output.value,
+			};
+			let claim_fee_sat = (feerate as u64) * 150 * 4 / 1000;
+			if descriptor_value.to_sat() <= claim_fee_sat {
+				info!(
+					"channel {}: output {} ({}) cannot cover its claim fee at {} sat/kW; \
+					abandoning until rates fall",
+					channel_id, row.outpoint, descriptor_value, feerate,
+				);
+				self.node.store().mark_spendable_output_abandoned(row.outpoint, feerate)
+					.context("abandoning an uneconomical output")?;
+				continue;
+			}
+			use lightning::sign::OutputSpender;
+			let destination = self.sweep_destination().await?;
+			let sweep = self.node.handles.keys_manager.spend_spendable_outputs(
+				&[&descriptor],
+				Vec::new(),
+				destination,
+				feerate,
+				None,
+				&crate::SECP,
+			);
+			match sweep {
+				Ok(tx) => {
+					let txid = tx.compute_txid();
+					let bytes = bitcoin::consensus::encode::serialize(&tx);
+					// Persisted as the active attempt so a crash re-uses
+					// the SAME transaction rather than deriving a
+					// competing one at a fresh destination.
+					//
+					// The attempt is fixed at this feerate and rebroadcast
+					// verbatim — there is no RBF/rebuild path, an accepted
+					// residual: a `to_local` sweep spends the user's own
+					// delayed output, which has no competing spender once
+					// its CSV matures, so a stale-but-nonzero fee only
+					// makes it confirm slowly, never lose funds.
+					self.node.store().set_spendable_output_attempt(row.outpoint, txid, &bytes)
+						.context("persisting the sweep attempt")?;
+					debug!("channel {}: built sweep {} of {}", channel_id, txid, row.outpoint);
+					sweeps.push(crate::exit::ChannelBroadcast {
+						txid, tx, sweep_kind,
+					});
+				},
+				Err(()) => {
+					// Not yet mature at this height; retried next tick.
+					trace!("channel {}: output {} not sweepable yet", channel_id, row.outpoint);
+				},
+			}
+		}
+
+		Ok(sweeps)
+	}
+
+	async fn healthy(&self) -> bool {
+		self.node.is_healthy()
+	}
+
+	async fn reset_sweep_attempts(&self, channel_id: &str) -> anyhow::Result<()> {
+		self.node.store().reset_spendable_output_attempts(channel_id)
+	}
+
+	async fn expected_maturity_count(&self, channel_id: &str) -> anyhow::Result<u64> {
+		self.node.store().count_expected_maturities(channel_id)
+	}
+
+	async fn pending_claims(
+		&self, channel_id: &str,
+	) -> anyhow::Result<Vec<crate::exit::ChannelPendingClaim>> {
+		use lightning::chain::channelmonitor::Balance;
+		let ldk_channel_id = {
+			let decoded = <Vec<u8> as bitcoin::hashes::hex::FromHex>::from_hex(channel_id)
+				.ok().filter(|b| b.len() == 32)
+				.context("corrupt channel id")?;
+			let mut bytes = [0u8; 32];
+			bytes.copy_from_slice(&decoded);
+			lightning::ln::types::ChannelId(bytes)
+		};
+		// The union: the live monitor's view (opaque, no outpoint, but
+		// self-clearing once its claim confirms) plus EVERY persisted
+		// descriptor for the channel, each carrying its outpoint. The
+		// monitor knows of a maturing output before any descriptor exists;
+		// the descriptor outlives the monitor balance. Abandoned
+		// descriptors are INCLUDED — "abandoned" suppresses sweep attempts
+		// (see pump), never terminal accounting. Swept-ness is not read
+		// here: the exit state subtracts descriptor outpoints its confirmed
+		// sweeps spend, so the terminal decision rests only on durable
+		// state, never a mutable swept flag.
+		let mut claims = Vec::new();
+		if let Ok(monitor) = self.node.handles.chain_monitor.get_monitor(ldk_channel_id) {
+			claims.extend(monitor.get_claimable_balances().into_iter().map(|balance| {
+				let claimable_height = match &balance {
+					Balance::ClaimableAwaitingConfirmations {
+						confirmation_height, ..
+					} => Some(*confirmation_height),
+					_ => None,
+				};
+				crate::exit::ChannelPendingClaim {
+					amount: bitcoin::Amount::from_sat(balance.claimable_amount_satoshis()),
+					claimable_height,
+					outpoint: None,
+				}
+			}));
+		}
+		for row in self.node.store().channel_spendable_outputs(channel_id)? {
+			claims.push(crate::exit::ChannelPendingClaim {
+				amount: bitcoin::Amount::ZERO,
+				claimable_height: None,
+				outpoint: Some(row.outpoint),
+			});
+		}
+		Ok(claims)
 	}
 }
 
@@ -994,7 +1410,7 @@ impl crate::Wallet {
 			.header;
 		node.feed_bridge_confirmation(
 			&anchor_header, height, tx_index, &bridge, &tip_header, tip.height,
-		);
+		).context("feeding the bridge confirmation")?;
 		node.store().mark_channel_confirmation_fed(chan_hex)
 			.context("marking the confirmation fed")?;
 		info!(
@@ -1039,6 +1455,230 @@ impl crate::Wallet {
 			}
 		}
 		Ok(())
+	}
+
+	/// The recovery half of the exit's terminal bookkeeping: a crash
+	/// landing after `ChannelClaimed` persisted but before the record and
+	/// movement flipped leaves an `exiting` record whose exit entry is
+	/// terminal — and terminal entries never reload into live tracking,
+	/// so nothing would ever finish them. Level-triggered from the
+	/// records instead: re-run every tick until both flip.
+	pub(crate) async fn reconcile_channel_exits(&self) -> anyhow::Result<()> {
+		let Some(node) = self.inner.channels.as_ref() else {
+			return Ok(());
+		};
+		for record in node.store().list_channel_records()? {
+			// Both halves are level-triggered: an `exiting` record with a
+			// terminal entry still needs closing, and a `closed` record
+			// may still carry a pending movement (a crash between the two
+			// flips in either reconcile).
+			if record.state != persist::ChannelRecordState::Exiting
+				&& record.state != persist::ChannelRecordState::Closed
+			{
+				continue;
+			}
+			let Some(entry) =
+				self.inner.db.get_exit_vtxo_entry(&record.backing_vtxo_id).await?
+			else {
+				continue;
+			};
+			let crate::exit::ExitState::ChannelClaimed(state) = &entry.state else {
+				continue;
+			};
+			info!(
+				"channel {}: its exit is terminal but the record is still exiting; 				closing it",
+				record.channel_id,
+			);
+			if record.state == persist::ChannelRecordState::Exiting {
+				node.store().set_channel_record_state(
+					&record.channel_id,
+					&[persist::ChannelRecordState::Exiting],
+					persist::ChannelRecordState::Closed,
+				)?;
+			}
+			if let Some(movement_id) = entry.movement_id {
+				let movement = self.inner.db.get_movement_by_id(movement_id).await?;
+				if movement.status == crate::movement::MovementStatus::Pending {
+					let update = crate::movement::update::MovementUpdate::new()
+						.effective_balance(
+							bitcoin::SignedAmount::from_sat(state.claimed_sat as i64),
+						);
+					self.inner.movements.finish_movement_with_update(
+						movement_id,
+						crate::movement::MovementStatus::Successful,
+						update,
+					).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// The deadline trigger: any `ready` channel whose remaining lifetime
+	/// reaches the exit-possibility floor (pinned at open: max exit depth
+	/// + exit delta + claim slack) plus the wallet's expiry lead starts
+	/// its unilateral exit — waiting longer risks consuming the
+	/// bridge-confirmation budget and losing the whole VTXO. Until the
+	/// cooperative close exists this is the only rung; it becomes the
+	/// fall-through once one does.
+	pub async fn maintain_channel_deadlines(&self) -> anyhow::Result<()> {
+		let Some(node) = self.inner.channels.as_ref() else {
+			return Ok(());
+		};
+		let records = node.store().list_channel_records()?;
+		if records.is_empty() {
+			return Ok(());
+		}
+		let tip = self.inner.chain.tip().await?;
+		let lead = self.config().vtxo_refresh_expiry_threshold;
+		for record in records {
+			if record.state != persist::ChannelRecordState::Ready {
+				continue;
+			}
+			let floor = record.pinned_max_vtxo_exit_depth as u32
+				+ record.pinned_exit_delta as u32
+				+ record.pinned_claim_slack as u32;
+			if record.expiry_height.saturating_sub(tip) <= floor + lead {
+				warn!(
+					"channel {} expires at {} (tip {}, floor {} + lead {}); starting 					its unilateral exit",
+					record.channel_id, record.expiry_height, tip, floor, lead,
+				);
+				if let Err(e) = self.start_channel_exit(&record.channel_id).await {
+					warn!(
+						"deadline exit of channel {} failed (retried next tick): {:#}",
+						record.channel_id, e,
+					);
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// Starts the unilateral exit of a channel: the whole off-chain scope
+	/// unrolls on-chain — genesis chain, then (after the exit delta) the
+	/// bridge, then a commitment and its sweeps. The record must be
+	/// `ready`; the initiation is atomic (record flip + exit entry +
+	/// movement) and a retry reuses the existing exit.
+	///
+	/// The exit-fee check warns rather than refuses — an exit must never
+	/// be blocked on a warning; an underfunded exit stalls and resumes
+	/// when funds appear.
+	pub async fn start_channel_exit(&self, channel_id: &str) -> anyhow::Result<()> {
+		use ark::ProtocolEncoding;
+		let node = self.channel_node()?;
+		let record = node.store().get_channel_record(channel_id)?
+			.context("no such channel")?;
+
+		if let Err(e) = self.check_channel_exit_reserve(record.pinned_max_vtxo_exit_depth).await {
+			warn!(
+				"starting the exit of channel {} with an underfunded fee reserve 				(it will stall until funds appear): {:#}",
+				channel_id, e,
+			);
+		}
+
+		// The payload is the record, reshaped for the exit machine; the
+		// pinned delta must match the bridge bytes it gates.
+		let bridge: bitcoin::Transaction =
+			bitcoin::consensus::encode::deserialize(&record.bridge_tx)
+				.context("undecodable bridge in the channel record")?;
+		anyhow::ensure!(
+			bridge.input[0].sequence
+				== bitcoin::Sequence::from_height(record.pinned_exit_delta),
+			"the record's pinned exit delta {} does not match the bridge input sequence {}",
+			record.pinned_exit_delta, bridge.input[0].sequence,
+		);
+		let backing = <ark::Vtxo<ark::vtxo::Full>>::deserialize(&record.backing_vtxo)
+			.context("undecodable backing VTXO in the channel record")?;
+		let payload = crate::exit::ChannelExitPayload {
+			channel_id: record.channel_id.clone(),
+			pinned_exit_delta: record.pinned_exit_delta,
+			bridge_tx: record.bridge_tx.clone(),
+			bridge_signature: record.bridge_signature.clone(),
+			signed_chain: vec![record.backing_vtxo.clone()],
+			vtxo: record.backing_vtxo.clone(),
+			cooperative_close: None,
+		};
+
+		let tip = self.inner.chain.tip().await?;
+		let entry = crate::persist::models::StoredExit {
+			vtxo_id: backing.id(),
+			state: crate::exit::ExitState::new_start(tip),
+			history: vec![],
+			movement_id: None,
+			channel_data: Some(payload),
+		};
+
+		// The compound initiation and the adoption into live tracking both
+		// run under the exit write lock, so a concurrent generic
+		// cancellation cannot act on the exit between its creation and its
+		// adoption (the start/cancel TOCTOU).
+		let store = node.store().clone();
+		let channel_id_owned = channel_id.to_owned();
+		let backing_id = backing.id();
+		let db = self.inner.db.clone();
+		self.inner.exit.start_channel_exit(backing_id, async move {
+			let (movement_id, created) =
+				store.initiate_channel_exit(&channel_id_owned, &entry)?;
+			info!(
+				"channel {}: exit {} (movement {})",
+				channel_id_owned,
+				if created { "initiated" } else { "resumed" },
+				movement_id,
+			);
+			// On resume the entry may already carry a later state — reload
+			// it rather than the fresh Start the initiation was handed.
+			db.get_exit_vtxo_entry(&backing_id).await?
+				.context("the initiated exit entry is missing")
+		}).await?;
+		Ok(())
+	}
+
+	/// Cancels a channel exit while nothing channel-committing has been
+	/// broadcast: the exit entry is removed, its movement canceled, and
+	/// the record restored to `ready` — the channel is simply open again.
+	/// Refused from the bridge broadcast onward (no un-broadcast exists).
+	pub async fn cancel_channel_exit(&self, channel_id: &str) -> anyhow::Result<()> {
+		let node = self.channel_node()?;
+		let record = node.store().get_channel_record(channel_id)?
+			.context("no such channel")?;
+		let vtxo_id = record.backing_vtxo_id;
+
+		// Under the exit lock: the state re-check excludes concurrent
+		// progress ticks, the compound SQL inverse (entry + movement +
+		// record in one transaction) runs first, and the exit then leaves
+		// live tracking and the transaction manager.
+		let store = node.store().clone();
+		let channel_id_owned = channel_id.to_owned();
+		self.inner.exit.cancel_channel_exit(vtxo_id, move || {
+			store.cancel_channel_exit(&channel_id_owned, vtxo_id)
+		}).await?;
+		info!("channel {}: exit canceled; the channel is open again", channel_id);
+		Ok(())
+	}
+
+	/// The exit machine's driver over the embedded node; errors when the
+	/// node is not enabled (a channel exit cannot progress without it —
+	/// it resumes when the node is back).
+	pub(crate) fn channel_exit_driver(
+		&self,
+	) -> anyhow::Result<Arc<dyn crate::exit::ChannelExitDriver>> {
+		let node = self.channel_node()?;
+		// Fail closed on an unhealthy node: its background driver is the
+		// sole durable capturer of the descriptors and close events the
+		// exit's terminal accounting depends on, so a stopped node (a
+		// failed persist cancelled its token) must not let the exit
+		// progress. This is retryable — the exit resumes when a fresh
+		// node instance comes back healthy.
+		anyhow::ensure!(
+			node.is_healthy(),
+			"the channel node has stopped (a persist failed); the exit cannot \
+			progress safely until it recovers",
+		);
+		Ok(Arc::new(NodeExitDriver {
+			node: node.clone(),
+			chain: self.inner.chain.clone(),
+			onchain: self.inner.onchain.clone(),
+		}))
 	}
 
 	/// Keeps the BOLT transport to the server's channel node alive while

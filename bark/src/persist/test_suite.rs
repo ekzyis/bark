@@ -1054,6 +1054,8 @@ mod exit {
 			state: ExitState::Start(crate::exit::ExitStartState { tip_height: 100 }),
 			history: vec![],
 			movement_id: None,
+		
+			channel_data: None,
 		};
 
 		let ra = a.store_exit_vtxo_entry(&entry).await;
@@ -1141,6 +1143,8 @@ mod exit {
 			state: ExitState::Processing(processing),
 			history: vec![ExitState::Start(crate::exit::ExitStartState { tip_height: 100 })],
 			movement_id: None,
+		
+			channel_data: None,
 		};
 
 		a.store_exit_vtxo_entry(&entry).await.expect("a: store processing entry");
@@ -1170,12 +1174,16 @@ mod exit {
 				state: ExitState::Start(crate::exit::ExitStartState { tip_height: 100 }),
 				history: vec![],
 				movement_id: None,
+			
+				channel_data: None,
 			},
 			StoredExit {
 				vtxo_id: canceled_id,
 				state: ExitState::new_canceled(150),
 				history: vec![ExitState::Start(crate::exit::ExitStartState { tip_height: 100 })],
 				movement_id: None,
+			
+				channel_data: None,
 			},
 		];
 		for entry in &entries {
