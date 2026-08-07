@@ -101,7 +101,7 @@ impl rpc::server::MailboxService for crate::Server {
 			self::badarg!("too many vtxos, max is {}", MAX_NB_MAILBOX_ARKOOR_VTXOS);
 		}
 
-		let vtxos = req.vtxos.into_iter()
+		let vtxos: Vec<Vtxo> = req.vtxos.into_iter()
 			.map(|v| Vtxo::from_bytes(v))
 			.collect::<Result<Vec<_>, _>>()?;
 		if vtxos.is_empty() {
@@ -109,6 +109,11 @@ impl rpc::server::MailboxService for crate::Server {
 		}
 
 		let blinded_mailbox_id = BlindedMailboxIdentifier::from_bytes(&req.blinded_id.as_slice())?;
+		// htlc vtxos have no single owner key, so they can't be routed to a
+		// pubkey-keyed mailbox (user_pubkey() would panic on them)
+		if let Some(v) = vtxos.iter().find(|v| v.policy().as_htlc().is_some()) {
+			self::badarg!("vtxo {} has an htlc policy which cannot be posted to a mailbox", v.id());
+		}
 		// should all have same pubkey
 		let vtxo_pubkey = vtxos[0].user_pubkey();
 		if !vtxos.iter().skip(1).all(|v| v.user_pubkey() == vtxo_pubkey) {
