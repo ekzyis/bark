@@ -110,6 +110,23 @@ pub struct ArkInfo {
 	/// NOT attempt a channel open against a server that does not advertise
 	/// support.
 	pub supports_channels: bool,
+
+	/// The BOLT node id of the server's channel node. Present iff
+	/// [Self::supports_channels].
+	pub channel_node_id: Option<PublicKey>,
+
+	/// Addresses at which the server's channel node accepts BOLT peer
+	/// connections, `host:port`. Populated from operator configuration —
+	/// the bound listen address is not dialable in general. May be empty
+	/// even when [Self::supports_channels]; a client cannot open a
+	/// channel without one.
+	pub channel_addresses: Vec<String>,
+
+	/// The server's CLTV claim slack (blocks): the admission bound on
+	/// how close to a channel VTXO's expiry an obligation may sit.
+	/// Present iff [Self::supports_channels]; clients use the advertised
+	/// value in open-time runway checks, never a local default.
+	pub channel_claim_slack: Option<BlockDelta>,
 }
 
 /// Request for the creation of an vtxo.

@@ -263,7 +263,7 @@ impl rpc::server::ArkService for Server {
 		req: tonic::Request<protos::ArkoorPackageCosignRequest>,
 	) -> Result<tonic::Response<protos::ArkoorPackageCosignResponse>, tonic::Status> {
 		let request = ArkoorPackageCosignRequest::try_from(req.into_inner())
-			.context("Failed to parse request")?;
+			.badarg("failed to parse request")?;
 
 		let response = self.cosign_oor(request).await.to_status()?;
 		Ok(tonic::Response::new(response.into()))

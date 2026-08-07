@@ -3217,6 +3217,31 @@
           "supports_channels"
         ],
         "properties": {
+          "channel_addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses at which the server's channel node accepts BOLT peer\nconnections, `host:port`. May be empty even when\n`supports_channels`; a client cannot open a channel without one."
+          },
+          "channel_claim_slack": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/u16",
+                "description": "The server's CLTV claim slack (blocks): the admission bound on\nhow close to a channel VTXO's expiry an obligation may sit.\nPresent iff `supports_channels`."
+              }
+            ]
+          },
+          "channel_node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The BOLT node id of the server's channel node. Present iff\n`supports_channels`."
+          },
           "fees": {
             "$ref": "#/components/schemas/FeeSchedule",
             "description": "The fee schedule outlining any fees that must be paid to interact with the Ark server."

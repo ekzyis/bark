@@ -72,6 +72,40 @@ impl fmt::Display for NotFound {
 
 impl StdError for NotFound {}
 
+/// An error type to add context to anyhow to indicate the request lost a
+/// benign concurrency race (for example the chain view advanced during an
+/// admission check) and can be retried as-is. Mapped to
+/// `tonic::Code::Aborted`, the canonical "concurrency conflict, retry"
+/// code — never to be used for anything the client must change first.
+pub struct RetryableConflict {
+	context: Box<dyn fmt::Display + Send + Sync + 'static>,
+}
+
+impl RetryableConflict {
+	pub fn new(context: impl fmt::Display + Send + Sync + 'static) -> RetryableConflict {
+		RetryableConflict {
+			context: Box::new(context),
+		}
+	}
+}
+
+impl fmt::Debug for RetryableConflict {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		fmt::Display::fmt(self, f)
+	}
+}
+
+impl fmt::Display for RetryableConflict {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		// Transparent: the tag changes the gRPC code, never the message —
+		// the retry texts predate the tag and stay byte-identical for any
+		// client matching on them.
+		fmt::Display::fmt(&self.context, f)
+	}
+}
+
+impl StdError for RetryableConflict {}
+
 /// An error indicating that one or more specific input VTXOs cannot be used,
 /// for instance because they have already been spent or exited. It carries the
 /// offending identifiers so that a client can drop exactly those inputs and
@@ -137,6 +171,16 @@ macro_rules! not_found {
 	};
 }
 pub(crate) use not_found;
+
+/// Create an anyhow::Result::Err tagged with [RetryableConflict].
+macro_rules! retryable_conflict {
+	($($arg:tt)*) => {
+		Err($crate::anyhow::Error::from(
+			$crate::error::RetryableConflict::new(format!($($arg)*)),
+		))
+	};
+}
+pub(crate) use retryable_conflict;
 
 
 /// Extension trait for adding bark-server-specific error info.

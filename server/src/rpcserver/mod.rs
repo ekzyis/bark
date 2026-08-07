@@ -15,7 +15,7 @@ use tracing::trace;
 
 use server_rpc::{pver, RequestExt};
 
-use crate::error::{BadArgument, NotFound, UnusableInputs};
+use crate::error::{BadArgument, NotFound, RetryableConflict, UnusableInputs};
 
 
 /// The minimum protocol version supported by the server.
@@ -72,6 +72,10 @@ impl ToStatus for anyhow::Error {
 			tonic::Status::with_metadata(tonic::Code::InvalidArgument, format!("{:#}", self), metadata)
 		} else if let Some(_) = self.downcast_ref::<BadArgument>() {
 			tonic::Status::invalid_argument(format!("{:#}", self))
+		} else if let Some(_) = self.downcast_ref::<RetryableConflict>() {
+			// A benign concurrency race; the client retries the same
+			// request. Aborted is the canonical code for exactly this.
+			tonic::Status::aborted(format!("{:#}", self))
 		} else {
 			if RPC_RICH_ERRORS.load(atomic::Ordering::Relaxed) {
 				tonic::Status::internal(format!("{:#}", self))

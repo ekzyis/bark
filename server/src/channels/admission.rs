@@ -244,10 +244,11 @@ impl Server {
 			// `chain_lock` no scan can be running, and the marker re-check
 			// proves none ran since the screens above.
 			let _chain = subsystem.lock_chain().await;
-			anyhow::ensure!(
-				subsystem.scan_epoch() == epoch_at_screen,
-				"the chain view changed during admission; retry",
-			);
+			if subsystem.scan_epoch() != epoch_at_screen {
+				return crate::error::retryable_conflict!(
+					"the chain view changed during admission; retry",
+				);
+			}
 			self.db.write(async move |t| {
 				let Some(row) = t.get_channel_state_locked(&channel_id_hex).await? else {
 					// A concurrent close or reap won the row lock and the

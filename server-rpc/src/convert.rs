@@ -164,6 +164,9 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
 			supports_channels: v.supports_channels,
+			channel_node_id: v.channel_node_id.map(|k| k.serialize().to_vec()),
+			channel_addresses: v.channel_addresses,
+			channel_claim_slack: v.channel_claim_slack.map(|d| d as u32),
 		}
 	}
 }
@@ -201,6 +204,20 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
 				.map_err(|_| "invalid max_vtxo_exit_depth")?,
 			supports_channels: v.supports_channels,
+			channel_node_id: v.channel_node_id
+				.map(|k| {
+					// Exactly the 33-byte compressed form BOLT node ids use;
+					// from_slice alone would also admit 65-byte uncompressed.
+					if k.len() != 33 {
+						return Err(ConvertError::from("invalid channel node id"));
+					}
+					PublicKey::from_slice(&k).map_err(|_| "invalid channel node id".into())
+				})
+				.transpose()?,
+			channel_addresses: v.channel_addresses,
+			channel_claim_slack: v.channel_claim_slack
+				.map(|d| check_block_delta(d).map_err(|_| "invalid channel_claim_slack"))
+				.transpose()?,
 		})
 	}
 }
@@ -832,6 +849,9 @@ mod test {
 			fees: None,
 			max_vtxo_exit_depth: 5,
 			supports_channels: false,
+			channel_node_id: None,
+			channel_addresses: vec![],
+			channel_claim_slack: None,
 			max_offboard_inputs: 10,
 		}
 	}
@@ -868,7 +888,7 @@ mod test {
 
 	#[test]
 	fn ark_info_rejects_u32_max_delta() {
-		// Pre-MR a u32 value above u16::MAX would have failed try_into; verify
+		// Previously a u32 value above u16::MAX would have failed try_into; verify
 		// the new validator still rejects values that exceed the policy bound.
 		let mut proto = baseline_ark_info_proto();
 		proto.htlc_expiry_delta = u32::MAX;
@@ -1020,6 +1040,9 @@ mod test {
 			fees: ark::fees::FeeSchedule::default(),
 			max_vtxo_exit_depth: 5,
 			supports_channels: false,
+			channel_node_id: None,
+			channel_addresses: vec![],
+			channel_claim_slack: None,
 		};
 
 		let proto = protos::ArkInfo::from(info.clone());
@@ -1029,5 +1052,61 @@ mod test {
 		let mut proto = proto;
 		proto.supports_channels = true;
 		assert!(ark::ArkInfo::try_from(proto).unwrap().supports_channels);
+	}
+
+	#[test]
+	fn ark_info_channel_discovery_roundtrip() {
+		let keypair = test_keypair();
+		let mut info = baseline_channel_info(keypair.public_key());
+		info.supports_channels = true;
+		info.channel_node_id = Some(keypair.public_key());
+		info.channel_addresses = vec!["ark.example:9735".to_owned()];
+		info.channel_claim_slack = Some(18);
+
+		let proto = protos::ArkInfo::from(info.clone());
+		let back = ark::ArkInfo::try_from(proto).unwrap();
+		assert_eq!(back.channel_node_id, Some(keypair.public_key()));
+		assert_eq!(back.channel_addresses, vec!["ark.example:9735".to_owned()]);
+		assert_eq!(back.channel_claim_slack, Some(18));
+
+		// A malformed node id is a conversion error, not a silent drop.
+		let mut bad = protos::ArkInfo::from(info.clone());
+		bad.channel_node_id = Some(vec![2; 5]);
+		assert!(ark::ArkInfo::try_from(bad).is_err());
+
+		// A 65-byte uncompressed key is a valid secp point but not the
+		// 33-byte compressed form BOLT node ids use: refused.
+		let mut uncompressed = protos::ArkInfo::from(info);
+		uncompressed.channel_node_id =
+			Some(keypair.public_key().serialize_uncompressed().to_vec());
+		assert!(ark::ArkInfo::try_from(uncompressed).is_err());
+	}
+
+	fn baseline_channel_info(pk: PublicKey) -> ark::ArkInfo {
+		#[allow(deprecated)]
+		ark::ArkInfo {
+			network: bitcoin::Network::Regtest,
+			server_pubkey: pk,
+			mailbox_pubkey: pk,
+			round_interval: Duration::from_secs(60),
+			nb_round_nonces: 1,
+			vtxo_exit_delta: 12,
+			vtxo_expiry_delta: 100,
+			htlc_send_expiry_delta: 100,
+			htlc_expiry_delta: 6,
+			max_vtxo_amount: None,
+			required_board_confirmations: 1,
+			max_user_invoice_cltv_delta: 50,
+			min_board_amount: Amount::ZERO,
+			offboard_feerate: FeeRate::from_sat_per_kwu(250),
+			max_offboard_inputs: 10,
+			ln_receive_anti_dos_required: false,
+			fees: ark::fees::FeeSchedule::default(),
+			max_vtxo_exit_depth: 5,
+			supports_channels: false,
+			channel_node_id: None,
+			channel_addresses: vec![],
+			channel_claim_slack: None,
+		}
 	}
 }

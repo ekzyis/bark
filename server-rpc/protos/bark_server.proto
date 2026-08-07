@@ -113,7 +113,22 @@ message ArkInfo {
 	// Whether the server supports Lightning-channel VTXOs.
 	bool supports_channels = 21;
 
-	// last index: 21
+	// The BOLT node id of the server's channel node (33 bytes). Present
+	// iff supports_channels.
+	optional bytes channel_node_id = 22;
+	// Addresses at which the server's channel node accepts BOLT peer
+	// connections, `host:port`. Populated from operator configuration —
+	// the bound listen address is not dialable in general. May be empty
+	// even when supports_channels; a client cannot open a channel
+	// without one.
+	repeated string channel_addresses = 23;
+	// The server's CLTV claim slack (blocks), the admission bound on how
+	// close to expiry an obligation may sit. Present iff
+	// supports_channels; clients use the advertised value in open-time
+	// runway checks, never a local default.
+	optional uint32 channel_claim_slack = 24;
+
+	// last index: 24
 }
 
 message OffboardFeeRateResponse {

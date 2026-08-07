@@ -275,6 +275,7 @@ impl Server {
 
 	#[allow(deprecated)] // offboard_feerate kept for old clients
 	pub fn ark_info(&self) -> ark::ArkInfo {
+		let channels_config = self.config.channels.enabled();
 		ark::ArkInfo {
 			network: self.config.network,
 			server_pubkey: self.server_pubkey,
@@ -294,7 +295,12 @@ impl Server {
 			ln_receive_anti_dos_required: self.config.ln_receive_anti_dos_required,
 			fees: self.config.fees.clone(),
 			max_vtxo_exit_depth: self.config.max_vtxo_exit_depth,
-			supports_channels: self.config.channels.enabled().is_some(),
+			supports_channels: channels_config.is_some(),
+			channel_node_id: self.channels().map(|c| c.node_id()),
+			channel_addresses: channels_config
+				.map(|c| c.advertise_addresses.clone())
+				.unwrap_or_default(),
+			channel_claim_slack: channels_config.map(|c| c.cltv_claim_slack),
 		}
 	}
 
@@ -1133,10 +1139,11 @@ impl Server {
 			None => None,
 		};
 		if let Some((subsystem, epoch)) = &channel_ctx {
-			anyhow::ensure!(
-				subsystem.scan_epoch() == *epoch,
-				"the chain view changed during registration; retry",
-			);
+			if subsystem.scan_epoch() != *epoch {
+				return crate::error::retryable_conflict!(
+					"the chain view changed during registration; retry",
+				);
+			}
 		}
 		self.db.write(async move |t| {
 			for vtxo in &channel_vtxos {

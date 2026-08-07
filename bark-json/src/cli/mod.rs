@@ -80,6 +80,21 @@ pub struct ArkInfo {
 	pub max_offboard_inputs: usize,
 	/// Whether the server supports Lightning-channel VTXOs
 	pub supports_channels: bool,
+	/// The BOLT node id of the server's channel node. Present iff
+	/// `supports_channels`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
+	pub channel_node_id: Option<PublicKey>,
+	/// Addresses at which the server's channel node accepts BOLT peer
+	/// connections, `host:port`. May be empty even when
+	/// `supports_channels`; a client cannot open a channel without one.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub channel_addresses: Vec<String>,
+	/// The server's CLTV claim slack (blocks): the admission bound on
+	/// how close to a channel VTXO's expiry an obligation may sit.
+	/// Present iff `supports_channels`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub channel_claim_slack: Option<BlockDelta>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -113,6 +128,9 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			max_offboard_inputs: v.max_offboard_inputs,
 			supports_channels: v.supports_channels,
+			channel_node_id: v.channel_node_id,
+			channel_addresses: v.channel_addresses.clone(),
+			channel_claim_slack: v.channel_claim_slack,
 		}
 	}
 }
@@ -520,6 +538,9 @@ mod test {
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
 				max_offboard_inputs: j.max_offboard_inputs,
 				supports_channels: j.supports_channels,
+				channel_node_id: j.channel_node_id,
+				channel_addresses: j.channel_addresses,
+				channel_claim_slack: j.channel_claim_slack,
 			}
 		}
 	}
