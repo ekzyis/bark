@@ -306,6 +306,14 @@ pub extern crate lnurl as lnurllib;
 
 pub mod actions;
 pub mod chain;
+#[cfg(feature = "channels")]
+pub mod channels;
+// The channel node is native-only: bark-channels runs LDK's background
+// processing and BOLT peer transport on real tokio networking, none of
+// which exists on wasm. Reject the combination at compile time rather
+// than failing somewhere inside the dependency tree.
+#[cfg(all(feature = "channels", target_arch = "wasm32"))]
+compile_error!("the `channels` feature is native-only and cannot be built for wasm");
 pub mod exit;
 pub mod fs_perms;
 pub mod movement;
@@ -398,6 +406,9 @@ const VTXO_KEYS_INDEX: u32 = 0;
 const MAILBOX_KEY_INDEX: u32 = 1;
 /// Derivation index used to generate keypair for the recovery mailbox
 const RECOVERY_MAILBOX_KEY_INDEX: u32 = 2;
+/// Derivation index used to generate the channel node's identity seed
+#[cfg(feature = "channels")]
+const CHANNEL_NODE_KEY_INDEX: u32 = 3;
 const MISSING_SERVER_TRANSPORT_HELP: &str =
 	"This build of bark-wallet does not include an Ark server transport backend. Enable feature `bark-wallet/native` or `bark-wallet/wasm-web` to use server-backed wallet functionality.";
 
@@ -603,6 +614,15 @@ impl WalletSeed {
 		let mailbox_path = [ChildNumber::from_hardened_idx(RECOVERY_MAILBOX_KEY_INDEX).unwrap()];
 		self.master.derive_priv(&SECP, &mailbox_path).unwrap().to_keypair(&SECP)
 	}
+
+	/// The channel node's identity seed: a dedicated hardened child,
+	/// distinct from every other derivation, so the node's Lightning
+	/// identity is stable across boots and recoverable from the mnemonic.
+	#[cfg(feature = "channels")]
+	fn to_channel_node_seed(&self) -> [u8; 32] {
+		let path = [ChildNumber::from_hardened_idx(CHANNEL_NODE_KEY_INDEX).unwrap()];
+		self.master.derive_priv(&SECP, &path).unwrap().private_key.secret_bytes()
+	}
 }
 
 /// Additional arguments for the [Wallet::open] function
@@ -643,6 +663,16 @@ pub struct OpenWalletArgs {
 	/// Default: none
 	pub onchain: Option<Arc<tokio::sync::RwLock<dyn OnchainWalletTrait>>>,
 
+	/// The channel-node store to use; providing one enables the embedded
+	/// Lightning channel node (Ark channels)
+	///
+	/// [`crate::persist::sqlite::SqliteClient`] implements the store, so
+	/// a sqlite-backed wallet can pass its persister here.
+	///
+	/// Default: none
+	#[cfg(feature = "channels")]
+	pub channels: Option<Arc<dyn channels::ChannelNodeStore>>,
+
 	/// Whether to create a new wallet if no wallet exists
 	///
 	///  Default: true
@@ -671,6 +701,8 @@ impl Default for OpenWalletArgs {
 	    Self {
 			run_daemon: true,
 			onchain: None,
+			#[cfg(feature = "channels")]
+			channels: None,
 			datadir: None,
 			persister: None,
 			lock_manager: None,
@@ -722,6 +754,11 @@ struct WalletInner {
 	/// When present, the wallet can perform onchain operations without the
 	/// caller having to supply a wallet on every call.
 	onchain: Option<Arc<tokio::sync::RwLock<dyn OnchainWalletTrait>>>,
+
+	/// The embedded Lightning channel node, when the caller enabled it by
+	/// providing a store. Passive until the daemon runs its driver.
+	#[cfg(feature = "channels")]
+	channels: Option<Arc<channels::ChannelNode>>,
 
 	/// A handle to the currently running daemon, if any.
 	daemon: parking_lot::Mutex<Option<DaemonHandle>>,
@@ -1149,9 +1186,27 @@ impl Wallet {
 		let exit = Exit::new(db.clone(), chain.clone(), movements.clone()).await?;
 
 		let onchain = args.onchain;
+
+		#[cfg(feature = "channels")]
+		let channels = match args.channels {
+			Some(store) => {
+				// A fresh build anchors its chain view here; a reload keeps
+				// the view its persisted state carries and ignores the tip.
+				let tip = chain.tip_ref().await
+					.context("chain tip for the channel node")?;
+				let node = channels::ChannelNode::load_or_build(
+					store, &seed, properties.network, tip,
+				).context("failed to load the channel node")?;
+				Some(Arc::new(node))
+			},
+			None => None,
+		};
+
 		let ret = Wallet { inner: Arc::new(WalletInner {
 			config, db, lock_manager, seed, exit, movements, notifications, server, chain,
 			onchain,
+			#[cfg(feature = "channels")]
+			channels,
 			daemon: parking_lot::Mutex::new(None),
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
 			round_secret_nonces: RoundSecretNonces::new(),

@@ -139,6 +139,10 @@ impl DaemonProcess {
 		if let Err(e) = self.wallet.chain().update_fee_rates(self.wallet.config().fallback_fee_rate).await {
 			warn!("An error occured while updating fee rates: {e:#}");
 		}
+		#[cfg(feature = "channels")]
+		if let Some(ref node) = self.wallet.inner.channels {
+			node.update_fee_rate(self.wallet.chain().fee_rates().await.regular);
+		}
 	}
 
 	/// Sync onchain wallet
@@ -159,6 +163,50 @@ impl DaemonProcess {
 				warn!("An error occurred while progressing exits: {:#}", e);
 			}
 		}
+	}
+
+	/// Run the channel node's background driver until daemon shutdown.
+	///
+	/// The node has its own stop token — a failed monitor persist or
+	/// queue write trips it from inside, and a driver that ends in error
+	/// trips it on the way out: the node fails closed rather than running
+	/// over state that is not durably backed. Daemon shutdown is
+	/// propagated into the token so the driver always sees the
+	/// cancellation and drains.
+	///
+	/// A stopped node is never run again. The entry guard turns a
+	/// supervised restart of a stopped node into an immediate clean exit
+	/// (ending the supervision loop), and the driver runs in its own task
+	/// so that ANY panic inside it — LDK's unrecoverable-persist panic,
+	/// an invariant failure, a poisoned lock — is caught here and stops
+	/// the node before the supervisor could rerun it over damaged state.
+	#[cfg(feature = "channels")]
+	async fn run_channel_node(&self) {
+		let Some(ref node) = self.wallet.inner.channels else {
+			return;
+		};
+		let stop = node.stop_token();
+		if stop.is_cancelled() {
+			warn!("Channel node is stopped; not restarting it");
+			return;
+		}
+		let shutdown = self.shutdown.clone();
+		let propagate = {
+			let stop = stop.clone();
+			tokio::spawn(async move {
+				shutdown.cancelled().await;
+				stop.cancel();
+			})
+		};
+		let driver = {
+			let node = std::sync::Arc::clone(node);
+			tokio::spawn(async move { node.run_driver().await })
+		};
+		if let Err(e) = driver.await {
+			warn!("Channel node driver panicked; stopping the node for good: {e}");
+			stop.cancel();
+		}
+		propagate.abort();
 	}
 
 	async fn handle_round_event(&self, event: &RoundEvent) -> anyhow::Result<()> {
@@ -347,6 +395,18 @@ impl DaemonProcess {
 				let p2 = Arc::clone(&proc);
 				let p3 = Arc::clone(&proc);
 				let p4 = Arc::clone(&proc);
+
+				#[cfg(feature = "channels")]
+				let channel_node_task = {
+					let p5 = Arc::clone(&proc);
+					supervised("channel-node", move || {
+						let p = Arc::clone(&p5);
+						async move { p.run_channel_node().await }
+					})
+				};
+				#[cfg(not(feature = "channels"))]
+				let channel_node_task = std::future::ready(());
+
 				let _ = futures::join!(
 					supervised("server-connection", move || {
 						let p = Arc::clone(&p1);
@@ -364,6 +424,7 @@ impl DaemonProcess {
 						let p = Arc::clone(&p4);
 						async move { p.run_mailbox_messages_process().await }
 					}),
+					channel_node_task,
 				);
 			}
 			#[cfg(feature = "wasm-web")]

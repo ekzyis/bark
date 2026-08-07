@@ -221,3 +221,41 @@ CREATE VIEW vtxo_view AS
 			JOIN most_recent_vtxo_state as vs
 				ON v.id = vs.vtxo_id
 /* vtxo_view(id,expiry_height,amount_sat,raw_bare,exit_depth,exit_tx_weight,registered,created_at,state,state_kind,last_updated_at) */;
+CREATE TABLE bark_ldk_channel_monitor (
+				monitor_name TEXT PRIMARY KEY,
+				monitor BLOB NOT NULL,
+				archived_at TEXT,
+				created_at TEXT NOT NULL DEFAULT (datetime('now')),
+				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);
+CREATE TABLE bark_ldk_channel_manager (
+				id INTEGER PRIMARY KEY CHECK (id = 0),
+				manager BLOB NOT NULL,
+				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);
+CREATE TABLE bark_ldk_broadcast_queue (
+				txid TEXT PRIMARY KEY,
+				tx BLOB NOT NULL,
+				seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);
+CREATE TABLE bark_ldk_spendable_output (
+				outpoint TEXT PRIMARY KEY,
+				descriptor BLOB NOT NULL,
+				channel_id TEXT,
+				seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+				abandoned_at TEXT,
+				abandoned_feerate_sat_per_kwu INTEGER
+			);
+CREATE TABLE bark_ldk_channel_close_event (
+				claim_id TEXT PRIMARY KEY,
+				channel_id TEXT NOT NULL,
+				counterparty_node_id TEXT NOT NULL,
+				commitment_txid TEXT NOT NULL,
+				commitment_tx BLOB NOT NULL,
+				package_target_feerate_sat_per_kwu INTEGER NOT NULL,
+				commitment_fee_sat INTEGER NOT NULL,
+				anchor_descriptor BLOB NOT NULL,
+				pending_htlcs BLOB NOT NULL,
+				seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);

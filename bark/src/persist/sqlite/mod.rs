@@ -8,6 +8,8 @@
 //! covering wallet properties, movements, vtxos and their states, round
 //! lifecycle data, Lightning receives, exit tracking, and sync metadata.
 
+#[cfg(feature = "channels")]
+mod channels;
 mod convert;
 mod migrations;
 mod query;

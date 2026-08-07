@@ -580,6 +580,7 @@ dependencies = [
  "ark-lib",
  "async-trait",
  "bark-bitcoin-ext",
+ "bark-channels",
  "bark-server-rpc",
  "bdk_bitcoind_rpc",
  "bdk_core",
