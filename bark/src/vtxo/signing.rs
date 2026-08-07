@@ -51,7 +51,7 @@ impl VtxoSigner for Wallet {
 			VtxoClause::DelayedTimelockSign(c) => Some(c.witness(&signature, &control_block)),
 			VtxoClause::TimelockSign(c) => Some(c.witness(&signature, &control_block)),
 			VtxoClause::HashDelaySign(c) => {
-				let preimage = self.lightning_receive_preimage(c.hash.into())
+				let preimage = self.htlc_preimage(c.hash.into())
 					.await.ok().flatten();
 
 				preimage.map(|p| c.witness(
@@ -59,7 +59,7 @@ impl VtxoSigner for Wallet {
 				))
 			},
 			VtxoClause::HashDelaySign_v0(c) => {
-				let preimage = self.lightning_receive_preimage(c.hash.into())
+				let preimage = self.htlc_preimage(c.hash.into())
 					.await.ok().flatten();
 
 				preimage.map(|p| c.witness(

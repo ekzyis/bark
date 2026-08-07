@@ -321,6 +321,7 @@ pub mod lock_manager;
 mod arkoor;
 mod board;
 mod config;
+mod htlc;
 mod daemon;
 mod fees;
 mod lightning;
@@ -334,6 +335,7 @@ mod psbtext;
 mod utils;
 
 pub use self::arkoor::{ArkoorCreateResult, ArkoorAddressError};
+pub use self::htlc::HtlcWallet;
 pub use self::config::{BarkNetwork, Config};
 pub use self::daemon::DaemonHandle;
 pub use self::fees::FeeEstimate;
