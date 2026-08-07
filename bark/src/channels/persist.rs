@@ -27,7 +27,10 @@ use lightning::util::persist::{
 };
 use lightning::util::ser::{Readable, Writeable};
 
+use ark::VtxoId;
 use bark_channels::node::Signer;
+
+use crate::actions::WalletActionCheckpoint;
 
 /// A durably captured `BumpTransaction::ChannelClose` event — the complete
 /// payload, persisted before the event is acknowledged (LDK does not
@@ -54,9 +57,80 @@ pub struct ChannelCloseEventRecord {
 	pub pending_htlcs: Vec<u8>,
 }
 
+/// The persisted channel record: born at the cosign (state `cosigned`),
+/// from which point the client's unilateral exit story exists — the
+/// signed backing VTXO, the cosigned bridge and its aggregate signature,
+/// and the admission values pinned at open (never re-read from live ark
+/// info for an existing channel).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelRecord {
+	/// Hex of the permanent BOLT channel id.
+	pub channel_id: String,
+	/// The client-chosen stable join key, unique per channel.
+	pub user_channel_id: u128,
+	/// The server's channel node id, hex.
+	pub counterparty_node_id: String,
+	pub backing_vtxo_id: VtxoId,
+	/// The signed backing VTXO (`Vtxo<Full>` protocol encoding).
+	pub backing_vtxo: Vec<u8>,
+	/// The unsigned bridge transaction (consensus encoding); the witness
+	/// is [Self::bridge_signature].
+	pub bridge_tx: Vec<u8>,
+	/// The 64-byte aggregated bridge signature.
+	pub bridge_signature: Vec<u8>,
+	pub funding_txid: Txid,
+	pub funding_vout: u32,
+	pub funding_redeem_script: Vec<u8>,
+	pub pinned_exit_delta: u16,
+	pub pinned_max_vtxo_exit_depth: u16,
+	pub expiry_height: u32,
+	/// The synthetic confirmation position, allocated and persisted
+	/// before the node is ever fed it.
+	pub scid: Option<(u32, u32)>,
+	pub state: ChannelRecordState,
+	pub confirmation_fed: bool,
+	pub close_observed: bool,
+	pub close_reason: Option<String>,
+}
+
+/// The channel record's lifecycle state; see m0044 for the semantics
+/// each transition carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelRecordState {
+	Cosigned,
+	Registered,
+	Ready,
+	Exiting,
+	Closed,
+}
+
+impl ChannelRecordState {
+	pub fn as_str(&self) -> &'static str {
+		match self {
+			ChannelRecordState::Cosigned => "cosigned",
+			ChannelRecordState::Registered => "registered",
+			ChannelRecordState::Ready => "ready",
+			ChannelRecordState::Exiting => "exiting",
+			ChannelRecordState::Closed => "closed",
+		}
+	}
+
+	pub fn from_str(s: &str) -> anyhow::Result<ChannelRecordState> {
+		Ok(match s {
+			"cosigned" => ChannelRecordState::Cosigned,
+			"registered" => ChannelRecordState::Registered,
+			"ready" => ChannelRecordState::Ready,
+			"exiting" => ChannelRecordState::Exiting,
+			"closed" => ChannelRecordState::Closed,
+			other => anyhow::bail!("unknown channel record state: {}", other),
+		})
+	}
+}
+
 /// The wallet-side storage seam for the embedded channel node: monitor
 /// blobs, the manager singleton, the broadcast capture, captured
-/// spendable outputs, and captured channel-close events.
+/// spendable outputs, captured channel-close events, the channel
+/// records, and the open action's atomic creation.
 ///
 /// Synchronous by design (see the module doc). Implementations must make
 /// each method atomic and must never report success for a write that did
@@ -82,6 +156,71 @@ pub trait ChannelNodeStore: Send + Sync + 'static {
 	) -> anyhow::Result<()>;
 
 	fn upsert_channel_close_event(&self, event: &ChannelCloseEventRecord) -> anyhow::Result<()>;
+	/// Atomically lock the input VTXO under the action's id and write the
+	/// action's initial checkpoint — one transaction, so no window exists
+	/// where either half is visible without the other (a checkpointed
+	/// action referencing an unlocked input, or an orphaned lock nothing
+	/// re-drives). Fails if the input is not currently spendable.
+	fn create_channel_open_action(
+		&self, input: VtxoId, checkpoint: &WalletActionCheckpoint,
+	) -> anyhow::Result<()>;
+
+	/// Insert the channel record (state `cosigned`). Idempotent for the
+	/// byte-identical re-entry rebuild: a row that already exists with
+	/// the same backing VTXO is a no-op; the same channel id bound to a
+	/// DIFFERENT backing is an error, never an overwrite.
+	fn create_channel_record(&self, record: &ChannelRecord) -> anyhow::Result<()>;
+	fn get_channel_record(&self, channel_id: &str) -> anyhow::Result<Option<ChannelRecord>>;
+	fn get_channel_record_by_user_channel_id(
+		&self, user_channel_id: u128,
+	) -> anyhow::Result<Option<ChannelRecord>>;
+	fn list_channel_records(&self) -> anyhow::Result<Vec<ChannelRecord>>;
+	/// Compare-and-set state transition: applied only when the current
+	/// state is one of `from`; already-`to` is an idempotent no-op; any
+	/// other current state errors.
+	fn set_channel_record_state(
+		&self, channel_id: &str, from: &[ChannelRecordState], to: ChannelRecordState,
+	) -> anyhow::Result<()>;
+	/// Persist the synthetic confirmation position, once. Returns false
+	/// when the position is already held by ANOTHER channel (the caller
+	/// derives the next candidate); re-persisting the same position for
+	/// the same channel is an idempotent success.
+	fn allocate_channel_scid(
+		&self, channel_id: &str, height: u32, tx_index: u32,
+	) -> anyhow::Result<bool>;
+	fn mark_channel_confirmation_fed(&self, channel_id: &str) -> anyhow::Result<()>;
+	/// Record a close observation: first observation wins; a re-emission
+	/// with the same reason is a no-op, a different reason is kept out
+	/// (logged by the caller).
+	fn observe_channel_close(&self, channel_id: &str, reason: &str) -> anyhow::Result<()>;
+
+	/// Durably capture `ChannelPending`'s establishment context BEFORE
+	/// the event is acknowledged — the funding redeem script exists only
+	/// in that event, and the open must adopt the channel across a crash
+	/// landing between the event and the action's next checkpoint.
+	fn upsert_channel_establishment(
+		&self, establishment: &ChannelEstablishment,
+	) -> anyhow::Result<()>;
+	fn get_channel_establishment(
+		&self, user_channel_id: u128,
+	) -> anyhow::Result<Option<ChannelEstablishment>>;
+	fn delete_channel_establishment(&self, user_channel_id: u128) -> anyhow::Result<()>;
+	fn delete_channel_establishment_by_channel_id(
+		&self, channel_id: &str,
+	) -> anyhow::Result<()>;
+}
+
+/// The durable capture of LDK's `ChannelPending` event for an open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelEstablishment {
+	pub user_channel_id: u128,
+	/// Hex of the permanent BOLT channel id.
+	pub channel_id: String,
+	pub funding_txid: Txid,
+	pub funding_vout: u32,
+	/// The funding output's witness script; present on every
+	/// manually-funded channel.
+	pub funding_redeem_script: Option<Vec<u8>>,
 }
 
 /// The outpoint a spendable-output descriptor pays to — the storage key.

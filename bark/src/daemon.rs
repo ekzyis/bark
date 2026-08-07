@@ -145,6 +145,21 @@ impl DaemonProcess {
 		}
 	}
 
+	/// Re-drive pending channel opens, keep the channel peer link up, and
+	/// reconcile any channel whose manager view lost its confirmation
+	#[cfg(feature = "channels")]
+	async fn run_channels_sync(&self) {
+		if let Err(e) = self.wallet.maintain_channel_peer().await {
+			warn!("An error occurred while maintaining the channel peer link: {e:#}");
+		}
+		if let Err(e) = self.wallet.sync_pending_channel_opens().await {
+			warn!("An error occurred while syncing pending channel opens: {e:#}");
+		}
+		if let Err(e) = self.wallet.reconcile_channel_feeds().await {
+			warn!("An error occurred while reconciling channel confirmations: {e:#}");
+		}
+	}
+
 	/// Sync onchain wallet
 	async fn run_onchain_sync(&self) {
 		if let Err(e) = self.wallet.sync_onchain().await {
@@ -338,6 +353,8 @@ impl DaemonProcess {
 				self.run_fee_rate_update().await;
 				self.run_boards_sync().await;
 				self.run_offboards_sync().await;
+				#[cfg(feature = "channels")]
+				self.run_channels_sync().await;
 			}
 			self.run_onchain_sync().await;
 			self.run_rounds_sync().await;
@@ -426,6 +443,15 @@ impl DaemonProcess {
 					}),
 					channel_node_task,
 				);
+
+				// Every task has drained, including any in-flight peer
+				// dial that registered a connection after the driver's own
+				// teardown: sweep the transports so nothing outlives the
+				// daemon holding the node's identity at the counterparty.
+				#[cfg(feature = "channels")]
+				if let Some(ref node) = proc.wallet.inner.channels {
+					node.disconnect_peers();
+				}
 			}
 			#[cfg(feature = "wasm-web")]
 			{

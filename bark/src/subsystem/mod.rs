@@ -45,6 +45,9 @@ impl Subsystem {
 
 	/// The built-in round subsystem
 	pub const ROUND: Subsystem = Subsystem::new("bark.round");
+
+	/// The built-in Lightning channel subsystem
+	pub const CHANNEL: Subsystem = Subsystem::new("bark.channel");
 }
 
 impl fmt::Display for Subsystem {
@@ -62,6 +65,21 @@ impl fmt::Display for RoundMovement {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
 			RoundMovement::Refresh => f.write_str("refresh"),
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[cfg(feature = "channels")]
+pub(crate) enum ChannelMovement {
+	Open,
+}
+
+#[cfg(feature = "channels")]
+impl fmt::Display for ChannelMovement {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			ChannelMovement::Open => f.write_str("open"),
 		}
 	}
 }

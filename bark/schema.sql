@@ -259,3 +259,39 @@ CREATE TABLE bark_ldk_channel_close_event (
 				seen_at TEXT NOT NULL DEFAULT (datetime('now')),
 				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 			);
+CREATE TABLE bark_channel (
+				channel_id TEXT PRIMARY KEY,
+				user_channel_id TEXT NOT NULL UNIQUE,
+				counterparty_node_id TEXT NOT NULL,
+				backing_vtxo_id TEXT NOT NULL UNIQUE,
+				backing_vtxo BLOB NOT NULL,
+				bridge_tx BLOB NOT NULL,
+				bridge_signature BLOB NOT NULL,
+				funding_txid TEXT NOT NULL,
+				funding_vout INTEGER NOT NULL,
+				funding_redeem_script BLOB NOT NULL,
+				pinned_exit_delta INTEGER NOT NULL,
+				pinned_max_vtxo_exit_depth INTEGER NOT NULL,
+				expiry_height INTEGER NOT NULL,
+				scid_height INTEGER,
+				scid_tx_index INTEGER,
+				state TEXT NOT NULL CHECK (
+					state IN ('cosigned', 'registered', 'ready', 'exiting', 'closed')
+				),
+				confirmation_fed_at TEXT,
+				close_observed_at TEXT,
+				close_reason TEXT,
+				created_at TEXT NOT NULL DEFAULT (datetime('now')),
+				updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);
+CREATE UNIQUE INDEX bark_channel_scid_ux
+			ON bark_channel (scid_height, scid_tx_index)
+			WHERE scid_height IS NOT NULL;
+CREATE TABLE bark_channel_establishment (
+				user_channel_id TEXT PRIMARY KEY,
+				channel_id TEXT NOT NULL,
+				funding_txid TEXT NOT NULL,
+				funding_vout INTEGER NOT NULL,
+				funding_redeem_script BLOB,
+				seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+			);

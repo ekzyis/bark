@@ -9,6 +9,7 @@
 
 pub mod arkoor_send;
 pub mod board;
+pub mod channel_open;
 pub mod lightning;
 pub mod offboard;
 
@@ -20,6 +21,7 @@ use server_rpc::StatusExt;
 use crate::{Wallet, WalletVtxo};
 use crate::actions::arkoor_send::ArkoorSend;
 use crate::actions::board::Board;
+use crate::actions::channel_open::ChannelOpen;
 use crate::actions::lightning::pay::LightningSend;
 use crate::actions::lightning::receive::LightningReceive;
 use crate::actions::offboard::Offboard;
@@ -40,6 +42,7 @@ pub enum WalletActionCheckpoint {
 	LightningReceive(LightningReceive),
 	ArkoorSend(ArkoorSend),
 	Board(Board),
+	ChannelOpen(ChannelOpen),
 	Offboard(Offboard),
 }
 
@@ -50,6 +53,7 @@ impl WalletActionCheckpoint {
 			WalletActionCheckpoint::LightningReceive(r) => r.id(),
 			WalletActionCheckpoint::ArkoorSend(s) => s.id(),
 			WalletActionCheckpoint::Board(s) => s.id(),
+			WalletActionCheckpoint::ChannelOpen(c) => c.id(),
 			WalletActionCheckpoint::Offboard(o) => o.id(),
 		}
 	}
@@ -110,6 +114,20 @@ impl WalletActionCheckpoint {
 		}
 	}
 
+	pub fn as_channel_open(&self) -> Option<&ChannelOpen> {
+		match self {
+			WalletActionCheckpoint::ChannelOpen(c) => Some(c),
+			_ => None,
+		}
+	}
+
+	pub fn into_channel_open(self) -> Option<ChannelOpen> {
+		match self {
+			WalletActionCheckpoint::ChannelOpen(c) => Some(c),
+			_ => None,
+		}
+	}
+
 	pub fn as_offboard(&self) -> Option<&Offboard> {
 		match self {
 			WalletActionCheckpoint::Offboard(o) => Some(o),
@@ -146,6 +164,12 @@ impl From<ArkoorSend> for WalletActionCheckpoint {
 impl From<Board> for WalletActionCheckpoint {
 	fn from(s: Board) -> Self {
 		WalletActionCheckpoint::Board(s)
+	}
+}
+
+impl From<ChannelOpen> for WalletActionCheckpoint {
+	fn from(c: ChannelOpen) -> Self {
+		WalletActionCheckpoint::ChannelOpen(c)
 	}
 }
 

@@ -603,6 +603,7 @@ dependencies = [
  "libc",
  "lightning",
  "lightning-invoice",
+ "lightning-net-tokio",
  "lnurl-rs",
  "log",
  "parking_lot",

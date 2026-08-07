@@ -202,6 +202,21 @@ pub struct Config {
 	///
 	/// Default value: false
 	pub daemon_manual_sync: bool,
+
+	/// The on-chain reserve (in sat) required before a channel open is
+	/// accepted, overriding the computed estimate.
+	///
+	/// A channel's unilateral exit pays for itself by CPFP from the
+	/// on-chain wallet — the exit chain's P2A anchors are fee attachment
+	/// points, not fee sources — so an open is refused while the wallet
+	/// cannot fund that path. This is a point-in-time check, deliberately
+	/// not a reservation: a later spend can recreate the exposure, and
+	/// the exit's own retry loop (stall-and-resume when funds appear) is
+	/// the backstop. Setting `0` disables the check entirely.
+	///
+	/// Default value: none (a conservative estimate from the current fee
+	/// rate and the maximum exit depth is used)
+	pub channel_open_exit_reserve_sat: Option<u64>,
 }
 
 impl Config {
@@ -231,6 +246,7 @@ impl Config {
 			offboard_lost_tx_grace_period_secs: 3600,
 			daemon_sync_interval_secs: 60,
 			daemon_manual_sync: false,
+			channel_open_exit_reserve_sat: None,
 		};
 
 		if network != Network::Bitcoin {

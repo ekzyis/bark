@@ -13,7 +13,7 @@ default = ["rand", "sqlite", "native", "tls-native-roots", "bitcoind-rpc", "chan
 
 # The embedded Lightning channel node (Ark channels). Native-only: the
 # node's driver and persistence assume a real runtime and filesystem.
-channels = ["dep:bark-channels"]
+channels = ["dep:bark-channels", "dep:lightning-net-tokio"]
 
 onchain-bdk = ["bdk_wallet", "bark-bitcoin-ext/bdk"]
 
@@ -62,6 +62,7 @@ bark-bitcoin-ext = { version = "0.6.0", path = "../bitcoin-ext", default-feature
 	"bdk", "rpc",
 ]}
 bark-channels = { version = "0.6.0", path = "../bark-channels", optional = true }
+lightning-net-tokio = { workspace = true, optional = true }
 bark-server-rpc = { version = "0.6.0", path = "../server-rpc", default-features = false }
 bip321 = { version = "0.4.0", path = "../bip321"  }
 

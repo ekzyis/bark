@@ -1190,13 +1190,19 @@ impl Wallet {
 		#[cfg(feature = "channels")]
 		let channels = match args.channels {
 			Some(store) => {
-				// A fresh build anchors its chain view here; a reload keeps
-				// the view its persisted state carries and ignores the tip.
 				let tip = chain.tip_ref().await
 					.context("chain tip for the channel node")?;
 				let node = channels::ChannelNode::load_or_build(
 					store, &seed, properties.network, tip,
 				).context("failed to load the channel node")?;
+				// Re-establish the chain view before anything runs: a
+				// reload keeps the view its persisted state carries, and
+				// events must never process behind the chain.
+				let tip_header = chain.block(tip.hash).await
+					.context("fetching the tip block")?
+					.context("tip block unknown to the chain source")?
+					.header;
+				node.advance_chain_view(&tip_header, tip.height);
 				Some(Arc::new(node))
 			},
 			None => None,
@@ -2230,6 +2236,18 @@ impl Wallet {
 		if let Some(handle) = daemon.take() {
 			handle.stop();
 		}
+	}
+
+	/// Stops the daemon and waits for its background tasks to drain —
+	/// including the channel node's driver, which disconnects its peers
+	/// on the way out, so a follow-up open of the same wallet can re-dial
+	/// without racing the old transport.
+	pub async fn stop_daemon_wait(&self) -> anyhow::Result<()> {
+		let handle = self.inner.daemon.lock().take();
+		if let Some(handle) = handle {
+			handle.stop_wait().await?;
+		}
+		Ok(())
 	}
 
 	/// Posts the IDs of all non-spent (spendable, locked and exited) VTXOs
