@@ -65,9 +65,17 @@ pub trait ArkRpcProxy: Send + Sync + Clone + 'static {
 		Ok(upstream.request_lightning_pay_htlc_cosign(req).await?.into_inner())
 	}
 
+	async fn get_gateway_routing_info(&self, upstream: &mut ArkClient, req: protos::Empty) -> Result<protos::GatewayRoutingInfo, tonic::Status> {
+		Ok(upstream.get_gateway_routing_info(req).await?.into_inner())
+	}
+
 	async fn initiate_lightning_payment(&self, upstream: &mut ArkClient, req: protos::InitiateLightningPaymentRequest) -> Result<protos::Empty, tonic::Status> {
 		#[allow(deprecated)]
 		Ok(upstream.initiate_lightning_payment(req).await?.into_inner())
+	}
+
+	async fn initiate_client_pathfound_lightning_payment(&self, upstream: &mut ArkClient, req: protos::InitiateClientPathfoundLightningPaymentRequest) -> Result<protos::Empty, tonic::Status> {
+		Ok(upstream.initiate_client_pathfound_lightning_payment(req).await?.into_inner())
 	}
 
 	async fn check_lightning_payment(&self, upstream: &mut ArkClient, req: protos::CheckLightningPaymentRequest) -> Result<protos::LightningPaymentStatus, tonic::Status> {
@@ -355,12 +363,26 @@ impl<T: ArkRpcProxy> rpc::server::ArkService for ArkRpcProxyWrapper<T> {
 		Ok(tonic::Response::new(ArkRpcProxy::request_lightning_pay_htlc_cosign(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
 	}
 
+	async fn get_gateway_routing_info(
+		&self, req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::GatewayRoutingInfo>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::get_gateway_routing_info(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
 	async fn initiate_lightning_payment(
 		&self, req: tonic::Request<protos::InitiateLightningPaymentRequest>,
 	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
 		self.proxy.on_request(req.metadata()).await?;
 		#[allow(deprecated)]
 		Ok(tonic::Response::new(ArkRpcProxy::initiate_lightning_payment(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
+	}
+
+	async fn initiate_client_pathfound_lightning_payment(
+		&self, req: tonic::Request<protos::InitiateClientPathfoundLightningPaymentRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		self.proxy.on_request(req.metadata()).await?;
+		Ok(tonic::Response::new(ArkRpcProxy::initiate_client_pathfound_lightning_payment(&self.proxy, &mut self.upstream_client(), req.into_inner()).await?))
 	}
 
 	async fn check_lightning_payment(

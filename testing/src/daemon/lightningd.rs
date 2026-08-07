@@ -451,6 +451,26 @@ impl Lightningd {
 		client.getinfo(cln_rpc::GetinfoRequest {}).await.unwrap().into_inner().id
 	}
 
+	/// This node's view of the public channel graph (one entry per direction),
+	/// as gossiped. Used by tests to synthesize an RGS snapshot for client-side
+	/// routing.
+	pub async fn list_channels(&self) -> Vec<cln_rpc::ListchannelsChannels> {
+		let mut client = self.grpc_client().await;
+		client.list_channels(cln_rpc::ListchannelsRequest::default())
+			.await.unwrap().into_inner().channels
+	}
+
+	/// The node's on-disk lightning directory, e.g. for
+	/// `lightning-cli --lightning-dir=<dir> --network=<net> …`.
+	pub fn lightning_dir(&self) -> std::path::PathBuf {
+		self.inner.config.lightning_dir.clone()
+	}
+
+	/// The node's bitcoin network name (e.g. `regtest`).
+	pub fn network(&self) -> &str {
+		&self.inner.config.network
+	}
+
 	pub async fn connect(&self, other : &Lightningd) {
 		// Get the  connection details of the other lightning Node
 		let other_id = other.grpc_client().await

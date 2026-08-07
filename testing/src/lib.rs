@@ -13,6 +13,7 @@ pub mod ports;
 pub mod util;
 pub mod bark;
 pub mod postgres;
+pub mod rgs;
 pub mod exit;
 pub mod control_server;
 

@@ -26,6 +26,12 @@ indexed-db = ["dep:indexed-db", "dep:web-sys", "dep:serde-wasm-bindgen"]
 
 rand = ["bitcoin/rand", "bip39/rand"]
 
+# Experimental: client-side Lightning pathfinding. The client computes its own route
+# over an RGS-synced network graph and hands a finished onion to the server's LN
+# gateway to emit. See docs/lightning-client-pathfinding.md.
+# tokio/rt: gossip apply/serialize runs in spawn_blocking on native targets.
+client-pathfinding = ["dep:lightning-rapid-gossip-sync", "tokio/rt"]
+
 # TLS implementations
 tls-native-roots = ["bark-server-rpc/tls-native-roots"]
 tls-webpki-roots = ["bark-server-rpc/tls-webpki-roots"]
@@ -88,6 +94,7 @@ bitcoind-async-client = { workspace = true, optional = true }
 # crate used by bdk_esplora, first version with submit_package
 esplora-client = { workspace = true }
 lightning.workspace = true
+lightning-rapid-gossip-sync = { workspace = true, optional = true }
 
 tonic = { version = "0.14.2", default-features = false }
 # Used for `time::sleep` / `time::timeout` on non-wasm targets.

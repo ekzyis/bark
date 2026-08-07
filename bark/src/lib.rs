@@ -730,6 +730,16 @@ struct WalletInner {
 	/// The scan is skipped while the tip is unchanged, since a VTXO's on-chain status can
 	/// only change across blocks.
 	last_force_exit_scan_tip: tokio::sync::Mutex<Option<BlockHeight>>,
+	/// Client-side Lightning router: holds the RGS-synced network graph and
+	/// builds payment onions for the client-pathfound lightning send path. See
+	/// [`crate::lightning::router`] and `docs/lightning-client-pathfinding.md`.
+	#[cfg(feature = "client-pathfinding")]
+	router: Arc<crate::lightning::router::Router>,
+	/// When the background gossip sync last completed, so the `sync()` join
+	/// doesn't refetch RGS (or rewrite the persisted graph) on every call. See
+	/// [`Wallet::sync_lightning_gossip_best_effort`].
+	#[cfg(feature = "client-pathfinding")]
+	last_gossip_sync: parking_lot::Mutex<Option<crate::utils::time::Instant>>,
 
 	/// In-memory MuSig2 secret cosign nonces for in-flight round attempts.
 	/// See [`RoundSecretNonces`].
@@ -1155,12 +1165,30 @@ impl Wallet {
 		let exit = Exit::new(db.clone(), chain.clone(), movements.clone()).await?;
 
 		let onchain = args.onchain;
+
+		// Resume from the persisted gossip graph instead of a full re-sync
+		// (corrupt/absent yields an empty graph, see Router::load).
+		#[cfg(feature = "client-pathfinding")]
+		let router = {
+			let persisted = db.load_lightning_gossip_graph().await.unwrap_or_else(|e| {
+				warn!("failed to load persisted gossip graph, starting empty: {:#}", e);
+				None
+			});
+			Arc::new(crate::lightning::router::Router::load(
+				properties.network, persisted.as_deref(),
+			))
+		};
+
 		let ret = Wallet { inner: Arc::new(WalletInner {
 			config, db, lock_manager, seed, exit, movements, notifications, server, chain,
 			onchain,
 			daemon: parking_lot::Mutex::new(None),
 			last_force_exit_scan_tip: tokio::sync::Mutex::new(None),
 			round_secret_nonces: RoundSecretNonces::new(),
+			#[cfg(feature = "client-pathfinding")]
+			router,
+			#[cfg(feature = "client-pathfinding")]
+			last_gossip_sync: parking_lot::Mutex::new(None),
 		})};
 
 		ret.inner.exit.load().await
@@ -1812,6 +1840,11 @@ impl Wallet {
 				if let Err(e) = self.catchup_recovery_vtxos().await {
 					warn!("Failed to catch up recovery VTXOs with server: {:#}", e);
 				}
+			},
+			async {
+				// Best-effort gossip refresh; no-op without the `client-pathfinding`
+				// feature (a plain call keeps #[cfg] out of the join! macro).
+				self.sync_lightning_gossip_best_effort().await;
 			}
 		);
 	}

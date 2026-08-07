@@ -145,6 +145,14 @@ impl BarkPersister for Dummy {
 		Ok(0u64)
 	}
 
+	async fn load_lightning_gossip_graph(&self) -> anyhow::Result<Option<Vec<u8>>> {
+		Ok(None)
+	}
+
+	async fn store_lightning_gossip_graph(&self, _graph: &[u8]) -> anyhow::Result<()> {
+		Ok(())
+	}
+
 	async fn upsert_wallet_action_checkpoint(
 		&self,
 		_id: &WalletActionId,

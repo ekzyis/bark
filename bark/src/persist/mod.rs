@@ -463,6 +463,14 @@ pub trait BarkPersister: Send + Sync + 'static {
 	/// - Returns error when the provided checkpoint is smaller than the existing checkpoint
 	async fn store_mailbox_checkpoint(&self, checkpoint: u64) -> anyhow::Result<()>;
 
+	/// Load the persisted serialized LDK network graph (opaque bytes from
+	/// `store_lightning_gossip_graph`), or `None` if none is stored.
+	async fn load_lightning_gossip_graph(&self) -> anyhow::Result<Option<Vec<u8>>>;
+
+	/// Persist (overwriting any previous value) the serialized LDK network graph
+	/// used for client-side Lightning pathfinding.
+	async fn store_lightning_gossip_graph(&self, graph: &[u8]) -> anyhow::Result<()>;
+
 	/// Persist or overwrite a wallet action checkpoint.
 	///
 	/// Parameters:

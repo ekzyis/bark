@@ -130,6 +130,7 @@ pub async fn run_all<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
 	movements::run(a, b).await;
 	round_states::run(a, b).await;
 	lightning::run(a, b).await;
+	lightning_gossip::run(a, b).await;
 	exit::run(a, b).await;
 }
 
@@ -180,6 +181,48 @@ mod wallet_properties {
 		let ra = a.read_properties().await.expect("a: read_properties after set_server_mailbox_pubkey");
 		let rb = b.read_properties().await.expect("b: read_properties after set_server_mailbox_pubkey");
 		assert_eq!(ra, rb, "read_properties after set_server_mailbox_pubkey mismatch");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Group: lightning gossip graph
+// ---------------------------------------------------------------------------
+
+mod lightning_gossip {
+	use super::*;
+
+	pub async fn run<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
+		test_empty(a, b).await;
+		test_store_load_overwrite(a, b).await;
+	}
+
+	async fn test_empty<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
+		let ra = a.load_lightning_gossip_graph().await.expect("a: load_lightning_gossip_graph (empty)");
+		let rb = b.load_lightning_gossip_graph().await.expect("b: load_lightning_gossip_graph (empty)");
+		assert_eq!(ra, rb, "load_lightning_gossip_graph (empty db) mismatch");
+		assert_eq!(ra, None, "load_lightning_gossip_graph (empty db) should be None");
+	}
+
+	async fn test_store_load_overwrite<A: BarkPersister, B: BarkPersister>(a: &A, b: &B) {
+		let graph = vec![1u8, 2, 3, 4, 5];
+		let ra = a.store_lightning_gossip_graph(&graph).await;
+		let rb = b.store_lightning_gossip_graph(&graph).await;
+		assert_eq!(ra.is_ok(), rb.is_ok(), "store_lightning_gossip_graph: ok/err mismatch");
+
+		let ra = a.load_lightning_gossip_graph().await.expect("a: load_lightning_gossip_graph");
+		let rb = b.load_lightning_gossip_graph().await.expect("b: load_lightning_gossip_graph");
+		assert_eq!(ra, rb, "load_lightning_gossip_graph mismatch");
+		assert_eq!(ra.as_deref(), Some(&graph[..]), "load_lightning_gossip_graph returned wrong bytes");
+
+		// Storing again must overwrite the single record, not error or append.
+		let graph2 = vec![9u8; 64];
+		a.store_lightning_gossip_graph(&graph2).await.expect("a: overwrite gossip graph");
+		b.store_lightning_gossip_graph(&graph2).await.expect("b: overwrite gossip graph");
+
+		let ra = a.load_lightning_gossip_graph().await.expect("a: load after overwrite");
+		let rb = b.load_lightning_gossip_graph().await.expect("b: load after overwrite");
+		assert_eq!(ra, rb, "load after overwrite mismatch");
+		assert_eq!(ra.as_deref(), Some(&graph2[..]), "overwrite did not take effect");
 	}
 }
 
@@ -779,9 +822,23 @@ mod lightning {
 			htlc_expiry: 100,
 			movement_id: Some(MovementId::new(1)),
 			revocation_key: Some(test_pubkey()),
+			client_route: None,
 			progress: Progress::Start,
 			allow_exit_of_htlcs: false,
 		}
+	}
+
+	/// A checkpoint serialized before `client_route` existed must still
+	/// deserialize: in-flight sends cross wallet upgrades (checkpoints are
+	/// stored as serde_json payloads).
+	#[test]
+	fn lightning_send_checkpoint_backcompat() {
+		let mut val = serde_json::to_value(&send_at_start()).expect("serialize");
+		val.as_object_mut().expect("object")
+			.remove("client_route").expect("client_route field present");
+		let restored: LightningSend = serde_json::from_value(val)
+			.expect("pre-client_route checkpoint must deserialize");
+		assert_eq!(restored, send_at_start());
 	}
 
 	fn send_at_htlc_received() -> LightningSend {

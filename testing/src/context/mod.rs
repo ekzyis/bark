@@ -425,6 +425,7 @@ impl TestContext {
 			min_board_amount: Amount::from_sat(20_000),
 			ln_receive_anti_dos_required: false,
 			ln_max_fee_ppm: 900_000,
+			allow_client_ln_pathfinding: true,
 			max_read_mailbox_items: 100,
 			fees: FeeSchedule {
 				board: BoardFees {
@@ -567,6 +568,13 @@ impl TestContext {
 			bitcoind_user: None,
 			bitcoind_pass: None,
 			socks5_proxy: None,
+			// Client-pathfinding tests opt in explicitly (and inject the graph via
+			// apply_lightning_gossip_snapshot); the default leaves it off so
+			// other tests keep using server-side routing.
+			enable_local_ln_pathfinding: false,
+			allow_ln_pathfinding_fallback: false,
+			// No RGS server in tests; graphs are injected in-process instead.
+			rgs_url: None,
 
 			vtxo_refresh_expiry_threshold: 24,
 			vtxo_exit_margin: 12,

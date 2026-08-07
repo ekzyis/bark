@@ -777,6 +777,27 @@ pub fn store_mailbox_checkpoint(conn: &Connection, checkpoint: u64) -> anyhow::R
 	Ok(())
 }
 
+pub fn load_lightning_gossip_graph(conn: &Connection) -> anyhow::Result<Option<Vec<u8>>> {
+	let mut statement = conn.prepare("SELECT graph FROM bark_lightning_gossip WHERE id = 0")?;
+	let mut rows = statement.query(params![])?;
+	match rows.next()? {
+		Some(row) => Ok(Some(row.get::<usize, Vec<u8>>(0)?)),
+		None => Ok(None),
+	}
+}
+
+pub fn store_lightning_gossip_graph(conn: &Connection, graph: &[u8]) -> anyhow::Result<()> {
+	conn.execute(
+		r#"
+			INSERT INTO bark_lightning_gossip (id, graph) VALUES (0, ?1)
+			ON CONFLICT(id) DO UPDATE SET graph = ?1
+		"#,
+		params![graph],
+	)?;
+
+	Ok(())
+}
+
 pub fn store_exit_vtxo_entry(tx: &rusqlite::Transaction, exit: &StoredExit) -> anyhow::Result<()> {
 	let query = r"
 		INSERT INTO bark_exit_states (vtxo_id, state, history, movement_id)

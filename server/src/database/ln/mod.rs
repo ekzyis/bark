@@ -12,7 +12,7 @@ use chrono::{DateTime, Local};
 use lightning_invoice::Bolt11Invoice;
 use tracing::{debug, trace, warn};
 use ark::VtxoId;
-use ark::lightning::{Invoice, PaymentHash, Preimage};
+use ark::lightning::{PaymentHash, Preimage};
 use ark::mailbox::MailboxIdentifier;
 use bitcoin_ext::{AmountExt, BlockHeight};
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
@@ -188,6 +188,30 @@ impl<'t> Tx<'t> {
 		}
 	}
 
+	/// The HTLC-send vtxo ids linked to the open payment attempt for the
+	/// given payment hash, or `None` when no attempt is open.
+	pub async fn get_open_lightning_payment_attempt_htlc_vtxo_ids(
+		&self,
+		payment_hash: PaymentHash,
+	) -> anyhow::Result<Option<Vec<VtxoId>>> {
+		let attempt = match self.get_open_lightning_payment_attempt_by_payment_hash(payment_hash).await? {
+			Some(attempt) => attempt,
+			None => return Ok(None),
+		};
+
+		let stmt = self.prepare("
+			SELECT vtxo_id FROM lightning_payment_attempt_htlc_vtxo
+			WHERE lightning_payment_attempt_id = $1;
+		").await?;
+
+		let rows = self.query(&stmt, &[&attempt.id]).await?;
+		rows.iter()
+			.map(|row| VtxoId::from_str(row.get::<_, &str>("vtxo_id"))
+				.context("invalid vtxo_id in lightning_payment_attempt_htlc_vtxo"))
+			.collect::<anyhow::Result<Vec<_>>>()
+			.map(Some)
+	}
+
 	/// Stores data after lightning payment start.
 	///
 	/// Creates a new payment attempt for the given invoice and links the
@@ -196,13 +220,11 @@ impl<'t> Tx<'t> {
 	pub async fn store_lightning_payment_start(
 		&self,
 		node_id: LightningNodeId,
-		invoice: &Invoice,
+		payment_hash: PaymentHash,
 		amount: Amount,
 		sender_mailbox_id: Option<&MailboxIdentifier>,
 		htlc_vtxo_ids: &[VtxoId],
 	) -> anyhow::Result<()> {
-		let payment_hash = invoice.payment_hash();
-
 		let check_stmt = self.prepare("
 			SELECT id FROM lightning_payment_attempt
 			WHERE payment_hash = $1 AND status NOT IN ($2, $3)

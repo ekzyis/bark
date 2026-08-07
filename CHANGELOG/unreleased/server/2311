@@ -1,0 +1,21 @@
+- Emit client-pathfound Lightning payments via CLN `SendOnion`
+  A new `InitiateClientPathfoundLightningPayment` RPC accepts a client-built
+  payment onion and emits it with CLN `SendOnion` (without `shared_secrets`),
+  instead of routing an invoice itself. It derives the payment hash from the
+  HTLC VTXOs, charges its service fee on the fronted first-hop amount, bounds
+  that fronted amount by the collateralised HTLC VTXO sum, and requires the
+  first-hop CLTV to leave an `htlc_expiry_delta` settlement margin. A new `GetGatewayRoutingInfo`
+  RPC publishes the gateway's LN node id for the client to pathfind from.
+  Multi-part sends are rejected until MPP is wired. The client-pathfound path is
+  gated on the operator's `allow_client_ln_pathfinding` config (off by default):
+  when disabled the server refuses both RPCs, so clients fall back to
+  server-side routing. The setting is published as
+  `accepts_client_ln_pathfinding` in `ArkInfo` so clients can tell whether the
+  path is available before attempting it.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)
+- Count client-pathfound Lightning payments separately
+  A new `client_pathfound_payment_counter` metric, keyed by the fronting
+  Lightning node, so operators can see how much traffic takes the relay. The
+  existing `lightning_payment_counter` is fed by both send paths and cannot
+  distinguish them.
+  [#2311](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2311)

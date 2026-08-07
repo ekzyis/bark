@@ -1,0 +1,18 @@
+- Add client-side Lightning pathfinding (experimental, opt-in)
+  The wallet can now compute its own Lightning route over an RGS-synced
+  network graph and hand a finished onion to the server's gateway to emit,
+  so the gateway learns as little about the payment as possible (no
+  destination, route, payment secret or invoice amount, only the first-hop
+  amount it fronts and the already-known payment hash). Requires the
+  `client-pathfinding` build feature and is off by default; enable it at runtime
+  with `enable_local_ln_pathfinding = true`. The RGS snapshot source is the
+  `rgs_url` config option (defaults to the official LDK server on mainnet);
+  the synced gossip graph is persisted across restarts. When disabled, sends
+  use server-side routing. When enabled, a send that can't be routed locally
+  fails rather than silently revealing the invoice to the server; set
+  `allow_ln_pathfinding_fallback = true` to permit falling back. Sends for
+  which server routing reveals nothing extra (paying the gateway's own
+  invoices) are exempt from that gate. The LN routing fee fronted by the
+  HTLC collateral is recorded in the movement fee. This v1 is single-path
+  and single-attempt (no failure decode or re-route yet).
+  [#2290](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2290)

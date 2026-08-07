@@ -584,6 +584,7 @@ dependencies = [
  "libc",
  "lightning",
  "lightning-invoice",
+ "lightning-rapid-gossip-sync",
  "lnurl-rs",
  "log",
  "parking_lot",
@@ -2638,6 +2639,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "lightning-rapid-gossip-sync"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b094f79f22713aa95194a166c77b2f6c7d68f9d76622a43552a29b8fe6fa92d0"
+dependencies = [
+ "bitcoin",
+ "bitcoin-io",
+ "bitcoin_hashes",
+ "lightning",
 ]
 
 [[package]]
