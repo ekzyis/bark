@@ -3,7 +3,7 @@ use std::io::{self, Write as _};
 use bitcoin::consensus::WriteExt;
 use bitcoin::hashes::{sha256, Hash, HashEngine};
 use bitcoin::key::Keypair;
-use bitcoin::secp256k1::{self, schnorr, Message};
+use bitcoin::secp256k1::{self, schnorr, Message, PublicKey};
 
 use crate::{SignedVtxoRequest, Vtxo, VtxoId, VtxoRequest, SECP};
 use crate::arkoor::ArkoorDestination;
@@ -380,9 +380,17 @@ impl ArkoorCosignAttestation {
 	}
 
 	/// Verify the attestation against a VTXO and outputs
-	pub fn verify(&self, vtxo: &Vtxo, outputs: &[&ArkoorDestination]) -> Result<(), secp256k1::Error> {
+	///
+	/// The `cosign_pubkey` is the user-side key that cosigns the input
+	/// spend (see [crate::arkoor::InputSpend::cosign_pubkey]).
+	pub fn verify(
+		&self,
+		vtxo: &Vtxo,
+		cosign_pubkey: PublicKey,
+		outputs: &[&ArkoorDestination],
+	) -> Result<(), secp256k1::Error> {
 		let msg = Self::compute_message(vtxo.id(), outputs);
-		SECP.verify_schnorr(&self.signature, &msg, &vtxo.user_pubkey().x_only_public_key().0)
+		SECP.verify_schnorr(&self.signature, &msg, &cosign_pubkey.x_only_public_key().0)
 	}
 
 	fn compute_message(vtxo_id: VtxoId, outputs: &[&ArkoorDestination]) -> Message {
@@ -563,7 +571,7 @@ mod tests {
 		);
 		println!("ArkoorCosignAttestation hex: {}", attestation.serialize().as_hex());
 		encoding_roundtrip(&attestation);
-		attestation.verify(&vtxo, &outputs).expect("verification failed");
+		attestation.verify(&vtxo, vtxo.user_pubkey(), &outputs).expect("verification failed");
 	}
 
 	#[test]

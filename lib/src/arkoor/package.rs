@@ -9,8 +9,9 @@ use crate::{Vtxo, VtxoId, VtxoPolicy, ServerVtxo, Amount};
 use crate::arkoor::ArkoorDestination;
 use crate::arkoor::{
 	ArkoorBuilder, ArkoorConstructionError, state, ArkoorCosignResponse,
-	ArkoorSigningError, ArkoorCosignRequest,
+	ArkoorSigningError, ArkoorCosignRequest, InputSpend,
 };
+use crate::lightning::Preimage;
 use crate::vtxo::Full;
 
 
@@ -39,6 +40,7 @@ impl<V> ArkoorPackageCosignRequest<V> {
 				ArkoorCosignRequest {
 					user_pub_nonces: r.user_pub_nonces,
 					input: f(r.input),
+					input_spend: r.input_spend,
 					outputs: r.outputs,
 					isolated_outputs: r.isolated_outputs,
 					use_checkpoint: r.use_checkpoint,
@@ -86,6 +88,7 @@ impl ArkoorPackageCosignRequest<VtxoId> {
 
 				Ok(ArkoorCosignRequest {
 					input: vtxo,
+					input_spend: r.input_spend,
 					user_pub_nonces: r.user_pub_nonces,
 					outputs: r.outputs,
 					isolated_outputs: r.isolated_outputs,
@@ -194,7 +197,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		outputs: Vec<ArkoorDestination>,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(inputs, outputs, true)
+		Self::new(inputs, InputSpend::Keyspend, outputs, true)
 	}
 
 	/// Create builder without checkpoints for multiple outputs
@@ -202,7 +205,28 @@ impl ArkoorPackageBuilder<state::Initial> {
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		outputs: Vec<ArkoorDestination>,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(inputs, outputs, false)
+		Self::new(inputs, InputSpend::Keyspend, outputs, false)
+	}
+
+	/// Create a builder that claims all the given htlc vtxos into a single
+	/// output, revealing the given preimage through the cosigned claim
+	/// clause. All inputs must carry an htlc policy matching the preimage.
+	pub fn new_htlc_claim(
+		inputs: impl IntoIterator<Item = Vtxo<Full>>,
+		output_policy: VtxoPolicy,
+		preimage: Preimage,
+	) -> Result<Self, ArkoorConstructionError> {
+		Self::new_claim_all(inputs, InputSpend::HtlcClaim { preimage }, output_policy)
+	}
+
+	/// Create a builder that refunds all the given htlc vtxos into a single
+	/// output through the cosigned refund clause. All inputs must carry an
+	/// htlc policy.
+	pub fn new_htlc_refund(
+		inputs: impl IntoIterator<Item = Vtxo<Full>>,
+		output_policy: VtxoPolicy,
+	) -> Result<Self, ArkoorConstructionError> {
+		Self::new_claim_all(inputs, InputSpend::HtlcRefund, output_policy)
 	}
 
 	/// Convenience constructor for single output with automatic change
@@ -244,6 +268,16 @@ impl ArkoorPackageBuilder<state::Initial> {
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
 		output_policy: VtxoPolicy,
 	) -> Result<Self, ArkoorConstructionError> {
+		Self::new_claim_all(inputs, InputSpend::Keyspend, output_policy)
+	}
+
+	/// Convenience constructor for a single output that claims all inputs
+	/// through the given input spend path, with checkpoints.
+	fn new_claim_all(
+		inputs: impl IntoIterator<Item = Vtxo<Full>>,
+		input_spend: InputSpend,
+		output_policy: VtxoPolicy,
+	) -> Result<Self, ArkoorConstructionError> {
 		// Calculate total input amount
 		let inputs = inputs.into_iter().collect::<Vec<_>>();
 		let total_input = inputs.iter().map(|v| v.amount()).sum::<Amount>();
@@ -253,7 +287,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 			policy: output_policy,
 		};
 
-		Self::new_with_checkpoints(inputs, vec![output])
+		Self::new(inputs, input_spend, vec![output], true)
 	}
 
 	/// Convenience constructor for single output that claims all inputs
@@ -275,6 +309,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 
 	fn new(
 		inputs: impl IntoIterator<Item = Vtxo<Full>>,
+		input_spend: InputSpend,
 		outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
 	) -> Result<Self, ArkoorConstructionError> {
@@ -286,6 +321,7 @@ impl ArkoorPackageBuilder<state::Initial> {
 		for (input, allocated_outputs) in allocations {
 			let builder = ArkoorBuilder::new_isolate_dust(
 				input,
+				input_spend,
 				allocated_outputs,
 				use_checkpoint,
 			)?;
@@ -1393,6 +1429,145 @@ mod test {
 			expected_vtxo_ids.len(),
 			"spend_info contains unexpected entries"
 		);
+	}
+
+	/// Run the full cosign roundtrip of the given package builder and
+	/// return the resulting signed vtxos, validated against the funding tx.
+	fn sign_and_validate_package(
+		builder: ArkoorPackageBuilder<state::Initial>,
+		keypairs: &[Keypair],
+		funding_tx: &Transaction,
+	) -> Vec<Vtxo<Full>> {
+		let user_builder = builder.generate_user_nonces(keypairs).expect("valid nb of keypairs");
+		let cosign_requests = user_builder.cosign_request();
+
+		let cosign_responses = ArkoorPackageBuilder::from_cosign_request(cosign_requests)
+			.expect("invalid cosign requests")
+			.server_cosign(&server_keypair())
+			.expect("wrong server key")
+			.cosign_response();
+
+		let vtxos = user_builder.user_cosign(keypairs, cosign_responses)
+			.expect("invalid cosign responses")
+			.build_signed_vtxos();
+
+		for vtxo in &vtxos {
+			vtxo.validate(funding_tx).expect("invalid vtxo");
+		}
+		vtxos
+	}
+
+	/// Create an htlc vtxo with Bob as the claim party and Alice as the
+	/// refund party, funded out of one of Alice's vtxos.
+	fn create_htlc_vtxo(
+		preimage: crate::lightning::Preimage,
+		htlc_expiry: u32,
+	) -> (Transaction, Vtxo<Full>) {
+		let (funding_tx, alice_vtxo) = dummy_vtxo_for_amount(Amount::from_sat(100_000));
+
+		let package = ArkoorPackageBuilder::new_with_checkpoints(
+			[alice_vtxo],
+			vec![ArkoorDestination {
+				total_amount: Amount::from_sat(100_000),
+				policy: VtxoPolicy::new_htlc(
+					bob_public_key(),
+					alice_public_key(),
+					preimage.compute_payment_hash(),
+					htlc_expiry,
+				),
+			}],
+		).expect("valid package");
+
+		let mut vtxos = sign_and_validate_package(package, &[alice_keypair()], &funding_tx);
+		assert_eq!(vtxos.len(), 1);
+		(funding_tx, vtxos.remove(0))
+	}
+
+	#[test]
+	fn htlc_claim_cosign() {
+		// Bob claims the htlc by revealing the preimage through the
+		// cosigned claim clause.
+		let preimage = crate::lightning::Preimage::from([7u8; 32]);
+		let (funding_tx, htlc_vtxo) = create_htlc_vtxo(preimage, 100_000);
+
+		let package = ArkoorPackageBuilder::new_htlc_claim(
+			[htlc_vtxo],
+			VtxoPolicy::new_pubkey(bob_public_key()),
+			preimage,
+		).expect("valid package");
+
+		let vtxos = sign_and_validate_package(package, &[bob_keypair()], &funding_tx);
+		assert_eq!(vtxos.len(), 1);
+		assert_eq!(vtxos[0].policy().user_pubkey(), bob_public_key());
+		assert_eq!(vtxos[0].amount(), Amount::from_sat(100_000));
+	}
+
+	#[test]
+	fn htlc_refund_cosign() {
+		// Alice gets refunded through the cosigned refund clause. The
+		// spending transactions must carry the htlc expiry as locktime.
+		let preimage = crate::lightning::Preimage::from([7u8; 32]);
+		let htlc_expiry = 100_000;
+		let (funding_tx, htlc_vtxo) = create_htlc_vtxo(preimage, htlc_expiry);
+
+		let package = ArkoorPackageBuilder::new_htlc_refund(
+			[htlc_vtxo.clone()],
+			VtxoPolicy::new_pubkey(alice_public_key()),
+		).expect("valid package");
+
+		let vtxos = sign_and_validate_package(package, &[alice_keypair()], &funding_tx);
+		assert_eq!(vtxos.len(), 1);
+		assert_eq!(vtxos[0].policy().user_pubkey(), alice_public_key());
+
+		// The tx spending the htlc vtxo satisfies the refund clause's
+		// absolute timelock.
+		let htlc_spend_tx = vtxos[0].transactions()
+			.map(|item| item.tx)
+			.find(|tx| tx.input[0].previous_output == htlc_vtxo.point())
+			.expect("the genesis contains the htlc spend");
+		assert_eq!(htlc_spend_tx.lock_time.to_consensus_u32(), htlc_expiry);
+	}
+
+	#[test]
+	fn htlc_claim_requires_matching_preimage() {
+		let preimage = crate::lightning::Preimage::from([7u8; 32]);
+		let (_funding_tx, htlc_vtxo) = create_htlc_vtxo(preimage, 100_000);
+
+		let wrong_preimage = crate::lightning::Preimage::from([8u8; 32]);
+		let err = ArkoorPackageBuilder::new_htlc_claim(
+			[htlc_vtxo],
+			VtxoPolicy::new_pubkey(bob_public_key()),
+			wrong_preimage,
+		).err().expect("wrong preimage must be rejected");
+		assert!(matches!(err, ArkoorConstructionError::InvalidInputSpend { .. }));
+	}
+
+	#[test]
+	fn htlc_spends_require_htlc_policy() {
+		// The htlc spend paths cannot spend a regular pubkey vtxo and the
+		// keyspend path cannot spend an htlc vtxo.
+		let preimage = crate::lightning::Preimage::from([7u8; 32]);
+		let (_funding_tx, alice_vtxo) = dummy_vtxo_for_amount(Amount::from_sat(100_000));
+
+		let err = ArkoorPackageBuilder::new_htlc_claim(
+			[alice_vtxo.clone()],
+			VtxoPolicy::new_pubkey(bob_public_key()),
+			preimage,
+		).err().expect("htlc claim of a pubkey vtxo must be rejected");
+		assert!(matches!(err, ArkoorConstructionError::InvalidInputSpend { .. }));
+
+		let err = ArkoorPackageBuilder::new_htlc_refund(
+			[alice_vtxo],
+			VtxoPolicy::new_pubkey(bob_public_key()),
+		).err().expect("htlc refund of a pubkey vtxo must be rejected");
+		assert!(matches!(err, ArkoorConstructionError::InvalidInputSpend { .. }));
+
+		let (_funding_tx, htlc_vtxo) = create_htlc_vtxo(preimage, 100_000);
+		let err = ArkoorPackageBuilder::new_claim_all_with_checkpoints(
+			[htlc_vtxo],
+			VtxoPolicy::new_pubkey(bob_public_key()),
+		).err().expect("keyspend of an htlc vtxo must be rejected");
+		assert!(matches!(err, ArkoorConstructionError::InvalidInputSpend { .. }));
 	}
 
 	#[test]

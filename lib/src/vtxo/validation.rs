@@ -75,7 +75,7 @@ fn verify_transition<P: Policy>(
 	});
 
 	let prevout = OutPoint::new(prev_tx.compute_txid(), u32::try_from(prev_vout).expect("vout fits in u32"));
-	let tx = item.tx(prevout, next_output, vtxo.server_pubkey, vtxo.expiry_height);
+	let tx = item.tx(prevout, next_output, vtxo.server_pubkey, vtxo.expiry_height, vtxo.exit_delta);
 
 	if check_signatures {
 		match &item.transition {
@@ -90,6 +90,9 @@ fn verify_transition<P: Policy>(
 			}
 			GenesisTransition::HashLockedCosigned_v0(inner) => {
 				inner.validate_sigs(&tx, 0, prev_txout, vtxo.server_pubkey, vtxo.expiry_height)?
+			}
+			GenesisTransition::HtlcCosigned(inner) => {
+				inner.validate_sigs(&tx, 0, prev_txout, vtxo.server_pubkey)?
 			}
 		};
 

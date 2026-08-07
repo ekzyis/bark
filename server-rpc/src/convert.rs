@@ -9,7 +9,7 @@ use bitcoin::{self, Amount, FeeRate, OutPoint, ScriptBuf, Transaction, Txid};
 
 use ark::{musig, ProtocolEncoding, SignedVtxoRequest, Vtxo, VtxoId, VtxoPolicy, VtxoRequest};
 use ark::vtxo::policy::check_block_delta;
-use ark::arkoor::{ArkoorCosignRequest, ArkoorCosignResponse, ArkoorDestination};
+use ark::arkoor::{ArkoorCosignRequest, ArkoorCosignResponse, ArkoorDestination, InputSpend};
 use ark::arkoor::package::{ArkoorPackageCosignRequest, ArkoorPackageCosignResponse};
 use ark::attestations::{
 	ArkoorCosignAttestation, DelegatedRoundParticipationAttestation, LightningReceiveAttestation, OffboardRequestAttestation, RoundAttemptAttestation, VtxoStatusAttestation
@@ -614,6 +614,10 @@ impl<V: VtxoRef> From<ArkoorCosignRequest<V>> for protos::ArkoorCosignRequest {
 }
 
 // Deserialization of CosignRequest
+//
+// The wire format doesn't carry the input spend path: it is implied by the
+// RPC endpoint the request is sent to. Decoding defaults to the keyspend
+// path; the htlc claim/refund handlers override it.
 impl TryFrom<protos::ArkoorCosignRequest> for ArkoorCosignRequest<VtxoId> {
 	type Error = ConvertError;
 	fn try_from(v: protos::ArkoorCosignRequest) -> Result<Self, Self::Error> {
@@ -622,6 +626,7 @@ impl TryFrom<protos::ArkoorCosignRequest> for ArkoorCosignRequest<VtxoId> {
 				.map(|n| musig::PublicNonce::from_bytes(&n))
 				.collect::<Result<Vec<_>, _>>()?,
 			VtxoId::from_bytes(&v.input_vtxo_id)?,
+			InputSpend::Keyspend,
 			v.outputs.into_iter()
 				.map(|output| ArkoorDestination::try_from(output))
 				.collect::<Result<Vec<_>, _>>()?,
