@@ -319,7 +319,7 @@ impl rpc::server::ArkService for Server {
 			.transpose()
 			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox_id"))?;
 
-		self.initiate_lightning_payment(invoice, payment_amount, htlc_vtxo_ids, mailbox_id, pver)
+		self.initiate_lightning_payment(invoice, payment_amount, htlc_vtxo_ids, mailbox_id)
 			.await
 			.to_status()?;
 		Ok(tonic::Response::new(protos::Empty {}))
@@ -413,7 +413,6 @@ impl rpc::server::ArkService for Server {
 			req.min_cltv_delta as BlockDelta,
 			mailbox_id,
 			req.description,
-			pver,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(resp))
@@ -451,7 +450,7 @@ impl rpc::server::ArkService for Server {
 		let htlc_recv_expiry = req.htlc_recv_expiry as BlockHeight;
 
 		let (sub, htlcs) = self.prepare_lightning_claim(
-			payment_hash, user_pubkey, htlc_recv_expiry, req.lightning_receive_anti_dos, pver,
+			payment_hash, user_pubkey, htlc_recv_expiry, req.lightning_receive_anti_dos,
 		).await.to_status()?;
 
 		Ok(tonic::Response::new(protos::PrepareLightningReceiveClaimResponse {
