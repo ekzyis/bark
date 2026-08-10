@@ -145,9 +145,13 @@ impl<'t> Tx<'t> {
 	}
 
 	/// Get all vtxos that originate from a specific transaction.
+	///
+	/// Bare vtxos (offboard connector and forfeit vtxos) are stored with empty
+	/// vtxo bytes: they carry no genesis data, can't be deserialized as full
+	/// vtxos and never join the exit frontier, so they are skipped.
 	pub async fn get_vtxos_by_txid(&self, txid: Txid) -> anyhow::Result<Vec<ServerVtxo>> {
 		let stmt = self.prepare_typed(
-			"SELECT vtxo FROM vtxo WHERE vtxo_txid = $1",
+			"SELECT vtxo FROM vtxo WHERE vtxo_txid = $1 AND octet_length(vtxo) > 0",
 			&[Type::TEXT],
 		).await?;
 
@@ -158,6 +162,12 @@ impl<'t> Tx<'t> {
 
 	/// Get all funding transaction txids that have vtxos not yet in the frontier.
 	///
+	/// Bare vtxos (offboard connector and forfeit vtxos) are stored with empty
+	/// vtxo bytes and never join the frontier, so they are excluded. The
+	/// offboard tx is registered as a funding transaction and its connector
+	/// vtxo shares its txid, so without this exclusion every offboard would
+	/// keep showing up here.
+	///
 	/// TODO: remove this once all deployments have run with finish_round adding
 	/// vtxos directly to the frontier. It is only called once at startup now.
 	pub async fn get_unfrontiered_funding_txids(&self) -> anyhow::Result<Vec<Txid>> {
@@ -166,6 +176,7 @@ impl<'t> Tx<'t> {
 			FROM vtxo v
 			JOIN virtual_transaction vt ON vt.txid = v.vtxo_txid AND vt.is_funding = true
 			WHERE v.frontier_at IS NULL
+			AND octet_length(v.vtxo) > 0
 		").await?;
 
 		let rows = self.query(&stmt, &[]).await?;
