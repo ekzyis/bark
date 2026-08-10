@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use clap::Args;
-use ipnet::IpNet;
-use tracing::trace;
 use hickory_resolver::TokioResolver;
+use ipnet::IpNet;
+use tokio::sync::RwLock;
+use tracing::{trace, warn};
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, Args)]
 pub struct Filters {
@@ -41,7 +44,7 @@ impl Filters {
 
 	pub async fn allowed(
 		&self,
-		resolver: &TokioResolver,
+		resolved: &ResolvedDns,
 		addr: &SocketAddr,
 	) -> bool {
 		let ip = addr.ip();
@@ -66,14 +69,71 @@ impl Filters {
 		}
 
 		for host in &self.dns {
-			if let Ok(lookup) = resolver.lookup_ip(host).await {
-				if lookup.iter().any(|resolved| resolved == ip) {
-					trace!("Filters check allowed via dns {:?}", host);
-					return true;
-				}
+			if resolved.contains(host, &ip).await {
+				trace!("Filters check allowed via dns {:?}", host);
+				return true;
 			}
 		}
 
 		false
+	}
+}
+
+/// In-memory cache mapping DNS filter names to their currently-resolved IPs.
+///
+/// Populated and refreshed by a background task on the server so the auth
+/// path (`Filters::allowed`) never blocks on a resolver call. Names that
+/// haven't been resolved yet (or whose last resolution failed) map to an
+/// empty vec, in which case they fail the allowlist check.
+///
+/// This exists to keep the auth path off the network. Historically
+/// `allowed()` called `TokioResolver::lookup_ip` per request, which meant
+/// every integration RPC auth check made an outbound DNS query. That's a
+/// latency amplifier and a small side channel (an operator putting a name
+/// in a filter causes captaind to hit that name's authoritative NS on
+/// every matching auth attempt). Refreshing in the background bounds both.
+#[derive(Clone)]
+pub struct ResolvedDns {
+	inner: Arc<RwLock<HashMap<String, Vec<IpAddr>>>>,
+}
+
+impl Default for ResolvedDns {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl ResolvedDns {
+	pub fn new() -> Self {
+		Self { inner: Arc::new(RwLock::new(HashMap::new())) }
+	}
+
+	/// Resolve each name via `resolver` and replace the cache contents.
+	/// Names that fail to resolve are stored with an empty IP list so the
+	/// allowlist check for them just returns false rather than blocking.
+	pub async fn refresh<I>(&self, resolver: &TokioResolver, names: I)
+	where
+		I: IntoIterator<Item = String>,
+	{
+		let mut map = HashMap::new();
+		for name in names {
+			match resolver.lookup_ip(&name).await {
+				Ok(lookup) => {
+					map.insert(name, lookup.iter().collect());
+				}
+				Err(e) => {
+					warn!("filter DNS resolution failed for {}: {}", name, e);
+					map.insert(name, Vec::new());
+				}
+			}
+		}
+		*self.inner.write().await = map;
+	}
+
+	/// Whether `ip` is currently a resolved address of `name` in the cache.
+	/// Returns false for unknown names (never resolved, or last resolution
+	/// failed).
+	pub async fn contains(&self, name: &str, ip: &IpAddr) -> bool {
+		self.inner.read().await.get(name).map_or(false, |ips| ips.contains(ip))
 	}
 }

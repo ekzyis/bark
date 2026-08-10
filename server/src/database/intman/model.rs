@@ -22,6 +22,11 @@ impl EncodedFilters {
 	pub fn decode(encoded: &str) -> Result<Self, serde_json::Error> {
 		serde_json::from_str(encoded)
 	}
+
+	/// Consume this row and yield its DNS filter names.
+	pub fn dns_names(self) -> impl Iterator<Item = String> {
+		self.dns.into_iter()
+	}
 }
 
 impl From<&Filters> for EncodedFilters {

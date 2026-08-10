@@ -47,6 +47,12 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
+/// How often to refresh the DNS-filter resolution cache
+/// ([`Server::refresh_filter_dns_cache`]). Auth checks read from that cache
+/// so this bounds how stale a positive resolution can be. Failed / new
+/// entries recover on the next tick.
+const FILTER_DNS_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 use anyhow::Context;
 use bitcoin::{bip32, Address, Amount, OutPoint, Transaction, Txid};
 use bitcoin::secp256k1::{self, rand, Keypair, PublicKey};
@@ -214,6 +220,9 @@ pub struct Server {
 	fee_estimator: Arc<FeeEstimator>,
 	/// scriptPubkeys in the bitcoin address blocklist
 	bitcoin_address_blocklist: Option<BitcoinAddressBlocklist>,
+	/// Background-refreshed cache of DNS filter name -> resolved IPs, so the
+	/// integration-API-key auth path doesn't hit a resolver per request.
+	pub(crate) resolved_dns: filters::ResolvedDns,
 }
 
 impl Server {
@@ -533,9 +542,29 @@ impl Server {
 			pending_offboards: parking_lot::Mutex::new(TimedEntryMap::new()),
 			fee_estimator,
 			bitcoin_address_blocklist,
+			resolved_dns: filters::ResolvedDns::new(),
 		};
 
 		let srv = Arc::new(srv);
+
+		// DNS filter cache: populate synchronously before RPC comes up so
+		// keys with DNS filters don't briefly fail auth on startup, then
+		// spawn a background refresh every `FILTER_DNS_REFRESH_INTERVAL`.
+		// Keeps `Filters::allowed` off the network at auth time.
+		if let Err(e) = srv.refresh_filter_dns_cache().await {
+			warn!("initial filter DNS cache refresh failed: {:#}", e);
+		}
+		{
+			let srv2 = srv.clone();
+			tokio::spawn(async move {
+				loop {
+					tokio::time::sleep(FILTER_DNS_REFRESH_INTERVAL).await;
+					if let Err(e) = srv2.refresh_filter_dns_cache().await {
+						warn!("filter DNS cache refresh failed: {:#}", e);
+					}
+				}
+			});
+		}
 
 		// Hold invoice settlement subscriber
 		//

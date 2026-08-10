@@ -6,8 +6,33 @@ use tonic_tracing_opentelemetry::middleware::server::OtelGrpcLayer;
 use tracing::{error, info};
 use server_rpc::protos;
 
+use crate::intman::is_hardcoded_captaind_key;
 use crate::rpcserver::{StatusContext, ToStatusResult, DEFAULT_HTTP2_MAX_PENDING_ACCEPT_RESET_STREAMS};
 use crate::Server;
+
+/// Resolve the client address used for auth decisions in the intman
+/// handlers.
+///
+/// For the hardcoded captaind keys we ignore any client-supplied
+/// `X-Forwarded-For` (which the middleware may have inserted into
+/// extensions) and use the raw TCP peer instead. Those keys' V19/V55
+/// filters restrict them to loopback; honouring client-supplied XFF here
+/// would let a caller who reached this listener without the deployment's
+/// XFF-normalising proxy chain forge a loopback address.
+///
+/// For every other key we keep the pre-existing preference for the
+/// extension-inserted address (the middleware's XFF/peer choice), so
+/// legitimate proxied auth flows still see the real client IP.
+fn caller_address<T>(
+	req: &tonic::Request<T>,
+	api_key: uuid::Uuid,
+) -> Option<SocketAddr> {
+	let raw_peer = req.remote_addr();
+	if is_hardcoded_captaind_key(api_key) {
+		return raw_peer;
+	}
+	req.extensions().get::<SocketAddr>().cloned().or(raw_peer)
+}
 
 #[async_trait]
 impl server_rpc::server::IntegrationService for Server {
@@ -30,7 +55,6 @@ impl server_rpc::server::IntegrationService for Server {
 				None
 			};
 		let req = req.into_inner();
-		let api_key = uuid::Uuid::try_from(req.api_key.clone()).badarg("invalid API key")?;
 
 		let tokens = self.get_integration_tokens(
 			client_address, api_key, req.r#type().into(), req.count,
@@ -74,7 +98,6 @@ impl server_rpc::server::IntegrationService for Server {
 				None
 			};
 		let req = req.into_inner();
-		let api_key = uuid::Uuid::try_from(req.api_key).badarg("invalid API key")?;
 
 		let (_, _, token) = self.get_integration_token(client_address, api_key, req.token.as_str())
 			.await.to_status()?;
@@ -117,7 +140,6 @@ impl server_rpc::server::IntegrationService for Server {
 				None
 			};
 		let req = req.into_inner();
-		let api_key = uuid::Uuid::try_from(req.api_key.clone()).badarg("invalid API key")?;
 
 		let token = self.update_integration_token(
 			client_address,

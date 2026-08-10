@@ -20,17 +20,39 @@ use crate::filters::Filters;
 // attribute token-status updates on the daemon's own bookkeeping path. Neither
 // of those flows goes through the gRPC IntegrationService.
 //
+// Attribution matches the row names in migration V19: `CAPTAIND_API_KEY`
+// (daemon) points at the row named `captaind_process` (UUID 3), and
+// `CAPTAIND_CLI_API_KEY` (CLI) points at the row named `captaind_cli`
+// (UUID 2). Both rows carry a loopback-only filter (V19 for `captaind_cli`;
+// V55 for `captaind_process`, previously empty).
+//
 // External scanners flag this as CWE-798 (hardcoded credentials). The finding
 // is neutralized by `is_hardcoded_captaind_key` below, which blocks these
 // UUIDs from external usage.
-pub const CAPTAIND_API_KEY: uuid::Uuid = uuid::Uuid::from_u128(2);
-pub const CAPTAIND_CLI_API_KEY: uuid::Uuid = uuid::Uuid::from_u128(3);
+pub const CAPTAIND_API_KEY: uuid::Uuid = uuid::Uuid::from_u128(3);
+pub const CAPTAIND_CLI_API_KEY: uuid::Uuid = uuid::Uuid::from_u128(2);
 
-fn is_hardcoded_captaind_key(api_key: uuid::Uuid) -> bool {
+pub(crate) fn is_hardcoded_captaind_key(api_key: uuid::Uuid) -> bool {
 	api_key == CAPTAIND_API_KEY || api_key == CAPTAIND_CLI_API_KEY
 }
 
 impl Server {
+	/// Rebuild the DNS filter resolution cache from the current active
+	/// integration API keys. Called periodically from a background task
+	/// spawned in [`Server::create`] so `Filters::allowed` can consult an
+	/// in-memory map instead of hitting a resolver on each auth request.
+	pub(crate) async fn refresh_filter_dns_cache(&self) -> anyhow::Result<()> {
+		let hosts = self.db.read(async |t| {
+			t.list_active_filter_dns_hosts().await
+		}).await?;
+		let resolver = TokioResolver::builder_with_config(
+			ResolverConfig::default(),
+			TokioRuntimeProvider::default(),
+		).build()?;
+		self.resolved_dns.refresh(&resolver, hosts).await;
+		Ok(())
+	}
+
 	pub async fn get_integration_tokens(
 		&self,
 		client_address: Option<SocketAddr>,
@@ -187,12 +209,7 @@ impl Server {
 
 						let client_address = client_address.unwrap();
 
-						let resolver = TokioResolver::builder_with_config(
-							ResolverConfig::default(),
-							TokioRuntimeProvider::default(),
-						).build()?;
-
-						if !integration_api_key.filters.allowed(&resolver, &client_address).await {
+						if !integration_api_key.filters.allowed(&self.resolved_dns, &client_address).await {
 							return badarg!("Client's address is not allowed");
 						}
 
@@ -219,5 +236,26 @@ impl Server {
 				Ok(integration_token.clone())
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Regression test for the V19 attribution: daemon bookkeeping uses the
+	/// row named `captaind_process` (UUID 3), CLI operations use the row
+	/// named `captaind_cli` (UUID 2). Swapping these was the fix for the
+	/// mirrored-mapping finding in the 2026-08-05 report.
+	#[test]
+	fn hardcoded_captaind_key_uuid_attribution() {
+		let daemon_row = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000003").unwrap();
+		let cli_row = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+		assert_eq!(CAPTAIND_API_KEY, daemon_row, "CAPTAIND_API_KEY must point at V19 row `captaind_process`");
+		assert_eq!(CAPTAIND_CLI_API_KEY, cli_row, "CAPTAIND_CLI_API_KEY must point at V19 row `captaind_cli`");
+		assert!(is_hardcoded_captaind_key(CAPTAIND_API_KEY));
+		assert!(is_hardcoded_captaind_key(CAPTAIND_CLI_API_KEY));
+		assert!(!is_hardcoded_captaind_key(uuid::Uuid::from_u128(0)));
+		assert!(!is_hardcoded_captaind_key(uuid::Uuid::from_u128(4)));
 	}
 }

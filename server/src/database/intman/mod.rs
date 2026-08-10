@@ -177,6 +177,31 @@ impl<'t> Tx<'t> {
 		Ok(IntegrationApiKey::try_from(row)?)
 	}
 
+	/// Return the distinct DNS hostnames referenced by any active (non-deleted,
+	/// non-expired) integration API key's `filters.dns` list.
+	///
+	/// Used by the background refresh task that keeps [`crate::filters::ResolvedDns`]
+	/// in sync so the auth path never has to hit a resolver.
+	pub async fn list_active_filter_dns_hosts(&self) -> anyhow::Result<Vec<String>> {
+		let statement = self.prepare("
+			SELECT filters
+			FROM integration_api_key
+			WHERE deleted_at IS NULL AND expires_at > NOW() AND filters IS NOT NULL
+		").await?;
+		let rows = self.query(&statement, &[]).await?;
+		let mut hosts = std::collections::HashSet::new();
+		for row in rows {
+			let raw: String = row.get(0);
+			match EncodedFilters::decode(&raw) {
+				Ok(ef) => hosts.extend(ef.dns_names()),
+				Err(e) => {
+					tracing::warn!("skipping unparseable filter row while listing dns hosts: {}", e);
+				}
+			}
+		}
+		Ok(hosts.into_iter().collect())
+	}
+
 	pub async fn delete_integration_api_key(
 		&self,
 		id: i64,
