@@ -247,14 +247,6 @@ impl LightningReceiveFees {
 	pub fn calculate(&self, amount: Amount) -> Option<Amount> {
 		self.base_fee.checked_add((amount * self.ppm).to_amount_ceil()?)
 	}
-
-	/// [LightningReceiveFees::calculate] for clients on protocol versions that round the ppm
-	/// fee down.
-	#[deprecated(note = "only for protocol versions <= 3")]
-	pub fn calculate_legacy(&self, amount: Amount) -> Option<Amount> {
-		let numerator = amount.to_sat().checked_mul(self.ppm.0)?;
-		self.base_fee.checked_add(Amount::from_sat(numerator / 1_000_000))
-	}
 }
 
 /// Fees for lightning send operations.
@@ -281,19 +273,6 @@ impl LightningSendFees {
 		vtxos: impl IntoIterator<Item = VtxoFeeInfo>,
 	) -> Option<Amount> {
 		let ppm = calc_ppm_expiry_fee(Some(amount), &self.ppm_expiry_table, vtxos)?;
-		Some(self.base_fee.checked_add(ppm)?.max(self.min_fee))
-	}
-
-	/// [LightningSendFees::calculate] for clients on protocol versions that calculate ppm fees
-	/// per VTXO.
-	#[deprecated(note = "only for protocol versions <= 3")]
-	#[allow(deprecated)]
-	pub fn calculate_legacy(
-		&self,
-		amount: Amount,
-		vtxos: impl IntoIterator<Item = VtxoFeeInfo>,
-	) -> Option<Amount> {
-		let ppm = calc_ppm_expiry_fee_legacy(Some(amount), &self.ppm_expiry_table, vtxos)?;
 		Some(self.base_fee.checked_add(ppm)?.max(self.min_fee))
 	}
 }
@@ -859,14 +838,10 @@ mod tests {
 		// base (100) + (10,000 * 2,000) / 1,000,000 = 100 + 20 = 120
 		assert_eq!(fee, Amount::from_sat(120));
 
-		// Fractional fees round up, the legacy calculation rounds down.
+		// Fractional fees round up.
 		let amount = Amount::from_sat(10_400);
 		// base (100) + ceil(20.8) = 121
 		assert_eq!(fees.calculate(amount), Some(Amount::from_sat(121)));
-		#[allow(deprecated)]
-		let fee = fees.calculate_legacy(amount);
-		// base (100) + floor(20.8) = 120
-		assert_eq!(fee, Some(Amount::from_sat(120)));
 	}
 
 	#[test]

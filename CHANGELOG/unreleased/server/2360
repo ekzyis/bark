@@ -1,0 +1,5 @@
+- Remove the unreachable legacy lightning fee calculation
+  Lightning send and receive already require protocol version 5 or higher, so
+  the pre-0.6.0 fee formula could never be selected. Dropping it makes it
+  obvious that every lightning client is charged the same way.
+  [#2360](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2360)

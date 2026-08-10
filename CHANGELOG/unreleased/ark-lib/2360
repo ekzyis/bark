@@ -1,0 +1,6 @@
+- Remove the legacy lightning fee calculations
+  The server no longer serves lightning clients old enough to need the
+  pre-0.6.0 fee formula, so these deprecated helpers had no remaining callers.
+  [#2360](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2360)
+  - **BREAKING:** removed `LightningSendFees::calculate_legacy` and
+    `LightningReceiveFees::calculate_legacy`, use `calculate` instead
