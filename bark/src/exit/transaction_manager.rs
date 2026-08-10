@@ -303,6 +303,28 @@ impl ExitTransactionManager {
 		}
 	}
 
+	/// Broadcasts a candidate CPFP child together with its exit tx, without recording it.
+	///
+	/// Lets the caller learn whether the mempool accepts a freshly built child before committing
+	/// to it with [Self::set_wallet_child_tx]. A rejected child must never be recorded: the
+	/// progress state machine rebroadcasts the recorded child verbatim, so one that can never be
+	/// accepted would wedge the exit indefinitely.
+	pub async fn broadcast_candidate_package(
+		&self,
+		exit_txid: Txid,
+		child_tx: &Transaction,
+	) -> anyhow::Result<(), ExitError> {
+		let package = self.get_package(exit_txid)?;
+		let exit_tx = package.read().await.exit.tx.clone();
+		self.chain_source.broadcast_package(&[&exit_tx, child_tx]).await
+			.map_err(|e| ExitError::ExitPackageBroadcastFailure { txid: exit_txid, error: e })
+	}
+
+	/// Records and persists a CPFP child we built ourselves.
+	///
+	/// Only call this once the mempool has accepted the package (see
+	/// [Self::broadcast_candidate_package]); the exit tx is marked as being in the mempool
+	/// accordingly.
 	pub async fn set_wallet_child_tx(
 		&mut self,
 		exit_txid: Txid,
@@ -323,7 +345,7 @@ impl ExitTransactionManager {
 			fee_info: None,
 		});
 		self.index.insert(child_txid, Arc::downgrade(&package));
-		self.status.insert(exit_txid, TxStatus::NotFound);
+		self.status.insert(exit_txid, TxStatus::Mempool);
 		self.persister.store_exit_child_tx(exit_txid, &child_tx, origin).await
 			.map_err(|e| ExitError::DatabaseChildStoreFailure { error: e.to_string() })?;
 		Ok(child_txid)
