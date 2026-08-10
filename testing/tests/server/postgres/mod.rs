@@ -3,10 +3,11 @@ mod tree;
 use std::str::FromStr;
 
 use bitcoin::secp256k1::PublicKey;
-use bitcoin::Transaction;
+use bitcoin::{OutPoint, Transaction};
 use chrono::Local;
 
 use ark::{ServerVtxo, VtxoPolicy, VtxoRequest};
+use ark::vtxo::Bare;
 use ark::offboard::OffboardForfeitResult;
 use ark::integration::{TokenStatus, TokenType};
 use ark::lightning::{AsPaymentHash, Invoice, Preimage};
@@ -20,7 +21,7 @@ use bark::lightning_invoice::Bolt11Invoice;
 use bitcoin_ext::BlockRef;
 use cln_rpc::listsendpays_request::ListsendpaysIndex;
 
-use server::database::{BlockTable, Db, MailboxPayload};
+use server::database::{BlockTable, Db, MailboxPayload, SpendState};
 use server::database::tree::VtxoTreeUpdate;
 use server::database::ln::LightningHtlcSubscriptionStatus;
 use server::database::vtxopool::PoolVtxo;
@@ -1055,6 +1056,57 @@ async fn watchman_unfrontiered_funding_txids() {
 	db.write(async |t| t.add_vtxo_to_frontier(vtxo.id()).await).await.unwrap();
 	let unfrontiered = db.read(async |t| t.get_unfrontiered_funding_txids().await).await.unwrap();
 	assert!(unfrontiered.is_empty());
+}
+
+#[tokio::test]
+async fn watchman_unfrontiered_funding_bare_vtxos() {
+	let mut ctx = TestContext::new_minimal("postgresd/watchman_unfrontiered_bare").await;
+	ctx.init_central_postgres().await;
+	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
+
+	Db::create(&postgres_cfg).await.expect("Database created");
+	let db = Db::connect(&postgres_cfg).await.expect("Connected to database");
+
+	// Offboard connector vtxos are stored as bare vtxos with empty vtxo bytes.
+	// They share their vtxo_txid with the offboard tx, which is registered as
+	// a funding transaction.
+	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
+	let funding_txid = vtxo.point().txid;
+
+	let bare = ServerVtxo::<Bare>::new(
+		OutPoint::new(funding_txid, vtxo.point().vout + 1),
+		vtxo.policy().clone(),
+		vtxo.amount(),
+		vtxo.expiry_height(),
+		vtxo.server_pubkey(),
+		vtxo.exit_delta(),
+		vtxo.chain_anchor(),
+	);
+
+	db.write(async |t| t.execute_vtxo_tree_update(
+		VtxoTreeUpdate::new()
+			.upsert_unsigned_funding_tx(funding_txid)
+			.insert_unspent_bare_vtxos(&[bare], SpendState::OffboardConnector)
+	).await).await.unwrap();
+
+	// Bare vtxos never join the frontier, so they don't make the tx unfrontiered.
+	let unfrontiered = db.read(async |t| t.get_unfrontiered_funding_txids().await).await.unwrap();
+	assert!(unfrontiered.is_empty(), "bare vtxos should not mark their tx as unfrontiered");
+
+	// Bare vtxos can't be deserialized as full vtxos and are skipped.
+	let vtxos = db.read(async |t| t.get_vtxos_by_txid(funding_txid).await).await.unwrap();
+	assert!(vtxos.is_empty(), "bare vtxo should be skipped");
+
+	// With a full vtxo from the same tx, the tx is unfrontiered and only the
+	// full vtxo is returned.
+	db.write(async |t| t.upsert_vtxos(&[vtxo.clone()]).await).await.unwrap();
+
+	let unfrontiered = db.read(async |t| t.get_unfrontiered_funding_txids().await).await.unwrap();
+	assert!(unfrontiered.contains(&funding_txid));
+
+	let vtxos = db.read(async |t| t.get_vtxos_by_txid(funding_txid).await).await.unwrap();
+	assert_eq!(vtxos.len(), 1);
+	assert_eq!(vtxos[0].id(), vtxo.id());
 }
 
 #[tokio::test]
