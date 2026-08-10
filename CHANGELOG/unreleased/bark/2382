@@ -1,0 +1,8 @@
+- Fix unilateral exits getting stuck when a CPFP child is rejected by the mempool
+  A CPFP child was persisted before it was broadcast, so a child that conflicted
+  with an existing spend (for example after a wallet sync briefly forgot a
+  previous CPFP on the esplora backend) was rebroadcast verbatim forever and the
+  exit never progressed. `Exit::provide_cpfp_tx` now broadcasts the package first
+  and only records the child once the mempool accepts it; a rejected child is
+  discarded and a fresh one is built on the next progress cycle.
+  [#2382](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2382)
