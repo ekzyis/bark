@@ -146,7 +146,7 @@ use ark::vtxo::policy::signing::VtxoSigner;
 use bitcoin_ext::{BlockHeight, P2TR_DUST, TxStatus};
 
 use crate::Wallet;
-use crate::chain::ChainSource;
+use crate::chain::{BroadcastError, ChainSource};
 use crate::exit::transaction_manager::ExitTransactionManager;
 use crate::movement::{MovementDestination, MovementStatus, PaymentMethod};
 use crate::movement::manager::MovementManager;
@@ -868,8 +868,14 @@ impl Exit {
 	/// Submit a signed CPFP child transaction for a given exit transaction.
 	///
 	/// The child must spend the P2A anchor output of the parent exit transaction identified by
-	/// `exit_txid`. The package is broadcast immediately and the state advances to
-	/// [ExitTxStatus::AwaitingConfirmation]. The child is persisted so it survives restarts.
+	/// `exit_txid`. The package is broadcast immediately; once the mempool accepts it the child
+	/// is persisted so it survives restarts and the state advances to
+	/// [ExitTxStatus::AwaitingConfirmation].
+	///
+	/// A child the mempool rejects because it conflicts with an existing spend is discarded
+	/// rather than persisted, and the exit tx stays in [ExitTxStatus::AwaitingCpfpBroadcast] so
+	/// the caller is asked for a new child. Only a child that cannot possibly be accepted at all
+	/// is reported as an error.
 	///
 	/// # TODO
 	/// `wallet` is required here only because [ExitVtxo::progress] calls `get_vtxo(&wallet.db)`
@@ -886,20 +892,33 @@ impl Exit {
 		let origin = ExitTxOrigin::Wallet { confirmed_in: None };
 		let mut guard = self.inner.write().await;
 		let inner = &mut *guard;
-		inner.tx_manager.set_wallet_child_tx(exit_txid, child_tx, origin).await?;
 
-		let package = inner.tx_manager.get_package(exit_txid)?;
-		let pkg_guard = package.read().await;
-		match inner.tx_manager.broadcast_package(&*pkg_guard).await {
-			Ok(_) => {},
+		// Broadcast before recording the child. Once a child is recorded, the progress state
+		// machine rebroadcasts that exact transaction whenever it isn't in the mempool, so a
+		// child the mempool never accepted would be retried forever instead of being rebuilt.
+		match inner.tx_manager.broadcast_candidate_package(exit_txid, &child_tx).await {
+			Ok(()) => {},
+			// Our own package is already in the mempool, e.g. this call is a retry. The child is
+			// as good as freshly accepted.
+			Err(ExitError::ExitPackageBroadcastFailure {
+				error: BroadcastError::AlreadyKnown, ..
+			}) => {},
+			// Some other transaction already spends one of the child's inputs, or a competing
+			// CPFP for this exit tx pays more. Either way this child can't get in, so we drop it
+			// and leave the exit awaiting a CPFP: the next cycle builds a new one from a wallet
+			// view that has caught up, and a third-party CPFP is picked up by the transaction
+			// manager's network child discovery.
 			Err(ExitError::ExitPackageBroadcastFailure { ref error, .. })
 				if error.is_mempool_conflict() =>
 			{
-				warn!("CPFP broadcast conflict for {}: {} — another CPFP may already be in mempool", exit_txid, error);
+				warn!("Discarding CPFP {} for exit tx {}, mempool rejected it: {}",
+					child_tx.compute_txid(), exit_txid, error,
+				);
+				return Ok(());
 			},
 			Err(e) => return Err(e),
 		}
-		drop(pkg_guard);
+		inner.tx_manager.set_wallet_child_tx(exit_txid, child_tx, origin).await?;
 
 		for ev in inner.exit_vtxos.iter_mut() {
 			let ExitState::Processing(s) = ev.state() else { continue };
