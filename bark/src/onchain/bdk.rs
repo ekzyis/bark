@@ -1,10 +1,8 @@
-use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use anyhow::Context;
-use bdk_esplora::EsploraAsyncExt;
-use bdk_wallet::chain::{Anchor, ChainPosition, CheckPoint};
+use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::Wallet as BdkWallet;
 use bdk_wallet::coin_selection::DefaultCoinSelectionAlgorithm;
 use bdk_wallet::{Balance, KeychainKind, LocalOutput, TxBuilder, TxOrdering};
@@ -20,7 +18,7 @@ use bitcoin_ext::bdk::{CpfpInternalError, WalletExt};
 use bitcoin_ext::cpfp::CpfpError;
 
 use crate::Wallet;
-use crate::chain::{ChainSource, ChainSourceClient};
+use crate::chain::{BdkSyncTarget, ChainSource};
 use crate::exit::{ExitVtxo, ExitState};
 use crate::onchain::{
 	LocalUtxo, MakeCpfpFees, Utxo, OnchainWalletTrait, WalletTxInfo,
@@ -29,9 +27,6 @@ use crate::persist::BarkPersister;
 use crate::psbtext::PsbtInputExt;
 use crate::utils::time::timestamp_secs;
 
-const STOP_GAP: usize = 50;
-const PARALLEL_REQS: usize = 4;
-const GENESIS_HEIGHT: u32 = 0;
 /// Minimum age (by `last_seen`) a locally-unconfirmed tx must reach before a
 /// sync is allowed to evict it for being absent from the node's mempool.
 ///
@@ -268,44 +263,7 @@ impl OnchainWallet {
 		debug!("Starting balance: {}", self.inner.balance());
 		trace!("Starting unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
 
-		match chain.inner() {
-			#[cfg(feature = "bitcoind-rpc")]
-			ChainSourceClient::Bitcoind { sync, .. } => {
-				let prev_tip = self.inner.latest_checkpoint();
-				self.inner_sync_bitcoind(sync, prev_tip).await?;
-			},
-			ChainSourceClient::Esplora(client) => {
-				debug!("Syncing with esplora...");
-
-				// Don't sync the entire transaction history of the wallet. We can safely filter out
-				// anything deeply confirmed.
-				let min_height = self.inner.latest_checkpoint()
-					.height()
-					.checked_sub(DEEPLY_CONFIRMED)
-					.unwrap_or(0);
-
-				let request = self.inner.start_sync_with_revealed_spks_at(timestamp_secs())
-					.outpoints(self.list_unspent().iter().map(|o| o.outpoint))
-					.txids(self.inner.transactions().filter_map(|tx| {
-						let fresh = match tx.chain_position {
-							ChainPosition::Unconfirmed { .. } => true,
-							ChainPosition::Confirmed { anchor, .. } => {
-								anchor.anchor_block().height >= min_height
-							},
-						};
-						if fresh {
-							Some(tx.tx_node.txid)
-						} else {
-							None
-						}
-					}));
-
-				let update = client.sync(request, PARALLEL_REQS).await?;
-				self.inner.apply_update(update)?;
-				self.persist().await?;
-				debug!("Finished syncing with esplora");
-			},
-		}
+		chain.sync_bdk_wallet(self).await?;
 
 		debug!("Current balance: {}", self.inner.balance());
 		trace!("Current unconfirmed txs: {:?}", self.unconfirmed_txids().collect::<Vec<_>>());
@@ -405,85 +363,6 @@ impl OnchainWallet {
 		self.inner.build_tx()
 	}
 
-	#[cfg(feature = "bitcoind-rpc")]
-	async fn inner_sync_bitcoind(
-		&mut self,
-		bitcoind_sync: &bitcoin_ext::rpc::BitcoinRpcClient,
-		prev_tip: CheckPoint,
-	) -> anyhow::Result<()> {
-		debug!("Syncing with bitcoind, starting at block height {}...", prev_tip.height());
-		// `bdk_bitcoind_rpc::Emitter` is sync-only upstream. Run it on a
-		// blocking thread and stream blocks back over a channel so we can
-		// persist progress incrementally and yield to the runtime.
-		// NB We pass start_height=0 so the Emitter never skips blocks.
-		// Using prev_tip.height() would cause the Emitter to jump from the
-		// agreement point directly to prev_tip on the new chain after a deep
-		// reorg, producing a gap that BDK cannot merge.
-		let sync_rpc = bitcoind_sync.clone();
-		let prev_tip_clone = prev_tip.clone();
-		// Materialize the unconfirmed-tx iterator before crossing the thread
-		// boundary; bdk's iterator borrows wallet state and is not Send.
-		let unconfirmed: Vec<_> = self.unconfirmed_txs().collect();
-		let (block_tx, mut block_rx) =
-			tokio::sync::mpsc::channel::<bdk_bitcoind_rpc::BlockEvent<bitcoin::Block>>(8);
-		let (mempool_tx, mempool_rx) =
-			tokio::sync::oneshot::channel::<bdk_bitcoind_rpc::MempoolEvent>();
-		let emitter_handle = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-			let mut emitter = bdk_bitcoind_rpc::Emitter::new(
-				&sync_rpc, prev_tip_clone, 0, unconfirmed,
-			);
-			while let Some(em) = emitter.next_block()? {
-				if block_tx.blocking_send(em).is_err() {
-					return Ok(());
-				}
-			}
-			drop(block_tx);
-			let _ = mempool_tx.send(emitter.mempool()?);
-			Ok(())
-		});
-
-		let mut count = 0;
-		while let Some(em) = block_rx.recv().await {
-			self.inner.apply_block_connected_to(
-				&em.block, em.block_height(), em.connected_to(),
-			)?;
-			count += 1;
-
-			if count % 10_000 == 0 {
-				self.persist().await?;
-				info!("Synced until block height {}", em.block_height());
-			}
-		}
-		emitter_handle.await.context("wallet sync blocking task panicked")??;
-
-		if let Ok(mempool) = mempool_rx.await {
-			let now = timestamp_secs();
-			let recently_seen: HashSet<Txid> = self.inner.transactions()
-				.filter_map(|tx| match tx.chain_position {
-					ChainPosition::Unconfirmed { last_seen: Some(seen), .. }
-						if now.saturating_sub(seen) < ONCHAIN_EVICTION_GRACE_SECS => {
-						Some(tx.tx_node.txid)
-					},
-					_ => None,
-				})
-				.collect();
-			let evicted = mempool.evicted.into_iter().filter(|(txid, _)| {
-				if recently_seen.contains(txid) {
-					debug!("Not evicting recently-seen tx {} still within grace period", txid);
-					false
-				} else {
-					true
-				}
-			});
-			self.inner.apply_evicted_txs(evicted);
-			self.inner.apply_unconfirmed_txs(mempool.update);
-		}
-		self.persist().await?;
-		debug!("Finished syncing with bitcoind");
-
-		Ok(())
-	}
-
 	async fn rebroadcast_txs(&mut self, chain: &ChainSource, sync_start: u64) -> anyhow::Result<Amount> {
 		let balance = self.inner.balance();
 
@@ -516,26 +395,7 @@ impl OnchainWallet {
 		info!("Starting initial wallet sync...");
 		debug!("Starting balance: {}", self.inner.balance());
 
-		match chain.inner() {
-			#[cfg(feature = "bitcoind-rpc")]
-			ChainSourceClient::Bitcoind { rpc, sync } => {
-				use bitcoind_async_client::traits::Reader;
-				// Make sure we include the given start_height in the scan
-				let height = start_height.unwrap_or(GENESIS_HEIGHT).saturating_sub(1);
-				let block_hash = rpc.get_block_hash(height as u64).await?;
-				self.inner.set_checkpoint(height, block_hash);
-				self.inner_sync_bitcoind(sync, self.inner.latest_checkpoint()).await?;
-			},
-			// Esplora can't do a full scan from a given block height, so we can ignore start_height
-			ChainSourceClient::Esplora(client) => {
-				debug!("Starting full scan with esplora...");
-				let request = self.inner.start_full_scan_at(timestamp_secs());
-				let update = client.full_scan(request, STOP_GAP, PARALLEL_REQS).await?;
-				self.inner.apply_update(update)?;
-				self.persist().await?;
-				debug!("Finished scanning with esplora");
-			},
-		}
+		chain.scan_bdk_wallet(self, start_height).await?;
 
 		debug!("Current balance: {}", self.inner.balance());
 		self.rebroadcast_txs(chain, timestamp_secs()).await
@@ -548,5 +408,42 @@ impl OnchainWallet {
 			let _ = self.inner.take_staged();
 		}
 		Ok(())
+	}
+}
+
+/// Lets any [crate::chain::ChainBackend] drive this wallet, while the wallet
+/// keeps ownership of persistence and of what is worth syncing.
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+impl BdkSyncTarget for OnchainWallet {
+	fn bdk_wallet(&mut self) -> &mut BdkWallet {
+		&mut self.inner
+	}
+
+	async fn persist(&mut self) -> anyhow::Result<()> {
+		OnchainWallet::persist(self).await
+	}
+
+	fn refresh_from_height(&self) -> BlockHeight {
+		// Anything deeply confirmed can't change anymore, so it never needs
+		// to be fetched again.
+		self.inner.latest_checkpoint()
+			.height()
+			.checked_sub(DEEPLY_CONFIRMED)
+			.unwrap_or(0)
+	}
+
+	fn may_evict(&self, txid: Txid) -> bool {
+		let now = timestamp_secs();
+		let within_grace = match self.inner.get_tx(txid).map(|tx| tx.chain_position) {
+			Some(ChainPosition::Unconfirmed { last_seen: Some(seen), .. }) => {
+				now.saturating_sub(seen) < ONCHAIN_EVICTION_GRACE_SECS
+			},
+			_ => false,
+		};
+		if within_grace {
+			debug!("Not evicting recently-seen tx {} still within grace period", txid);
+		}
+		!within_grace
 	}
 }
