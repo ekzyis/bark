@@ -168,12 +168,20 @@ pub async fn wallet_exists(State(state): State<ServerState>) -> HandlerResult<Js
 #[utoipa::path(
 	delete,
 	path = "",
+	summary = "Delete the wallet",
 	request_body = bark_json::web::WalletDeleteRequest,
 	responses(
 		(status = 200, description = "Wallet deletion status", body = bark_json::web::WalletDeleteResponse),
 		(status = 400, description = "Invalid request", body = error::BadRequestError),
 		(status = 500, description = "Internal server error", body = error::InternalServerError)
 	),
+	description = "Stops the wallet's background tasks, then removes every wallet file from \
+		the datadir. barkd's own files (its datadir lock and auth token) survive. Requires \
+		`dangerous: true`. While a wallet is loaded, the request must carry its exact \
+		fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet \
+		files and reports `deleted: false`; a retry therefore completes a deletion that \
+		failed midway. A wallet creation that arrives during the deletion waits for it \
+		to finish.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -186,31 +194,41 @@ pub async fn wallet_delete(State(state): State<ServerState>, Json(req): Json<bar
 		badarg!("No wallet deletion hook configured");
 	};
 
+	// Held until the wipe is done, so a concurrent create cannot build a
+	// wallet whose files the wipe then removes.
+	let _lifecycle = state.wallet_lifecycle.lock().await;
+
 	// Take the wallet out of the state before the wipe, so no new request
 	// reaches it, and wait for its tasks: a task that runs during the wipe
 	// can re-create wallet files.
 	let wallet = {
 		let mut guard = state.wallet.write();
-		let Some(w) = guard.as_ref() else {
-			return Ok(Json(bark_json::web::WalletDeleteResponse {
-				deleted: false,
-				message: "No wallet to delete".to_string(),
-			}));
-		};
-		if w.fingerprint().to_string() != req.fingerprint {
-			badarg!("Fingerprint does not match the loaded wallet");
+		if let Some(w) = guard.as_ref() {
+			if w.fingerprint().to_string() != req.fingerprint {
+				badarg!("Fingerprint does not match the loaded wallet");
+			}
 		}
-		guard.take().expect("wallet is loaded")
+		guard.take()
 	};
-	if let Err(e) = wallet.stop_wait().await {
-		log::warn!("Error stopping wallet tasks during delete: {:#}", e);
+	let loaded = wallet.is_some();
+	if let Some(wallet) = wallet {
+		if let Err(e) = wallet.stop_wait().await {
+			log::warn!("Error stopping wallet tasks during delete: {:#}", e);
+		}
 	}
 
+	// The wipe also runs when no wallet is loaded: it completes a delete
+	// that failed midway and removes wallet files a failed create left.
 	hook().await.context("Couldn't delete wallet")?;
 
+	let message = if loaded {
+		"Wallet deleted"
+	} else {
+		"No wallet was loaded; wiped any leftover wallet files"
+	};
 	Ok(Json(bark_json::web::WalletDeleteResponse {
-		deleted: true,
-		message: "Wallet deleted".to_string(),
+		deleted: loaded,
+		message: message.to_string(),
 	}))
 }
 
@@ -225,7 +243,8 @@ pub async fn wallet_delete(State(state): State<ServerState>, Json(req): Json<bar
 	),
 	description = "Creates a new wallet with the specified Ark server and chain source \
 		configuration. Fails if a wallet already exists. Returns the wallet fingerprint \
-		on success.",
+		on success. A wallet deletion in progress holds the request until it finishes, \
+		so the new wallet's files survive the deletion's wipe.",
 	tag = "wallet"
 )]
 #[debug_handler]
@@ -233,6 +252,10 @@ pub async fn create_wallet(
 	State(state): State<ServerState>,
 	Json(req): Json<bark_json::web::CreateWalletRequest>,
 ) -> HandlerResult<Json<bark_json::web::CreateWalletResponse>> {
+	// A delete holds this until its wipe is done: creating while it runs
+	// would leave the new wallet without its files.
+	let _lifecycle = state.wallet_lifecycle.lock().await;
+
 	if state.wallet.read().is_some() {
 		badarg!("Wallet already set");
 	}
