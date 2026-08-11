@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -381,6 +381,18 @@ async fn main() -> anyhow::Result<()>{
 	}
 
 	let _barkd_lock = connection::acquire_barkd_lock(&datadir)?;
+
+	// Clients on this datadir dial this URL instead of the default listen
+	// address; only meaningful while we hold the lock. A wildcard bind
+	// address is not dialable, so store its loopback equivalent.
+	let mut dial_addr = config.socket_addr();
+	if dial_addr.ip().is_unspecified() {
+		dial_addr.set_ip(match dial_addr.ip() {
+			IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+			IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+		});
+	}
+	connection::store_barkd_url(&datadir, &format!("http://{}", dial_addr))?;
 
 	let auth_token = if cli.auth_disabled() {
 		check_remote_no_auth(config.host, cli.dangerously_allow_remote_no_auth)?;
