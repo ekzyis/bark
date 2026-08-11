@@ -1,0 +1,8 @@
+- New bark-channels crate pinning the embedded-LDK behaviors virtual-funding channels rely on
+  A release-contract test suite exercises manual funding, confirmation
+  injection, restart/reload, force-close fee bumping and SCID handling
+  against released lightning crates, so a future LDK bump that breaks an
+  assumption fails loudly. Bumps the workspace lightning dependency from
+  0.2.2 to 0.2.4 and adds lightning-net-tokio and
+  lightning-background-processor.
+  [#2321](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2321)
