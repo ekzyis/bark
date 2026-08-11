@@ -56,8 +56,8 @@ pub struct Cli {
 
 #[derive(clap::Args)]
 pub struct CreateOpts {
-	/// Force re-create the wallet even if the datadir is not empty.
-	/// Any files that would conflict will be wiped.
+	/// Force re-create the wallet. A wallet already on the datadir is
+	/// deleted, and any funds left in it are lost.
 	#[arg(long)]
 	pub force: bool,
 
