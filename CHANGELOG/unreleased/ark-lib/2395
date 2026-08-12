@@ -1,0 +1,6 @@
+- Expose `VtxoClause::locktime`
+  A clause may carry an absolute locktime as well as a relative delay, but the
+  locktime was only reachable on the concrete clause structs. Callers working
+  with the enum could not see it, and so could not set a spending
+  transaction`s `lock_time` correctly.
+  [#2395](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2395)

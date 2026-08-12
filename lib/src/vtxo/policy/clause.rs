@@ -575,6 +575,26 @@ impl VtxoClause {
 		}
 	}
 
+	/// Returns the absolute locktime this clause requires, if applicable.
+	///
+	/// A clause can carry both a relative (CSV) and an absolute (CLTV)
+	/// timelock, and they are conjunctive: a spend is only valid once *both*
+	/// are satisfied. Callers that plan a spend must therefore consult this
+	/// alongside [`Self::sequence`], and set the transaction's `lock_time`
+	/// accordingly — a fully signed spend with a too-low `lock_time` is not
+	/// merely early, it is consensus-invalid.
+	pub fn locktime(&self) -> Option<LockTime> {
+		match self {
+			Self::TimelockSign(c) => Some(c.locktime()),
+			Self::DelayedTimelockSign(c) => Some(c.locktime()),
+			Self::DelayedSign(_) => None,
+			Self::HashDelaySign(_) => None,
+			Self::HashSign(_) => None,
+			Self::HashDelaySign_v0(_) => None,
+			Self::HashSign_v0(_) => None,
+		}
+	}
+
 	/// Computes the total witness size in bytes for spending the VTXO via this clause.
 	pub fn control_block<G, P: Policy>(&self, vtxo: &Vtxo<G, P>) -> ControlBlock {
 		match self {
