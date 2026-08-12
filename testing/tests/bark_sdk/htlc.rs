@@ -5,6 +5,7 @@ use bitcoin::Amount;
 use ark::lightning::Preimage;
 
 use ark_testing::{TestContext, btc, sat};
+use bark::exit::ExitState;
 
 const HTLC_AMOUNT: Amount = Amount::from_sat(300_000);
 
@@ -142,4 +143,55 @@ async fn htlc_expiry_bounds_enforced() {
 		HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(), tip + 10_000,
 	).await.expect_err("htlc expiry past the ark expiry must fail");
 	assert!(format!("{:#}", err).contains("ark expiry"), "unexpected error: {:#}", err);
+}
+
+/// The refund leaf is guarded by an absolute locktime (`htlc_expiry`) as well
+/// as a relative delay. If the exit machinery honours only the relative delay,
+/// it reports the refund claimable early and builds a spend whose `lock_time`
+/// is below the CLTV — fully signed, but consensus-invalid.
+///
+/// This is the path a refund party is forced onto when the counterparty
+/// vanishes, so it must hold without any cooperation at all.
+#[tokio::test]
+async fn htlc_refund_unilateral_exit_respects_the_absolute_expiry() {
+	let ctx = TestContext::new("bark_sdk/htlc_refund_unilateral_exit_respects_the_absolute_expiry").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+
+	let alice = ctx.bark_sdk("alice", &srv).boarded(btc(1)).create().await;
+	let bob = ctx.bark_sdk("bob", &srv).create().await;
+
+	let preimage = Preimage::random();
+	let (bob_keypair, _) = bob.derive_store_next_keypair().await.expect("derive key");
+
+	let tip = ctx.generate_blocks(1).await;
+	// Far enough out that the absolute expiry, and not the exit delta, is the
+	// binding constraint on the refund leg.
+	let htlc_expiry = tip + 200;
+	let htlc_vtxo = alice.htlc().create_htlc(
+		HTLC_AMOUNT, bob_keypair.public_key(), preimage.compute_payment_hash(), htlc_expiry,
+	).await.expect("create htlc");
+
+	// Bob never claims, and the server is gone, so the cosigned refund is
+	// unavailable. The unilateral refund leaf is Alice's only way out.
+	srv.stop().await.unwrap();
+
+	alice.exit_mgr().start_exit_for_vtxos(&[htlc_vtxo.to_bare()]).await
+		.expect("start unilateral exit");
+
+	// Drive the exit chain onto the chain, one package per depth level.
+	for _ in 0..25 {
+		alice.progress_exits().await.expect("progress exits");
+		ctx.generate_blocks(1).await;
+	}
+
+	let ev = alice.exit_mgr().get_exit_vtxo(htlc_vtxo.id()).await
+		.expect("exit vtxo is tracked");
+	match ev.state() {
+		ExitState::AwaitingDelta(s) => assert!(
+			s.claimable_height >= htlc_expiry,
+			"refund reported claimable at {}, but its CLTV requires {}",
+			s.claimable_height, htlc_expiry,
+		),
+		other => panic!("expected AwaitingDelta while the CLTV is unmet, got {other:?}"),
+	}
 }
