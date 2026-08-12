@@ -113,6 +113,10 @@ async fn maintenance_refresh_auto_barkd() {
 	// considers it due for maintenance.
 	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
 
+	// Sync the daemon so its cached chain tip includes the new blocks; the
+	// maintenance check at the round attempt reads that cache.
+	barkd.sync().await;
+
 	// Subscribe before triggering so we can't miss the log.
 	let mut log_round_finished = srv.subscribe_log::<RoundFinished>();
 
@@ -173,6 +177,10 @@ async fn maintenance_refresh_skips_rejected_vtxo_barkd() {
 
 	// Age both so the daemon's auto-maintenance considers them due for refresh.
 	ctx.generate_blocks(srv.config().vtxo_lifetime as u32).await;
+
+	// Sync the daemon so its cached chain tip includes the new blocks; the
+	// maintenance check at the round attempt reads that cache.
+	barkd.sync().await;
 
 	// A SINGLE round must refresh the healthy vtxo: the daemon submits
 	// [bad, good], the server rejects `bad`, and the daemon re-submits just
