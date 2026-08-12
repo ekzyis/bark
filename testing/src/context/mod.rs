@@ -282,6 +282,14 @@ impl TestContext {
 
 		let bitcoind = Bitcoind::new(name.to_string(), cfg, Some(self.bitcoind().p2p_url()));
 		bitcoind.start().await.unwrap();
+
+		// A fresh node starts at the snapshot height; wait until it caught
+		// up with the central node, so callers always see a synced node.
+		let tip = self.bitcoind().get_block_count().await;
+		while bitcoind.get_block_count().await < tip {
+			tokio::time::sleep(poll_interval()).await;
+		}
+
 		if wallet {
 			bitcoind.create_wallet(name).await;
 		}

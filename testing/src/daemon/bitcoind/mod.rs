@@ -431,10 +431,6 @@ impl DaemonHelper for BitcoindHelper {
 			cmd.arg(format!("-minrelaytxfee={}", fr.to_btc_per_kvb()));
 		}
 
-		if let Some(a) = &self.add_node {
-			cmd.arg(format!("-addnode={}", a));
-		}
-
 		Ok(cmd)
 	}
 
@@ -442,6 +438,27 @@ impl DaemonHelper for BitcoindHelper {
 	async fn wait_for_init(&self) -> anyhow::Result<()> {
 		while !self.is_initialized().await {
 			tokio::time::sleep(poll_interval()).await;
+		}
+
+		// Connect the peer via RPC only after the startup block import is
+		// done: bitcoind drops headers messages received while importing and
+		// then suppresses new getheaders for 2 minutes, which can leave this
+		// node stuck at the snapshot height. The mempool loads after the
+		// block import, so a loaded mempool implies the import finished.
+		if let Some(addr) = self.add_node.clone() {
+			let url = self.rpc_url();
+			let auth = self.auth();
+			tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+				let client = rpc::BitcoinRpcClient::new(&url, auth)?;
+				while !client.get_mempool_info()?.loaded.unwrap_or(true) {
+					std::thread::sleep(poll_interval());
+				}
+				// `add` registers the peer for automatic reconnects but only
+				// connects on the next 2s retry tick; `onetry` connects now.
+				client.add_node(&addr)?;
+				client.onetry_node(&addr)?;
+				Ok(())
+			}).await.context("addnode task panicked")??;
 		}
 		Ok(())
 	}
