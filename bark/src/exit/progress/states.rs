@@ -109,8 +109,12 @@ impl ExitStateProgress for ExitProcessingState {
 			let clause = ctx.wallet.find_signable_clause(ctx.vtxo).await
 				.ok_or_else(|| ExitError::ClaimMissingSignableClause { vtxo: ctx.vtxo.id() })?;
 
+			// A clause can carry both a relative delay and an absolute
+			// locktime, conjunctively. Honour whichever opens last.
 			let wait_delta = clause.sequence().map_or(0, |csv| csv.0) as BlockDelta;
-			return Ok(ExitState::new_awaiting_delta(tip, *conf_block, wait_delta));
+			return Ok(ExitState::new_awaiting_delta_with_locktime(
+				tip, *conf_block, wait_delta, clause.locktime(),
+			));
 		}
 		if now_confirmed != prev_confirmed {
 			info!("Exit for VTXO ({}) now has {} confirmed transactions with {} more required.",

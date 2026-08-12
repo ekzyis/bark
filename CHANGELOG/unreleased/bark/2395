@@ -1,0 +1,8 @@
+- Honour absolute locktimes when exiting a VTXO unilaterally
+  The exit state machine only consulted a clause`s relative timelock, so a VTXO
+  whose spending clause also carries an absolute one — such as the refund leg of
+  a user-to-user HTLC — was reported claimable one exit delta after
+  confirmation, and its claim transaction was built with the current tip as its
+  lock_time. That transaction is fully signed but consensus-invalid, and was
+  retried indefinitely with no error mentioning the timelock.
+  [#2395](https://gitlab.com/ark-bitcoin/bark/-/merge_requests/2395)

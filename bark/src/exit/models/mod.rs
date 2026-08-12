@@ -162,7 +162,26 @@ impl ExitState {
 		wait_delta: BlockDelta
 	) -> Self {
 		debug_assert_ne!(wait_delta, 0, "wait delta must be non-zero");
-		let claimable_height = confirmed_block.height + wait_delta as BlockHeight;
+		Self::new_awaiting_delta_with_locktime(tip, confirmed_block, wait_delta, None)
+	}
+
+	/// Like [`Self::new_awaiting_delta`], but also honours an absolute
+	/// locktime (CLTV) carried by the spending clause.
+	///
+	/// A clause such as `DelayedTimelockSignClause` — used by the refund leg
+	/// of an HTLC — requires **both** a relative delay since confirmation and
+	/// an absolute height. Waiting only for the relative delay yields a fully
+	/// signed but consensus-invalid spend, so the claimable height is the
+	/// later of the two.
+	pub fn new_awaiting_delta_with_locktime(
+		tip: BlockHeight,
+		confirmed_block: BlockRef,
+		wait_delta: BlockDelta,
+		locktime: Option<bitcoin::absolute::LockTime>,
+	) -> Self {
+		let csv_height = confirmed_block.height + wait_delta as BlockHeight;
+		let cltv_height = locktime.map_or(0, |lt| lt.to_consensus_u32());
+		let claimable_height = csv_height.max(cltv_height);
 		ExitState::AwaitingDelta(ExitAwaitingDeltaState {
 			tip_height: tip,
 			confirmed_block,
@@ -342,6 +361,40 @@ mod test {
 	/// A status representing an exit tx that's been broadcast (its CPFP child is in the mempool).
 	fn broadcast() -> ExitTxStatus {
 		ExitTxStatus::AwaitingConfirmation { child_txid: txid(99), origin: ExitTxOrigin::Mempool }
+	}
+
+	/// The refund leg of an HTLC is guarded by a relative delay AND an
+	/// absolute locktime, conjunctively. Honouring only the relative delay
+	/// produces a fully signed but consensus-invalid spend, so the claimable
+	/// height must be the later of the two.
+	#[test]
+	fn awaiting_delta_honours_an_absolute_locktime() {
+		let conf = BlockRef { height: 1_000, hash: bitcoin::BlockHash::all_zeros() };
+		let cltv = bitcoin::absolute::LockTime::from_height(5_000).unwrap();
+
+		// CLTV is far beyond confirmation + CSV, so it binds.
+		let state = ExitState::new_awaiting_delta_with_locktime(1_000, conf, 144, Some(cltv));
+		let ExitState::AwaitingDelta(s) = state else { panic!("expected AwaitingDelta") };
+		assert_eq!(s.claimable_height, 5_000, "CLTV must win when it is later");
+	}
+
+	#[test]
+	fn awaiting_delta_keeps_the_relative_delay_when_it_is_later() {
+		let conf = BlockRef { height: 10_000, hash: bitcoin::BlockHash::all_zeros() };
+		let cltv = bitcoin::absolute::LockTime::from_height(5_000).unwrap();
+
+		let state = ExitState::new_awaiting_delta_with_locktime(10_000, conf, 144, Some(cltv));
+		let ExitState::AwaitingDelta(s) = state else { panic!("expected AwaitingDelta") };
+		assert_eq!(s.claimable_height, 10_144, "CSV must win when it is later");
+	}
+
+	/// Clauses with no absolute locktime must behave exactly as before.
+	#[test]
+	fn awaiting_delta_without_locktime_is_unchanged() {
+		let conf = BlockRef { height: 1_000, hash: bitcoin::BlockHash::all_zeros() };
+		let with_none = ExitState::new_awaiting_delta_with_locktime(1_000, conf, 144, None);
+		let legacy = ExitState::new_awaiting_delta(1_000, conf, 144);
+		assert_eq!(with_none, legacy);
 	}
 
 	/// One [ExitState] per variant, for tests that need to cover the whole enum.

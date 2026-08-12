@@ -966,6 +966,10 @@ impl Exit {
 		let mut tx = {
 			let mut output_amount = Amount::ZERO;
 			let mut tx_ins = Vec::with_capacity(inputs.len());
+			// A clause may require an absolute locktime as well as a relative
+			// delay. The transaction carries a single `lock_time`, so it must
+			// satisfy the highest requirement across all inputs.
+			let mut required_locktime = tip;
 			for input in inputs {
 				let input = input.borrow();
 				let vtxo = &vtxos[&input.id()];
@@ -978,6 +982,10 @@ impl Exit {
 				let clause = wallet.find_signable_clause(vtxo).await
 					.ok_or(ExitError::ClaimMissingSignableClause { vtxo: vtxo.id() })?;
 
+				if let Some(lt) = clause.locktime() {
+					required_locktime = required_locktime.max(lt.to_consensus_u32());
+				}
+
 				tx_ins.push(TxIn {
 					previous_output: vtxo.point(),
 					script_sig: ScriptBuf::default(),
@@ -986,8 +994,10 @@ impl Exit {
 				});
 			}
 
-			let locktime = bitcoin::absolute::LockTime::from_height(tip)
-				.map_err(|e| ExitError::InvalidLocktime { tip, error: e.to_string() })?;
+			let locktime = bitcoin::absolute::LockTime::from_height(required_locktime)
+				.map_err(|e| ExitError::InvalidLocktime {
+					tip: required_locktime, error: e.to_string(),
+				})?;
 
 			Transaction {
 				version: bitcoin::transaction::Version::TWO,
