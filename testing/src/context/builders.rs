@@ -567,7 +567,22 @@ impl<'a> BarkSdkBuilder<'a> {
 				self.ctx.await_transaction(b.funding_tx.compute_txid()).await;
 			}
 			self.ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
-			wallet.sync().await;
+
+			// One sync is not always enough: board registration can take a
+			// second pass, and a VTXO can report spendable before its board
+			// movement releases the lock. Poll until every board VTXO is
+			// spendable, so tests start from a settled wallet.
+			async {
+				loop {
+					wallet.sync().await;
+					let spendable = wallet.spendable_vtxos().await
+						.expect("listing spendable vtxos").len();
+					if spendable >= self.board_amounts.len() {
+						break;
+					}
+					tokio::time::sleep(poll_interval()).await;
+				}
+			}.wait_millis(30_000).await;
 		}
 
 		Ok(wallet)
