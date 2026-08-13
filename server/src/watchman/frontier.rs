@@ -177,6 +177,11 @@ fn try_extract_preimage(vtxo: &ServerVtxo, witness: &Witness) -> Option<ark::lig
 		ServerVtxoPolicy::User(VtxoPolicy::ServerHtlcRecv_v0(p)) => {
 			(p.payment_hash, HashDelaySignClause_v0::extract_preimage_from_witness(witness, p.payment_hash))
 		},
+		// Both the unilateral claim exit and the cosigned claim clause of
+		// an htlc vtxo carry the preimage at the same witness position.
+		ServerVtxoPolicy::User(VtxoPolicy::Htlc(p)) => {
+			(p.payment_hash, HashDelaySignClause::extract_preimage_from_witness(witness, p.payment_hash))
+		},
 		_ => return None,
 	};
 	if preimage.is_none() {

@@ -158,6 +158,8 @@ pub enum VtxoPolicyKind {
 	/// A VTXO that represents an HTLC with the Ark server to receive money.
 	#[allow(non_camel_case_types)]
 	ServerHtlcRecv_v0,
+	/// A VTXO that represents an HTLC between two users.
+	Htlc,
 	/// Simple VTXO owned by the server key
 	ServerOwned,
 	/// A public policy that grants bitcoin back to the server after expiry
@@ -185,6 +187,7 @@ impl fmt::Display for VtxoPolicyKind {
 			Self::ServerHtlcRecv => f.write_str("server-htlc-receive-v1"),
 			Self::ServerHtlcSend_v0 => f.write_str("server-htlc-send"),
 			Self::ServerHtlcRecv_v0 => f.write_str("server-htlc-receive"),
+			Self::Htlc => f.write_str("htlc"),
 			Self::ServerOwned => f.write_str("server-owned"),
 			Self::Checkpoint => f.write_str("checkpoint"),
 			Self::Expiry => f.write_str("expiry"),
@@ -205,6 +208,7 @@ impl FromStr for VtxoPolicyKind {
 			"server-htlc-receive-v1" => Self::ServerHtlcRecv,
 			"server-htlc-send" => Self::ServerHtlcSend_v0,
 			"server-htlc-receive" => Self::ServerHtlcRecv_v0,
+			"htlc" => Self::Htlc,
 			"server-owned" => Self::ServerOwned,
 			"checkpoint" => Self::Checkpoint,
 			"expiry" => Self::Expiry,
@@ -822,6 +826,134 @@ impl From<ServerHtlcRecvVtxoPolicy> for VtxoPolicy {
 	}
 }
 
+/// Policy for an HTLC between two users, with the Ark server as a
+/// neutral cosigner.
+///
+/// Unlike [ServerHtlcSendVtxoPolicy] and [ServerHtlcRecvVtxoPolicy], the Ark
+/// server is not a party to this HTLC: the claim party can spend by revealing
+/// the preimage and the refund party gets the money back after the HTLC
+/// expiry. This lets third parties offer hash-locked contracts (e.g.
+/// Lightning swaps) on an existing Ark server.
+///
+/// This will build a taproot with 5 spending paths:
+///
+/// 1. The keyspend path aggregates the claim, refund and server keys. It is
+/// currently unused (a 3-of-3 cosign is impractical off-chain), but all
+/// parties contribute to it so no single party can keyspend.
+///
+/// 2. A claim leaf that lets the claim party and the server cosign a spend
+/// when the preimage is revealed. This is an aggregate key of the claim and
+/// server keys behind a hash lock, without any timelock. The server promises
+/// to only cosign this leaf when shown a valid preimage. Arkoor spends of
+/// the HTLC by the claim party go through this leaf.
+///
+/// 3. A refund leaf that lets the refund party and the server cosign a spend
+/// after the HTLC expiry. This is an aggregate key of the refund and server
+/// keys behind an absolute timelock, without any relative timelock. The
+/// server promises to only cosign this leaf after the HTLC expiry. Arkoor
+/// spends of the HTLC by the refund party go through this leaf.
+///
+/// 4. A unilateral refund leaf that lets the refund party spend after the
+/// HTLC expiry and one exit delta, without the server.
+///
+/// 5. A unilateral claim leaf that lets the claim party spend with the
+/// preimage and two exit deltas, without the server. Because this delay is
+/// twice the refund party's, the claim party must exit well before the HTLC
+/// expiry; after expiry the refund party wins the unilateral race.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HtlcVtxoPolicy {
+	/// Can spend by revealing the preimage.
+	pub claim_pubkey: PublicKey,
+	/// Gets refunded after `htlc_expiry`.
+	pub refund_pubkey: PublicKey,
+	pub payment_hash: PaymentHash,
+	pub htlc_expiry: BlockHeight,
+}
+
+impl HtlcVtxoPolicy {
+	/// The aggregate key of the claim party and the server,
+	/// used in the cosigned claim clause.
+	pub fn claim_cosign_pubkey(&self, server_pubkey: PublicKey) -> PublicKey {
+		musig::combine_keys([self.claim_pubkey, server_pubkey])
+	}
+
+	/// The aggregate key of the refund party and the server,
+	/// used in the cosigned refund clause.
+	pub fn refund_cosign_pubkey(&self, server_pubkey: PublicKey) -> PublicKey {
+		musig::combine_keys([self.refund_pubkey, server_pubkey])
+	}
+
+	/// Allows the claim party and the server to cosign a spend by revealing
+	/// the preimage, without any timelock. The server should only cosign
+	/// this clause when shown a valid preimage.
+	pub fn claim_cosign_clause(&self, server_pubkey: PublicKey) -> HashSignClause {
+		HashSignClause {
+			pubkey: self.claim_cosign_pubkey(server_pubkey),
+			hash: self.payment_hash.to_sha256_hash(),
+		}
+	}
+
+	/// Allows the refund party and the server to cosign a spend after the
+	/// HTLC expiry. The server should only cosign this clause after the
+	/// HTLC expiry.
+	pub fn refund_cosign_clause(&self, server_pubkey: PublicKey) -> TimelockSignClause {
+		TimelockSignClause {
+			pubkey: self.refund_cosign_pubkey(server_pubkey),
+			timelock_height: self.htlc_expiry,
+		}
+	}
+
+	/// Allows the claim party to unilaterally spend the HTLC with the
+	/// preimage, after twice the exit delta. The claim party must use this
+	/// path if the server refuses to cosign the claim.
+	pub fn claim_exit_clause(&self, exit_delta: BlockDelta) -> HashDelaySignClause {
+		HashDelaySignClause {
+			pubkey: self.claim_pubkey,
+			hash: self.payment_hash.to_sha256_hash(),
+			block_delta: exit_delta.checked_mul(2)
+				.expect("2*exit_delta fits in BlockDelta by MAX_BLOCK_DELTA invariant"),
+		}
+	}
+
+	/// Allows the refund party to unilaterally spend the HTLC after its
+	/// expiry and one exit delta. The refund party must use this path if
+	/// the server refuses to cosign the refund.
+	pub fn refund_exit_clause(&self, exit_delta: BlockDelta) -> DelayedTimelockSignClause {
+		DelayedTimelockSignClause {
+			pubkey: self.refund_pubkey,
+			timelock_height: self.htlc_expiry,
+			block_delta: exit_delta,
+		}
+	}
+
+	pub fn clauses(&self, exit_delta: BlockDelta, server_pubkey: PublicKey) -> Vec<VtxoClause> {
+		vec![
+			self.claim_cosign_clause(server_pubkey).into(),
+			self.refund_cosign_clause(server_pubkey).into(),
+			self.claim_exit_clause(exit_delta).into(),
+			self.refund_exit_clause(exit_delta).into(),
+		]
+	}
+
+	pub fn taproot(&self, server_pubkey: PublicKey, exit_delta: BlockDelta) -> taproot::TaprootSpendInfo {
+		let combined_pk = musig::combine_keys(
+			[self.claim_pubkey, self.refund_pubkey, server_pubkey],
+		).x_only_public_key().0;
+		bitcoin::taproot::TaprootBuilder::new()
+			.add_leaf(2, self.claim_cosign_clause(server_pubkey).tapscript()).unwrap()
+			.add_leaf(2, self.refund_cosign_clause(server_pubkey).tapscript()).unwrap()
+			.add_leaf(2, self.claim_exit_clause(exit_delta).tapscript()).unwrap()
+			.add_leaf(2, self.refund_exit_clause(exit_delta).tapscript()).unwrap()
+			.finalize(&SECP, combined_pk).unwrap()
+	}
+}
+
+impl From<HtlcVtxoPolicy> for VtxoPolicy {
+	fn from(policy: HtlcVtxoPolicy) -> Self {
+		Self::Htlc(policy)
+	}
+}
+
 /// The server-only VTXO policy on hArk forfeit txs
 ///
 /// This policy allows the server to claim the forfeited coins by revealing
@@ -975,6 +1107,9 @@ pub enum VtxoPolicy {
 	/// A VTXO that represents an HTLC with the Ark server to receive money.
 	#[allow(non_camel_case_types)]
 	ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy),
+	/// A VTXO that represents an HTLC between two users, with the Ark server
+	/// as a neutral cosigner.
+	Htlc(HtlcVtxoPolicy),
 }
 
 impl VtxoPolicy {
@@ -1009,6 +1144,22 @@ impl VtxoPolicy {
 		})
 	}
 
+	/// Creates a new HTLC between two users
+	/// - claim_pubkey: A key owned by the party that can claim the HTLC by
+	/// revealing the pre-image
+	/// - refund_pubkey: A key owned by the party that gets refunded after
+	/// the HTLC expires
+	/// - payment_hash: The payment hash of the HTLC
+	/// - htlc_expiry: An absolute blockheight at which the HTLC expires
+	pub fn new_htlc(
+		claim_pubkey: PublicKey,
+		refund_pubkey: PublicKey,
+		payment_hash: PaymentHash,
+		htlc_expiry: BlockHeight,
+	) -> Self {
+		Self::Htlc(HtlcVtxoPolicy { claim_pubkey, refund_pubkey, payment_hash, htlc_expiry })
+	}
+
 	pub fn as_pubkey(&self) -> Option<&PubkeyVtxoPolicy> {
 		match self {
 			Self::Pubkey(v) => Some(v),
@@ -1030,6 +1181,13 @@ impl VtxoPolicy {
 		}
 	}
 
+	pub fn as_htlc(&self) -> Option<&HtlcVtxoPolicy> {
+		match self {
+			Self::Htlc(v) => Some(v),
+			_ => None,
+		}
+	}
+
 	/// The policy type id.
 	pub fn policy_type(&self) -> VtxoPolicyKind {
 		match self {
@@ -1038,6 +1196,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => VtxoPolicyKind::ServerHtlcRecv,
 			Self::ServerHtlcSend_v0 { .. } => VtxoPolicyKind::ServerHtlcSend_v0,
 			Self::ServerHtlcRecv_v0 { .. } => VtxoPolicyKind::ServerHtlcRecv_v0,
+			Self::Htlc { .. } => VtxoPolicyKind::Htlc,
 		}
 	}
 
@@ -1049,6 +1208,9 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => false,
 			Self::ServerHtlcSend_v0 { .. } => false,
 			Self::ServerHtlcRecv_v0 { .. } => false,
+			// only spendable through the dedicated htlc claim/refund RPCs,
+			// which cosign through the htlc script clauses
+			Self::Htlc { .. } => false,
 		}
 	}
 
@@ -1062,6 +1224,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv { .. } => None,
 			Self::ServerHtlcSend_v0 { .. } => None,
 			Self::ServerHtlcRecv_v0 { .. } => None,
+			Self::Htlc { .. } => None,
 		}
 	}
 
@@ -1073,6 +1236,9 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv(ServerHtlcRecvVtxoPolicy { user_pubkey, .. }) => *user_pubkey,
 			Self::ServerHtlcSend_v0(ServerHtlcSend_v0_VtxoPolicy { user_pubkey, .. }) => *user_pubkey,
 			Self::ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy { user_pubkey, .. }) => *user_pubkey,
+			//TODO(stevenroose) refactor the user_pubkey concept: an htlc has
+			// two users (claim and refund party), there is no single owner
+			Self::Htlc { .. } => todo!("htlc policy has no single user pubkey"),
 		}
 	}
 
@@ -1089,6 +1255,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcSend_v0(policy) => policy.taproot(server_pubkey, exit_delta),
 			Self::ServerHtlcRecv_v0(policy) => policy.taproot(server_pubkey, exit_delta),
+			Self::Htlc(policy) => policy.taproot(server_pubkey, exit_delta),
 		}
 	}
 
@@ -1126,6 +1293,7 @@ impl VtxoPolicy {
 			Self::ServerHtlcRecv(policy) => policy.clauses(exit_delta, server_pubkey),
 			Self::ServerHtlcSend_v0(policy) => policy.clauses(exit_delta, server_pubkey),
 			Self::ServerHtlcRecv_v0(policy) => policy.clauses(exit_delta, server_pubkey),
+			Self::Htlc(policy) => policy.clauses(exit_delta, server_pubkey),
 		}
 	}
 }
@@ -1371,6 +1539,8 @@ mod tests {
 	lazy_static! {
 		static ref USER_KEYPAIR: Keypair = Keypair::from_str("5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a").unwrap();
 		static ref SERVER_KEYPAIR: Keypair = Keypair::from_str("1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426").unwrap();
+		static ref CLAIM_KEYPAIR: Keypair = Keypair::from_str("8c74781b57b0f1f27e2503849da6e77a3ffb0eb002cc0d6ed6db8b28ecd0ba22").unwrap();
+		static ref REFUND_KEYPAIR: Keypair = Keypair::from_str("d8ec33f0846f6a92e0c14038aa5a86e57adb2b5c9e04e63c53a15fbcfc9b2f74").unwrap();
 	}
 
 	fn transaction() -> bitcoin::Transaction {
@@ -1514,5 +1684,189 @@ mod tests {
 
 		// Verify the transaction
 		verify_tx(&[tx_in], 0, &tx).expect("expiry clause spending should be valid");
+	}
+
+	const HTLC_PREIMAGE: [u8; 32] = [7u8; 32];
+	const HTLC_EXPIRY: BlockHeight = 100_000;
+	const HTLC_EXIT_DELTA: BlockDelta = 24;
+
+	fn htlc_policy() -> HtlcVtxoPolicy {
+		HtlcVtxoPolicy {
+			claim_pubkey: CLAIM_KEYPAIR.public_key(),
+			refund_pubkey: REFUND_KEYPAIR.public_key(),
+			payment_hash: crate::lightning::Preimage::from(HTLC_PREIMAGE).compute_payment_hash(),
+			htlc_expiry: HTLC_EXPIRY,
+		}
+	}
+
+	/// Prepare a spend of the given clause of the htlc policy taproot:
+	/// returns the spent txout, the spending tx (locktime and sequence set,
+	/// witness empty) and the sighash to sign.
+	fn htlc_spend_setup<C: TapScriptClause>(
+		clause: &C,
+		locktime: Option<bitcoin::absolute::LockTime>,
+		sequence: Sequence,
+	) -> (TxOut, bitcoin::Transaction, taproot::ControlBlock, bitcoin::TapSighash) {
+		let taproot = htlc_policy().taproot(SERVER_KEYPAIR.public_key(), HTLC_EXIT_DELTA);
+
+		let tx_in = TxOut {
+			script_pubkey: taproot.script_pubkey(),
+			value: Amount::from_sat(1_000_000),
+		};
+
+		let mut tx = transaction();
+		if let Some(lt) = locktime {
+			tx.lock_time = lt;
+		}
+		tx.input.push(TxIn {
+			previous_output: OutPoint::new(Txid::all_zeros(), 0),
+			script_sig: ScriptBuf::default(),
+			sequence: sequence,
+			witness: Witness::new(),
+		});
+
+		let cb = taproot
+			.control_block(&(clause.tapscript(), taproot::LeafVersion::TapScript))
+			.expect("script is in taproot");
+
+		let leaf_hash = TapLeafHash::from_script(
+			&clause.tapscript(),
+			taproot::LeafVersion::TapScript,
+		);
+		let mut shc = SighashCache::new(&tx);
+		let sighash = shc.taproot_script_spend_signature_hash(
+			0, &sighash::Prevouts::All(&[tx_in.clone()]), leaf_hash, sighash::TapSighashType::Default,
+		).expect("all prevouts provided");
+
+		(tx_in, tx, cb, sighash)
+	}
+
+	/// Create a full musig signature of the given sighash with the given
+	/// user keypair and the server keypair, without any tweak (as used for
+	/// the aggregate-key script clauses).
+	fn htlc_cosign_signature(
+		user_keypair: &Keypair,
+		sighash: bitcoin::TapSighash,
+	) -> bitcoin::secp256k1::schnorr::Signature {
+		let (user_sec_nonce, user_pub_nonce) = musig::nonce_pair(user_keypair);
+		let (server_pub_nonce, server_part_sig) = musig::deterministic_partial_sign(
+			&*SERVER_KEYPAIR,
+			[user_keypair.public_key()],
+			&[&user_pub_nonce],
+			sighash.to_byte_array(),
+			None,
+		);
+		let agg_nonce = musig::nonce_agg(&[&user_pub_nonce, &server_pub_nonce]);
+
+		let (_part_sig, final_sig) = musig::partial_sign(
+			[user_keypair.public_key(), SERVER_KEYPAIR.public_key()],
+			agg_nonce,
+			user_keypair,
+			user_sec_nonce,
+			sighash.to_byte_array(),
+			None,
+			Some(&[&server_part_sig]),
+		);
+		final_sig.expect("should have final signature")
+	}
+
+	#[test]
+	fn test_htlc_vtxo_policy_taproot_structure() {
+		let policy = htlc_policy();
+		let taproot = policy.taproot(SERVER_KEYPAIR.public_key(), HTLC_EXIT_DELTA);
+
+		// The keyspend path aggregates the claim, refund and server keys,
+		// so no single party can use it.
+		let combined_pk = musig::combine_keys([
+			CLAIM_KEYPAIR.public_key(),
+			REFUND_KEYPAIR.public_key(),
+			SERVER_KEYPAIR.public_key(),
+		]).x_only_public_key().0;
+		assert_eq!(taproot.internal_key(), combined_pk);
+
+		// All four clause tapscripts are leaves of the taproot.
+		let tapscripts = [
+			policy.claim_cosign_clause(SERVER_KEYPAIR.public_key()).tapscript(),
+			policy.refund_cosign_clause(SERVER_KEYPAIR.public_key()).tapscript(),
+			policy.claim_exit_clause(HTLC_EXIT_DELTA).tapscript(),
+			policy.refund_exit_clause(HTLC_EXIT_DELTA).tapscript(),
+		];
+		for tapscript in tapscripts {
+			assert!(taproot
+				.control_block(&(tapscript, taproot::LeafVersion::TapScript))
+				.is_some());
+		}
+
+		// The claim party's unilateral delay must be twice the refund
+		// party's, so that after the htlc expiry the refund party wins the
+		// unilateral race.
+		let claim_exit = policy.claim_exit_clause(HTLC_EXIT_DELTA);
+		let refund_exit = policy.refund_exit_clause(HTLC_EXIT_DELTA);
+		assert_eq!(claim_exit.block_delta, 2 * refund_exit.block_delta);
+		assert_eq!(refund_exit.timelock_height, policy.htlc_expiry);
+	}
+
+	#[test]
+	fn test_htlc_vtxo_policy_claim_cosign_clause() {
+		let policy = htlc_policy();
+		let clause = policy.claim_cosign_clause(SERVER_KEYPAIR.public_key());
+
+		// No timelocks on the cosigned claim clause.
+		let (tx_in, mut tx, cb, sighash) = htlc_spend_setup(&clause, None, Sequence::ZERO);
+
+		// The claim party and the server cosign and reveal the preimage.
+		let signature = htlc_cosign_signature(&*CLAIM_KEYPAIR, sighash);
+		tx.input[0].witness = clause.witness(&(signature, HTLC_PREIMAGE), &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("claim cosign clause spending should be valid");
+	}
+
+	#[test]
+	fn test_htlc_vtxo_policy_refund_cosign_clause() {
+		let policy = htlc_policy();
+		let clause = policy.refund_cosign_clause(SERVER_KEYPAIR.public_key());
+
+		// Absolute timelock, no relative timelock.
+		let (tx_in, mut tx, cb, sighash) = htlc_spend_setup(
+			&clause, Some(clause.locktime()), Sequence::ZERO,
+		);
+
+		// The refund party and the server cosign after the htlc expiry.
+		let signature = htlc_cosign_signature(&*REFUND_KEYPAIR, sighash);
+		tx.input[0].witness = clause.witness(&signature, &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("refund cosign clause spending should be valid");
+	}
+
+	#[test]
+	fn test_htlc_vtxo_policy_claim_exit_clause() {
+		let policy = htlc_policy();
+		let clause = policy.claim_exit_clause(HTLC_EXIT_DELTA);
+
+		// Relative timelock of twice the exit delta.
+		let (tx_in, mut tx, cb, sighash) = htlc_spend_setup(&clause, None, clause.sequence());
+
+		// The claim party signs alone and reveals the preimage.
+		let signature = SECP.sign_schnorr(&sighash.into(), &*CLAIM_KEYPAIR);
+		tx.input[0].witness = clause.witness(&(signature, HTLC_PREIMAGE), &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("claim exit clause spending should be valid");
+	}
+
+	#[test]
+	fn test_htlc_vtxo_policy_refund_exit_clause() {
+		let policy = htlc_policy();
+		let clause = policy.refund_exit_clause(HTLC_EXIT_DELTA);
+
+		// Absolute timelock plus a relative timelock of one exit delta.
+		let (tx_in, mut tx, cb, sighash) = htlc_spend_setup(
+			&clause, Some(clause.locktime()), clause.sequence(),
+		);
+
+		// The refund party signs alone after the htlc expiry.
+		let signature = SECP.sign_schnorr(&sighash.into(), &*REFUND_KEYPAIR);
+		tx.input[0].witness = clause.witness(&signature, &cb);
+
+		verify_tx(&[tx_in], 0, &tx).expect("refund exit clause spending should be valid");
 	}
 }

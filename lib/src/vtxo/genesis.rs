@@ -10,11 +10,14 @@ use bitcoin::taproot::{self, TapLeafHash, LeafVersion, TapTweakHash};
 use bitcoin_ext::{fee, BlockDelta, BlockHeight, TaprootSpendInfoExt};
 
 use crate::SECP;
+use crate::lightning::Preimage;
 use crate::musig;
 use crate::tree::signed::{
 	cosign_taproot, leaf_cosign_taproot, leaf_cosign_taproot_v0, unlock_clause, unlock_clause_v0,
 };
 use crate::vtxo::MaybePreimage;
+use crate::vtxo::policy::HtlcVtxoPolicy;
+use crate::vtxo::policy::clause::TapScriptClause;
 
 /// Represents the kind of [GenesisTransition]
 pub enum TransitionKind {
@@ -23,6 +26,7 @@ pub enum TransitionKind {
 	#[allow(non_camel_case_types)]
 	HashLockedCosigned_v0,
 	Arkoor,
+	HtlcCosigned,
 }
 
 impl TransitionKind {
@@ -32,6 +36,7 @@ impl TransitionKind {
 			Self::HashLockedCosigned => "hash-locked-cosigned-v1",
 			Self::HashLockedCosigned_v0 => "hash-locked-cosigned",
 			Self::Arkoor => "arkoor",
+			Self::HtlcCosigned => "htlc-cosigned",
 		}
 	}
 }
@@ -424,6 +429,136 @@ impl ArkoorGenesis {
 	}
 }
 
+/// A transition spending an htlc policy output through one of its
+/// two cosigned script clauses.
+///
+/// The claim clause is used when a preimage is present, the refund clause
+/// otherwise. The refund clause carries an absolute timelock, so the
+/// spending transaction must set its locktime to the htlc expiry
+/// (see [GenesisTransition::locktime]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtlcCosignedGenesis {
+	/// The policy of the htlc output being spent.
+	pub policy: HtlcVtxoPolicy,
+	/// The preimage when spending through the cosigned claim clause,
+	/// [None] when spending through the cosigned refund clause.
+	pub preimage: Option<Preimage>,
+	/// The script-spend signature, a musig signature of the claim or
+	/// refund party with the server on the clause's aggregate key.
+	pub signature: Option<schnorr::Signature>,
+}
+
+impl HtlcCosignedGenesis {
+	/// Whether this transition spends through the cosigned claim clause.
+	pub fn is_claim(&self) -> bool {
+		self.preimage.is_some()
+	}
+
+	pub fn input_taproot(
+		&self,
+		server_pubkey: PublicKey,
+		exit_delta: BlockDelta,
+	) -> taproot::TaprootSpendInfo {
+		self.policy.taproot(server_pubkey, exit_delta)
+	}
+
+	pub fn input_txout(
+		&self,
+		amount: Amount,
+		server_pubkey: PublicKey,
+		exit_delta: BlockDelta,
+	) -> TxOut {
+		TxOut {
+			value: amount,
+			script_pubkey: self.input_taproot(server_pubkey, exit_delta).script_pubkey(),
+		}
+	}
+
+	/// The tapscript of the clause this transition spends through.
+	fn spent_tapscript(&self, server_pubkey: PublicKey) -> ScriptBuf {
+		if self.is_claim() {
+			self.policy.claim_cosign_clause(server_pubkey).tapscript()
+		} else {
+			self.policy.refund_cosign_clause(server_pubkey).tapscript()
+		}
+	}
+
+	/// The locktime required on the spending transaction.
+	///
+	/// The refund clause has an absolute timelock at the htlc expiry.
+	pub fn locktime(&self) -> Option<bitcoin::absolute::LockTime> {
+		if self.is_claim() {
+			None
+		} else {
+			Some(bitcoin::absolute::LockTime::from_height(self.policy.htlc_expiry)
+				.expect("htlc_expiry is a valid height by MAX_BLOCK_HEIGHT invariant"))
+		}
+	}
+
+	pub fn witness(&self, server_pubkey: PublicKey, exit_delta: BlockDelta) -> Witness {
+		let sig = match self.signature {
+			Some(sig) => sig,
+			None => return Witness::new(),
+		};
+
+		let taproot = self.input_taproot(server_pubkey, exit_delta);
+		let script_leaf = (self.spent_tapscript(server_pubkey), LeafVersion::TapScript);
+		let cb = taproot.control_block(&script_leaf)
+			.expect("clause is in the htlc taproot");
+
+		match self.preimage {
+			Some(preimage) => {
+				let clause = self.policy.claim_cosign_clause(server_pubkey);
+				clause.witness(&(sig, preimage.to_byte_array()), &cb)
+			},
+			None => {
+				let clause = self.policy.refund_cosign_clause(server_pubkey);
+				clause.witness(&sig, &cb)
+			},
+		}
+	}
+
+	/// Whether all transaction witnesses are present
+	pub fn has_all_witnesses(&self) -> bool {
+		self.signature.is_some()
+	}
+
+	pub fn validate_sigs(
+		&self,
+		tx: &Transaction,
+		input_idx: usize,
+		prev_txout: &TxOut,
+		server_pubkey: PublicKey,
+	) -> Result<(), &'static str> {
+		if let Some(preimage) = self.preimage {
+			if preimage.compute_payment_hash() != self.policy.payment_hash {
+				return Err("preimage doesn't match the htlc payment hash");
+			}
+		}
+
+		let signature = match self.signature {
+			Some(sig) => sig,
+			None => return Err("missing signature"),
+		};
+
+		let script = self.spent_tapscript(server_pubkey);
+		let leaf = TapLeafHash::from_script(&script, LeafVersion::TapScript);
+		let mut shc = sighash::SighashCache::new(tx);
+		let tapsighash = shc.taproot_script_spend_signature_hash(
+			input_idx, &sighash::Prevouts::All(&[prev_txout]), leaf, sighash::TapSighashType::Default,
+		).expect("correct prevouts");
+
+		let pk = if self.is_claim() {
+			self.policy.claim_cosign_pubkey(server_pubkey)
+		} else {
+			self.policy.refund_cosign_pubkey(server_pubkey)
+		};
+
+		SECP.verify_schnorr(&signature, &tapsighash.into(), &pk.x_only_public_key().0)
+			.map_err(|_| "invalid signature")
+	}
+}
+
 /// A transition from one genesis tx to the next.
 ///
 /// See private module-level documentation for more info.
@@ -451,6 +586,10 @@ pub enum GenesisTransition {
 	HashLockedCosigned_v0(HashLockedCosignedGenesis_v0),
 	/// A regular arkoor spend, using the co-signed p2tr key-spend path.
 	Arkoor(ArkoorGenesis),
+	/// An arkoor spend of an htlc policy output through one of its two
+	/// cosigned script clauses (claim with preimage, or refund after the
+	/// htlc expiry).
+	HtlcCosigned(HtlcCosignedGenesis),
 }
 
 impl GenesisTransition {
@@ -487,19 +626,28 @@ impl GenesisTransition {
 		Self::Arkoor(ArkoorGenesis { client_cosigners: cosigners, tap_tweak, signature })
 	}
 
+	pub fn new_htlc_cosigned(
+		policy: HtlcVtxoPolicy,
+		preimage: Option<Preimage>,
+		signature: Option<schnorr::Signature>,
+	) -> Self {
+		Self::HtlcCosigned(HtlcCosignedGenesis { policy, preimage, signature })
+	}
+
 	/// Output that this transition is spending.
 	pub fn input_txout(
 		&self,
 		amount: Amount,
 		server_pubkey: PublicKey,
 		expiry_height: BlockHeight,
-		_exit_delta: BlockDelta,
+		exit_delta: BlockDelta,
 	) -> TxOut {
 		match self {
 			Self::Cosigned(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 			Self::HashLockedCosigned(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 			Self::HashLockedCosigned_v0(inner) => inner.input_txout(amount, server_pubkey, expiry_height),
 			Self::Arkoor(inner) => inner.input_txout(amount, server_pubkey),
+			Self::HtlcCosigned(inner) => inner.input_txout(amount, server_pubkey, exit_delta),
 		}
 	}
 
@@ -508,15 +656,29 @@ impl GenesisTransition {
 		&self,
 		server_pubkey: PublicKey,
 		expiry_height: BlockHeight,
+		exit_delta: BlockDelta,
 	) -> Witness {
 		match self {
 			Self::Cosigned(inner) => inner.witness(),
 			Self::HashLockedCosigned(inner) => inner.witness(server_pubkey, expiry_height),
 			Self::HashLockedCosigned_v0(inner) => inner.witness(server_pubkey, expiry_height),
 			Self::Arkoor(inner) => inner.witness(),
+			Self::HtlcCosigned(inner) => inner.witness(server_pubkey, exit_delta),
 		}
 	}
 
+	/// The locktime required on the transaction spending this transition.
+	///
+	/// Returns [None] when the spent clause has no absolute timelock.
+	pub fn locktime(&self) -> Option<bitcoin::absolute::LockTime> {
+		match self {
+			Self::Cosigned(..) => None,
+			Self::HashLockedCosigned(..) => None,
+			Self::HashLockedCosigned_v0(..) => None,
+			Self::Arkoor(..) => None,
+			Self::HtlcCosigned(inner) => inner.locktime(),
+		}
+	}
 
 	/// Whether the transition is fully signed
 	pub fn has_all_witnesses(&self) -> bool {
@@ -525,6 +687,7 @@ impl GenesisTransition {
 			Self::HashLockedCosigned(inner) => inner.has_all_witnesses(),
 			Self::HashLockedCosigned_v0(inner) => inner.has_all_witnesses(),
 			Self::Arkoor(inner) => inner.has_all_witnesses(),
+			Self::HtlcCosigned(inner) => inner.has_all_witnesses(),
 		}
 	}
 
@@ -535,6 +698,7 @@ impl GenesisTransition {
 			Self::HashLockedCosigned { .. } => TransitionKind::HashLockedCosigned,
 			Self::HashLockedCosigned_v0 { .. } => TransitionKind::HashLockedCosigned_v0,
 			Self::Arkoor { .. } => TransitionKind::Arkoor,
+			Self::HtlcCosigned { .. } => TransitionKind::HtlcCosigned,
 		}
 	}
 }
@@ -576,15 +740,17 @@ impl GenesisItem {
 		next: TxOut,
 		server_pubkey: PublicKey,
 		expiry_height: BlockHeight,
+		exit_delta: BlockDelta,
 	) -> Transaction {
 		Transaction {
 			version: bitcoin::transaction::Version(3),
-			lock_time: bitcoin::absolute::LockTime::ZERO,
+			lock_time: self.transition.locktime()
+				.unwrap_or(bitcoin::absolute::LockTime::ZERO),
 			input: vec![TxIn {
 				previous_output: prev,
 				script_sig: ScriptBuf::new(),
 				sequence: Sequence::ZERO,
-				witness: self.transition.witness(server_pubkey, expiry_height),
+				witness: self.transition.witness(server_pubkey, expiry_height, exit_delta),
 			}],
 			output: {
 				let mut out = Vec::with_capacity(self.other_outputs.len().saturating_add(2));

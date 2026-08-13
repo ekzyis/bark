@@ -411,6 +411,12 @@ impl Wallet {
 		let mut matched = Vec::<(Vtxo<Full>, Keypair)>::new();
 
 		for vtxo in vtxos {
+			// Htlc vtxos have no single owner key to match on; recovering
+			// htlc contracts is not supported.
+			if vtxo.policy().as_htlc().is_some() {
+				warn!("Skipping htlc VTXO {} during recovery", vtxo.id());
+				continue;
+			}
 			match self.pubkey_keypair(&vtxo.user_pubkey()).await? {
 				Some((_idx, keypair)) => matched.push((vtxo, keypair)),
 				None => pending.entry(vtxo.user_pubkey()).or_default().push(vtxo),

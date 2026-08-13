@@ -81,7 +81,8 @@ use secp256k1_musig::musig::PublicNonce;
 
 use crate::{musig, scripts, Vtxo, VtxoId, ServerVtxo};
 use crate::attestations::ArkoorCosignAttestation;
-use crate::vtxo::{Full, ServerVtxoPolicy, VtxoPolicy, VtxoRef};
+use crate::lightning::Preimage;
+use crate::vtxo::{Full, ServerVtxoPolicy, TapScriptClause, VtxoPolicy, VtxoRef};
 use crate::vtxo::genesis::{GenesisItem, GenesisTransition};
 
 pub use package::ArkoorPackageBuilder;
@@ -104,6 +105,10 @@ pub enum ArkoorConstructionError {
 	TooManyInputs,
 	#[error("Total amount overflowed while allocating outputs to inputs")]
 	Overflow,
+	#[error("Invalid input spend: {msg}")]
+	InvalidInputSpend {
+		msg: &'static str,
+	},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -159,6 +164,95 @@ pub struct ArkoorDestination {
 	pub policy: VtxoPolicy,
 }
 
+/// The spend path used to spend the input vtxo of an arkoor transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSpend {
+	/// The cooperative keyspend path, cosigned by the input policy's user
+	/// and the server.
+	Keyspend,
+	/// The cosigned claim clause of an htlc vtxo, revealing the preimage.
+	/// The server should only cosign this path when the preimage is valid.
+	HtlcClaim { preimage: Preimage },
+	/// The cosigned refund clause of an htlc vtxo. The server should only
+	/// cosign this path after the htlc expiry.
+	HtlcRefund,
+}
+
+impl InputSpend {
+	/// Validate that this input spend can spend the given policy and
+	/// return the user-side key that cosigns the input spend with the
+	/// server.
+	pub fn cosign_pubkey(
+		&self,
+		policy: &VtxoPolicy,
+	) -> Result<PublicKey, ArkoorConstructionError> {
+		match self {
+			Self::Keyspend => {
+				if let VtxoPolicy::Htlc(..) = policy {
+					// an htlc has no single user key to keyspend with
+					Err(ArkoorConstructionError::InvalidInputSpend {
+						msg: "htlc vtxos cannot be spent through the keyspend path",
+					})
+				} else {
+					Ok(policy.user_pubkey())
+				}
+			},
+			Self::HtlcClaim { preimage } => {
+				let htlc = policy.as_htlc()
+					.ok_or(ArkoorConstructionError::InvalidInputSpend {
+						msg: "htlc claim spend of a non-htlc vtxo",
+					})?;
+				if preimage.compute_payment_hash() != htlc.payment_hash {
+					return Err(ArkoorConstructionError::InvalidInputSpend {
+						msg: "preimage doesn't match the htlc payment hash",
+					});
+				}
+				Ok(htlc.claim_pubkey)
+			},
+			Self::HtlcRefund => {
+				let htlc = policy.as_htlc()
+					.ok_or(ArkoorConstructionError::InvalidInputSpend {
+						msg: "htlc refund spend of a non-htlc vtxo",
+					})?;
+				Ok(htlc.refund_pubkey)
+			},
+		}
+	}
+
+	/// The locktime required on the transaction spending the input.
+	///
+	/// The htlc refund clause has an absolute timelock at the htlc expiry.
+	fn locktime(&self, policy: &VtxoPolicy) -> bitcoin::absolute::LockTime {
+		match self {
+			Self::HtlcRefund => {
+				let htlc = policy.as_htlc().expect("validated at construction");
+				bitcoin::absolute::LockTime::from_height(htlc.htlc_expiry)
+					.expect("htlc_expiry is a valid height by MAX_BLOCK_HEIGHT invariant")
+			},
+			_ => bitcoin::absolute::LockTime::ZERO,
+		}
+	}
+
+	/// The tapscript of the spent clause, [None] for the keyspend path.
+	fn spent_tapscript(
+		&self,
+		policy: &VtxoPolicy,
+		server_pubkey: PublicKey,
+	) -> Option<ScriptBuf> {
+		match self {
+			Self::Keyspend => None,
+			Self::HtlcClaim { .. } => {
+				let htlc = policy.as_htlc().expect("validated at construction");
+				Some(htlc.claim_cosign_clause(server_pubkey).tapscript())
+			},
+			Self::HtlcRefund => {
+				let htlc = policy.as_htlc().expect("validated at construction");
+				Some(htlc.refund_cosign_clause(server_pubkey).tapscript())
+			},
+		}
+	}
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArkoorCosignResponse {
 	pub server_pub_nonces: Vec<musig::PublicNonce>,
@@ -169,6 +263,7 @@ pub struct ArkoorCosignResponse {
 pub struct ArkoorCosignRequest<V> {
 	pub user_pub_nonces: Vec<musig::PublicNonce>,
 	pub input: V,
+	pub input_spend: InputSpend,
 	pub outputs: Vec<ArkoorDestination>,
 	pub isolated_outputs: Vec<ArkoorDestination>,
 	pub use_checkpoint: bool,
@@ -179,6 +274,7 @@ impl<V> ArkoorCosignRequest<V> {
 	pub fn new_with_attestation(
 		user_pub_nonces: Vec<musig::PublicNonce>,
 		input: V,
+		input_spend: InputSpend,
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
@@ -187,6 +283,7 @@ impl<V> ArkoorCosignRequest<V> {
 		Self {
 			user_pub_nonces,
 			input,
+			input_spend,
 			outputs,
 			isolated_outputs,
 			use_checkpoint,
@@ -203,6 +300,7 @@ impl<V: VtxoRef> ArkoorCosignRequest<V> {
 	pub fn new(
 		user_pub_nonces: Vec<musig::PublicNonce>,
 		input: V,
+		input_spend: InputSpend,
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
@@ -214,6 +312,7 @@ impl<V: VtxoRef> ArkoorCosignRequest<V> {
 		Self::new_with_attestation(
 			user_pub_nonces,
 			input,
+			input_spend,
 			outputs,
 			isolated_outputs,
 			use_checkpoint,
@@ -231,6 +330,7 @@ impl ArkoorCosignRequest<VtxoId> {
 		Ok(ArkoorCosignRequest::new_with_attestation(
 			self.user_pub_nonces,
 			vtxo,
+			self.input_spend,
 			self.outputs,
 			self.isolated_outputs,
 			self.use_checkpoint,
@@ -245,8 +345,13 @@ pub struct AttestationError;
 
 impl ArkoorCosignRequest<Vtxo> {
 	pub fn verify_attestation(&self) -> Result<(), AttestationError> {
+		// The attestation must be signed by the key that cosigns the input
+		// spend: the policy's user key on the keyspend path, the claim or
+		// refund party's key for the htlc clauses.
+		let cosign_pubkey = self.input_spend.cosign_pubkey(self.input.policy())
+			.map_err(|_| AttestationError)?;
 		let outputs = self.all_outputs().collect::<Vec<_>>();
-		self.attestation.verify(&self.input, &outputs)
+		self.attestation.verify(&self.input, cosign_pubkey, &outputs)
 			.map_err(|_| AttestationError)
 	}
 }
@@ -296,6 +401,8 @@ pub struct ArkoorBuilder<S: state::BuilderState> {
 	// These variables are provided by the user
 	/// The input vtxo to be spent
 	input: Vtxo<Full>,
+	/// The spend path used to spend the input vtxo
+	input_spend: InputSpend,
 	/// Regular output vtxos
 	outputs: Vec<ArkoorDestination>,
 	/// Isolated outputs that will go through an isolation tx
@@ -376,7 +483,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 		Vtxo {
 			amount: output.total_amount,
-			policy: ServerVtxoPolicy::new_checkpoint(self.input.user_pubkey()),
+			policy: ServerVtxoPolicy::new_checkpoint(self.input_cosign_pubkey()),
 			expiry_height: self.input.expiry_height,
 			server_pubkey: self.input.server_pubkey,
 			exit_delta: self.input.exit_delta,
@@ -385,15 +492,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 			genesis: Full {
 				items: self.input.genesis.items.clone().into_iter().chain([
 					GenesisItem {
-						transition: GenesisTransition::new_arkoor(
-							vec![self.input.user_pubkey()],
-							self.input.policy().taproot(
-								self.input.server_pubkey,
-								self.input.exit_delta,
-								self.input.expiry_height,
-							).tap_tweak(),
-							checkpoint_sig,
-						),
+						transition: self.input_transition(checkpoint_sig),
 						output_idx: u8::try_from(output_idx).expect("arkoor output index fits in u8"),
 						other_outputs: checkpoint_tx.output
 							.iter().enumerate()
@@ -422,7 +521,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 		if let Some((checkpoint_tx, _txid)) = &self.checkpoint_data {
 			// Two-transition genesis: Input → Checkpoint → Arkoor
-			let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(self.input.user_pubkey());
+			let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(self.input_cosign_pubkey());
 
 			Vtxo {
 				amount: output.total_amount,
@@ -435,15 +534,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 				genesis: Full {
 					items: self.input.genesis.items.iter().cloned().chain([
 						GenesisItem {
-							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
-								self.input.policy.taproot(
-									self.input.server_pubkey,
-									self.input.exit_delta,
-									self.input.expiry_height,
-								).tap_tweak(),
-								checkpoint_sig,
-							),
+							transition: self.input_transition(checkpoint_sig),
 							output_idx: u8::try_from(output_idx).expect("arkoor output index fits in u8"),
 							other_outputs: checkpoint_tx.output
 								.iter().enumerate()
@@ -459,7 +550,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 						},
 						GenesisItem {
 							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
+								vec![self.input_cosign_pubkey()],
 								checkpoint_policy.taproot(
 									self.input.server_pubkey,
 									self.input.exit_delta,
@@ -489,15 +580,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 				genesis: Full {
 					items: self.input.genesis.items.iter().cloned().chain([
 						GenesisItem {
-							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
-								self.input.policy.taproot(
-									self.input.server_pubkey,
-									self.input.exit_delta,
-									self.input.expiry_height,
-								).tap_tweak(),
-								arkoor_sig,
-							),
+							transition: self.input_transition(arkoor_sig),
 							output_idx: u8::try_from(output_idx).expect("arkoor output index fits in u8"),
 							other_outputs: arkoor_tx.output
 								.iter().enumerate()
@@ -531,7 +614,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 		isolation_fanout_tx_sig: Option<schnorr::Signature>,
 	) -> Vtxo<Full> {
 		let output = &self.isolated_outputs[isolated_idx];
-		let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(self.input.user_pubkey());
+		let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(self.input_cosign_pubkey());
 
 		let fanout_tx = self.unsigned_isolation_fanout_tx.as_ref()
 			.expect("construct_dust_vtxo_at called without dust isolation");
@@ -553,15 +636,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 					items: self.input.genesis.items.iter().cloned().chain([
 						// Transition 1: input -> checkpoint
 						GenesisItem {
-							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
-								self.input.policy.taproot(
-									self.input.server_pubkey,
-									self.input.exit_delta,
-									self.input.expiry_height,
-								).tap_tweak(),
-								pre_fanout_tx_sig,
-							),
+							transition: self.input_transition(pre_fanout_tx_sig),
 							output_idx: u8::try_from(dust_isolation_output_idx).expect("arkoor output index fits in u8"),
 							// other outputs are the normal outputs
 							// (we skip our combined dust output and fee anchor)
@@ -581,7 +656,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 						// Transition 2: checkpoint -> isolation fanout tx (final vtxo)
 						GenesisItem {
 							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
+								vec![self.input_cosign_pubkey()],
 								checkpoint_policy.taproot(
 									self.input.server_pubkey,
 									self.input.exit_delta,
@@ -623,15 +698,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 					items: self.input.genesis.items.iter().cloned().chain([
 						// Transition 1: input -> arkoor tx (which includes isolation output)
 						GenesisItem {
-							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
-								self.input.policy.taproot(
-									self.input.server_pubkey,
-									self.input.exit_delta,
-									self.input.expiry_height,
-								).tap_tweak(),
-								pre_fanout_tx_sig,
-							),
+							transition: self.input_transition(pre_fanout_tx_sig),
 							output_idx: u8::try_from(dust_isolation_output_idx).expect("arkoor output index fits in u8"),
 							other_outputs: arkoor_tx.output
 								.iter().enumerate()
@@ -648,7 +715,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 						// Transition 2: isolation output -> isolation fanout tx (final vtxo)
 						GenesisItem {
 							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
+								vec![self.input_cosign_pubkey()],
 								checkpoint_policy.taproot(
 									self.input.server_pubkey,
 									self.input.exit_delta,
@@ -727,7 +794,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 			let vtxo = Vtxo {
 				amount: self.isolated_outputs.iter().map(|o| o.total_amount).sum(),
-				policy: ServerVtxoPolicy::new_checkpoint(self.input.user_pubkey()),
+				policy: ServerVtxoPolicy::new_checkpoint(self.input_cosign_pubkey()),
 				expiry_height: self.input.expiry_height,
 				server_pubkey: self.input.server_pubkey,
 				exit_delta: self.input.exit_delta,
@@ -736,11 +803,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 				genesis: Full {
 					items: self.input.genesis.items.clone().into_iter().chain([
 						GenesisItem {
-							transition: GenesisTransition::new_arkoor(
-								vec![self.input.user_pubkey()],
-								self.input_tweak,
-								intermediate_sig,
-							),
+							transition: self.input_transition(intermediate_sig),
 							output_idx: u8::try_from(output_idx).expect("arkoor output index fits in u8"),
 							other_outputs: int_tx.output.iter().enumerate()
 								.filter_map(|(i, txout)| {
@@ -809,12 +872,46 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 		ret
 	}
 
-	fn taptweak_at(&self, idx: usize) -> TapTweakHash {
-		if idx == 0 { self.input_tweak } else { self.checkpoint_policy_tweak }
+	/// The taptweak to apply to the musig signature at the given index.
+	///
+	/// [None] for the input spend of an htlc vtxo: script-spend signatures
+	/// are made on the untweaked clause aggregate key.
+	fn taptweak_at(&self, idx: usize) -> Option<TapTweakHash> {
+		if idx == 0 {
+			match self.input_spend {
+				InputSpend::Keyspend => Some(self.input_tweak),
+				InputSpend::HtlcClaim { .. } | InputSpend::HtlcRefund => None,
+			}
+		} else {
+			Some(self.checkpoint_policy_tweak)
+		}
 	}
 
-	fn user_pubkey(&self) -> PublicKey {
-		self.input.user_pubkey()
+	/// The user-side key that cosigns the input spend with the server.
+	fn input_cosign_pubkey(&self) -> PublicKey {
+		self.input_spend.cosign_pubkey(self.input.policy())
+			.expect("input spend validated at construction")
+	}
+
+	/// The genesis transition of the input spend.
+	fn input_transition(&self, signature: Option<schnorr::Signature>) -> GenesisTransition {
+		match self.input_spend {
+			InputSpend::Keyspend => GenesisTransition::new_arkoor(
+				vec![self.input_cosign_pubkey()],
+				self.input_tweak,
+				signature,
+			),
+			InputSpend::HtlcClaim { preimage } => GenesisTransition::new_htlc_cosigned(
+				self.input.policy().as_htlc().expect("validated at construction").clone(),
+				Some(preimage),
+				signature,
+			),
+			InputSpend::HtlcRefund => GenesisTransition::new_htlc_cosigned(
+				self.input.policy().as_htlc().expect("validated at construction").clone(),
+				None,
+				signature,
+			),
+		}
 	}
 
 	fn server_pubkey(&self) -> PublicKey {
@@ -827,18 +924,20 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 	/// with the total dust amount.
 	fn construct_unsigned_checkpoint_tx<G>(
 		input: &Vtxo<G>,
+		input_spend: &InputSpend,
+		input_cosign_pubkey: PublicKey,
 		outputs: &[ArkoorDestination],
 		dust_isolation_amount: Option<Amount>,
 	) -> Transaction {
 
 		// All outputs on the checkpoint transaction will use exactly the same policy.
-		let output_policy = ServerVtxoPolicy::new_checkpoint(input.user_pubkey());
+		let output_policy = ServerVtxoPolicy::new_checkpoint(input_cosign_pubkey);
 		let checkpoint_spk = output_policy
 			.script_pubkey(input.server_pubkey(), input.exit_delta(), input.expiry_height());
 
 		Transaction {
 			version: bitcoin::transaction::Version(3),
-			lock_time: bitcoin::absolute::LockTime::ZERO,
+			lock_time: input_spend.locktime(input.policy()),
 			input: vec![TxIn {
 				previous_output: input.point(),
 				script_sig: ScriptBuf::new(),
@@ -864,6 +963,8 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 	fn construct_unsigned_arkoor_txs<G>(
 		input: &Vtxo<G>,
+		input_spend: &InputSpend,
+		input_cosign_pubkey: PublicKey,
 		outputs: &[ArkoorDestination],
 		checkpoint_txid: Option<Txid>,
 		dust_isolation_amount: Option<Amount>,
@@ -899,7 +1000,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 			arkoor_txs
 		} else {
 			// Direct mode: create single arkoor tx with all outputs + optional isolation output
-			let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(input.user_pubkey());
+			let checkpoint_policy = ServerVtxoPolicy::new_checkpoint(input_cosign_pubkey);
 			let checkpoint_spk = checkpoint_policy.script_pubkey(
 				input.server_pubkey(),
 				input.exit_delta(),
@@ -908,7 +1009,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 
 			let transaction = Transaction {
 				version: bitcoin::transaction::Version(3),
-				lock_time: bitcoin::absolute::LockTime::ZERO,
+				lock_time: input_spend.locktime(input.policy()),
 				input: vec![TxIn {
 					previous_output: input.point(),
 					script_sig: ScriptBuf::new(),
@@ -1021,6 +1122,7 @@ impl<S: state::BuilderState> ArkoorBuilder<S> {
 	fn to_state<S2: state::BuilderState>(self) -> ArkoorBuilder<S2> {
 		ArkoorBuilder {
 			input: self.input,
+			input_spend: self.input_spend,
 			outputs: self.outputs,
 			isolated_outputs: self.isolated_outputs,
 			checkpoint_data: self.checkpoint_data,
@@ -1048,7 +1150,7 @@ impl ArkoorBuilder<state::Initial> {
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(input, outputs, isolated_outputs, true)
+		Self::new(input, InputSpend::Keyspend, outputs, isolated_outputs, true)
 	}
 
 	/// Create builder without checkpoint transaction
@@ -1057,7 +1159,7 @@ impl ArkoorBuilder<state::Initial> {
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new(input, outputs, isolated_outputs, false)
+		Self::new(input, InputSpend::Keyspend, outputs, isolated_outputs, false)
 	}
 
 	/// Create builder with checkpoint and automatic dust isolation
@@ -1068,11 +1170,12 @@ impl ArkoorBuilder<state::Initial> {
 		input: Vtxo<Full>,
 		outputs: Vec<ArkoorDestination>,
 	) -> Result<Self, ArkoorConstructionError> {
-		Self::new_isolate_dust(input, outputs, true)
+		Self::new_isolate_dust(input, InputSpend::Keyspend, outputs, true)
 	}
 
 	pub(crate) fn new_isolate_dust(
 		input: Vtxo<Full>,
+		input_spend: InputSpend,
 		outputs: Vec<ArkoorDestination>,
 		use_checkpoints: bool,
 	) -> Result<Self, ArkoorConstructionError> {
@@ -1080,7 +1183,7 @@ impl ArkoorBuilder<state::Initial> {
 		if outputs.iter().all(|v| v.total_amount >= P2TR_DUST)
 			|| outputs.iter().all(|v| v.total_amount < P2TR_DUST)
 		{
-			return Self::new(input, outputs, vec![], use_checkpoints);
+			return Self::new(input, input_spend, outputs, vec![], use_checkpoints);
 		}
 
 		// else split them up by dust limit
@@ -1089,13 +1192,13 @@ impl ArkoorBuilder<state::Initial> {
 
 		let dust_sum = dust.iter().map(|o| o.total_amount).sum::<Amount>();
 		if dust_sum >= P2TR_DUST {
-			return Self::new(input, non_dust, dust, use_checkpoints);
+			return Self::new(input, input_spend, non_dust, dust, use_checkpoints);
 		}
 
 		// if breaking would result in additional dust, just accept
 		let non_dust_sum = non_dust.iter().map(|o| o.total_amount).sum::<Amount>();
 		if non_dust_sum < P2TR_DUST * 2 {
-			return Self::new(input, outputs, vec![], use_checkpoints);
+			return Self::new(input, input_spend, outputs, vec![], use_checkpoints);
 		}
 
 		// now it get's interesting, we need to break a vtxo in two
@@ -1121,20 +1224,25 @@ impl ArkoorBuilder<state::Initial> {
 			// we want to push it to the front
 			dust.insert(0, dust_piece);
 
-			return Self::new(input, non_dust, dust, use_checkpoints);
+			return Self::new(input, input_spend, non_dust, dust, use_checkpoints);
 		} else {
 			// No viable split found, allow mixing without isolation
 			let all_outputs = non_dust.into_iter().chain(dust).collect();
-			return Self::new(input, all_outputs, vec![], use_checkpoints);
+			return Self::new(input, input_spend, all_outputs, vec![], use_checkpoints);
 		}
 	}
 
 	pub(crate) fn new(
 		input: Vtxo<Full>,
+		input_spend: InputSpend,
 		outputs: Vec<ArkoorDestination>,
 		isolated_outputs: Vec<ArkoorDestination>,
 		use_checkpoint: bool,
 	) -> Result<Self, ArkoorConstructionError> {
+		// Validate the input spend against the input policy and resolve the
+		// user-side key that cosigns the input spend with the server.
+		let input_cosign_pubkey = input_spend.cosign_pubkey(input.policy())?;
+
 		// Do some validation on the amounts
 		Self::validate_amounts(&input, &outputs, &isolated_outputs)?;
 
@@ -1149,6 +1257,8 @@ impl ArkoorBuilder<state::Initial> {
 		let unsigned_checkpoint_tx = if use_checkpoint {
 			let tx = Self::construct_unsigned_checkpoint_tx(
 				&input,
+				&input_spend,
+				input_cosign_pubkey,
 				&outputs,
 				combined_dust_amount,
 			);
@@ -1161,6 +1271,8 @@ impl ArkoorBuilder<state::Initial> {
 		// Construct arkoor transactions
 		let unsigned_arkoor_txs = Self::construct_unsigned_arkoor_txs(
 			&input,
+			&input_spend,
+			input_cosign_pubkey,
 			&outputs,
 			unsigned_checkpoint_tx.as_ref().map(|t| t.1),
 			combined_dust_amount,
@@ -1196,11 +1308,23 @@ impl ArkoorBuilder<state::Initial> {
 			.collect();
 
 		// Compute all sighashes
+		//
+		// The input spend is a keyspend sighash on the keyspend path and a
+		// script-spend sighash on the spent clause for the htlc paths. All
+		// downstream transactions spend checkpoint outputs through their
+		// keyspend path.
+		let input_spend_sighash = |tx: &Transaction| -> TapSighash {
+			match input_spend.spent_tapscript(input.policy(), input.server_pubkey()) {
+				None => arkoor_sighash(&input.txout(), tx),
+				Some(tapscript) => arkoor_script_spend_sighash(&input.txout(), tx, &tapscript),
+			}
+		};
+
 		let mut sighashes = Vec::new();
 
 		if let Some((checkpoint_tx, _txid)) = &unsigned_checkpoint_tx {
 			// Checkpoint signature
-			sighashes.push(arkoor_sighash(&input.txout(), checkpoint_tx));
+			sighashes.push(input_spend_sighash(checkpoint_tx));
 
 			// Arkoor transaction signatures (one per tx)
 			for vout in 0..outputs.len() {
@@ -1209,7 +1333,7 @@ impl ArkoorBuilder<state::Initial> {
 			}
 		} else {
 			// Single direct arkoor transaction signature
-			sighashes.push(arkoor_sighash(&input.txout(), &unsigned_arkoor_txs[0]));
+			sighashes.push(input_spend_sighash(&unsigned_arkoor_txs[0]));
 		}
 
 		// Add dust sighash
@@ -1225,7 +1349,7 @@ impl ArkoorBuilder<state::Initial> {
 		}
 
 		// Compute taptweaks
-		let policy = ServerVtxoPolicy::new_checkpoint(input.user_pubkey());
+		let policy = ServerVtxoPolicy::new_checkpoint(input_cosign_pubkey);
 		let input_tweak = input.output_taproot().tap_tweak();
 		let checkpoint_policy_tweak = policy.taproot(
 			input.server_pubkey(),
@@ -1235,6 +1359,7 @@ impl ArkoorBuilder<state::Initial> {
 
 		Ok(Self {
 			input: input,
+			input_spend: input_spend,
 			outputs: outputs,
 			isolated_outputs,
 			sighashes: sighashes,
@@ -1308,9 +1433,9 @@ impl ArkoorBuilder<state::Initial> {
 		user_keypair: &Keypair,
 		server_keypair: &Keypair,
 	) -> Result<ArkoorBuilder<state::UserSigned>, ArkoorSigningError> {
-		if user_keypair.public_key() != self.input.user_pubkey() {
+		if user_keypair.public_key() != self.input_cosign_pubkey() {
 			return Err(ArkoorSigningError::IncorrectKey {
-				expected: self.input.user_pubkey(),
+				expected: self.input_cosign_pubkey(),
 				got: user_keypair.public_key(),
 			});
 		}
@@ -1327,7 +1452,7 @@ impl ArkoorBuilder<state::Initial> {
 				user_keypair,
 				server_keypair,
 				self.sighashes[idx].to_byte_array(),
-				Some(self.taptweak_at(idx).to_byte_array()),
+				self.taptweak_at(idx).map(|t| t.to_byte_array()),
 			));
 		}
 
@@ -1345,6 +1470,7 @@ impl<'a> ArkoorBuilder<state::ServerCanCosign> {
 
 		let ret = ArkoorBuilder::new(
 			cosign_request.input,
+			cosign_request.input_spend,
 			cosign_request.outputs,
 			cosign_request.isolated_outputs,
 			cosign_request.use_checkpoint,
@@ -1372,10 +1498,10 @@ impl<'a> ArkoorBuilder<state::ServerCanCosign> {
 		for idx in 0..self.nb_sigs() {
 			let (server_pub_nonce, server_partial_sig) = musig::deterministic_partial_sign(
 				&server_keypair,
-				[self.input.user_pubkey()],
+				[self.input_cosign_pubkey()],
 				&[&self.user_pub_nonces.as_ref().expect("state-invariant")[idx]],
 				self.sighashes[idx].to_byte_array(),
-				Some(self.taptweak_at(idx).to_byte_array()),
+				self.taptweak_at(idx).map(|t| t.to_byte_array()),
 			);
 
 			server_pub_nonces.push(server_pub_nonce);
@@ -1416,6 +1542,7 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 		ArkoorCosignRequest::new(
 			self.user_pub_nonces().to_vec(),
 			self.input.clone(),
+			self.input_spend,
 			self.outputs.clone(),
 			self.isolated_outputs.clone(),
 			self.checkpoint_data.is_some(),
@@ -1449,7 +1576,7 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 				self.sighashes[idx],
 				self.taptweak_at(idx),
 				(self.input.server_pubkey(), &data.server_pub_nonces[idx]),
-				(self.input.user_pubkey(), &self.user_pub_nonces()[idx]),
+				(self.input_cosign_pubkey(), &self.user_pub_nonces()[idx]),
 				&data.server_partial_sigs[idx]
 			);
 
@@ -1468,9 +1595,9 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 		server_cosign_data: &ArkoorCosignResponse,
 	) -> Result<ArkoorBuilder<state::UserSigned>, ArkoorSigningError> {
 		// Verify that the correct user keypair is provided
-		if user_keypair.public_key() != self.input.user_pubkey() {
+		if user_keypair.public_key() != self.input_cosign_pubkey() {
 			return Err(ArkoorSigningError::IncorrectKey {
-				expected: self.input.user_pubkey(),
+				expected: self.input_cosign_pubkey(),
 				got: user_keypair.public_key(),
 			});
 		}
@@ -1490,12 +1617,12 @@ impl ArkoorBuilder<state::UserGeneratedNonces> {
 			let agg_nonce = musig::nonce_agg(&[&user_pub_nonce, &server_pub_nonce]);
 
 			let (_partial, maybe_sig) = musig::partial_sign(
-				[self.user_pubkey(), self.server_pubkey()],
+				[self.input_cosign_pubkey(), self.server_pubkey()],
 				agg_nonce,
 				&user_keypair,
 				user_sec_nonce,
 				self.sighashes[idx].to_byte_array(),
-				Some(self.taptweak_at(idx).to_byte_array()),
+				self.taptweak_at(idx).map(|t| t.to_byte_array()),
 				Some(&[&server_cosign_data.server_partial_sigs[idx]])
 			);
 
@@ -1609,6 +1736,21 @@ fn arkoor_sighash(prevout: &TxOut, arkoor_tx: &Transaction) -> TapSighash {
 
 	shc.taproot_key_spend_signature_hash(
 		0, &sighash::Prevouts::All(&[prevout]), TapSighashType::Default,
+	).expect("sighash error")
+}
+
+fn arkoor_script_spend_sighash(
+	prevout: &TxOut,
+	arkoor_tx: &Transaction,
+	tapscript: &ScriptBuf,
+) -> TapSighash {
+	let leaf = bitcoin::taproot::TapLeafHash::from_script(
+		tapscript, bitcoin::taproot::LeafVersion::TapScript,
+	);
+	let mut shc = SighashCache::new(arkoor_tx);
+
+	shc.taproot_script_spend_signature_hash(
+		0, &sighash::Prevouts::All(&[prevout]), leaf, TapSighashType::Default,
 	).expect("sighash error")
 }
 

@@ -65,7 +65,7 @@ pub use self::genesis::TransitionKind;
 
 pub use self::policy::{
 	PubkeyVtxoPolicy, CheckpointVtxoPolicy, ExpiryVtxoPolicy, HarkLeafVtxoPolicy,
-	HarkLeaf_v0_VtxoPolicy,
+	HarkLeaf_v0_VtxoPolicy, HtlcVtxoPolicy,
 	ServerHtlcRecv_v0_VtxoPolicy, ServerHtlcSend_v0_VtxoPolicy, ServerHtlcRecvVtxoPolicy,
 	ServerHtlcSendVtxoPolicy,
 };
@@ -99,7 +99,7 @@ use crate::encode::{
 	LengthPrefixedVector, MAX_VEC_SIZE, OversizedVectorError, ProtocolDecodingError,
 	ProtocolEncoding, ReadExt, WriteExt,
 };
-use crate::lightning::PaymentHash;
+use crate::lightning::{PaymentHash, Preimage};
 use crate::tree::signed::{UnlockHash, UnlockPreimage};
 
 /// VTXO dust is the same as [P2TR_DUST_SAT] because all outputs are P2TR
@@ -410,7 +410,10 @@ impl<'a, P: Policy> Iterator for VtxoTxIter<'a, P> {
 			)
 		};
 
-		let tx = item.tx(self.prev, next_output, self.vtxo.server_pubkey, self.vtxo.expiry_height);
+		let tx = item.tx(
+			self.prev, next_output, self.vtxo.server_pubkey, self.vtxo.expiry_height,
+			self.vtxo.exit_delta,
+		);
 		self.prev = OutPoint::new(tx.compute_txid(), item.output_idx as u32);
 		self.genesis_idx = self.genesis_idx.saturating_add(1);
 		self.current_amount = next_amount;
@@ -1041,6 +1044,9 @@ const VTXO_POLICY_HARK_LEAF: u8 = 0x0a;
 /// The byte used to encode the [ServerVtxoPolicy::HarkForfeit] output type.
 const VTXO_POLICY_HARK_FORFEIT: u8 = 0x0b;
 
+/// The byte used to encode the [VtxoPolicy::Htlc] output type.
+const VTXO_POLICY_HTLC: u8 = 0x0c;
+
 impl ProtocolEncoding for VtxoPolicy {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		match self {
@@ -1077,6 +1083,15 @@ impl ProtocolEncoding for VtxoPolicy {
 				payment_hash.to_sha256_hash().encode(w)?;
 				w.emit_u32(*htlc_expiry)?;
 				w.emit_u16(*htlc_expiry_delta)?;
+			},
+			Self::Htlc(HtlcVtxoPolicy {
+				claim_pubkey, refund_pubkey, payment_hash, htlc_expiry,
+			}) => {
+				w.emit_u8(VTXO_POLICY_HTLC)?;
+				claim_pubkey.encode(w)?;
+				refund_pubkey.encode(w)?;
+				payment_hash.to_sha256_hash().encode(w)?;
+				w.emit_u32(*htlc_expiry)?;
 			},
 		}
 		Ok(())
@@ -1136,6 +1151,16 @@ fn decode_vtxo_policy<R: io::Read + ?Sized>(
 				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry_delta"))?;
 			Ok(VtxoPolicy::ServerHtlcRecv_v0(ServerHtlcRecv_v0_VtxoPolicy { user_pubkey, payment_hash, htlc_expiry, htlc_expiry_delta }))
 		},
+		VTXO_POLICY_HTLC => {
+			let claim_pubkey = PublicKey::decode(r)?;
+			let refund_pubkey = PublicKey::decode(r)?;
+			let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+			let htlc_expiry = check_block_height(r.read_u32()?)
+				.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
+			Ok(VtxoPolicy::Htlc(HtlcVtxoPolicy {
+				claim_pubkey, refund_pubkey, payment_hash, htlc_expiry,
+			}))
+		},
 
 		// IMPORTANT:
 		// When adding a new user vtxo policy variant, don't forget
@@ -1190,7 +1215,8 @@ impl ProtocolEncoding for ServerVtxoPolicy {
 		let type_byte = r.read_u8()?;
 		match type_byte {
 			VTXO_POLICY_PUBKEY | VTXO_POLICY_SERVER_HTLC_SEND | VTXO_POLICY_SERVER_HTLC_RECV
-				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0 =>
+				| VTXO_POLICY_SERVER_HTLC_SEND_V0 | VTXO_POLICY_SERVER_HTLC_RECV_V0
+				| VTXO_POLICY_HTLC =>
 			{
 				Ok(Self::User(decode_vtxo_policy(type_byte, r)?))
 			},
@@ -1242,6 +1268,9 @@ const GENESIS_TRANSITION_TYPE_HASH_LOCKED_COSIGNED_V0: u8 = 3;
 /// The byte used to encode the [GenesisTransition::HashLockedCosigned] gen transition type.
 const GENESIS_TRANSITION_TYPE_HASH_LOCKED_COSIGNED: u8 = 4;
 
+/// The byte used to encode the [GenesisTransition::HtlcCosigned] gen transition type.
+const GENESIS_TRANSITION_TYPE_HTLC_COSIGNED: u8 = 5;
+
 impl ProtocolEncoding for GenesisTransition {
 	fn encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
 		match self {
@@ -1284,6 +1313,21 @@ impl ProtocolEncoding for GenesisTransition {
 				w.emit_u8(GENESIS_TRANSITION_TYPE_ARKOOR)?;
 				LengthPrefixedVector::new(&t.client_cosigners).encode(w)?;
 				t.tap_tweak.encode(w)?;
+				t.signature.encode(w)?;
+			},
+			Self::HtlcCosigned(t) => {
+				w.emit_u8(GENESIS_TRANSITION_TYPE_HTLC_COSIGNED)?;
+				t.policy.claim_pubkey.encode(w)?;
+				t.policy.refund_pubkey.encode(w)?;
+				t.policy.payment_hash.to_sha256_hash().encode(w)?;
+				w.emit_u32(t.policy.htlc_expiry)?;
+				match t.preimage {
+					Some(p) => {
+						w.emit_u8(1)?;
+						w.emit_slice(p.as_ref())?;
+					},
+					None => w.emit_u8(0)?,
+				}
 				t.signature.encode(w)?;
 			},
 		}
@@ -1340,6 +1384,33 @@ impl ProtocolEncoding for GenesisTransition {
 				}
 				let signature = Option::<schnorr::Signature>::decode(r)?;
 				Ok(Self::new_arkoor(cosigners, taptweak, signature))
+			},
+			GENESIS_TRANSITION_TYPE_HTLC_COSIGNED => {
+				let claim_pubkey = PublicKey::decode(r)?;
+				let refund_pubkey = PublicKey::decode(r)?;
+				let payment_hash = PaymentHash::from(sha256::Hash::decode(r)?.to_byte_array());
+				let htlc_expiry = check_block_height(r.read_u32()?)
+					.map_err(|e| ProtocolDecodingError::invalid_err(e, "htlc_expiry"))?;
+				let preimage = match r.read_u8()? {
+					0 => None,
+					1 => {
+						let preimage = Preimage::from(r.read_byte_array::<32>()?);
+						if preimage.compute_payment_hash() != payment_hash {
+							return Err(ProtocolDecodingError::invalid(
+								"htlc genesis preimage doesn't match payment hash",
+							));
+						}
+						Some(preimage)
+					},
+					v => return Err(ProtocolDecodingError::invalid(format_args!(
+						"invalid preimage option byte: {v:#x}",
+					))),
+				};
+				let signature = Option::<schnorr::Signature>::decode(r)?;
+				let policy = HtlcVtxoPolicy {
+					claim_pubkey, refund_pubkey, payment_hash, htlc_expiry,
+				};
+				Ok(Self::new_htlc_cosigned(policy, preimage, signature))
 			},
 			v => Err(ProtocolDecodingError::invalid(format_args!(
 				"invalid GenesisTransistion type byte: {v:#x}",
@@ -1941,6 +2012,41 @@ mod test {
 		);
 	}
 
+	mod htlc_policy_encoding {
+		use crate::lightning::Preimage;
+		use crate::vtxo::policy::MAX_BLOCK_HEIGHT;
+
+		use super::*;
+
+		fn test_policy(htlc_expiry: BlockHeight) -> VtxoPolicy {
+			VtxoPolicy::new_htlc(
+				DUMMY_USER_KEY.public_key(),
+				DUMMY_SERVER_KEY.public_key(),
+				Preimage::from([7u8; 32]).compute_payment_hash(),
+				htlc_expiry,
+			)
+		}
+
+		#[test]
+		fn roundtrip() {
+			encoding_roundtrip(&test_policy(100_000));
+		}
+
+		#[test]
+		fn roundtrip_as_server_policy() {
+			encoding_roundtrip(&ServerVtxoPolicy::User(test_policy(100_000)));
+		}
+
+		#[test]
+		fn decode_rejects_invalid_expiry_height() {
+			let buf = test_policy(MAX_BLOCK_HEIGHT + 1).serialize();
+			VtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds htlc_expiry must be rejected");
+			ServerVtxoPolicy::deserialize(&buf)
+				.expect_err("out-of-bounds htlc_expiry must be rejected");
+		}
+	}
+
 	mod genesis_transition_encoding {
 		use bitcoin::hashes::{sha256, Hash};
 		use bitcoin::secp256k1::{Keypair, PublicKey};
@@ -2007,6 +2113,40 @@ mod test {
 				signature: Some(test_signature()),
 			});
 			encoding_roundtrip(&transition);
+		}
+
+		#[test]
+		fn htlc_cosigned() {
+			let preimage = crate::lightning::Preimage::from([7u8; 32]);
+			let policy = crate::vtxo::HtlcVtxoPolicy {
+				claim_pubkey: test_pubkey(),
+				refund_pubkey: test_pubkey(),
+				payment_hash: preimage.compute_payment_hash(),
+				htlc_expiry: 100_000,
+			};
+
+			// claim spend, with and without signature
+			let transition = GenesisTransition::new_htlc_cosigned(
+				policy.clone(), Some(preimage), Some(test_signature()),
+			);
+			encoding_roundtrip(&transition);
+			let transition = GenesisTransition::new_htlc_cosigned(
+				policy.clone(), Some(preimage), None,
+			);
+			encoding_roundtrip(&transition);
+
+			// refund spend
+			let transition = GenesisTransition::new_htlc_cosigned(
+				policy.clone(), None, Some(test_signature()),
+			);
+			encoding_roundtrip(&transition);
+
+			// a preimage that doesn't match the payment hash is rejected
+			let bad = GenesisTransition::new_htlc_cosigned(
+				policy, Some(crate::lightning::Preimage::from([8u8; 32])), None,
+			);
+			GenesisTransition::deserialize(&bad.serialize())
+				.expect_err("mismatching preimage must be rejected");
 		}
 
 		#[test]

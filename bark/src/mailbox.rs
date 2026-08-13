@@ -426,7 +426,23 @@ impl Wallet {
 		&self,
 		raw_vtxos: Vec<Vec<u8>>,
 	) -> anyhow::Result<()> {
-		let vtxos = self.process_raw_vtxos(raw_vtxos).await;
+		let mut vtxos = self.process_raw_vtxos(raw_vtxos).await;
+
+		// Htlc vtxos have no single owner key: they can't be attributed to
+		// us by pubkey and must be handed over through the contract
+		// protocol (see crate::htlc), not the mailbox. The server refuses
+		// to accept them into mailboxes too.
+		vtxos.retain(|v| {
+			if v.policy().as_htlc().is_some() {
+				warn!("Ignoring htlc VTXO {} received over the mailbox", v.id());
+				false
+			} else {
+				true
+			}
+		});
+		if vtxos.is_empty() {
+			return Ok(());
+		}
 
 		// Serialize the receive dedup across all consumers of this wallet's
 		// mailbox so two of them can't both record a movement for the same

@@ -10,7 +10,7 @@ use ark::arkoor::state::{ServerCanCosign, ServerSigned};
 use ark::arkoor::package::{
 	ArkoorPackageCosignRequest, ArkoorPackageCosignResponse, ArkoorPackageBuilder,
 };
-use bitcoin_ext::P2TR_DUST;
+use bitcoin_ext::{BlockHeight, P2TR_DUST};
 
 use crate::database::tree::VtxoTreeUpdate;
 use crate::error::ContextExt;
@@ -33,6 +33,8 @@ pub(crate) struct ArkoorCosignRequestValidationParams {
 	/// grow a chain, while refusing them would leave the vtxo with no
 	/// spend path other than a unilateral exit.
 	pub max_input_exit_depth: Option<u16>,
+	/// the current chain tip, used to bound the expiry of htlc outputs
+	pub chain_tip: BlockHeight,
 }
 
 impl Server {
@@ -67,7 +69,37 @@ impl Server {
 			}
 		};
 
+		// An htlc output minted through any cosign path must have a sane
+		// expiry: past the current chain tip (otherwise it is refundable on
+		// arrival) and inside the ark expiry of every input, so that the
+		// contract cannot outlive the vtxo that funds it.
+		let mut min_input_expiry = None;
+
 		for (idx, b) in ret.builders.iter().enumerate() {
+			for dest in b.all_outputs() {
+				if let VtxoPolicy::Htlc(p) = &dest.policy {
+					// we lazily calculate min input expiry, which is our max
+					let max_expiry = *min_input_expiry.get_or_insert_with(|| {
+						ret.builders.iter().map(|b| b.input().expiry_height()).min()
+							.expect("request not empty")
+					});
+
+					if p.htlc_expiry <= params.chain_tip {
+						bail!(
+							"htlc output expiry {} is not past the chain tip {} for input {} (#{})",
+							p.htlc_expiry, params.chain_tip, b.input().id(), idx,
+						);
+					}
+					if p.htlc_expiry > max_expiry {
+						bail!(
+							"htlc output expiry {} exceeds the ark expiry {} of the inputs \
+							for input {} (#{})",
+							p.htlc_expiry, max_expiry, b.input().id(), idx,
+						);
+					}
+				}
+			}
+
 			if let Some(max_exit_depth) = params.max_input_exit_depth {
 				let depth = b.input().exit_depth();
 				if depth >= max_exit_depth {
@@ -163,17 +195,23 @@ impl Server {
 				VtxoPolicy::ServerHtlcRecv( ..) | VtxoPolicy::ServerHtlcRecv_v0(..) => {
 					return badarg!("server htlc recv vtxo not supported");
 				},
+				// htlc vtxos are spent through the dedicated claim/refund RPCs
+				VtxoPolicy::Htlc( ..) => {
+					return badarg!("htlc vtxo not supported");
+				},
 			}
 		}
 
 		let total_input_amount = input_vtxo_states.iter().map(|v| v.vtxo.amount()).sum();
 		let request = request.set_vtxos(input_vtxo_states.into_iter().map(|v| v.vtxo))?;
 
+		let chain_tip = self.chain_tip().height;
 		let validation = ArkoorCosignRequestValidationParams {
 			use_checkpoints: true,
 			max_outputs_per_input: self.config.max_arkoor_fanout,
 			disallow_unnecessary_dust: true,
 			max_input_exit_depth: Some(self.config.max_vtxo_exit_depth),
+			chain_tip: chain_tip,
 		};
 		let builder = self.validate_cosign_request(validation, request)
 			.badarg("invalid cosign request")?;
@@ -181,7 +219,6 @@ impl Server {
 		// Check spendability now that we have the spending txids from the
 		// builder. We use check_spendable_for_oor which allows a vtxo that&
 		// is already OOR-spent by the same tx (idempotent retry).
-		let chain_tip = self.chain_tip().height;
 		let spend_map: HashMap<VtxoId, Txid> = builder.spend_info().collect();
 		let input_vtxo_states = self.db.read(async |t| t.get_user_vtxos_by_id(&input_vtxo_ids).await).await?;
 		for v in &input_vtxo_states {
