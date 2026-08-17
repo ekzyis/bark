@@ -139,12 +139,33 @@ Coverage, mapped to the risks above:
 | `payjoin_board_never_rebroadcasts_unsigned_tx` | the `externally_funded` guard holds |
 | `board_tx_still_broadcasts` | the refactor did not regress the normal path |
 
-## Honest status
+## Status
 
-- The map above is derived from reading 0.6.1; **the diff is not yet written**. The branch
-  currently carries this document and the tests.
-- The tests are written against the API as specified here, so they will not compile until
-  edits 1–5 land. That is deliberate: they are the specification.
-- Not yet checked: whether the Ark server validates `funding_tx` in a way that rejects a
-  tx with foreign inputs. Nothing in the client suggests it does, but it is the one
-  server-side assumption worth confirming before calling this done.
+**Implemented and passing.** The five edits are on this branch (commit `bark: cosign a
+board without owning its broadcast`), the workspace compiles clean, and all seven tests pass
+against regtest with a real captaind:
+
+```
+Summary [14.671s] 7 tests run: 7 passed, 438 skipped
+```
+
+The existing `board` suite also passes, so `board_tx` is unregressed.
+
+**One local gotcha worth writing down.** Running the whole `board` filter on macOS produces
+four failures that look alarming and are not real: `kern.sysv.shmmni` is **32** system-wide,
+each test boots its own postgres, and the segments are not released until the run ends. So
+the last few tests in any long run fail with
+
+```
+FATAL: could not create shared memory segment: No space left on device
+```
+
+— including tests that have nothing to do with this change (`vtxos::bark_balance_shows_pending_board_sats_until_deeply_confirmed`
+is the usual casualty). Run them in isolation and they pass. Clear stale segments with
+`ipcs -m` + `ipcrm -m <id>` between runs, or raise `kern.sysv.shmmni`. Nothing about this is
+CI-relevant; it is a macOS default.
+
+**Still open:** whether captaind validates `BoardCosignRequest.funding_tx` in a way that
+would reject a transaction with foreign inputs. Nothing client-side suggests it does, and it
+receives the *unsigned* transaction so it cannot broadcast it either — but this wants a
+maintainer's confirmation, not my inference.

@@ -1,0 +1,59 @@
+To: steven@second.tech, erik@second.tech, carlos@second.tech
+Subject: Payjoin boards in bark — small patch on 0.6.1, tests included, ahead of BTC Asia
+
+
+Hi Steven, Erik, Carlos,
+
+Carlos mentioned Satsigner would like payjoin support in before BTC Asia (27-28 Aug), and Dan Gould from the PDK will be there. I went looking at what payjoin boarding actually needs from bark, and it turns out to be much smaller than I expected — so I've put a branch together and wanted to ask if one of you could take a look.
+
+The short version: bark 0.6.1 already does almost all of it. board_funding_address() and board_tx(Psbt) landed already, and board_tx's own doc comment describes the split flow. run_broadcast already skips broadcasting when the tx is in the mempool, and Progress::Confirming already waits, registers and salvages near expiry.
+
+Only two things actually block payjoin:
+
+1. The board output is read at a fixed vout 0 (bark/src/board.rs:193). A payjoin sender builds the transaction, carries its own change, and may order outputs however it likes.
+
+2. board_tx finalises and broadcasts. Under BIP-77 the boarding party is the receiver: the sender builds the tx, the receiver may add an input, and the sender adds the final signatures and broadcasts. So the receiver never holds a finalised PSBT and must not be the one to broadcast.
+
+What the branch does:
+
+- Adds Wallet::cosign_and_store_board() — cosigns and persists the board, then leaves the broadcast alone.
+- Finds the board output by matching the funding script-pubkey instead of assuming vout 0. Strictly more permissive; txs bark builds itself are unaffected since their board output is at index 0 anyway.
+- Marks such boards externally_funded so the action never (re-)broadcasts them, because the tx bark holds is unsigned.
+- Refactors board_tx to share one cosign implementation with the new entry point, so behaviour on the existing path is unchanged.
+- Also enforces the server's funding-input limit for externally built txs — it was previously only checked on the path where bark builds the tx.
+
+Two files, roughly 100 lines. No server change, no protocol change, no database migration (the new checkpoint field defaults to false, so existing checkpoints deserialise fine).
+
+Files to look at:
+
+  bark/src/board.rs                    the new primitive + shared cosign body
+  bark/src/actions/board.rs            externally_funded field + the two broadcast guards
+  testing/tests/bark/payjoin_board.rs  7 integration tests
+  MINIMUM.md                           the reasoning, with line references
+  CHANGELOG/unreleased/bark/...        changelog entry (needs the MR number)
+
+The tests are the part I'd most like reviewed, since they're where I tried to pin the risks rather than just the happy path:
+
+  payjoin_board_output_at_nonzero_vout          the vout assumption is gone
+  payjoin_board_does_not_broadcast              bark leaves the tx alone
+  payjoin_board_confirms_when_sender_broadcasts external broadcast is picked up, board registers
+  payjoin_board_with_receiver_contributed_input the 2-input amount-obscuring shape
+  payjoin_board_rejects_below_minimum           min_board_amount still enforced
+  payjoin_board_never_rebroadcasts_unsigned_tx  the externally_funded guard holds
+  board_tx_still_broadcasts                     the refactor didn't regress the normal path
+
+They mirror the patterns already in testing/tests/bark/board.rs, which drives board_tx with externally-built PSBTs, so it's an extension of an existing approach rather than a new harness. All 7 pass against regtest and a real captaind.
+
+Context on who wants this: the payjoin board is what lets a Cashu mint take an on-chain deposit straight into Ark without the depositor learning the mint's UTXO set, and without a separate on-chain wallet. That flow is already working on Mutinynet end to end — the payjoin protocol and the mint side both live outside bark, in a standalone crate with no Cashu dependencies. bark's whole contribution is the one primitive above: cosign a board against a funding transaction I did not build and will not broadcast.
+
+Two things I'd like to ask:
+
+First, would one of you be willing to review it? I'm conscious the boarding action is load-bearing and I've touched its broadcast path, so I'd rather have that looked at properly than rushed.
+
+Second, what would it take to get this in before the 27th, and is that realistic from your side? Happy to split it into smaller commits, rework the approach, or hand it over entirely if that's faster — I mostly care that payjoin boarding is possible, not that it's my patch.
+
+One open question I couldn't answer myself: does captaind validate BoardCosignRequest.funding_tx in any way that would reject a tx with foreign inputs? Nothing on the client side suggests it does, and it receives the unsigned tx so it can't broadcast it either, but you'd know better than I would.
+
+Thanks, and sorry for the deadline-shaped timing.
+
+Matthew
