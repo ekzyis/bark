@@ -44,6 +44,11 @@ pub struct Board {
 	pub amount: Amount,
 	/// Created up front in `board_tx` so re-driving never duplicates a movement.
 	pub movement_id: MovementId,
+	/// The funding tx is broadcast by someone else (a payjoin sender), so this
+	/// action must never broadcast it: the `funding_tx` we hold is unsigned.
+	/// `serde(default)` keeps checkpoints written before this field readable.
+	#[serde(default)]
+	pub externally_funded: bool,
 
 	// Mutable state:
 	pub progress: Progress,
@@ -155,7 +160,11 @@ async fn run_broadcast(
 		wallet.inner.chain.tx_status(utxo.txid).await,
 		Ok(TxStatus::Mempool) | Ok(TxStatus::Confirmed(_)),
 	);
-	if !already_known {
+	if board.externally_funded {
+		// The sender owns the broadcast and holds the signatures; ours is the
+		// unsigned tx. Watch for it instead.
+		info!("Board {} is externally funded; awaiting sender broadcast", board.id);
+	} else if !already_known {
 		wallet.inner.chain.broadcast_tx(&board.funding_tx).await?;
 		info!("Board {} funding tx broadcasted", board.id);
 	}
@@ -353,6 +362,12 @@ async fn funding_conflict(wallet: &Wallet, board: &Board) -> anyhow::Result<Fund
 		}
 	}
 
+	if board.externally_funded {
+		// Re-broadcasting an unsigned tx would fail and tell us nothing. The
+		// outcome is genuinely still open — the sender may yet broadcast — so this
+		// parks rather than declaring the board dead.
+		return Ok(FundingConflict::Undecided("awaiting payjoin sender broadcast".into()));
+	}
 	match wallet.inner.chain.broadcast_package(std::slice::from_ref(&board.funding_tx)).await {
 		Ok(()) | Err(BroadcastError::AlreadyKnown) => Ok(FundingConflict::None),
 		Err(BroadcastError::MissingOrSpentInputs) => Ok(FundingConflict::Fatal),

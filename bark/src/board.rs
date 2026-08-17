@@ -15,7 +15,7 @@ use crate::actions::board::{Board, Progress, board_action_id};
 use crate::movement::update::MovementUpdate;
 use crate::persist::models::PendingBoard;
 use crate::subsystem::{BoardMovement, Subsystem};
-use crate::vtxo::VtxoStateKind;
+use crate::vtxo::{VtxoState, VtxoStateKind};
 
 impl Wallet {
 	/// Board a [ark::Vtxo] with the given amount.
@@ -170,16 +170,60 @@ impl Wallet {
 
 		Ok((addr, expiry_height))
 	}
-
 	/// Board a [ark::Vtxo] using a signed funding PSBT.
 	///
-	/// The PSBT must be signed and send funds to the address returned by
-	/// [Wallet::board_funding_address] at output index [BOARD_FUNDING_TX_VTXO_VOUT].
+	/// The PSBT must be fully signed and pay to the address returned by
+	/// [Wallet::board_funding_address]. bark broadcasts the funding transaction
+	/// itself; when the transaction is built and broadcast by someone else — a
+	/// payjoin sender, say — use [Wallet::cosign_and_store_board] instead.
 	pub async fn board_tx(
 		&self,
 		board_psbt: Psbt,
 		user_keypair: Keypair,
 		expiry_height: BlockHeight,
+	) -> anyhow::Result<PendingBoard> {
+		self.cosign_board(board_psbt, user_keypair, expiry_height, false).await
+	}
+
+	/// Cosign and persist a board without broadcasting its funding transaction.
+	///
+	/// For funding transactions built externally, where bark is not the party that
+	/// puts them on-chain. The payjoin case: bark is the BIP-77 *receiver*, so the
+	/// sender builds the transaction (carrying its own change, with the board
+	/// output at whatever index it chooses), the receiver may contribute an input,
+	/// and the **sender** adds the final signatures and broadcasts.
+	///
+	/// Two consequences, both handled here:
+	///
+	/// * The board output is found by matching the [BoardBuilder] funding
+	///   script-pubkey rather than assuming [BOARD_FUNDING_TX_VTXO_VOUT].
+	/// * The board is checkpointed straight into the confirming state and marked
+	///   externally funded, so the action watches for the transaction instead of
+	///   broadcasting it. The PSBT need not be finalised, and the unsigned
+	///   transaction retained here is never handed to the chain source.
+	///
+	/// The cosign commits to the funding txid, so this must be called on the
+	/// **final** proposal — once inputs and outputs are fixed, which under segwit
+	/// is before the sender's signatures exist.
+	pub async fn cosign_and_store_board(
+		&self,
+		board_psbt: Psbt,
+		user_keypair: Keypair,
+		expiry_height: BlockHeight,
+	) -> anyhow::Result<PendingBoard> {
+		self.cosign_board(board_psbt, user_keypair, expiry_height, true).await
+	}
+
+	/// Shared body of [Wallet::board_tx] and [Wallet::cosign_and_store_board].
+	///
+	/// `externally_funded` decides only two things: whether the funding tx has to
+	/// be finalisable, and which state the checkpoint starts in.
+	async fn cosign_board(
+		&self,
+		board_psbt: Psbt,
+		user_keypair: Keypair,
+		expiry_height: BlockHeight,
+		externally_funded: bool,
 	) -> anyhow::Result<PendingBoard> {
 		let (mut srv, ark_info) = self.require_server().await?;
 
@@ -190,13 +234,22 @@ impl Wallet {
 			ark_info.vtxo_exit_delta,
 		);
 
-		let board_output = board_psbt.unsigned_tx.output.get(BOARD_FUNDING_TX_VTXO_VOUT as usize)
-			.context("PSBT does not have output at board funding vout index")?;
-		let expected_script = builder.funding_script_pubkey();
-		ensure!(
-			board_output.script_pubkey == expected_script,
-			"PSBT output does not pay to the expected board funding address",
+		// The server caps funding inputs. `board_amount` checks this for txs we
+		// build; an externally built tx has to be checked here too.
+		ensure!(board_psbt.unsigned_tx.input.len() <= MAX_NB_BOARD_FUNDING_INPUTS,
+			"funding tx has {} inputs, exceeding the limit of {}",
+			board_psbt.unsigned_tx.input.len(), MAX_NB_BOARD_FUNDING_INPUTS,
 		);
+
+		// Locate the board output by its script-pubkey rather than a fixed vout: a
+		// sender-built tx can carry change and other outputs in any order. For a
+		// tx we built ourselves this finds vout 0, as before.
+		let expected_script = builder.funding_script_pubkey();
+		let vout = board_psbt.unsigned_tx.output.iter()
+			.position(|o| o.script_pubkey == expected_script)
+			.context("PSBT output does not pay to the expected board funding address")?
+			as u32;
+		let board_output = &board_psbt.unsigned_tx.output[vout as usize];
 
 		let amount = board_output.value;
 		ensure!(amount >= ark_info.min_board_amount,
@@ -206,7 +259,7 @@ impl Wallet {
 		let fee = ark_info.fees.board.calculate(amount).context("fee overflowed")?;
 		validate_and_subtract_fee(amount, fee)?;
 
-		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), BOARD_FUNDING_TX_VTXO_VOUT);
+		let utxo = OutPoint::new(board_psbt.unsigned_tx.compute_txid(), vout);
 		let builder = builder
 			.set_funding_details(amount, fee, utxo)
 			.context("error setting funding details for board")?
@@ -244,18 +297,35 @@ impl Wallet {
 				.metadata(BoardMovement::metadata(utxo, onchain_fee)),
 		).await?;
 
-		let tx = board_psbt.extract_tx()?;
 		let vtxo_id = vtxo.id();
 		// The board amount net of the board fee, i.e. the vtxo value. This is
 		// what `PendingBoard` has always reported (not the gross funding output).
 		let vtxo_amount = vtxo.amount();
+
+		// An externally funded board never gets broadcast by us, so it skips the
+		// `Broadcasting` step and does that step's vtxo store here. It also keeps
+		// the *unsigned* tx: the sender holds the signatures, and the guard on
+		// `externally_funded` is what stops that tx ever reaching the chain source.
+		let (funding_tx, progress) = if externally_funded {
+			self.store_vtxos(
+				[&vtxo],
+				&VtxoState::Locked {
+					holder: Some(crate::vtxo::VtxoLockHolder::Movement { id: movement_id }),
+				},
+			).await?;
+			(board_psbt.unsigned_tx.clone(), Progress::Confirming { last_park_error: None })
+		} else {
+			(board_psbt.extract_tx()?, Progress::Broadcasting { signed_vtxo: vtxo })
+		};
+
 		let board = Board {
 			id: board_action_id(utxo),
-			funding_tx: tx,
+			funding_tx,
 			vtxo_id,
 			amount: vtxo_amount,
 			movement_id,
-			progress: Progress::Broadcasting { signed_vtxo: vtxo },
+			externally_funded,
+			progress,
 		};
 
 		// Persist the checkpoint before any vtxo lock so a crash between here and
@@ -274,7 +344,7 @@ impl Wallet {
 		// drive it to completion. The initial drive is best-effort, so don't
 		// propagate its error (a retry would fund a duplicate board).
 		match self.drive_action(board, DriveMode::UntilParkOrDone).await {
-			Ok(()) => info!("Board broadcasted"),
+			Ok(()) => info!("Board accepted"),
 			Err(e) => warn!("Initial board drive failed, sync will retry: {:#}", e),
 		}
 		Ok(pending)

@@ -1,0 +1,28 @@
+Board from a funding transaction bark neither built nor broadcasts
+
+`Wallet::cosign_and_store_board` cosigns and persists a board while leaving the
+funding transaction's broadcast to someone else. This is what a payjoin board
+needs: under BIP-77 the boarding party is the *receiver*, so the sender builds the
+transaction, the receiver may contribute an input, and the sender adds the final
+signatures and broadcasts. Previously `board_tx` assumed bark both finalised and
+broadcast the funding tx, so that flow was not expressible.
+
+- The board output is now located by matching the board funding script-pubkey
+  instead of assuming output index 0. A sender-built transaction carries its own
+  change and may order outputs freely. This makes `board_tx` strictly more
+  permissive; transactions bark builds itself are unaffected, their board output
+  being at index 0 regardless.
+- Boards created this way are marked externally funded and are never broadcast or
+  re-broadcast by the board action, since the transaction bark retains is
+  unsigned. Confirmation counting, server registration and near-expiry exit
+  salvage are unchanged.
+- The server's funding-input limit is now enforced for externally built
+  transactions too; it was previously only checked on the path where bark builds
+  the transaction.
+
+The cosign commits to the funding txid, so `cosign_and_store_board` must be
+called on the final proposal — after inputs and outputs are fixed, which under
+segwit is before the sender's signatures exist.
+
+No API is removed and no migration is required: the new checkpoint field
+deserialises as `false` for boards written by earlier versions.
