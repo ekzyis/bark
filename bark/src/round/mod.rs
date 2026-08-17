@@ -403,6 +403,7 @@ impl RoundState {
 			RoundFlowState::NonInteractivePending { unlock_hash, scheduled_height } => {
 				match progress_delegated(
 					wallet, &self.participation, unlock_hash, scheduled_height,
+					self.sent_forfeit_sigs,
 				).await {
 					Ok(HarkProgressResult::RoundPending) => Ok(RoundStatus::Pending),
 					// We don't lock inputs on delegated rounds, so if we don't find it,
@@ -476,6 +477,7 @@ impl RoundState {
 
 				match hark_vtxo_swap(
 					wallet, &self.participation, &mut self.new_vtxos, &funding_tx, unlock_hash,
+					self.sent_forfeit_sigs,
 				).await {
 					Ok(()) => {
 						persist_round_success(
@@ -788,6 +790,7 @@ async fn hark_vtxo_swap(
 	output_vtxos: &mut [Vtxo<Full>],
 	funding_tx: &Transaction,
 	unlock_hash: UnlockHash,
+	sent_forfeit_sigs: bool,
 ) -> Result<(), HarkForfeitError> {
 	let (mut srv, _) = wallet.require_server().await.map_err(HarkForfeitError::Err)?;
 
@@ -799,6 +802,22 @@ async fn hark_vtxo_swap(
 	// first get the leaves signed
 	for vtxo in output_vtxos.iter_mut() {
 		hark_cosign_leaf(wallet, &mut srv, funding_tx, vtxo).await
+			.map_err(HarkForfeitError::Err)?;
+	}
+
+	// Before we hand the server the forfeits of our inputs, check that the
+	// new VTXOs still leave us enough room for a unilateral exit. The server
+	// can only sweep the VTXO tree through its expiry path, so this also
+	// guarantees the tree can't have been swept already. We deliberately use
+	// our locally persisted forfeit flag here: once our forfeits are out
+	// there is nothing left to protect and we should recover the new VTXOs,
+	// but we never take the server's word for that.
+	if !sent_forfeit_sigs {
+		let tip = wallet.inner.chain.tip().await
+			.context("chain source error")
+			.map_err(HarkForfeitError::Err)?;
+		check_vtxos_exitable(output_vtxos, tip, wallet.inner.config.vtxo_exit_margin)
+			.context("refusing to forfeit our input VTXOs")
 			.map_err(HarkForfeitError::Err)?;
 	}
 
@@ -920,23 +939,75 @@ fn validate_vtxo_tree_params(
 	Ok(())
 }
 
+/// The minimum expiry height that leaves us enough room for a unilateral
+/// exit from the current chain tip.
+///
+/// The exit margin is counted twice: worst case the server withholds the
+/// unlock preimage after we forfeit, so we first have to exit the old VTXOs
+/// to force the preimage out through the forfeit claim, and then still exit
+/// the new VTXOs before they expire.
+fn min_exitable_expiry_height(tip: BlockHeight, exit_margin: BlockDelta) -> BlockHeight {
+	tip.saturating_add(2 * exit_margin as BlockHeight)
+}
+
+/// Check that each VTXO's expiry leaves us enough room for a unilateral
+/// exit from the current chain tip.
+fn check_vtxos_exitable(
+	vtxos: &[Vtxo<Full>],
+	tip: BlockHeight,
+	exit_margin: BlockDelta,
+) -> anyhow::Result<()> {
+	let min_expiry_height = min_exitable_expiry_height(tip, exit_margin);
+	for vtxo in vtxos {
+		ensure!(vtxo.expiry_height() >= min_expiry_height,
+			"VTXO {} expires at height {}, which doesn't leave us room for a \
+			unilateral exit (tip {}, exit margin {})",
+			vtxo.id(), vtxo.expiry_height(), tip, exit_margin,
+		);
+	}
+	Ok(())
+}
+
+/// The minimum expiry height we accept for the replacement VTXOs of a
+/// delegated round.
+///
+/// The replacements must outlive all our inputs, must postdate the scheduled
+/// round height (if any) and must always leave us enough room for a
+/// unilateral exit from the current chain tip. The tip-relative floor is
+/// critical: a malicious server can delay completion of a scheduled round
+/// past the schedule, so without it, it could hand us replacements whose
+/// expiry has already passed, sweep their tree through the expiry path and
+/// trade the worthless replacements for our still-live inputs.
+fn delegated_min_expiry_height(
+	input_expiry_heights: impl IntoIterator<Item = BlockHeight>,
+	scheduled_height: Option<BlockHeight>,
+	tip: BlockHeight,
+	exit_margin: BlockDelta,
+) -> BlockHeight {
+	let exit_floor = min_exitable_expiry_height(tip, exit_margin);
+	let input_floor = input_expiry_heights.into_iter()
+		.max().unwrap_or(0).saturating_add(1);
+	let scheduled_floor = scheduled_height.map_or(0, |h| h.saturating_add(1));
+	exit_floor.max(input_floor).max(scheduled_floor)
+}
+
 fn check_round_matches_participation(
 	part: &RoundParticipation,
 	new_vtxos: &[Vtxo<Full>],
 	funding_tx: &Transaction,
 	ark_info: &ArkInfo,
 	scheduled_height: Option<BlockHeight>,
+	tip: BlockHeight,
+	exit_margin: BlockDelta,
 ) -> anyhow::Result<()> {
 	ensure!(new_vtxos.len() == part.outputs.len(),
 		"unexpected number of VTXOs: got {}, expected {}", new_vtxos.len(), part.outputs.len(),
 	);
 
-	let min_expiry_height = match scheduled_height {
-		Some(h) => h.saturating_add(1),
-		None => part.inputs.iter()
-			.map(|v| v.expiry_height()).max().unwrap_or(1)
-			.saturating_add(1),
-	};
+	let min_expiry_height = delegated_min_expiry_height(
+		part.inputs.iter().map(|v| v.expiry_height()),
+		scheduled_height, tip, exit_margin,
+	);
 
 	for (vtxo, req) in new_vtxos.iter().zip(&part.outputs) {
 		ensure!(vtxo.amount() == req.amount,
@@ -1025,6 +1096,7 @@ async fn progress_delegated(
 	participation: &RoundParticipation,
 	unlock_hash: UnlockHash,
 	scheduled_height: Option<BlockHeight>,
+	sent_forfeit_sigs: bool,
 ) -> Result<HarkProgressResult, HarkForfeitError> {
 	let (mut srv, ark_info) = wallet.require_server().await.map_err(HarkForfeitError::Err)?;
 
@@ -1087,15 +1159,27 @@ async fn progress_delegated(
 
 	// Check that the vtxos match our participation in the exact order, and that
 	// the server-chosen tree parameters are safe, before we forfeit our inputs.
+	let tip = wallet.inner.chain.tip().await
+		.context("chain source error")
+		.map_err(HarkForfeitError::Err)?;
 	check_round_matches_participation(
 		participation, &new_vtxos, &funding_tx, &ark_info, scheduled_height,
+		tip, wallet.inner.config.vtxo_exit_margin,
 	)
 		.context("new VTXOs received from server don't match our participation")
 		.map_err(HarkForfeitError::Err)?;
 
-	hark_vtxo_swap(wallet, participation, &mut new_vtxos, &funding_tx, unlock_hash).await
-		.context("error forfeiting hArk VTXOs")
-		.map_err(HarkForfeitError::SentForfeits)?;
+	// NB keep the error kinds intact: marking a pre-forfeit failure as
+	// SentForfeits would set the round's forfeit flag, which disables the
+	// exitability check above on the next attempt.
+	hark_vtxo_swap(
+		wallet, participation, &mut new_vtxos, &funding_tx, unlock_hash, sent_forfeit_sigs,
+	).await.map_err(|e| match e {
+		HarkForfeitError::Err(e) =>
+			HarkForfeitError::Err(e.context("error forfeiting hArk VTXOs")),
+		HarkForfeitError::SentForfeits(e) =>
+			HarkForfeitError::SentForfeits(e.context("error forfeiting hArk VTXOs")),
+	})?;
 
 	Ok(HarkProgressResult::Ok { funding_tx, new_vtxos })
 }
@@ -2143,6 +2227,55 @@ mod test {
 		assert!(validate_vtxo_tree_params(
 			server, exit_delta, min_expiry - 1, server, exit_delta, min_expiry,
 		).is_err(), "expiry one block below the minimum must be rejected");
+	}
+
+	#[test]
+	fn delegated_min_expiry_covers_exit_inputs_and_schedule() {
+		// The tip-relative exit floor applies even when the inputs and the
+		// scheduled height are far in the past: a server that delays
+		// completion of a scheduled round can't have us trade our inputs for
+		// replacements it can already sweep through their expiry path.
+		assert_eq!(delegated_min_expiry_height([1_000], Some(1_000), 2_000, 12), 2_024);
+
+		// The replacements must outlive all our inputs...
+		assert_eq!(delegated_min_expiry_height([5_000, 4_000], None, 2_000, 12), 5_001);
+
+		// ...also when the round was scheduled: the floors are cumulative,
+		// not alternatives.
+		assert_eq!(delegated_min_expiry_height([5_000], Some(3_000), 2_000, 12), 5_001);
+		assert_eq!(delegated_min_expiry_height([3_000], Some(5_000), 2_000, 12), 5_001);
+	}
+
+	#[test]
+	fn refuses_vtxos_without_room_for_unilateral_exit() {
+		let secp = Secp256k1::new();
+		let mut rng = rand::thread_rng();
+		let user_key = Keypair::new(&secp, &mut rng);
+		let user_cosign_key = Keypair::new(&secp, &mut rng);
+		let server_key = Keypair::new(&secp, &mut rng);
+		let server_cosign_key = Keypair::new(&secp, &mut rng);
+
+		let preimage: UnlockPreimage = rand::random();
+		let unlock_hash = UnlockHash::hash(&preimage);
+
+		let outputs = (0..2u64).map(|i| VtxoRequest {
+			amount: Amount::from_sat(10_000 + i),
+			policy: VtxoPolicy::new_pubkey(user_key.public_key()),
+		}).collect::<Vec<_>>();
+
+		let (tree, _funding_tx) = ark::test_util::build_signed_tree(
+			HashlockVersion::V1, outputs,
+			&user_cosign_key, &server_key, &server_cosign_key, unlock_hash,
+		);
+		let vtxos = tree.into_cached_tree().output_vtxos().collect::<Vec<_>>();
+
+		// The tree expires at height 101_000, so with an exit margin of 12
+		// (counted twice, for the old and the new exit) the last acceptable
+		// tip is 100_976.
+		check_vtxos_exitable(&vtxos, 100_976, 12)
+			.expect("vtxos with room for a unilateral exit should be accepted");
+		assert!(check_vtxos_exitable(&vtxos, 100_977, 12).is_err(),
+			"vtxos without room for a unilateral exit must be rejected");
 	}
 
 	#[test]
