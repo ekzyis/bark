@@ -17,7 +17,7 @@
 	};
 
 	outputs = { self, nixpkgs, flake-utils, fenix }:
-		flake-utils.lib.eachDefaultSystem (system:
+		(flake-utils.lib.eachDefaultSystem (system:
 			let
 				rustVersion = "1.90.0";
 
@@ -84,10 +84,97 @@
 						})
 					];
 				};
+
+				barkd = pkgs.callPackage ./nix/barkd-package.nix {
+					inherit rustToolchain;
+					gitHash = self.rev or self.dirtyRev or "unknown";
+				};
+
+				barkdModuleTest = nixpkgs.lib.nixosSystem {
+					inherit system;
+					modules = [
+						self.nixosModules.barkd
+						{
+							services.barkd.instances.main = {
+								allowedOrigins = [ "https://wallet.example.com" ];
+								authTokenFile = "/run/secrets/barkd-auth-token";
+								extraArgs = [ "--verbose" ];
+								openFirewall = true;
+								supplementaryGroups = [ "bitcoin" ];
+							};
+							services.barkd.instances.signet = {
+								disableAuthentication = true;
+								port = 3001;
+							};
+							system.stateVersion = "25.11";
+						}
+					];
+				};
+
+				barkdModuleCheck = let
+					mainService = barkdModuleTest.config.systemd.services.barkd-main.serviceConfig;
+					signetService = barkdModuleTest.config.systemd.services.barkd-signet.serviceConfig;
+					rejectsExtraArgs = extraArgs: lib.any (assertion:
+						!assertion.assertion
+						&& assertion.message == "services.barkd.instances.main.extraArgs cannot override arguments managed by the module"
+					) (barkdModuleTest.extendModules {
+						modules = [{
+							services.barkd.instances.main.extraArgs = lib.mkForce extraArgs;
+						}];
+					}).config.assertions;
+					rejectsRemoteNoAuth = lib.any (assertion:
+						!assertion.assertion
+						&& assertion.message == "services.barkd.instances.signet.disableAuthentication requires a loopback bind address"
+					) (barkdModuleTest.extendModules {
+						modules = [{
+							services.barkd.instances.signet.bindAddress = lib.mkForce "0.0.0.0";
+						}];
+					}).config.assertions;
+				in
+					assert mainService.User == "barkd-main";
+					assert mainService.StateDirectory == "barkd-main";
+					assert mainService.LoadCredential == [ "auth_token:/run/secrets/barkd-auth-token" ];
+					assert mainService.ExecStartPre == [
+						"${pkgs.coreutils}/bin/install --mode=0600 %d/auth_token /var/lib/barkd-main/auth_token"
+					];
+					assert signetService.User == "barkd-signet";
+					assert signetService.StateDirectory == "barkd-signet";
+					assert signetService.SupplementaryGroups == [ ];
+					assert builtins.elem 3000 barkdModuleTest.config.networking.firewall.allowedTCPPorts;
+					assert !(builtins.elem 3001 barkdModuleTest.config.networking.firewall.allowedTCPPorts);
+					assert lib.hasInfix "--datadir /var/lib/barkd-main" mainService.ExecStart;
+					assert lib.hasInfix "--allowed-origins https://wallet.example.com" mainService.ExecStart;
+					assert lib.hasInfix "--verbose" mainService.ExecStart;
+					assert lib.hasInfix "--datadir /var/lib/barkd-signet" signetService.ExecStart;
+					assert lib.hasInfix "--port 3001" signetService.ExecStart;
+					assert lib.hasInfix "--no-auth" signetService.ExecStart;
+					assert rejectsRemoteNoAuth;
+					assert lib.all rejectsExtraArgs [
+						[ "--allowed-origins=https://malicious.example.com" ]
+						[ "--dangerously-allow-remote-no-auth" ]
+						[ "--datadir" "/tmp/barkd" ]
+						[ "--host=0.0.0.0" ]
+						[ "--no-auth" ]
+						[ "--port" "4000" ]
+					];
+					pkgs.runCommand "barkd-module-check" { } "touch $out";
 			in
 			{
 				packages = {
+					inherit barkd;
+					default = barkd;
 					"slog-tools" = slog-tools;
+				};
+
+				apps = {
+					barkd = flake-utils.lib.mkApp { drv = barkd; };
+					default = flake-utils.lib.mkApp { drv = barkd; };
+				};
+
+				checks = {
+					inherit barkd;
+				} // lib.optionalAttrs (!isDarwin) {
+					barkd-module = barkdModuleCheck;
 				};
 
 				# NB each of our shell files exposes a `env` and a `shell` which respectively
@@ -136,5 +223,14 @@
 					msrv-lib = libMsrvShell.shell;
 				};
 			}
-		);
+		)) // {
+			nixosModules = {
+				barkd = import ./nix/barkd-service.nix { inherit self; };
+				default = self.nixosModules.barkd;
+			};
+
+			overlays.default = final: _prev: {
+				barkd = self.packages.${final.stdenv.hostPlatform.system}.barkd;
+			};
+		};
 }
