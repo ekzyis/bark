@@ -30,7 +30,7 @@ Method | HTTP request | Description
 [**sync**](WalletApi.md#sync) | **POST** /api/v1/wallet/sync | Sync wallet
 [**sync_mailbox**](WalletApi.md#sync_mailbox) | **POST** /api/v1/wallet/sync/mailbox | Sync mailbox only
 [**vtxos**](WalletApi.md#vtxos) | **GET** /api/v1/wallet/vtxos | List VTXOs
-[**wallet_delete**](WalletApi.md#wallet_delete) | **DELETE** /api/v1/wallet | 
+[**wallet_delete**](WalletApi.md#wallet_delete) | **DELETE** /api/v1/wallet | Delete the wallet
 [**wallet_exists**](WalletApi.md#wallet_exists) | **GET** /api/v1/wallet | 
 
 
@@ -179,7 +179,7 @@ This endpoint does not need any parameter.
 > models::CreateWalletResponse create_wallet(create_wallet_request)
 Create a wallet
 
-Creates a new wallet with the specified Ark server and chain source configuration. Fails if a wallet already exists. Returns the wallet fingerprint on success.
+Creates a new wallet with the specified Ark server and chain source configuration. Fails if a wallet already exists. Returns the wallet fingerprint on success. A wallet deletion in progress holds the request until it finishes, so the new wallet's files survive the deletion's wipe.
 
 ### Parameters
 
@@ -780,7 +780,9 @@ Name | Type | Description  | Required | Notes
 ## wallet_delete
 
 > models::WalletDeleteResponse wallet_delete(wallet_delete_request)
+Delete the wallet
 
+Stops the wallet's background tasks, then removes every wallet file from the datadir. barkd's own files (its datadir lock and auth token) survive. Requires `dangerous: true`. While a wallet is loaded, the request must carry its exact fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet files and reports `deleted: false`; a retry therefore completes a deletion that failed midway. A wallet creation that arrives during the deletion waits for it to finish.
 
 ### Parameters
 
