@@ -146,12 +146,6 @@ impl ServerWallet {
 		}
 	}
 
-	/// Stop the wallet's background tasks, waking any request waiting on them.
-	pub fn stop(&self) {
-		self.notification_mngr.stop();
-		self.wallet.stop_daemon();
-	}
-
 	/// Stop the wallet's background tasks and wait until they have finished.
 	pub async fn stop_wait(&self) -> anyhow::Result<()> {
 		self.notification_mngr.stop();
