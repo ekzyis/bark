@@ -11,6 +11,10 @@ name = "bark"
 path = "src/bin/bark/main.rs"
 
 [[bin]]
+name = "bark-inproc"
+path = "src/bin/bark-inproc/main.rs"
+
+[[bin]]
 name = "barkd"
 path = "src/bin/barkd/main.rs"
 
@@ -34,6 +38,8 @@ bark-wallet = { version = "0.6.0", path = "../bark", default-features = false, f
 bark-bitcoin-ext = { version = "0.6.0", path = "../bitcoin-ext", features = ["rpc-socks5-proxy"] }
 bark-server-rpc = { version = "0.6.0", path = "../server-rpc", default-features = false, features = ["tonic-native", "socks5-proxy"] }
 bark-rest = { version = "0.6.0", path = "../bark-rest", default-features = false }
+bark-rest-client = { version = "0.6.0", path = "../bark-rest-client" }
+reqwest = { version = "0.12", default-features = false }
 
 anyhow.workspace = true
 bitcoin.workspace = true
@@ -57,4 +63,7 @@ tokio = { workspace = true, features = ["macros", "fs", "signal", "rt-multi-thre
 tokio-util.workspace = true
 
 home = "=0.5.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 

@@ -1278,7 +1278,7 @@ pub async fn vtxos(configuration: &configuration::Configuration, all: Option<boo
     }
 }
 
-/// Stops the wallet's background tasks, then removes every wallet file from the datadir. barkd's own files (its datadir lock and auth token) survive. Requires `dangerous: true`. While a wallet is loaded, the request must carry its exact fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet files and reports `deleted: false`; a retry therefore completes a deletion that failed midway. A wallet creation that arrives during the deletion waits for it to finish.
+/// Stops the wallet's background tasks, then removes every wallet file from the datadir. barkd's own files (its datadir lock, auth token, and listen URL) survive. Requires `dangerous: true`. While a wallet is loaded, the request must carry its exact fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet files and reports `deleted: false`; a retry therefore completes a deletion that failed midway. A wallet creation that arrives during the deletion waits for it to finish.
 pub async fn wallet_delete(configuration: &configuration::Configuration, wallet_delete_request: models::WalletDeleteRequest) -> Result<models::WalletDeleteResponse, Error<WalletDeleteError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_body_wallet_delete_request = wallet_delete_request;

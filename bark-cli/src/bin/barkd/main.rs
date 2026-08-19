@@ -382,6 +382,10 @@ async fn main() -> anyhow::Result<()>{
 
 	let _barkd_lock = connection::acquire_barkd_lock(&datadir)?;
 
+	// Clients on this datadir dial this URL instead of the default listen
+	// address; only meaningful while we hold the lock.
+	connection::store_barkd_url(&datadir, &format!("http://{}", config.socket_addr()))?;
+
 	let auth_token = if cli.auth_disabled() {
 		check_remote_no_auth(config.host, cli.dangerously_allow_remote_no_auth)?;
 		if cli.allowed_origins.is_empty() {

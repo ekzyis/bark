@@ -782,7 +782,7 @@ Name | Type | Description  | Required | Notes
 > models::WalletDeleteResponse wallet_delete(wallet_delete_request)
 Delete the wallet
 
-Stops the wallet's background tasks, then removes every wallet file from the datadir. barkd's own files (its datadir lock and auth token) survive. Requires `dangerous: true`. While a wallet is loaded, the request must carry its exact fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet files and reports `deleted: false`; a retry therefore completes a deletion that failed midway. A wallet creation that arrives during the deletion waits for it to finish.
+Stops the wallet's background tasks, then removes every wallet file from the datadir. barkd's own files (its datadir lock, auth token, and listen URL) survive. Requires `dangerous: true`. While a wallet is loaded, the request must carry its exact fingerprint. When no wallet is loaded, the endpoint still removes leftover wallet files and reports `deleted: false`; a retry therefore completes a deletion that failed midway. A wallet creation that arrives during the deletion waits for it to finish.
 
 ### Parameters
 
