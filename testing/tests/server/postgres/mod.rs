@@ -1620,15 +1620,15 @@ async fn lightning_payment_attempt_result_update() {
 	assert_eq!(attempt2.final_amount_msat, Some(9999));
 }
 
-/// `mark_htlc_send_vtxos_ln_spent` flags a linked spendable vtxo `ln-spent`,
+/// `mark_htlc_send_vtxos_spent` flags a linked spendable vtxo `spent`,
 /// including when its attempt has already reached `Succeeded`. The settlement
 /// path transitions the attempt to `Succeeded` before marking its vtxos, so the
 /// mark must not depend on the attempt still being open.
 #[tokio::test]
-async fn mark_htlc_send_vtxos_ln_spent_for_settled_attempt() {
+async fn mark_htlc_send_vtxos_spent_for_settled_attempt() {
 	use server::database::ln::LightningPaymentStatus;
 
-	let mut ctx = TestContext::new_minimal("postgresd/ln_spent_settled_attempt").await;
+	let mut ctx = TestContext::new_minimal("postgresd/htlc_send_spent_settled_attempt").await;
 	ctx.init_central_postgres().await;
 	let postgres_cfg = ctx.new_postgres(&ctx.test_name).await;
 
@@ -1659,17 +1659,17 @@ async fn mark_htlc_send_vtxos_ln_spent_for_settled_attempt() {
 		&attempt, LightningPaymentStatus::Succeeded, None, None,
 	).await).await.unwrap().expect("attempt should have transitioned to Succeeded");
 
-	db.write(async |t| t.mark_htlc_send_vtxos_ln_spent(attempt.payment_hash).await).await.unwrap();
+	db.write(async |t| t.mark_htlc_send_vtxos_spent(attempt.payment_hash).await).await.unwrap();
 
-	// The funding vtxo must be flagged ln-spent.
+	// The funding vtxo must be flagged spent.
 	let db_client = ctx.postgres_manager().database_client(Some(&ctx.test_name)).await;
 	let row = db_client.query_one(
 		"SELECT spend_state::text AS spend_state FROM vtxo WHERE vtxo_id = $1",
 		&[&vtxo.id().to_string()],
 	).await.unwrap();
 	let spend_state: String = row.get("spend_state");
-	assert_eq!(spend_state, "ln-spent",
-		"HTLC-send vtxo should be ln-spent for a settled payment attempt");
+	assert_eq!(spend_state, "spent",
+		"HTLC-send vtxo should be spent for a settled payment attempt");
 }
 
 #[tokio::test]

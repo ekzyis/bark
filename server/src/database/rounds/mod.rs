@@ -99,7 +99,7 @@ impl<'t> Tx<'t> {
 			.upsert_signed_tx(signed_tree.internal_node_txs().iter().cloned())
 			.upsert_unsigned_tx(signed_tree.unsigned_leaf_txs().iter().map(Transaction::compute_txid))
 			.insert_oor_spent_vtxos(signed_tree.internal_vtxos())
-			.insert_unclaimed_vtxos(signed_tree.output_vtxos().map(ServerVtxo::from))
+			.insert_hark_unclaimed_vtxos(signed_tree.output_vtxos().map(ServerVtxo::from))
 			.mark_vtxos_round_spent(input_vtxos.into_iter().map(|id| (id, round_id)));
 		tree::execute_vtxo_tree_update(&self, update).await?;
 

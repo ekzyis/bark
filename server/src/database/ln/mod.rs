@@ -832,15 +832,15 @@ impl<'t> Tx<'t> {
 	}
 
 	/// Transition every currently-`spendable` HTLC-send vtxo linked to any
-	/// attempt for the given payment hash to `ln-spent`. Called when a
+	/// attempt for the given payment hash to `spent`. Called when a
 	/// lightning send settles, so the vtxo is explicitly marked as consumed
 	/// by a paid invoice.
 	///
 	/// Returns the ids of linked vtxos left untouched because their
 	/// `spend_state` was no longer `spendable` at update time (e.g. already
-	/// `ln-spent` from a prior settlement of the same payment hash). An
+	/// `spent` from a prior settlement of the same payment hash). An
 	/// empty vec means every linked vtxo transitioned.
-	pub async fn mark_htlc_send_vtxos_ln_spent(
+	pub async fn mark_htlc_send_vtxos_spent(
 		&self,
 		payment_hash: PaymentHash,
 	) -> anyhow::Result<Vec<VtxoId>> {
@@ -854,7 +854,7 @@ impl<'t> Tx<'t> {
 			),
 			updated AS (
 				UPDATE vtxo
-				SET spend_state = 'ln-spent', updated_at = NOW()
+				SET spend_state = 'spent', updated_at = NOW()
 				WHERE vtxo_id IN (SELECT vtxo_id FROM found)
 				  AND spend_state = 'spendable'
 				RETURNING vtxo.vtxo_id
@@ -864,7 +864,7 @@ impl<'t> Tx<'t> {
 		").await?;
 
 		let rows = self.query(&stmt, &[&payment_hash.to_string()]).await
-			.context("failed to mark HTLC-send vtxos as ln-spent")?;
+			.context("failed to mark HTLC-send vtxos as spent")?;
 
 		rows.iter()
 			.map(|row| VtxoId::from_str(row.get::<_, &str>("vtxo_id"))

@@ -82,12 +82,12 @@ impl<'a> PaymentAttemptHandler<'a> {
 				attempt, status, payment_error, final_amount_msat
 			).await?;
 
-			// Only mark linked HTLC-send vtxos as ln-spent once the attempt
+			// Only mark linked HTLC-send vtxos as spent once the attempt
 			// update has actually committed in this transaction; a lost
 			// optimistic-lock race would otherwise leave the vtxos flagged
-			// ln-spent for an attempt we did not transition.
+			// spent for an attempt we did not transition.
 			if updated && preimage.is_some() {
-				let not_spendable = t.mark_htlc_send_vtxos_ln_spent(attempt.payment_hash).await?;
+				let not_spendable = t.mark_htlc_send_vtxos_spent(attempt.payment_hash).await?;
 				if !not_spendable.is_empty() {
 					warn!(
 						"Lightning payment attempt ({}): HTLC-send vtxos for payment hash {} \
