@@ -533,6 +533,8 @@ impl Server {
 	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
 		info!("Starting bolt11 board with payment_hash: {}", payment_hash.as_hex());
 
+		check_max_amount("lightning receive", amount, self.config.max_ln_receive_amount)?;
+
 		// Reusing an hArk unlock hash as a lightning payment hash would put
 		// the same secret in two domains at once.
 		if self.db.read(async |t| t.get_round_participation_by_unlock_hash(payment_hash.to_sha256_hash()).await).await?.is_some() {
@@ -564,12 +566,6 @@ impl Server {
 		if let Some(max) = self.config.max_vtxo_amount {
 			if amount > max {
 				return badarg!("Requested amount exceeds limit of {}", max);
-			}
-		}
-
-		if let Some(max) = self.config.max_ln_receive_amount {
-			if amount > max {
-				return badarg!("Requested amount exceeds lightning receive limit of {}", max);
 			}
 		}
 
