@@ -55,7 +55,7 @@ else
   #     => assume it's a bark subcommand
   if [ $# -eq 0 ]; then
     # No arguments at all → this is "docker compose up bark" → start daemon
-    exec /usr/local/bin/barkd start
+    exec /usr/local/bin/barkd
   else
     # Something was passed but not "bark"/"barkd" → treat as bark subcommand
     exec /usr/local/bin/bark "$@"
