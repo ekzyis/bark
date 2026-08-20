@@ -43,7 +43,7 @@ pub mod filestore;
 pub mod memory;
 pub use self::sort::{SortKey, SortKeyBuilder};
 
-#[cfg(feature = "indexed-db")]
+#[cfg(all(feature = "indexed-db", target_arch = "wasm32"))]
 pub mod indexed_db;
 
 use std::ops::RangeBounds;
@@ -114,7 +114,7 @@ pub mod partition {
 	/// Permanent record of every settled incoming lightning receive,
 	/// keyed by payment hash.
 	pub const SETTLED_LIGHTNING_RECEIVE: u8 = 16;
-	/// An index from [WalletActionId] to the movement that action owns, so a
+	/// An index from [crate::actions::WalletActionId] to the movement that action owns, so a
 	/// re-driven action step reuses its movement instead of duplicating it.
 	pub const MOVEMENT_ACTION: u8 = 17;
 
