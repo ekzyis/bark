@@ -12,6 +12,7 @@ use std::path::Path;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use anyhow::Context;
+#[cfg(unix)]
 use tracing::warn;
 
 /// `chmod` `path` to `mode` so other (non-root) users can't reach it.

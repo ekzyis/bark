@@ -7,13 +7,16 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bark_runtime::Instant;
+#[cfg(feature = "bitcoind-rpc")]
 use bdk_core::{BlockId, CheckPoint};
 use bdk_esplora::esplora_client;
 use bitcoin::constants::genesis_block;
 use bitcoin::{
 	Amount, Block, BlockHash, FeeRate, Network, OutPoint, Transaction, Txid, Weight,
 };
-use log::{debug, info, warn};
+#[cfg(feature = "bitcoind-rpc")]
+use log::{debug, info};
+use log::warn;
 use tokio::sync::RwLock;
 
 use bitcoin_ext::{BlockHeight, BlockRef, FeeRateExt, TxStatus};
@@ -74,6 +77,7 @@ pub enum ChainSourceSpec {
 }
 
 impl ChainSourceSpec {
+	#[cfg(feature = "socks5-proxy")]
 	pub(crate) fn url(&self) -> &String {
 		match self {
 			ChainSourceSpec::Bitcoind { url, .. } => url,
@@ -272,6 +276,7 @@ impl ChainSource {
 				let url = crate::utils::url_with_default_https_scheme(&url);
 				// the esplora client doesn't deal well with trailing slash in url
 				let url = url.strip_suffix("/").unwrap_or(&url);
+				#[cfg_attr(not(feature = "socks5-proxy"), allow(unused_mut))]
 				let mut builder = esplora_client::Builder::new(url);
 				#[cfg(feature = "socks5-proxy")]
 				if let Some(proxy) = proxy {

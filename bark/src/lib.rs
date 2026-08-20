@@ -750,7 +750,7 @@ struct WalletInner {
 ///     - [Wallet::new_address_with_index],
 ///     - [Wallet::peek_address],
 ///     - [Wallet::validate_arkoor_address]
-///   - boarding onchain funds into Ark from an onchain wallet (see [onchain::OnchainWallet])
+///   - boarding onchain funds into Ark from an onchain wallet (see [onchain::OnchainWalletTrait])
 ///     - [Wallet::board_amount],
 ///     - [Wallet::board_all]
 ///   - offboarding Ark funds to move them back onchain
@@ -767,9 +767,8 @@ struct WalletInner {
 ///     - [Wallet::refresh_vtxos]
 ///   - syncing with the Ark server, unilateral exits and performing general maintenance
 ///     - [Wallet::maintenance]: Syncs everything offchain-related and refreshes VTXOs where
-///       necessary,
-///     - [Wallet::maintenance_with_onchain]: The same as [Wallet::maintenance] but also syncs the
-///       onchain wallet and unilateral exits,
+///       necessary; combine with [Wallet::sync_onchain] and [Wallet::sync_exits] to also sync
+///       the onchain wallet and unilateral exits,
 ///     - [Wallet::maintenance_refresh]: Refreshes VTXOs where necessary without syncing anything,
 ///     - [Wallet::sync]: Syncs network fee-rates, ark rounds and arkoor payments,
 ///     - [Wallet::sync_exits]: Updates the status of unilateral exits,
@@ -1110,8 +1109,8 @@ impl Wallet {
 		let db = if let Some(db) = args.persister {
 			db
 		} else {
+			#[cfg(not(target_arch = "wasm32"))]
 			if let Some(ref datadir) = args.datadir {
-				#[cfg(not(target_arch = "wasm32"))]
 				if !datadir.exists() && args.create_if_not_exists {
 					tokio::fs::create_dir_all(datadir).await.with_context(|| format!(
 						"failed to create datadir at {}", datadir.display(),

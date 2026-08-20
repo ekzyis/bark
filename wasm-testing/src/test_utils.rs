@@ -1,8 +1,6 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use gloo_net::http::Request;
-
 use bark::persist::adaptor::indexed_db::IndexedDbClient;
 use bark::persist::adaptor::StorageAdaptorWrapper;
 use bark::persist::BarkPersister;

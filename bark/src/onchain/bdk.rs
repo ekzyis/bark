@@ -1,10 +1,13 @@
+#[cfg(feature = "bitcoind-rpc")]
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use anyhow::Context;
 use bdk_esplora::EsploraAsyncExt;
-use bdk_wallet::chain::{Anchor, ChainPosition, CheckPoint, ConfirmationBlockTime, Indexer, TxUpdate};
+#[cfg(feature = "bitcoind-rpc")]
+use bdk_wallet::chain::CheckPoint;
+use bdk_wallet::chain::{Anchor, ChainPosition, ConfirmationBlockTime, Indexer, TxUpdate};
 use bdk_wallet::Wallet as BdkWallet;
 use bdk_wallet::coin_selection::DefaultCoinSelectionAlgorithm;
 use bdk_wallet::signer::SignerOrdering;
@@ -32,6 +35,7 @@ use crate::psbtext::PsbtInputExt;
 
 const STOP_GAP: usize = 50;
 const PARALLEL_REQS: usize = 4;
+#[cfg(feature = "bitcoind-rpc")]
 const GENESIS_HEIGHT: u32 = 0;
 /// Minimum age (by `last_seen`) a locally-unconfirmed tx must reach before a
 /// sync is allowed to evict it for being absent from the node's mempool.
@@ -44,6 +48,7 @@ const GENESIS_HEIGHT: u32 = 0;
 /// its inputs back to the next coin selection while the "evicted" tx is still
 /// in flight and about to land in the mempool anyway -- a self-inflicted
 /// double-spend. A tx that's genuinely gone just gets evicted one sync later.
+#[cfg(feature = "bitcoind-rpc")]
 const ONCHAIN_EVICTION_GRACE_SECS: u64 = 30;
 
 impl From<LocalOutput> for LocalUtxo {
@@ -636,6 +641,7 @@ impl OnchainWallet {
 	pub async fn initial_wallet_scan(
 		&mut self,
 		chain: &ChainSource,
+		#[cfg_attr(not(feature = "bitcoind-rpc"), allow(unused_variables))]
 		start_height: Option<BlockHeight>,
 	) -> anyhow::Result<Amount> {
 		info!("Starting initial wallet sync...");

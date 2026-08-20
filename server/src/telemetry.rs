@@ -221,7 +221,7 @@ tokio::task_local! {
 /// Return the bucketed client name for the currently-serving RPC, or
 /// `"unknown"` when called outside an RPC context (background workers,
 /// startup, tests). Safe to sprinkle onto any metric attribute list; the
-/// underlying `&'static str` is bounded by [rpcserver::middleware::bucket_client]
+/// underlying `&'static str` is bounded by `rpcserver::middleware::bucket_client`
 /// so cardinality stays capped.
 pub fn current_client() -> &'static str {
 	CLIENT.try_with(|c| *c).unwrap_or("unknown")
@@ -776,7 +776,7 @@ pub enum BarkVersionClass {
 
 /// Splits decorated strings (e.g. `"bark-ffi/0.2.5-android"`) on
 /// non-`[0-9.]` and matches each token exactly against
-/// [ALLOWED_BARK_VERSIONS], so `"0.2.50"` does not collapse onto
+/// `ALLOWED_BARK_VERSIONS`, so `"0.2.50"` does not collapse onto
 /// `"0.2.5"`.
 pub fn classify_bark_version(client: Option<&str>) -> BarkVersionClass {
 	match client {
@@ -933,7 +933,7 @@ pub fn add_round(input_volume: Amount) {
 ///
 /// `client` is the bucketed integrator name captured at SubmitPayment RPC
 /// time (see `rpcserver::middleware::bucket_client`) and stashed on the
-/// [`crate::round::InteractiveParticipation`] until the round finalizes.
+/// `crate::round::InteractiveParticipation` until the round finalizes.
 /// We can't read `current_client()` here because emission happens on the
 /// round-processing task, not on any user's RPC task.
 pub fn add_refresh(input_volume_sats: u64, client: &'static str) {
