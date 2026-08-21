@@ -36,7 +36,7 @@ use crate::database::ln::{
 	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
 };
 use crate::error::ContextExt;
-use crate::{Server, CAPTAIND_API_KEY};
+use crate::{check_max_amount, Server, CAPTAIND_API_KEY};
 
 
 
@@ -200,6 +200,9 @@ impl Server {
 
 		let payment_hash = requested_policy.payment_hash;
 
+		let htlc_amount = htlc_vtxos.iter().map(|v| v.total_amount).sum::<Amount>();
+		check_max_amount("lightning send", htlc_amount, self.config.max_ln_send_amount)?;
+
 		// Convert the PackageCosignRequest<VtxoId> into PackageCosignRequest<Vtxo>
 		// We will mask the old value
 		let request = request.set_vtxos(input_vtxos.iter().map(|v| v.vtxo.clone()))?;
@@ -268,6 +271,8 @@ impl Server {
 		mailbox_id: Option<ark::mailbox::MailboxIdentifier>,
 	) -> anyhow::Result<()> {
 		//TODO(stevenroose) validate vtxo generally (based on input)
+		check_max_amount("lightning send", payment_amount, self.config.max_ln_send_amount)?;
+
 		let payment_hash = invoice.payment_hash();
 
 		let htlc_vtxos = self.db.read(async |t| t.get_user_vtxos_by_id(&htlc_vtxo_ids).await).await?;
@@ -528,6 +533,8 @@ impl Server {
 	) -> anyhow::Result<protos::StartLightningReceiveResponse> {
 		info!("Starting bolt11 board with payment_hash: {}", payment_hash.as_hex());
 
+		check_max_amount("lightning receive", amount, self.config.max_ln_receive_amount)?;
+
 		// Reusing an hArk unlock hash as a lightning payment hash would put
 		// the same secret in two domains at once.
 		if self.db.read(async |t| t.get_round_participation_by_unlock_hash(payment_hash.to_sha256_hash()).await).await?.is_some() {
@@ -559,12 +566,6 @@ impl Server {
 		if let Some(max) = self.config.max_vtxo_amount {
 			if amount > max {
 				return badarg!("Requested amount exceeds limit of {}", max);
-			}
-		}
-
-		if let Some(max) = self.config.max_ln_receive_amount {
-			if amount > max {
-				return badarg!("Requested amount exceeds lightning receive limit of {}", max);
 			}
 		}
 
