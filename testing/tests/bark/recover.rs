@@ -170,7 +170,7 @@ async fn recovery_state_catches_up_on_sync() {
 		).await?;
 		Ok(row.get::<_, String>(0))
 	}).await.unwrap();
-	assert_eq!(state, "unregistered");
+	assert_eq!(state, "awaiting-board-registration");
 	let mailbox_rows = db.read(async |t| {
 		let row = t.query_one(
 			"SELECT COUNT(*) FROM mailbox WHERE mailbox_type = 'recovery-vtxo-id' AND vtxo_id = $1", &[&vtxo_id],
@@ -318,7 +318,7 @@ async fn recovery_catchup_survives_rejected_vtxo() {
 		).await?;
 		Ok(row.get::<_, String>(0))
 	}).await.unwrap();
-	assert_eq!(state, "unregistered");
+	assert_eq!(state, "awaiting-board-registration");
 
 	// Once the rejection clears, the next sync catches up the remaining vtxo.
 	*reject.lock().unwrap() = None;
@@ -405,7 +405,7 @@ async fn recovery_catchup_includes_exited_vtxos() {
 		).await?;
 		Ok(row.get::<_, String>(0))
 	}).await.unwrap();
-	assert_eq!(state, "unregistered");
+	assert_eq!(state, "awaiting-board-registration");
 
 	// Exit the vtxo unilaterally, but never claim the resulting output.
 	bark2.start_exit_all().await;

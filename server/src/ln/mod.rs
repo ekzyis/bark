@@ -466,13 +466,14 @@ impl Server {
 			}
 		}
 
-		// Output user vtxos from the revoke cosign go in as `unregistered`,
-		// matching the arkoor cosign path. They flip to spendable once the
-		// caller uploads the signed chain via register_vtxo_transactions.
+		// Output user vtxos from the revoke cosign start not yet
+		// registered, matching the arkoor cosign path: they flip to
+		// spendable once the caller uploads the signed chain via
+		// register_vtxo_transactions.
 		let update = VtxoTreeUpdate::new()
 			.upsert_unsigned_tx(builder.virtual_transactions())
 			.insert_oor_spent_vtxos(builder.build_unsigned_internal_vtxos())
-			.insert_unregistered_vtxos(builder.build_unsigned_vtxos().map(ServerVtxo::from))
+			.insert_awaiting_board_registration_vtxos(builder.build_unsigned_vtxos().map(ServerVtxo::from))
 			.mark_vtxos_oor_spent(builder.input_spend_info());
 		self.db.write(async |t| {
 			// Re-check the settlement inside the write tx: the early gate and
@@ -879,7 +880,7 @@ impl Server {
 			// Cosigning releases the granted HTLC-recv VTXOs; that is only safe
 			// while the incoming side can still be collected. For intra-ark
 			// self-payments the incoming side is the sender's HTLC vtxos, which
-			// are marked ln-spent as the claim settles (and can always be
+			// are marked spent as the claim settles (and can always be
 			// claimed on-chain with the recorded preimage), so no margin check
 			// is needed. For external receives the server can only recover the
 			// grant by settling the hold invoice while the inbound HTLC lives.

@@ -57,21 +57,17 @@ use crate::telemetry;
 
 /// Map an internal [`SpendState`] to the client-facing [`protos::VtxoSpendState`].
 ///
-/// Returns `None` for server-internal states (pool, forfeit, connector). A user
+/// Returns `None` for server-internal states (pool, forfeited). A user
 /// can never prove ownership of such a vtxo, so the `get_vtxo_status` endpoint
 /// reports those as not found rather than leaking their existence.
 fn client_spend_state(spend_state: SpendState) -> Option<protos::VtxoSpendState> {
 	match spend_state {
 		SpendState::Spendable => Some(protos::VtxoSpendState::Spendable),
-		SpendState::HtlcRecvUnclaimed => Some(protos::VtxoSpendState::HtlcRecvUnclaimed),
 		SpendState::Spent => Some(protos::VtxoSpendState::Spent),
-		SpendState::LnSpent => Some(protos::VtxoSpendState::Spent),
-		SpendState::Unclaimed => Some(protos::VtxoSpendState::Unclaimed),
-		SpendState::Unregistered => Some(protos::VtxoSpendState::Unregistered),
-		SpendState::Pool
-		| SpendState::RoundForfeit
-		| SpendState::OffboardForfeit
-		| SpendState::OffboardConnector => None,
+		SpendState::HarkUnclaimed => Some(protos::VtxoSpendState::Unclaimed),
+		SpendState::LnUnclaimed => Some(protos::VtxoSpendState::HtlcRecvUnclaimed),
+		SpendState::AwaitingBoardRegistration => Some(protos::VtxoSpendState::Unregistered),
+		SpendState::Pool | SpendState::Forfeited => None,
 	}
 }
 
@@ -936,17 +932,14 @@ mod test {
 	fn client_spend_state_collapses_server_internal_states() {
 		// Client-relevant states map to a concrete spend state.
 		assert_eq!(client_spend_state(SpendState::Spendable), Some(protos::VtxoSpendState::Spendable));
-		assert_eq!(client_spend_state(SpendState::HtlcRecvUnclaimed), Some(protos::VtxoSpendState::HtlcRecvUnclaimed));
 		assert_eq!(client_spend_state(SpendState::Spent), Some(protos::VtxoSpendState::Spent));
-		assert_eq!(client_spend_state(SpendState::LnSpent), Some(protos::VtxoSpendState::Spent));
-		assert_eq!(client_spend_state(SpendState::Unclaimed), Some(protos::VtxoSpendState::Unclaimed));
-		assert_eq!(client_spend_state(SpendState::Unregistered), Some(protos::VtxoSpendState::Unregistered));
+		assert_eq!(client_spend_state(SpendState::HarkUnclaimed), Some(protos::VtxoSpendState::Unclaimed));
+		assert_eq!(client_spend_state(SpendState::LnUnclaimed), Some(protos::VtxoSpendState::HtlcRecvUnclaimed));
+		assert_eq!(client_spend_state(SpendState::AwaitingBoardRegistration), Some(protos::VtxoSpendState::Unregistered));
 
-		// Server-internal states (pool, forfeit, connector) collapse to `None`
+		// Server-internal states (pool, forfeited) collapse to `None`
 		// so the endpoint reports them as not found.
 		assert_eq!(client_spend_state(SpendState::Pool), None);
-		assert_eq!(client_spend_state(SpendState::RoundForfeit), None);
-		assert_eq!(client_spend_state(SpendState::OffboardForfeit), None);
-		assert_eq!(client_spend_state(SpendState::OffboardConnector), None);
+		assert_eq!(client_spend_state(SpendState::Forfeited), None);
 	}
 }

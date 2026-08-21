@@ -176,7 +176,7 @@ impl Server {
 			t.set_forfeit_transactions(unlock_hash, &vtxo_ids, &ff_txs, &ff_txids).await
 				.context("error storing signed forfeit txs")?;
 
-			// Transition the round output vtxos from 'unclaimed' to 'spendable' and
+			// Transition the round output vtxos from 'hark-unclaimed' to 'spendable' and
 			// record the forfeit txid on the round inputs.
 			let round = t.get_round(round_id).await?
 				.context("round not found for participation")?;
@@ -191,7 +191,7 @@ impl Server {
 
 			let update = VtxoTreeUpdate::new()
 				.upsert_signed_tx(ff_txs)
-				.insert_unspent_vtxos(ff_vtxos, SpendState::RoundForfeit)
+				.insert_unspent_vtxos(ff_vtxos, SpendState::Forfeited)
 				.mark_vtxos_round_forfeited(input_forfeit_pairs)
 				.mark_vtxos_claimed(output_vtxo_ids);
 			t.execute_vtxo_tree_update(update).await

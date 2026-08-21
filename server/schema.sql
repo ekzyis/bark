@@ -60,15 +60,12 @@ CREATE TYPE public.mailbox_type AS ENUM (
 
 CREATE TYPE public.spend_state AS ENUM (
     'spendable',
-    'unclaimed',
     'spent',
+    'hark-unclaimed',
+    'ln-unclaimed',
+    'forfeited',
     'pool',
-    'htlc-recv-unclaimed',
-    'round-forfeit',
-    'offboard-forfeit',
-    'offboard-connector',
-    'unregistered',
-    'ln-spent'
+    'awaiting-board-registration'
 );
 
 

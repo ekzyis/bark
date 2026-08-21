@@ -44,7 +44,7 @@ struct UndoRoundUpdate {
 /// Each field is a parallel array — index `i` across all fields describes
 /// a single VTXO row. The builder methods serialize VTXOs eagerly so that
 /// `execute_vtxo_tree_update` can pass the arrays directly to one INSERT
-/// query regardless of the mix of spendable, unclaimed, and oor-spent VTXOs.
+/// query regardless of the mix of spendable, hark-unclaimed, and oor-spent VTXOs.
 struct VtxoInserts {
 	vtxo_ids: Vec<String>,
 	vtxo_txids: Vec<String>,
@@ -226,7 +226,7 @@ impl VtxoTreeUpdate {
 
 	// -- vtxo inserts --
 	//
-	// Spendable/unclaimed/bare inserts are silent on conflict: re-inserting
+	// Non-spent inserts (spendable, hark-unclaimed, bare, ...) are silent on conflict: re-inserting
 	// the same vtxo_id is a no-op. `insert_oor_spent_vtxos` is stricter —
 	// it bails if an existing row has a different `oor_spent_txid`, so that
 	// a second call trying to record a conflicting OOR spend cannot be
@@ -264,23 +264,23 @@ impl VtxoTreeUpdate {
 		self.insert_unspent_vtxos(vtxos, SpendState::Spendable)
 	}
 
-	/// Insert vtxos with `spend_state = 'unregistered'`. The vtxo is
-	/// unspendable (`check_spendable` and the SQL state-machine reject it)
-	/// until the client uploads the signed transaction chain via
+	/// Insert vtxos with `spend_state = 'awaiting-board-registration'`. The
+	/// vtxo is unspendable (`check_spendable` and the SQL state-machine
+	/// reject it) until the client uploads the signed transaction chain via
 	/// `register_vtxo_transactions`, which transitions it to spendable.
-	pub fn insert_unregistered_vtxos(
+	pub fn insert_awaiting_board_registration_vtxos(
 		self,
 		vtxos: impl IntoIterator<Item = ServerVtxo<Full>>,
 	) -> Self {
-		self.insert_unspent_vtxos(vtxos, SpendState::Unregistered)
+		self.insert_unspent_vtxos(vtxos, SpendState::AwaitingBoardRegistration)
 	}
 
-	/// Insert vtxos with `spend_state = 'unclaimed'`.
-	pub fn insert_unclaimed_vtxos(
+	/// Insert vtxos with `spend_state = 'hark-unclaimed'`.
+	pub fn insert_hark_unclaimed_vtxos(
 		self,
 		vtxos: impl IntoIterator<Item = ServerVtxo<Full>>,
 	) -> Self {
-		self.insert_unspent_vtxos(vtxos, SpendState::Unclaimed)
+		self.insert_unspent_vtxos(vtxos, SpendState::HarkUnclaimed)
 	}
 
 	/// Insert vtxos with `spend_state = 'spent'` and `oor_spent_txid` set.
@@ -389,10 +389,10 @@ impl VtxoTreeUpdate {
 		self
 	}
 
-	/// Transition unclaimed vtxos to spendable.
+	/// Transition hark-unclaimed vtxos to spendable.
 	///
 	/// Always idempotent: succeeds even if already claimed. Vtxos that
-	/// are not in the 'unclaimed' state are silently skipped.
+	/// are not in the 'hark-unclaimed' state are silently skipped.
 	pub fn mark_vtxos_claimed(
 		mut self,
 		ids: impl IntoIterator<Item = VtxoId>,
@@ -401,13 +401,14 @@ impl VtxoTreeUpdate {
 		self
 	}
 
-	/// Transition unregistered vtxos to spendable. Called from
-	/// `register_vtxo_transactions` after the signed tx chain is uploaded.
+	/// Transition awaiting-board-registration vtxos to spendable. Called
+	/// from `register_vtxo_transactions` after the signed tx chain is
+	/// uploaded.
 	///
 	/// Idempotent: vtxos already in `spendable` (e.g. re-registration of an
 	/// already-registered vtxo) are silently skipped. Vtxos in any other
 	/// state (spent, pool, …) are also skipped — the registration step
-	/// only flips the `unregistered` → `spendable` transition.
+	/// only flips the `awaiting-board-registration` → `spendable` transition.
 	pub fn mark_vtxos_registered(
 		mut self,
 		ids: impl IntoIterator<Item = VtxoId>,
@@ -619,7 +620,7 @@ async fn do_oor_spend_updates(
 		AND ((vtxo.confirmed_height IS NULL
 				AND (vtxo.spend_state = 'spendable'
 					OR vtxo.spend_state = 'pool'
-					OR vtxo.spend_state = 'htlc-recv-unclaimed'))
+					OR vtxo.spend_state = 'ln-unclaimed'))
 			OR (vtxo.spend_state = 'spent' AND vtxo.oor_spent_txid = u.txid))
 	", &[&ids, &txids]).await.context("failed to mark VTXOs as oor-spent")?;
 	if rows != spends.len() as u64 {
@@ -632,7 +633,7 @@ async fn do_oor_spend_updates(
 				OR (NOT (v.confirmed_height IS NULL
 						AND (v.spend_state = 'spendable'
 							OR v.spend_state = 'pool'
-							OR v.spend_state = 'htlc-recv-unclaimed'))
+							OR v.spend_state = 'ln-unclaimed'))
 					AND NOT (v.spend_state = 'spent' AND v.oor_spent_txid = u.txid))
 			LIMIT 1
 		", &[&ids, &txids]).await.context("failed to find bad vtxo")?;
@@ -791,7 +792,7 @@ async fn do_undo_round_updates(
 	Ok(())
 }
 
-/// Transitions unclaimed vtxos to spendable after the preimage is released.
+/// Transitions hark-unclaimed vtxos to spendable after the preimage is released.
 /// Always idempotent: succeeds even if already claimed.
 async fn do_claim_updates(
 	tx: &tokio_postgres::Transaction<'_>,
@@ -801,14 +802,14 @@ async fn do_claim_updates(
 	let ids: Vec<String> = claims.iter().map(|id| id.to_string()).collect();
 	tx.execute("
 		UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
-		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'unclaimed'
+		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'hark-unclaimed'
 	", &[&ids]).await.context("failed to mark VTXOs as claimed")?;
 	Ok(())
 }
 
-/// Transitions unregistered vtxos to spendable once the client has
-/// uploaded the signed tx chain. Idempotent: vtxos already in any state
-/// other than `unregistered` are left untouched.
+/// Transitions awaiting-board-registration vtxos to spendable once the client
+/// has uploaded the signed tx chain. Idempotent: vtxos already in any state
+/// other than `awaiting-board-registration` are left untouched.
 async fn do_register_updates(
 	tx: &tokio_postgres::Transaction<'_>,
 	registrations: &[VtxoId],
@@ -817,7 +818,7 @@ async fn do_register_updates(
 	let ids: Vec<String> = registrations.iter().map(|id| id.to_string()).collect();
 	tx.execute("
 		UPDATE vtxo SET spend_state = 'spendable', updated_at = NOW()
-		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'unregistered'
+		WHERE vtxo_id = ANY($1::text[]) AND spend_state = 'awaiting-board-registration'
 	", &[&ids]).await.context("failed to mark VTXOs as registered")?;
 	Ok(())
 }

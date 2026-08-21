@@ -350,7 +350,7 @@ impl VtxoPool {
 			.insert_oor_spent_vtxos(internal_vtxos)
 			.insert_unspent_vtxos(
 				sent.iter().cloned().map(ServerVtxo::from),
-				database::SpendState::HtlcRecvUnclaimed,
+				database::SpendState::LnUnclaimed,
 			)
 			.insert_unspent_vtxos(
 				change.iter().cloned().map(ServerVtxo::from),

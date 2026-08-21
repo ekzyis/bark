@@ -899,10 +899,10 @@ impl<'t> Tx<'t> {
 			.upsert_funding_tx(offboard_tx)
 			.upsert_signed_tx(connector_txs.chain(forfeit_txs))
 			.insert_unspent_bare_vtxos(
-				&forfeit_result.forfeit_vtxos, SpendState::OffboardForfeit
+				&forfeit_result.forfeit_vtxos, SpendState::Forfeited
 			)
 			.insert_unspent_bare_vtxos(
-				&forfeit_result.connector_vtxos, SpendState::OffboardConnector
+				&forfeit_result.connector_vtxos, SpendState::Forfeited
 			)
 			.mark_vtxos_offboard_spent(offboard_triples);
 		tree::execute_vtxo_tree_update(&self, update).await?;

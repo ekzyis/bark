@@ -22,43 +22,36 @@ pub type Checkpoint = u64;
 pub enum SpendState {
 	/// The vtxo is available for spending.
 	Spendable,
-	/// The vtxo originates from a round but forfeits haven't been signed yet.
-	/// The server didn't release the unlock preimage yet.
-	Unclaimed,
-	/// The vtxo has been fully spent (via round, OOR, or offboard).
+	/// The vtxo has been fully spent (round, OOR, offboard, or a settled
+	/// lightning-send HTLC).
 	Spent,
-	/// The VTXO is part of the VTXO pool
+	/// The vtxo originates from a round but the server hasn't released the
+	/// unlock preimage yet.
+	HarkUnclaimed,
+	/// The vtxo is a lightning-receive HTLC that hasn't been claimed yet.
+	LnUnclaimed,
+	/// The vtxo is a forfeit or connector output the server holds against a
+	/// round or offboard input.
+	Forfeited,
+	/// The vtxo is a server-owned reserve in the vtxo pool.
 	Pool,
-	/// The VTXO is an htlc-recv that hasn't been claimed yet
-	HtlcRecvUnclaimed,
-	/// The vtxo is an htlc-send HTLC to the server
-	LnSpent,
-	/// The vtxo is a forfeit for a round input
-	RoundForfeit,
-	/// The vtxo is a forfeit for an offboard input
-	OffboardForfeit,
-	/// The vtxo is a connector output for an offboard
-	OffboardConnector,
-	/// The vtxo's signed transaction chain hasn't been uploaded yet via
-	/// `register_vtxo_transactions`. Spend attempts fail until the client
-	/// registers the chain, at which point the vtxo transitions to
-	/// `Spendable`.
-	Unregistered,
+	/// The vtxo's board flow hasn't completed yet: either the funding tx
+	/// isn't registered or the signed transaction chain hasn't been uploaded.
+	/// Spend attempts fail until the flow finishes, at which point the vtxo
+	/// transitions to `Spendable`.
+	AwaitingBoardRegistration,
 }
 
 impl SpendState {
 	pub fn as_str(&self) -> &'static str {
 		match self {
 			SpendState::Spendable => "spendable",
-			SpendState::Unclaimed => "unclaimed",
 			SpendState::Spent => "spent",
+			SpendState::HarkUnclaimed => "hark-unclaimed",
+			SpendState::LnUnclaimed => "ln-unclaimed",
+			SpendState::Forfeited => "forfeited",
 			SpendState::Pool => "pool",
-			SpendState::HtlcRecvUnclaimed => "htlc-recv-unclaimed",
-			SpendState::LnSpent => "ln-spent",
-			SpendState::RoundForfeit => "round-forfeit",
-			SpendState::OffboardForfeit => "offboard-forfeit",
-			SpendState::OffboardConnector => "offboard-connector",
-			SpendState::Unregistered => "unregistered",
+			SpendState::AwaitingBoardRegistration => "awaiting-board-registration",
 		}
 	}
 }
@@ -75,15 +68,12 @@ impl FromStr for SpendState {
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		match s {
 			"spendable" => Ok(SpendState::Spendable),
-			"unclaimed" => Ok(SpendState::Unclaimed),
 			"spent" => Ok(SpendState::Spent),
+			"hark-unclaimed" => Ok(SpendState::HarkUnclaimed),
+			"ln-unclaimed" => Ok(SpendState::LnUnclaimed),
+			"forfeited" => Ok(SpendState::Forfeited),
 			"pool" => Ok(SpendState::Pool),
-			"htlc-recv-unclaimed" => Ok(SpendState::HtlcRecvUnclaimed),
-			"ln-spent" => Ok(SpendState::LnSpent),
-			"round-forfeit" => Ok(SpendState::RoundForfeit),
-			"offboard-forfeit" => Ok(SpendState::OffboardForfeit),
-			"offboard-connector" => Ok(SpendState::OffboardConnector),
-			"unregistered" => Ok(SpendState::Unregistered),
+			"awaiting-board-registration" => Ok(SpendState::AwaitingBoardRegistration),
 			other => bail!("invalid spend_state: {}", other),
 		}
 	}
@@ -212,17 +202,17 @@ impl<G, P: Policy> VtxoState<G, P> {
 	/// Checks whether this vtxo is acceptable as a lightning-receive anti-DoS
 	/// ownership proof.
 	///
-	/// Unlike [Self::check_spendable] this also accepts `Unregistered` vtxos.
-	/// The proof only demonstrates that the user controls a genuine stake in
-	/// the Ark (one the server itself cosigned); it never spends the vtxo, so
-	/// requiring the signed transaction chain to be uploaded first is
-	/// unnecessary. Banned and exited vtxos are still rejected: an exited
-	/// vtxo no longer represents a stake in the Ark.
+	/// Unlike [Self::check_spendable] this also accepts board vtxos still
+	/// awaiting registration. The proof only demonstrates that the user
+	/// controls a genuine stake in the Ark (one the server itself cosigned);
+	/// it never spends the vtxo, so requiring the signed transaction chain
+	/// to be uploaded first is unnecessary. Banned and exited vtxos are
+	/// still rejected: an exited vtxo no longer represents a stake in the Ark.
 	pub fn check_valid_anti_dos_proof(&self, chain_tip: BlockHeight) -> anyhow::Result<()> {
 		if self.is_exited() {
 			return badarg!("vtxo {} has exited onchain", self.vtxo_id);
 		}
-		if !matches!(self.spend_state, SpendState::Spendable | SpendState::Unregistered) {
+		if !matches!(self.spend_state, SpendState::Spendable | SpendState::AwaitingBoardRegistration) {
 			return badarg!(
 				"vtxo {} is not a valid anti-dos proof (state: {})", self.vtxo_id, self.spend_state,
 			);
@@ -475,7 +465,7 @@ mod test {
 	}
 
 	/// A spendable, unbanned htlc-recv vtxo. Its real spend state is
-	/// `htlc-recv-unclaimed`, but the policy gate must not depend on that.
+	/// `ln-unclaimed`, but the policy gate must not depend on that.
 	fn htlc_recv() -> VtxoState {
 		state(VTXO_VECTORS.round2_vtxo.clone())
 	}
@@ -487,17 +477,17 @@ mod test {
 	}
 
 	#[test]
-	fn unregistered_is_not_spendable() {
+	fn awaiting_board_registration_is_not_spendable() {
 		let mut v = spendable();
-		v.spend_state = SpendState::Unregistered;
+		v.spend_state = SpendState::AwaitingBoardRegistration;
 		let err = v.check_spendable(100).unwrap_err();
-		assert!(format!("{err}").contains("unregistered"), "got: {err}");
+		assert!(format!("{err}").contains("awaiting-board-registration"), "got: {err}");
 	}
 
 	#[test]
-	fn unregistered_is_valid_anti_dos_proof() {
+	fn awaiting_board_registration_is_valid_anti_dos_proof() {
 		let mut v = spendable();
-		v.spend_state = SpendState::Unregistered;
+		v.spend_state = SpendState::AwaitingBoardRegistration;
 		assert!(v.check_valid_anti_dos_proof(100).is_ok());
 	}
 
@@ -528,7 +518,7 @@ mod test {
 	#[test]
 	fn banned_is_not_valid_anti_dos_proof() {
 		let mut v = spendable();
-		v.spend_state = SpendState::Unregistered;
+		v.spend_state = SpendState::AwaitingBoardRegistration;
 		v.banned_until_height = Some(200);
 		assert!(v.check_valid_anti_dos_proof(100).is_err());
 		assert!(v.check_valid_anti_dos_proof(200).is_ok());
@@ -574,9 +564,9 @@ mod test {
 	}
 
 	#[test]
-	fn unregistered_is_not_spendable_for_oor() {
+	fn awaiting_board_registration_is_not_spendable_for_oor() {
 		let mut v = spendable();
-		v.spend_state = SpendState::Unregistered;
+		v.spend_state = SpendState::AwaitingBoardRegistration;
 		assert!(v.check_spendable_for_oor(100, Txid::all_zeros()).is_err());
 	}
 
@@ -614,7 +604,7 @@ mod test {
 	#[test]
 	fn spent_htlc_send_is_not_spendable_by_the_lightning_send() {
 		let mut v = htlc_send();
-		v.spend_state = SpendState::LnSpent;
+		v.spend_state = SpendState::Spent;
 		assert!(v.check_htlc_send_spendable(100).is_err());
 		v.spend_state = SpendState::Spendable;
 		v.banned_until_height = Some(200);

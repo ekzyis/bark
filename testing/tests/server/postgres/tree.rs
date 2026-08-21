@@ -359,7 +359,7 @@ async fn unclaimed_then_claimed() {
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
 
 	let update = VtxoTreeUpdate::new()
-		.insert_unclaimed_vtxos([vtxo.clone()]);
+		.insert_hark_unclaimed_vtxos([vtxo.clone()]);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert unclaimed");
 
 	let update = VtxoTreeUpdate::new()
@@ -374,7 +374,7 @@ async fn claim_is_idempotent() {
 	let vtxo = ServerVtxo::from(VTXO_VECTORS.board_vtxo.clone());
 
 	let update = VtxoTreeUpdate::new()
-		.insert_unclaimed_vtxos([vtxo.clone()]);
+		.insert_hark_unclaimed_vtxos([vtxo.clone()]);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert unclaimed");
 
 	let update = VtxoTreeUpdate::new()
@@ -393,14 +393,14 @@ async fn provide_signatures_stores_full_vtxo() {
 
 	let vtxo = VTXO_VECTORS.board_vtxo.clone();
 
-	// Insert as bare + unregistered: the stored vtxo bytes are empty until
-	// the signed version is provided, so the readback below only works if
-	// provide_signatures stored them. (Production unregistered inserts —
-	// arkoor, lightning — store full-unsigned bytes instead; bare is the
-	// leaner fixture.)
+	// Insert as bare + awaiting-board-registration: the stored vtxo bytes
+	// are empty until the signed version is provided, so the readback below
+	// only works if provide_signatures stored them. (Production
+	// awaiting-board-registration inserts (arkoor, lightning) store
+	// full-unsigned bytes instead; bare is the leaner fixture.)
 	let update = VtxoTreeUpdate::new()
 		.insert_unspent_bare_vtxos(
-			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::Unregistered,
+			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::AwaitingBoardRegistration,
 		);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert bare");
 
@@ -420,7 +420,7 @@ async fn provide_signatures_is_idempotent() {
 
 	let update = VtxoTreeUpdate::new()
 		.insert_unspent_bare_vtxos(
-			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::Unregistered,
+			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::AwaitingBoardRegistration,
 		);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert bare");
 
@@ -447,7 +447,7 @@ async fn provide_signatures_duplicate_in_batch() {
 
 	let update = VtxoTreeUpdate::new()
 		.insert_unspent_bare_vtxos(
-			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::Unregistered,
+			[ServerVtxo::from(vtxo.clone()).to_bare()], SpendState::AwaitingBoardRegistration,
 		);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert bare");
 
@@ -473,7 +473,7 @@ async fn provide_signatures_unknown_vtxos_fail() {
 
 	let update = VtxoTreeUpdate::new()
 		.insert_unspent_bare_vtxos(
-			[ServerVtxo::from(known.clone()).to_bare()], SpendState::Unregistered,
+			[ServerVtxo::from(known.clone()).to_bare()], SpendState::AwaitingBoardRegistration,
 		);
 	db.write(async |t| t.execute_vtxo_tree_update(update).await).await.expect("insert bare");
 
