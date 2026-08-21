@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -30,6 +31,7 @@ pub struct CaptaindBuilder<'a> {
 	lightningd: Option<&'a Lightningd>,
 	mod_cfg: Option<Box<dyn FnOnce(&mut server::Config)>>,
 	no_vtxo_pool: bool,
+	exec: Option<PathBuf>,
 }
 
 impl<'a> CaptaindBuilder<'a> {
@@ -42,7 +44,15 @@ impl<'a> CaptaindBuilder<'a> {
 			lightningd: None,
 			mod_cfg: None,
 			no_vtxo_pool: false,
+			exec: None,
 		}
+	}
+
+	/// Run this server on a specific captaind binary instead of
+	/// CAPTAIND_EXEC, e.g. an old release from [Captaind::old_exec].
+	pub fn exec(mut self, exec: PathBuf) -> Self {
+		self.exec = Some(exec);
+		self
 	}
 
 	/// Stop the vtxo pool from issuing. Offboards are funded from the rounds
@@ -92,6 +102,9 @@ impl<'a> CaptaindBuilder<'a> {
 		}
 
 		let ret = Captaind::new(&self.name, bitcoind, cfg);
+		if let Some(exec) = self.exec {
+			ret.set_exec(Some(exec));
+		}
 		ret.start().await.unwrap();
 
 		if let Some(amount) = self.fund_amount {

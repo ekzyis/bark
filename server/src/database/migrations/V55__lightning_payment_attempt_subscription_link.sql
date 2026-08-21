@@ -42,8 +42,11 @@ $$ LANGUAGE plpgsql;
 -- Backfill existing rows: an open attempt that has a subscription for the
 -- same payment hash was (before this column existed) treated as a
 -- self-payment, so preserve that interpretation for in-flight payments.
+-- The update trigger requires updated_at to change on every update, so
+-- the backfill must bump it too.
 UPDATE lightning_payment_attempt lpa
-	SET lightning_htlc_subscription_id = lhs.id
+	SET lightning_htlc_subscription_id = lhs.id,
+	    updated_at = NOW()
 	FROM lightning_htlc_subscription lhs
 	WHERE lhs.payment_hash = lpa.payment_hash
 		AND lpa.status NOT IN ('failed', 'succeeded');
