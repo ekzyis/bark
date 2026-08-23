@@ -161,6 +161,7 @@ impl From<ark::ArkInfo> for protos::ArkInfo {
 			offboard_feerate_sat_vkb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			max_offboard_inputs: v.max_offboard_inputs as u32,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			accepts_client_ln_pathfinding: v.accepts_client_ln_pathfinding,
 			fees: Some(v.fees.into()),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth as u32,
 			tos_link: v.tos_link,
@@ -203,6 +204,7 @@ impl TryFrom<protos::ArkInfo> for ark::ArkInfo {
 			offboard_feerate: FeeRate::from_sat_per_kwu(v.offboard_feerate_sat_vkb / 4),
 			max_offboard_inputs: v.max_offboard_inputs as usize,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			accepts_client_ln_pathfinding: v.accepts_client_ln_pathfinding,
 			fees: v.fees.ok_or("missing fees")?.try_into()?,
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth.try_into()
 				.map_err(|_| "invalid max_vtxo_exit_depth")?,
@@ -807,6 +809,7 @@ mod test {
 			max_user_invoice_cltv_delta: 50,
 			min_board_amount: 0,
 			ln_receive_anti_dos_required: false,
+			accepts_client_ln_pathfinding: false,
 			#[allow(deprecated)]
 			offboard_feerate_sat_vkb: 1000,
 			fees: None,

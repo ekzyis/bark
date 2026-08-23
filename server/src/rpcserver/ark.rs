@@ -35,6 +35,7 @@ use ark::vtxo::policy::check_block_height;
 use bitcoin_ext::{BlockDelta, BlockHeight};
 use server_rpc::{self as rpc, protos, RequestExt, TryFromBytes};
 use crate::database::SpendState;
+use crate::ln::node_manager::OnionSendPart;
 
 use crate::database::rounds::StoredRoundOutput;
 use crate::round::DelegatedInput;
@@ -347,6 +348,87 @@ impl rpc::server::ArkService for Server {
 			.await
 			.to_status()?;
 		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
+	#[tracing::instrument(skip(self, req))]
+	async fn initiate_client_pathfound_lightning_payment(
+		&self,
+		req: tonic::Request<protos::InitiateClientPathfoundLightningPaymentRequest>,
+	) -> Result<tonic::Response<protos::Empty>, tonic::Status> {
+		let pver = req.pver()?;
+		if !self.config.allow_client_ln_pathfinding {
+			slog!(ClientLnPathfindingRejected,
+				method: "initiate_client_pathfound_lightning_payment".to_string(),
+			);
+			return Err(tonic::Status::failed_precondition(
+				"server has client-side Lightning pathfinding disabled",
+			));
+		}
+
+		// The fee uses ppm-total semantics, and this path never had a legacy
+		// variant.
+		if pver < server_rpc::pver::PROTOCOL_VERSION_PPM_FEE_TOTAL {
+			macros::badarg!("Your client version is too old, you need to update \
+				in order to be able to do client-side Lightning pathfinding.");
+		}
+
+		let req = req.into_inner();
+
+		let htlc_vtxo_ids = req.htlc_vtxo_ids.iter()
+			.map(VtxoId::from_bytes)
+			.collect::<Result<Vec<_>, _>>()?;
+
+		let mailbox_id = req.mailbox_id.as_deref()
+			.map(ark::mailbox::MailboxIdentifier::deserialize)
+			.transpose()
+			.map_err(|_| tonic::Status::invalid_argument("invalid mailbox_id"))?;
+
+		// v1 is single-part (no MPP), and a BOLT-04 onion is exactly 1366 bytes.
+		// Reject malformed input here, before it reaches CLN.
+		let [p] = <[protos::OnionPart; 1]>::try_from(req.parts).map_err(|parts| {
+			tonic::Status::invalid_argument(format!(
+				"client pathfinding supports exactly one onion part (no MPP), got {}",
+				parts.len(),
+			))
+		})?;
+		if p.onion.len() != 1366 {
+			macros::badarg!("onion packet must be exactly 1366 bytes");
+		}
+		let part = OnionSendPart {
+			onion: p.onion,
+			first_hop_peer_id: PublicKey::from_slice(&p.first_hop_peer_id)
+				.badarg("invalid first_hop_peer_id")?,
+			first_hop_amount_msat: p.first_hop_amount_msat,
+			first_hop_cltv: p.first_hop_cltv,
+		};
+
+		self.initiate_lightning_payment_onion(htlc_vtxo_ids, part, mailbox_id)
+			.await.to_status()?;
+
+		Ok(tonic::Response::new(protos::Empty {}))
+	}
+
+	#[tracing::instrument(skip(self, _req))]
+	async fn get_gateway_routing_info(
+		&self,
+		_req: tonic::Request<protos::Empty>,
+	) -> Result<tonic::Response<protos::GatewayRoutingInfo>, tonic::Status> {
+		if !self.config.allow_client_ln_pathfinding {
+			slog!(ClientLnPathfindingRejected, method: "get_gateway_routing_info".to_string());
+			return Err(tonic::Status::failed_precondition(
+				"server has client-side Lightning pathfinding disabled",
+			));
+		}
+		// Without an active node there is no first hop for the client to build a
+		// route from, so the gateway is unusable until one connects.
+		let lightning_node_id = self.cln.active_node_pubkey().ok_or_else(|| {
+			tonic::Status::failed_precondition(
+				"no Lightning node currently active on the gateway",
+			)
+		})?;
+		Ok(tonic::Response::new(protos::GatewayRoutingInfo {
+			lightning_node_id: lightning_node_id.serialize().to_vec(),
+		}))
 	}
 
 	#[tracing::instrument(skip(self, req), fields(

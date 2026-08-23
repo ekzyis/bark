@@ -71,6 +71,10 @@ pub struct ArkInfo {
 	/// provide a VTXO ownership proof, or a lightning receive token
 	/// when preparing a lightning claim.
 	pub ln_receive_anti_dos_required: bool,
+	/// Whether the server accepts client-pathfound Lightning payments: a
+	/// client-built payment onion that the server relays, instead of an invoice
+	/// the server routes itself.
+	pub accepts_client_ln_pathfinding: bool,
 	/// The fee schedule outlining any fees that must be paid to interact with the Ark server.
 	pub fees: FeeSchedule,
 	/// Maximum exit depth (genesis chain length) allowed for a VTXO.
@@ -117,6 +121,8 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			min_board_amount: Amount,
 			offboard_feerate_sat_per_kvb: u64,
 			ln_receive_anti_dos_required: bool,
+			#[serde(default)]
+			accepts_client_ln_pathfinding: bool,
 			fees: FeeSchedule,
 			max_vtxo_exit_depth: u16,
 			tos_link: Option<String>,
@@ -153,6 +159,7 @@ impl<'de> serde::Deserialize<'de> for ArkInfo {
 			min_board_amount: v.min_board_amount,
 			offboard_feerate_sat_per_kvb: v.offboard_feerate_sat_per_kvb,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			accepts_client_ln_pathfinding: v.accepts_client_ln_pathfinding,
 			fees: v.fees,
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			tos_link: v.tos_link,
@@ -191,6 +198,7 @@ impl<T: Borrow<ark::ArkInfo>> From<T> for ArkInfo {
 			min_board_amount: v.min_board_amount,
 			offboard_feerate_sat_per_kvb: v.offboard_feerate.to_sat_per_kwu() * 4,
 			ln_receive_anti_dos_required: v.ln_receive_anti_dos_required,
+			accepts_client_ln_pathfinding: v.accepts_client_ln_pathfinding,
 			fees: v.fees.clone().into(),
 			max_vtxo_exit_depth: v.max_vtxo_exit_depth,
 			max_offboard_inputs: v.max_offboard_inputs,
@@ -665,6 +673,7 @@ mod test {
 			min_board_amount: Amount::from_sat(1000),
 			offboard_feerate_sat_per_kvb: 1000,
 			ln_receive_anti_dos_required: false,
+			accepts_client_ln_pathfinding: false,
 			fees: ark::fees::FeeSchedule::default().into(),
 			max_vtxo_exit_depth: 10,
 			tos_link: None,
@@ -735,6 +744,7 @@ mod test {
 				min_board_amount: j.min_board_amount,
 				offboard_feerate: FeeRate::from_sat_per_kwu(j.offboard_feerate_sat_per_kvb / 4),
 				ln_receive_anti_dos_required: j.ln_receive_anti_dos_required,
+				accepts_client_ln_pathfinding: j.accepts_client_ln_pathfinding,
 				fees: j.fees.into(),
 				max_vtxo_exit_depth: j.max_vtxo_exit_depth,
 				max_offboard_inputs: j.max_offboard_inputs,

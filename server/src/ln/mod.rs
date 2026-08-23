@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use bitcoin::Amount;
 use bitcoin::hex::DisplayHex;
 use bitcoin::secp256k1::PublicKey;
-use tracing::{error, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use ark::{Vtxo, VtxoId, VtxoPolicy, VtxoRequest, ServerVtxo};
 use ark::arkoor::ArkoorDestination;
@@ -35,6 +35,7 @@ use crate::database::tree::VtxoTreeUpdate;
 use crate::database::ln::{
 	LightningHtlcSubscription, LightningHtlcSubscriptionStatus, LightningPaymentStatus,
 };
+use crate::ln::node_manager::OnionSendPart;
 use crate::error::ContextExt;
 use crate::{Server, CAPTAIND_API_KEY};
 
@@ -363,6 +364,159 @@ impl Server {
 			fee,
 		).await?;
 
+		Ok(())
+	}
+
+	/// Client-pathfound lightning send. The client computed the route and built
+	/// the onion itself, so the server never sees the invoice or the destination.
+	/// The payment hash comes from the HTLC VTXOs instead of an invoice. We check
+	/// that the client did not ask us to front more than its collateral covers,
+	/// then relay the onion via CLN `SendOnion`.
+	/// See `docs/lightning-client-pathfinding.md`.
+	#[tracing::instrument(skip(self, part, htlc_vtxo_ids))]
+	pub async fn initiate_lightning_payment_onion(
+		&self,
+		htlc_vtxo_ids: Vec<VtxoId>,
+		part: OnionSendPart,
+		mailbox_id: Option<ark::mailbox::MailboxIdentifier>,
+	) -> anyhow::Result<()> {
+		let htlc_vtxos = self.db.read(async |t| t.get_user_vtxos_by_id(&htlc_vtxo_ids).await).await?;
+
+		let tip = self.sync_manager.chain_tip();
+		let mut vtxos = vec![];
+		// Payment hash comes from the HTLC VTXOs the server already cosigned, not
+		// from an invoice (the client never sends one on this path).
+		let mut payment_hash: Option<PaymentHash> = None;
+		for htlc_vtxo in &htlc_vtxos {
+			let vtxo = htlc_vtxo.vtxo.clone();
+			if vtxo.server_pubkey() != self.server_pubkey {
+				return badarg!("invalid server pubkey used");
+			}
+			let ph = vtxo.policy().as_server_htlc_send()
+				.ok_or_else(|| badarg_err!("vtxo provided is not an outgoing htlc vtxo"))?
+				.payment_hash;
+			match payment_hash {
+				None => payment_hash = Some(ph),
+				Some(existing) if existing != ph =>
+					return badarg!("htlc vtxos have mismatched payment hashes"),
+				_ => {},
+			}
+			vtxos.push(vtxo);
+		}
+		let payment_hash = payment_hash.ok_or_else(|| badarg_err!("no htlc vtxos provided"))?;
+
+		slog!(LightningPaymentInitRequested, payment_hash, htlc_vtxo_ids: htlc_vtxo_ids.clone());
+
+		// Idempotent re-drive: an open attempt for this hash means the onion is
+		// in flight, so return success without re-validating. This must run before
+		// the checks below, which can change their answer after a successful
+		// initiate: the CLTV check as the tip rises, and spendability once the
+		// vtxos are marked LN-spent. A badarg here would push a re-driving client
+		// into revoking a payment that may still settle. Only one caller can win
+		// `store_lightning_payment_start`'s insert, which the partial unique index
+		// on the open payment hash enforces, so this is race-safe. Only the same
+		// vtxo set counts as a re-drive; another wallet can hold vtxos under the
+		// same hash.
+		if let Some(mut linked) = self.db.read(async |t|
+			t.get_open_lightning_payment_attempt_htlc_vtxo_ids(payment_hash).await
+		).await? {
+			let mut requested = htlc_vtxo_ids.clone();
+			linked.sort_unstable();
+			requested.sort_unstable();
+			if linked != requested {
+				return badarg!(
+					"a payment for this payment hash is already in flight from a \
+					different set of HTLC vtxos",
+				);
+			}
+			debug!("onion payment already in flight for {payment_hash}; treating re-initiate as success");
+			return Ok(());
+		}
+
+		// An intra-Ark send settles off-CLN against the hold invoice we issued, so
+		// we cannot relay it as an onion. `validate_intra_ark_payment` has no
+		// invoice to check here, and the reconcile loop skips self-payments, which
+		// would strand the attempt open. The client must use the invoice path.
+		if self.db.read(async |t|
+			t.get_htlc_subscription_by_payment_hash(payment_hash).await
+		).await?.is_some() {
+			return badarg!(
+				"payment hash belongs to a receive on this server; \
+				use InitiateLightningPayment for intra-Ark sends",
+			);
+		}
+
+		for htlc_vtxo in &htlc_vtxos {
+			htlc_vtxo.check_htlc_send_spendable(tip.height)?;
+		}
+
+		let mut htlc_vtxo_sum = Amount::ZERO;
+		let mut min_expiry_height = BlockHeight::MAX;
+		for htlc_vtxo in &vtxos {
+			let htlc = htlc_vtxo.policy().as_server_htlc_send()
+				.ok_or_else(|| badarg_err!("vtxo provided is not an outgoing htlc vtxo"))?;
+			min_expiry_height = cmp::min(min_expiry_height, htlc.htlc_expiry);
+			htlc_vtxo_sum += htlc_vtxo.amount();
+		}
+
+		// The client picks the onion's first-hop CLTV, so we bound it. It must be in
+		// the future at our tip, and it must resolve more than htlc_expiry_delta
+		// blocks before the collateral expires. Otherwise the LN HTLC can settle
+		// just as the client's revocation window opens, which leaves us no time to
+		// claim the collateral.
+		let cltv_margin = self.config.htlc_expiry_delta as u64;
+		if u64::from(part.first_hop_cltv) <= tip.height as u64 {
+			return badarg!(
+				"onion first-hop CLTV {} is at/before current height {}",
+				part.first_hop_cltv, tip.height,
+			);
+		}
+		if u64::from(part.first_hop_cltv) + cltv_margin >= min_expiry_height as u64 {
+			return badarg!(
+				"onion first-hop CLTV {} must be more than htlc_expiry_delta ({}) blocks \
+				below HTLC VTXO expiry {}",
+				part.first_hop_cltv, cltv_margin, min_expiry_height,
+			);
+		}
+
+		// Fee base is the first-hop total. The client declares it but cannot
+		// understate it, because it is the exact amount we hand to CLN. Bound it
+		// against the collateral before converting, since `from_msat_ceil` adds 999
+		// and overflows near u64::MAX. The post-fee check below is the strict one.
+		let first_hop_msat = part.first_hop_amount_msat;
+		if first_hop_msat > htlc_vtxo_sum.to_msat() {
+			return badarg!(
+				"onion first-hop amount of {} msat exceeds HTLC VTXO sum of {}",
+				first_hop_msat, htlc_vtxo_sum,
+			);
+		}
+		let fronted_amount = Amount::from_msat_ceil(first_hop_msat);
+
+		let vtxo_fee_infos = vtxos.iter()
+			.map(|v| VtxoFeeInfo::from_vtxo_and_tip(v, tip.height));
+		let fee = self.config.fees.lightning_send.calculate(fronted_amount, vtxo_fee_infos)
+			.context("fee overflowed")?;
+
+		// Never front more than the collateral covers after our fee.
+		let spendable_msat = htlc_vtxo_sum.checked_sub(fee)
+			.ok_or_else(|| badarg_err!(
+				"HTLC VTXO sum of {} is less than our fee of {}", htlc_vtxo_sum, fee,
+			))?
+			.to_msat();
+		if first_hop_msat > spendable_msat {
+			return badarg!(
+				"onion first-hop amount of {} msat exceeds collateral of {} msat (after fee {})",
+				first_hop_msat, spendable_msat, fee,
+			);
+		}
+
+		self.cln.send_payment_onion(
+			payment_hash, fronted_amount, part, min_expiry_height, mailbox_id, &htlc_vtxo_ids,
+		).await?;
+
+		slog!(LightningPaymentInitiated, payment_hash, amount: fronted_amount, fee,
+			min_expiry: min_expiry_height,
+		);
 		Ok(())
 	}
 

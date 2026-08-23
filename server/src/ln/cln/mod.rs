@@ -51,6 +51,7 @@ type ClnGrpcClient = NodeClient<Channel>;
 #[derive(Clone)]
 pub(crate) struct NodeHandle {
 	pub(crate) id: LightningNodeId,
+	pub(crate) pubkey: PublicKey,
 	pub(crate) priority: u8,
 	pub(crate) rpc: ClnGrpcClient,
 	pub(crate) hold_rpc: Option<HoldClient<Channel>>,
@@ -77,6 +78,7 @@ impl ClnNodeOnlineState {
 	pub(crate) fn handle(&self, priority: u8) -> NodeHandle {
 		NodeHandle {
 			id: self.id,
+			pubkey: self.pubkey,
 			priority,
 			rpc: self.rpc.clone(),
 			hold_rpc: self.hold_rpc.clone(),

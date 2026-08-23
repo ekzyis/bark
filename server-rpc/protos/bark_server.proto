@@ -39,7 +39,14 @@ service ArkService {
 	// * SEND LN payments
 
 	rpc RequestLightningPayHtlcCosign(LightningPayHtlcCosignRequest) returns (ArkoorPackageCosignResponse) {}
+	// Routing data a client needs to compute its own lightning routes (the
+	// gateway's LN node id, used as the route source). See docs/lightning-client-pathfinding.md.
+	rpc GetGatewayRoutingInfo(core.Empty) returns (GatewayRoutingInfo) {}
 	rpc InitiateLightningPayment(InitiateLightningPaymentRequest) returns (core.Empty) {}
+	// The client-pathfound counterpart of InitiateLightningPayment. The client
+	// computed the route and built the onion itself, so the gateway relays a
+	// finished onion instead of parsing an invoice and pathfinding.
+	rpc InitiateClientPathfoundLightningPayment(InitiateClientPathfoundLightningPaymentRequest) returns (core.Empty) {}
 	rpc CheckLightningPayment(CheckLightningPaymentRequest) returns (LightningPaymentStatus) {}
 	rpc RequestLightningPayHtlcRevocation(ArkoorPackageCosignRequest) returns (ArkoorPackageCosignResponse) {}
 
@@ -122,7 +129,12 @@ message ArkInfo {
 	// Link to the server's terms of service, if any.
 	optional string tos_link = 22;
 
-	// last index: 22
+	// Whether the server accepts client-pathfound Lightning payments: a
+	// client-built onion to relay instead of an invoice the server routes itself.
+	// When this is false, clients must not attempt the onion path.
+	bool accepts_client_ln_pathfinding = 23;
+
+	// last index: 23
 }
 
 message OffboardFeeRateResponse {
@@ -283,6 +295,40 @@ message InitiateLightningPaymentRequest {
 	repeated bytes htlc_vtxo_ids = 2;
 	uint64 payment_amount_sat = 3;
 	optional bytes mailbox_id = 4;
+}
+
+// Initiates a payment the client has already pathfound. It carries finished
+// onions instead of an invoice and an amount, so the gateway learns only the
+// first-hop total it fronts, and never the destination or the exact invoice
+// amount. The service fee and the collateral check both use that first-hop
+// total.
+// See docs/lightning-client-pathfinding.md.
+message InitiateClientPathfoundLightningPaymentRequest {
+	repeated bytes htlc_vtxo_ids = 1;
+	optional bytes mailbox_id = 2;
+	// Currently exactly one part, so no MPP.
+	repeated OnionPart parts = 3;
+}
+
+// A finished payment onion plus the clear-text the gateway needs to emit the
+// first HTLC. Beyond the payment hash and the HTLC vtxos, the gateway learns
+// only these fields, and never the route or the destination.
+message OnionPart {
+	// The 1366-byte BOLT-04 onion packet.
+	bytes onion = 1;
+	// The gateway peer to send the first HTLC to.
+	bytes first_hop_peer_id = 2;
+	// First-hop amount in msat (payment amount + downstream routing fees).
+	uint64 first_hop_amount_msat = 3;
+	// First-hop CLTV, as computed by the client against its chain tip.
+	uint32 first_hop_cltv = 4;
+}
+
+message GatewayRoutingInfo {
+	// The gateway's public LN node id, used as the source node when the client
+	// computes a route. Always set: the RPC fails when the server has no active
+	// lightning node.
+	bytes lightning_node_id = 1;
 }
 
 message CheckLightningPaymentRequest {

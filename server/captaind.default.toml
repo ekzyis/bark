@@ -182,6 +182,13 @@ ln_receive_anti_dos_required = false
 # and the ln_max_fee_ppm is set to 750000, we set CLN's maxfee to 3 sats.
 ln_max_fee_ppm = 900000
 
+# Whether the server will emit client-pathfound Lightning payments, where the
+# client does its own pathfinding and hands the server a finished onion to
+# relay instead of an invoice. When false the server refuses the
+# InitiateClientPathfoundLightningPayment and GetGatewayRoutingInfo RPCs, so
+# clients fall back to server-side routing.
+allow_client_ln_pathfinding = false
+
 # This allows you to configure one or more lightning nodes for the server to use. Just add as
 # many [[cln_array]] entries as you need!
 #[[cln_array]]
