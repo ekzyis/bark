@@ -160,6 +160,76 @@ async fn bark_send_onchain() {
 }
 
 #[tokio::test]
+async fn bark_send_onchain_all() {
+	require_bark_version!(> "0.2.3");
+
+	let ctx = TestContext::new("bark/bark_send_onchain_all").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark("bark2", &srv).funded(sat(1_000_000)).create().await;
+
+	bark1.board(sat(200_000)).await;
+	bark2.board(sat(800_000)).await;
+	ctx.generate_blocks(BOARD_CONFIRMATIONS).await;
+
+	ctx.refresh_all(&srv, &[&bark1]).await;
+	ctx.generate_blocks(ROUND_CONFIRMATIONS).await;
+	bark1.board_and_confirm_and_register(&ctx, sat(300_000)).await;
+
+	// oor vtxo
+	bark2.send_oor(&bark1.address().await, sat(330_000)).await;
+
+	let address = ctx.bitcoind().get_new_address();
+
+	let init_balance = bark1.spendable_balance().await;
+	assert_eq!(init_balance, sat(830_000));
+
+	tokio::join!(
+		srv.trigger_round(),
+		bark1.send_onchain_all(&address),
+	);
+
+	// We check that the entire offchain balance has been sent onchain
+	assert_eq!(Amount::ZERO, bark1.spendable_balance().await);
+
+	let offboard_fee = sat(854);
+	let movements = bark1.history().await;
+	let offb_movement = movements.last().unwrap();
+	assert_eq!(offb_movement.input_vtxos.len(), 3, "all offboard vtxos should be in movement");
+	assert_eq!(
+		offb_movement.sent_to.first(),
+		Some(MovementDestination {
+			destination: PaymentMethod::Bitcoin(address.to_string()),
+			amount: init_balance - offboard_fee,
+		}).as_ref(), "destination should be correct"
+	);
+
+	// We check that provided address received the coins
+	ctx.generate_blocks(1).await;
+	let balance = ctx.bitcoind().get_received_by_address(&address);
+	assert_eq!(balance, init_balance - offboard_fee);
+	assert_eq!(bark2.inround_balance().await, sat(0));
+}
+
+#[tokio::test]
+async fn bark_send_onchain_all_rejects_amount() {
+	require_bark_version!(> "0.2.3");
+
+	let ctx = TestContext::new("bark/bark_send_onchain_all_rejects_amount").await;
+	let srv = ctx.captaind("server").funded(btc(10)).create().await;
+	let bark1 = ctx.bark("bark1", &srv).funded(sat(1_000_000)).create().await;
+	let bark2 = ctx.bark("bark2", &srv).create().await;
+
+	bark1.board_and_confirm_and_register(&ctx, sat(800_000)).await;
+	let addr = bark2.get_onchain_address().await;
+
+	let err = bark1.try_run(["send-onchain", &addr.to_string(), "300000 sats", "--all"]).await.unwrap_err();
+	assert!(err.to_alt_string().contains(
+		"an amount and --all cannot both be provided",
+	), "err: {err}");
+}
+
+#[tokio::test]
 async fn bark_send_onchain_too_much() {
 	let ctx = TestContext::new("bark/bark_send_onchain_too_much").await;
 	let srv = ctx.captaind("server").funded(btc(10)).create().await;
