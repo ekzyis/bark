@@ -31,6 +31,8 @@ pub use crate::vtxo::{Vtxo, VtxoId, VtxoPolicy, ServerVtxoPolicy, ServerVtxo};
 
 #[cfg(test)]
 mod napkin;
+#[cfg(test)]
+mod dlc_spike;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
 
