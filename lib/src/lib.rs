@@ -11,6 +11,7 @@ pub mod arkoor;
 pub mod attestations;
 pub mod board;
 pub mod connectors;
+pub mod dlc;
 pub mod encode;
 pub mod error;
 pub mod fees;
@@ -31,8 +32,6 @@ pub use crate::vtxo::{Vtxo, VtxoId, VtxoPolicy, ServerVtxoPolicy, ServerVtxo};
 
 #[cfg(test)]
 mod napkin;
-#[cfg(test)]
-mod dlc_spike;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
 
